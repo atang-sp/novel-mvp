@@ -2,16 +2,37 @@
 
 import { createClient } from '@/utils/supabase/server'
 import { redirect } from 'next/navigation'
+import { composeStoryPremise, storyStarters } from '@/lib/story-starters'
+import { buildQuickStory } from '@/lib/quick-story-presets'
 
-export async function createStory(formData: FormData) {
+export async function createStory(_previousState: { error: string }, formData: FormData) {
   const supabase = createClient()
   const { data: { user } } = await supabase.auth.getUser()
 
-  if (!user) throw new Error('Not logged in')
+  if (!user) redirect('/login')
 
-  const title = String(formData.get('title') || '').trim()
-  const premise = String(formData.get('premise') || '').trim()
-  if (!title || !premise) throw new Error('Title and premise are required')
+  const mode = String(formData.get('creationMode') || 'advanced')
+  if (mode !== 'quick' && mode !== 'advanced') return { error: '请选择有效的创作方式。' }
+  let title = String(formData.get('title') || '').trim()
+  let background = String(formData.get('premise') || '')
+  let characterCards = String(formData.get('characterCards') || '')
+  let opening = String(formData.get('opening') || '')
+  const starterId = String(formData.get('starterId') || '')
+  const pairingId = String(formData.get('pairingId') || '')
+  const styleId = String(formData.get('styleId') || '')
+  const scenarioId = String(formData.get('scenarioId') || '')
+  const notes = String(formData.get('notes') || '').trim()
+  if (mode === 'quick') {
+    const preset = buildQuickStory(pairingId, styleId, scenarioId)
+    if (!preset) return { error: '请选择有效的角色组合、风格和开场。' }
+    title = title || preset.title
+    background = preset.background + (notes ? `\n\n[用户补充偏好]\n${notes}` : '')
+    characterCards = ''
+    opening = preset.opening
+  }
+  const premise = composeStoryPremise(background, characterCards, opening)
+  if (!title || !premise) return { error: '请填写标题，并选择开场或补充角色、背景设定。' }
+  if (premise.length > 40000) return { error: '设定内容过长，请控制在 40000 字符以内。' }
 
   const { data, error } = await supabase
     .from('stories')
@@ -19,7 +40,15 @@ export async function createStory(formData: FormData) {
       {
         title,
         premise,
-        user_id: user.id
+        user_id: user.id,
+        settings: {
+          creationMode: mode,
+          ...(mode === 'quick' ? { pairingId, styleId, scenarioId, notes } : {}),
+          characterCards,
+          opening,
+          background,
+          starterId: mode === 'advanced' && storyStarters.some(starter => starter.id === starterId) ? starterId : null,
+        },
       }
     ])
     .select()
@@ -27,7 +56,7 @@ export async function createStory(formData: FormData) {
 
   if (error || !data) {
     console.error('Error creating story', error)
-    throw new Error('Failed to create story')
+    return { error: '创建失败，请稍后重试。你填写的内容已保留。' }
   }
 
   // Redirect to the newly created story reader page

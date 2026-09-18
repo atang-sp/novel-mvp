@@ -75,8 +75,8 @@ instead of redirecting them into the authenticated area.
 
 The generation endpoint checks authentication and story ownership. Provider errors
 appear as `[ai.generate]` in the server terminal and as a visible reader error.
-Failed segment saves retain the text on the current page and offer **重试保存**;
-avoid reloading before that save succeeds. Successful saves return the database
+Failed segment saves retain the text and offer **重试保存**. Drafts are checkpointed
+in this browser and can be recovered after reloading when local storage is available. Successful saves return the database
 segment ID. The reader blocks further generation while saving or awaiting a retry.
 
 Validation: `npm run build` includes TypeScript and ESLint checks. Live verification
@@ -105,3 +105,54 @@ an older chapter. The prompt requests exactly one new chapter per generation.
 read-from-start links and continue-writing links. Empty novels can start their
 first chapter from the library. Generation animations respect reduced-motion
 preferences and indicate activity rather than an estimated completion percentage.
+
+## 角色卡与开场模板
+
+新建小说页提供 6 个通用开场，可一键填入标题、背景和第一章剧情，再自由编辑。
+《学姐的规矩》《馆规》的角色卡来自本机对应《创作宝典》的“人物设定”章节，
+原文保存在 `src/lib/character-presets.json`；没有导入整篇小说或其他章节。
+可预览、加入或手动粘贴角色卡，新增开场是独立的灵感示例。
+
+创建时将背景、角色卡原文和开场合成为 `stories.premise`，并把三个字段和模板 ID
+分别保存在已有的 `stories.settings` JSONB 字段，无需数据库迁移。续写每章都携带
+角色卡，并明确第一章开场不在后续章节重复。现有小说仍使用其原有设定。
+
+## 快速创作与进阶创作
+
+新建小说默认进入“快速创作”：F/M、M/M、F/F、M/F 四种角色组合（前者为更主动
+的一方），搭配克制细腻、温柔治愈、拉扯张力、轻松日常四种风格，以及职场搭档、
+旧识重逢、训练与成长三种开场，共 48 种组合。每组都有成年人物、标题、背景和开场，
+无需手写大纲；可选填标题和偏好。最终设定由服务端按有效选项生成，选择元数据保存在
+`stories.settings` 中，后续章节继续使用已保存的设定。
+
+“进阶创作”独立提供 6 个开场、自定义设定和完整角色卡示例。两条路径分别保留表单
+草稿，切换时不会清空或把另一模式的角色卡带入当前提交。无需额外数据库迁移。
+
+
+## 分段输出、中断恢复与测试
+
+- 使用 `@ai-sdk/openai-compatible` 调用 Chat Completions。DeepSeek 模型请求显式设置
+  `thinking.type=disabled`，优先获得正文；其他模型不注入该参数。
+- 默认短章 600–900 字，可选标准章 1200–1800 字。文字增量经 SSE 立即送达，
+  段落之间空行；不等待整章完成，也不展示推理文本。
+- 空正文、输出长度上限、上游错误和未正常结束的连接都不会被当成成功章节保存。
+- 生成中可停止；中断后可“接着写本章”、复制正文或明确选择保存当前内容。
+- 草稿按小说保存在当前浏览器的 localStorage；存储被禁用／清理或换设备时无法恢复。
+  已保存章节仍在 Supabase 中。草稿只有收到完整结果或用户明确保存时才写入数据库。
+- 每份草稿使用稳定的 UUID，保存重试遇到相同已保存内容时返回已有记录，避免重复插入。
+  不同标签页各自创建的草稿仍可能使用相同章节序号，尚无跨标签页序号锁定。
+- 服务端记录首段耗时、正文字符数、结束原因和 token 用量，不记录提示词或正文。
+  每次生成最长 180 秒；超时后保留已经收到的内容。
+
+```bash
+npm test                       # SSE、异常结束、48 种预设与保存去重
+npx playwright install --with-deps chromium
+npm run test:ui                # 真实 reader/useCompletion，模拟 AI 和保存服务
+```
+
+浏览器测试覆盖首段先到、章节导航、截断／空响应、停止、刷新恢复、续写、部分保存、
+丢失保存确认后的重试及移动端布局。它不替代真实账号下的 Supabase 端到端回归。
+截图在 `.test-artifacts/`，不会提交。测试使用 Node.js 内置测试运行器和项目的 TypeScript。
+
+实现参考：[DeepSeek thinking mode](https://api-docs.deepseek.com/guides/thinking_mode/)、
+[AI SDK OpenAI-compatible provider](https://ai-sdk.dev/providers/openai-compatible-providers)。
