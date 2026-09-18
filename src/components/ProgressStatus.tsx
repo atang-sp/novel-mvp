@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react'
 import { BookOpen, PenLine } from 'lucide-react'
 
-export default function ProgressStatus({ label, hint }: { label: string; hint: string }) {
+export default function ProgressStatus({ label, hint, compact = false, activeText = false }: { label: string; hint: string; compact?: boolean; activeText?: boolean }) {
   const [seconds, setSeconds] = useState(0)
 
   useEffect(() => {
@@ -16,10 +16,10 @@ export default function ProgressStatus({ label, hint }: { label: string; hint: s
 
   return (
     <div className="chapter-enter relative overflow-hidden rounded-xl border border-amber-100 bg-gradient-to-br from-amber-50 to-white p-5 text-sm text-stone-600">
-      <div aria-hidden="true" className="relative mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-white text-amber-700 shadow-sm">
+      {!compact && <div aria-hidden="true" className="relative mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-white text-amber-700 shadow-sm">
         <BookOpen className="writing-book h-8 w-8" />
         <PenLine className="writing-pen absolute -right-1 -top-1 h-5 w-5" />
-      </div>
+      </div>}
       <div role="status" className="flex items-center gap-2 font-medium text-stone-800">
         <span>{label}</span>
         <span aria-hidden="true" className="flex gap-1">
@@ -27,11 +27,11 @@ export default function ProgressStatus({ label, hint }: { label: string; hint: s
         </span>
       </div>
       <p className="mt-2">{hint}</p>
-      <p className="mt-1 text-xs text-stone-500" aria-live="off">已等待 {seconds} 秒</p>
+      <p className="mt-1 text-xs text-stone-500" aria-live="off">{activeText ? '已生成' : '已等待'} {seconds} 秒</p>
       <div aria-hidden="true" className="mt-4 h-1 overflow-hidden rounded-full bg-amber-100">
         <div className="writing-sweep h-full w-1/3 rounded-full bg-amber-400" />
       </div>
-      {seconds >= 30 && (
+      {seconds >= 30 && !activeText && (
         <p role="status" className="mt-2 text-amber-700">
           等待时间较长，尚未收到完成确认。请勿重复提交；如有错误会在页面显示。
         </p>

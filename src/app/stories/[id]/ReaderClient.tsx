@@ -6,22 +6,14 @@ import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { saveSegment } from './actions'
 import ReactMarkdown from 'react-markdown'
-import { BookOpen, ChevronLeft, ChevronRight, Loader2 } from 'lucide-react'
+import { BookOpen, ChevronLeft, ChevronRight, Loader2, Square, RotateCcw, Check, Copy } from 'lucide-react'
 import ProgressStatus from '@/components/ProgressStatus'
+import { chapterLengths, type ChapterLength } from '@/lib/chapter-lengths'
 
-type Segment = {
-  id: string
-  content: string
-  sequence: number
-}
+type Segment = { id: string; content: string; sequence: number }
+type Draft = { id: string; content: string; prompt: string; sequence: number }
 
-export default function ReaderClient({
-  storyId,
-  initialSegments,
-  premise,
-  initAutoStart,
-  initialChapter
-}: {
+export default function ReaderClient({ storyId, initialSegments, premise, initAutoStart, initialChapter }: {
   storyId: string
   initialSegments: Segment[]
   premise: string
@@ -30,9 +22,74 @@ export default function ReaderClient({
 }) {
   const [segments, setSegments] = useState<Segment[]>(initialSegments)
   const [selectedId, setSelectedId] = useState<string | null>(() =>
-    (initialSegments.find(segment => segment.sequence === initialChapter)
-      || initialSegments[initialSegments.length - 1])?.id || null
-  )
+    (initialSegments.find(segment => segment.sequence === initialChapter) || initialSegments.at(-1))?.id || null)
+  const [instruction, setInstruction] = useState('')
+  const [length, setLength] = useState<ChapterLength>('short')
+  const [draft, setDraft] = useState<Draft | null>(null)
+  const [draftReady, setDraftReady] = useState(false)
+  const [localSaved, setLocalSaved] = useState(false)
+  const [isGenerating, setIsGenerating] = useState(false)
+  const [isSaving, setIsSaving] = useState(false)
+  const [saveError, setSaveError] = useState('')
+  const [notice, setNotice] = useState('')
+  const [justSaved, setJustSaved] = useState(false)
+  const [copied, setCopied] = useState(false)
+  const generating = useRef(false)
+  const paused = useRef(false)
+  const autoStarted = useRef(false)
+  const restored = useRef(false)
+  const storageKey = `novel-draft:${storyId}`
+
+  const { completion, complete, isLoading, setCompletion, error, stop } = useCompletion({
+    id: storyId,
+    api: '/api/generate',
+    streamProtocol: 'data',
+    experimental_throttle: 50,
+    body: { storyId, length },
+  })
+  const draftText = draft ? draft.content + completion : ''
+  const liveDraft = useRef<Draft | null>(null)
+  liveDraft.current = draft ? { ...draft, content: draftText } : null
+
+  useEffect(() => {
+    if (restored.current) return
+    restored.current = true
+    try {
+      const raw = localStorage.getItem(storageKey)
+      if (raw) {
+        const saved = JSON.parse(raw) as Draft
+        if (typeof saved.id === 'string' && /^[0-9a-f-]{36}$/i.test(saved.id)
+          && typeof saved.content === 'string' && typeof saved.prompt === 'string'
+          && Number.isInteger(saved.sequence) && saved.sequence > 0) {
+          if (initialSegments.some(segment => segment.id === saved.id)) {
+            localStorage.removeItem(storageKey)
+          } else {
+            setDraft(saved)
+            setSelectedId(null)
+            setCompletion('')
+            setLocalSaved(true)
+            setNotice('已恢复上次的草稿。可以接着写，或保存当前内容。')
+          }
+        }
+      }
+    } catch { /* Storage may be unavailable; keep the in-memory draft usable. */ }
+    setDraftReady(true)
+  }, [storageKey, initialSegments, setCompletion])
+
+  useEffect(() => {
+    if (!draftReady) return
+    const checkpoint = () => {
+      try {
+        if (liveDraft.current) localStorage.setItem(storageKey, JSON.stringify(liveDraft.current))
+        else localStorage.removeItem(storageKey)
+        setLocalSaved(!!liveDraft.current)
+      } catch { setLocalSaved(false) }
+    }
+    const timer = window.setTimeout(checkpoint, 200)
+    window.addEventListener('pagehide', checkpoint)
+    return () => { window.clearTimeout(timer); window.removeEventListener('pagehide', checkpoint) }
+  }, [storageKey, draftReady, draft, draftText])
+
   const selectChapter = useCallback((chapter: Segment) => {
     setSelectedId(chapter.id)
     const url = new URL(window.location.href)
@@ -40,202 +97,184 @@ export default function ReaderClient({
     url.searchParams.delete('init')
     window.history.replaceState(null, '', url)
   }, [])
-  const [instruction, setInstruction] = useState('')
-  const [isGenerating, setIsGenerating] = useState(initAutoStart && initialSegments.length === 0)
-  const [justSaved, setJustSaved] = useState(false)
 
-  const [isSaving, setIsSaving] = useState(false)
-  const [saveError, setSaveError] = useState('')
-  const [pendingSegment, setPendingSegment] = useState<{ content: string; prompt: string; sequence: number } | null>(null)
-  const autoStarted = useRef(false)
-  const generating = useRef(false)
-
-  const { completion, complete, isLoading, setCompletion, error } = useCompletion({
-    id: storyId,
-    api: '/api/generate',
-    streamProtocol: 'data',
-    body: { storyId },
-  })
-
-  const persistSegment = useCallback(async (pending: { content: string; prompt: string; sequence: number }) => {
+  const persistDraft = useCallback(async (finished: Draft) => {
+    if (!finished.content.trim()) return
     setIsSaving(true)
     setSaveError('')
     try {
-      const saved = await saveSegment(storyId, pending.content, pending.prompt, pending.sequence)
-      setSegments(prev => [...prev, saved])
+      const saved = await saveSegment(storyId, finished.content, finished.prompt, finished.sequence, finished.id)
+      setSegments(previous => previous.some(segment => segment.id === saved.id) ? previous : [...previous, saved])
       selectChapter(saved)
-      setPendingSegment(null)
+      setDraft(null)
       setCompletion('')
       setInstruction('')
+      setNotice('')
       setJustSaved(true)
+      try { localStorage.removeItem(storageKey) } catch { /* Already saved remotely. */ }
     } catch {
-      setSaveError('保存失败。正文已保留在此页面，请重试保存。')
-    } finally {
-      setIsSaving(false)
-    }
-  }, [storyId, setCompletion, selectChapter])
+      setSaveError('保存未确认，正文已保留。请重试保存，不会重复创建本章。')
+    } finally { setIsSaving(false) }
+  }, [storyId, storageKey, selectChapter, setCompletion])
 
-  const handleGenerate = useCallback(async (customInstruction?: string) => {
-    if (generating.current || isSaving || pendingSegment) return
+  const handleGenerate = useCallback(async (resume = false, customInstruction?: string) => {
+    if (generating.current || isSaving || saveError || (draft && !resume)) return
     generating.current = true
+    paused.current = false
     setIsGenerating(true)
     setJustSaved(false)
-    setSaveError('')
+    setNotice('')
     setSelectedId(null)
-    const nextSequence = segments.length ? Math.max(...segments.map(s => s.sequence)) + 1 : 1
-    const fullContext = `
+    setCopied(false)
+    const sequence = draft?.sequence || (segments.length ? Math.max(...segments.map(segment => segment.sequence)) + 1 : 1)
+    const prompt = draft?.prompt || `
 [设定与背景]
 ${premise}
 
-[前文回顾]
-${segments.slice(-3).map(s => `第 ${s.sequence} 章\n${s.content}`).join('\n\n')}
+[创作约束]
+角色卡中的身份、性格、关系和经历是连续创作的依据，不要擅自改写或与之矛盾。
+如通用开场与角色卡冲突，以角色卡为准，调整称呼和背景使之兼容。
+“第一章开场”只用于第一章；后续章节承接最新正文，不要重复开场。
 
-[作者指令/要求]
-${customInstruction || instruction || '继续按当前节奏往下写，刻画细节。'}
+[前文回顾]
+${segments.slice(-3).map(segment => `第 ${segment.sequence} 章\n${segment.content}`).join('\n\n')}
+
+[作者要求]
+${customInstruction || instruction || '继续推进剧情，刻画人物的动作、对话和心理。'}
 
 [章节要求]
-本次只创作第 ${nextSequence} 章，承接最新一章的发展，不要重写前面的章节。
-围绕一个主要情节展开，形成清晰的起承转合，结尾自然收束或留下悬念。
-不要在本次输出中另起下一章。只输出本章正文，不要输出章节编号、标题、自我介绍或总结。
+只创作第 ${sequence} 章。围绕一个主要情节展开，结尾自然收束或留悬念。
+分成短自然段，每段约 80–150 字，段落之间空一行。直接从第一段正文开始，不要先列计划或大纲。
+不要另起下一章，不要输出章节编号、标题、自我介绍或总结。
 `
+    const requestDraft: Draft = { id: draft?.id || crypto.randomUUID(), sequence, prompt, content: resume ? draftText : '' }
+    setDraft(requestDraft)
+    setCompletion('')
+    const continuationPrompt = requestDraft.content.trim()
+      ? `${prompt}\n\n[本章已经生成的正文]\n${requestDraft.content}\n\n从上文断点接着写，未结束的句子先补全，不重复已经写出的文字；本次只完成本章剩余部分。`
+      : prompt
+    const requestPrompt = `${continuationPrompt}\n\n[本次输出篇幅]\n本次约 ${chapterLengths[length].range}，优先完成一个集中场景；已有正文时只补完本章，不再另开章节。`
     try {
-      const result = await complete(fullContext)
-      if (result?.trim()) {
-        const pending = {
-          content: result,
-          prompt: fullContext,
-          sequence: nextSequence,
-        }
-        setPendingSegment(pending)
-        await persistSegment(pending)
+      const result = await complete(requestPrompt, { body: { storyId, length } })
+      if (typeof result === 'string' && result.trim()) {
+        const finished = { ...requestDraft, content: requestDraft.content + result }
+        setDraft(finished)
+        setCompletion('')
+        await persistDraft(finished)
       } else {
-        setSelectedId(segments[segments.length - 1]?.id || null)
-        if (result !== undefined && result !== null) setSaveError('AI 未返回正文，请重试生成。')
+        setNotice(paused.current ? '已暂停。正文保留在这里，准备好后可以接着写。'
+          : '本次生成未完成。已有内容已保留，可以接着写或重试本章。')
       }
     } finally {
       generating.current = false
       setIsGenerating(false)
     }
-  }, [complete, instruction, isSaving, pendingSegment, persistSegment, premise, segments])
+  }, [complete, draft, draftText, instruction, isSaving, length, persistDraft, premise, saveError, segments, setCompletion, storyId])
 
   useEffect(() => {
-    if (initAutoStart && segments.length === 0 && !autoStarted.current) {
+    if (draftReady && !draft && initAutoStart && segments.length === 0 && !autoStarted.current) {
       autoStarted.current = true
-      void handleGenerate('请根据以下设定，开始小说的第一章。详细描写人物的出场和心理状态。')
+      void handleGenerate(false, '请根据设定开始第一章，先写一个具体场景，让人物自然出场。')
     }
-  }, [initAutoStart, segments.length, handleGenerate])
+  }, [draftReady, draft, initAutoStart, segments.length, handleGenerate])
 
   const busy = isGenerating || isLoading || isSaving
-  const nextSequence = segments.length ? Math.max(...segments.map(s => s.sequence)) + 1 : 1
+  const nextSequence = segments.length ? Math.max(...segments.map(segment => segment.sequence)) + 1 : 1
   const selectedIndex = segments.findIndex(segment => segment.id === selectedId)
   const selectedChapter = segments[selectedIndex]
-  const hasDraft = busy || !!completion || !!pendingSegment
-  const statusLabel = isSaving ? '正在保存本章…' : completion ? '正在创作本章…' : '正在等待 AI 生成…'
+  const visibleText = selectedChapter?.content || draftText
+  const statusLabel = isSaving ? '正在保存本章…' : draftText ? '正文正在逐段送达' : '正在等待第一段正文…'
+  const discardDraft = () => {
+    if (draftText && !window.confirm('放弃这份尚未保存的草稿？')) return
+    autoStarted.current = true
+    setDraft(null); setCompletion(''); setNotice(''); setSaveError(''); setLocalSaved(false)
+    setSelectedId(segments.at(-1)?.id || null)
+    try { localStorage.removeItem(storageKey) } catch { /* No stored draft. */ }
+  }
+  const copyDraft = async () => {
+    try { await navigator.clipboard.writeText(draftText); setCopied(true) }
+    catch { setNotice('复制失败，请在正文中手动选择并复制。') }
+  }
 
   return (
-    <div className="space-y-8 pb-32">
-      {busy && (
-        <ProgressStatus
-          key={isSaving ? 'saving' : 'generating'}
-          label={statusLabel}
-          hint={isSaving
-            ? '生成已完成，正在保存。保存完成前请不要关闭或刷新页面。'
-            : completion
-              ? '正文正在逐步显示，生成完成后会自动保存。'
-              : 'AI 正在准备正文，首段内容可能需要一些时间，收到后会立即显示。'}
-        />
-      )}
-      {!busy && justSaved && <p role="status" className="text-sm text-green-700">正文已保存，可以继续创作。</p>}
-      {(segments.length > 0 || hasDraft) && (
-        <section className="rounded-xl border border-stone-200 bg-white p-4 space-y-3" aria-label="章节目录">
-          <div className="flex items-center justify-between gap-4">
-            <label htmlFor="chapter-select" className="flex items-center gap-2 text-sm font-medium">
-              <BookOpen aria-hidden="true" className="h-4 w-4" /> 章节目录
-            </label>
-            <span className="text-xs text-stone-500">已保存 {segments.length} 章</span>
-          </div>
-          <select
-            id="chapter-select"
-            value={selectedChapter?.id || ''}
-            disabled={busy}
-            onChange={event => {
-              const chapter = segments.find(segment => segment.id === event.target.value)
-              if (chapter) selectChapter(chapter)
-              else setSelectedId(null)
-            }}
-            className="w-full rounded-lg border border-stone-200 bg-white p-2 text-sm disabled:opacity-60"
-          >
+    <div className="space-y-5 pb-64 sm:pb-52">
+      <div className="flex flex-wrap items-center justify-between gap-3 text-sm text-stone-500">
+        <span className="flex items-center gap-2"><BookOpen aria-hidden="true" className="h-4 w-4" /> 已保存 {segments.length} 章</span>
+        <span>{visibleText.length.toLocaleString()} 字符 · {draft && !selectedChapter ? (localSaved ? '草稿已在此浏览器保留' : '当前草稿') : '已保存正文'}</span>
+      </div>
+
+      {(segments.length > 0 || draft) && (
+        <div className="flex items-center gap-3 rounded-xl border border-stone-200 bg-white p-3">
+          <label htmlFor="chapter-select" className="shrink-0 text-sm font-medium">章节目录</label>
+          <select id="chapter-select" value={selectedChapter?.id || ''} disabled={busy}
+            onChange={event => { const chapter = segments.find(segment => segment.id === event.target.value); if (chapter) selectChapter(chapter); else setSelectedId(null) }}
+            className="min-w-0 flex-1 rounded-lg border border-stone-200 bg-stone-50 p-2 text-sm disabled:opacity-60">
             {segments.map(segment => <option key={segment.id} value={segment.id}>第 {segment.sequence} 章</option>)}
-            {hasDraft && <option value="">第 {nextSequence} 章 · {busy ? '创作中' : '未保存'}</option>}
+            {draft && <option value="">第 {draft.sequence} 章 · {busy ? '创作中' : '草稿'}</option>}
           </select>
-          <p className="text-xs text-stone-500">每次创作新增一章，始终承接最新章节。</p>
+        </div>
+      )}
+
+      {busy && <ProgressStatus compact label={statusLabel} activeText={!!draftText && !isSaving}
+        hint={isSaving ? '正在保存当前章节。' : draftText ? '收到内容就显示，不必等待整章完成。可以随时停止，稍后接着写。' : '正在连接创作服务。首段到达后会立即显示，可以随时停止等待。'} />}
+      {!busy && justSaved && <p role="status" className="flex items-center gap-2 text-sm text-emerald-700"><Check aria-hidden="true" className="h-4 w-4" /> 本章已保存，可以继续创作。</p>}
+
+      {!busy && draft && (saveError || notice || error) && (
+        <section className="rounded-xl border border-amber-200 bg-amber-50 p-4 space-y-3">
+          <p role="alert" className="text-sm leading-relaxed text-amber-900">{saveError || (paused.current ? notice : error?.message || notice)}</p>
+          <div className="flex flex-wrap gap-2">
+            {saveError ? <Button onClick={() => void persistDraft({ ...draft, content: draftText })}>重试保存</Button>
+              : <Button onClick={() => void handleGenerate(true)}><RotateCcw aria-hidden="true" className="h-4 w-4" />{draftText.trim() ? '接着写本章' : '重试本章'}</Button>}
+            {!!draftText.trim() && !saveError && <Button variant="outline" onClick={() => void persistDraft({ ...draft, content: draftText })}>保存当前内容为本章</Button>}
+            {!!draftText && <Button variant="outline" onClick={() => void copyDraft()}><Copy aria-hidden="true" className="h-4 w-4" />{copied ? '已复制' : '复制正文'}</Button>}
+            {!saveError && <Button variant="ghost" onClick={discardDraft}>放弃草稿</Button>}
+          </div>
         </section>
       )}
 
-      {(selectedChapter || hasDraft) && (
-        <article key={selectedChapter?.id || 'draft'} className="chapter-enter rounded-xl bg-white px-5 py-8 shadow-sm sm:px-10">
-          <h2 className="mb-8 text-center text-xl font-semibold">第 {selectedChapter?.sequence || nextSequence} 章</h2>
-          <div className="prose prose-stone max-w-none prose-p:leading-loose prose-p:indent-8 prose-p:text-lg">
-            <ReactMarkdown>{selectedChapter?.content || completion}</ReactMarkdown>
+      {(selectedChapter || draft) && (
+        <article key={selectedChapter?.id || 'draft'} className="chapter-enter min-h-72 rounded-2xl border border-stone-100 bg-[#fffdf9] px-5 py-8 shadow-sm sm:px-10 sm:py-10">
+          <div className="mb-8 border-b border-stone-200/70 pb-5 text-center">
+            <p className="mb-2 text-xs tracking-[0.25em] text-stone-400">CHAPTER {selectedChapter?.sequence || draft?.sequence}</p>
+            <h2 className="text-xl font-semibold text-stone-800">第 {selectedChapter?.sequence || draft?.sequence} 章</h2>
           </div>
-          {!selectedChapter && busy && !completion && (
-            <div className="space-y-4" aria-hidden="true">
-              {[100, 92, 97, 78].map(width => <div key={width} className="writing-skeleton h-3 rounded" style={{ width: `${width}%` }} />)}
-            </div>
-          )}
+          <div className="prose prose-stone max-w-none prose-p:leading-loose prose-p:indent-8 prose-p:text-lg">
+            <ReactMarkdown>{visibleText}</ReactMarkdown>
+          </div>
+          {!selectedChapter && busy && !draftText && <div className="space-y-4" aria-hidden="true">
+            {[100, 92, 97, 78].map(width => <div key={width} className="writing-skeleton h-3 rounded" style={{ width: `${width}%` }} />)}
+          </div>}
+          {!selectedChapter && isGenerating && !!draftText && <span aria-hidden="true" className="writing-dot mt-3 inline-block h-5 w-1 rounded-full bg-amber-600" />}
         </article>
       )}
 
-      {selectedChapter && (
-        <nav aria-label="章节翻页" className="flex items-center justify-between">
-          <Button variant="outline" disabled={busy || selectedIndex <= 0} onClick={() => selectChapter(segments[selectedIndex - 1])}>
-            <ChevronLeft aria-hidden="true" className="h-4 w-4" /> 上一章
-          </Button>
-          <span className="text-sm text-stone-500">{selectedIndex + 1} / {segments.length}</span>
-          <Button variant="outline" disabled={busy || selectedIndex >= segments.length - 1} onClick={() => selectChapter(segments[selectedIndex + 1])}>
-            下一章 <ChevronRight aria-hidden="true" className="h-4 w-4" />
-          </Button>
-        </nav>
-      )}
+      {selectedChapter && <nav aria-label="章节翻页" className="flex items-center justify-between">
+        <Button variant="outline" disabled={busy || selectedIndex <= 0} onClick={() => selectChapter(segments[selectedIndex - 1])}><ChevronLeft aria-hidden="true" className="h-4 w-4" />上一章</Button>
+        <span className="text-sm text-stone-500">{selectedIndex + 1} / {segments.length}</span>
+        <Button variant="outline" disabled={busy || selectedIndex >= segments.length - 1} onClick={() => selectChapter(segments[selectedIndex + 1])}>下一章<ChevronRight aria-hidden="true" className="h-4 w-4" /></Button>
+      </nav>}
+      {draftReady && !segments.length && !draft && !busy && <div className="rounded-2xl border border-dashed border-stone-300 p-12 text-center text-stone-500">故事从第一段开始。选择篇幅，点击下方按钮开始创作。</div>}
 
-      {segments.length === 0 && !busy && !completion && !error && !saveError && (
-        <div className="text-center py-20 text-stone-500">
-          还没有内容，在下方输入要求开始生成吧。
-        </div>
-      )}
-
-      {(error || saveError) && (
-        <div role="alert" className="text-red-600 space-y-2">
-          <p>{saveError || error?.message}</p>
-          {pendingSegment && (
-            <Button disabled={busy} onClick={() => void persistSegment(pendingSegment)}>重试保存</Button>
-          )}
-        </div>
-      )}
-
-      {/* Control Panel */}
-      <div className="fixed bottom-0 left-0 right-0 bg-white border-t border-stone-200 p-4 shadow-[0_-10px_40px_-15px_rgba(0,0,0,0.1)]">
-        <div className="max-w-4xl mx-auto flex gap-4 items-end">
-          <div className="flex-1 space-y-2">
-            <label htmlFor="chapter-instruction" className="text-xs text-stone-500 font-medium">下一章的走向（可选）</label>
-            <Textarea
-              id="chapter-instruction"
-              value={instruction}
-              onChange={(e) => setInstruction(e.target.value)}
-              placeholder="例如：接下来描写一次激烈的争吵，重点刻画女主的委屈心理..."
-              className="resize-none"
-              rows={2}
-              disabled={busy || !!pendingSegment}
-            />
+      <div className="fixed bottom-0 left-0 right-0 z-10 border-t border-stone-200 bg-white/95 px-4 pb-5 pt-3 shadow-[0_-8px_30px_-15px_rgba(0,0,0,0.12)] backdrop-blur-sm">
+        <div className="mx-auto max-w-3xl space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label htmlFor="chapter-instruction" className="text-xs font-medium text-stone-500">{draft ? '当前章节' : '下一章的走向（可选）'}</label>
+            <label className="flex items-center gap-2 text-xs text-stone-500">篇幅
+              <select aria-label="章节篇幅" value={length} disabled={busy} onChange={event => setLength(event.target.value as ChapterLength)} className="rounded-lg border border-stone-200 bg-stone-50 px-2 py-1">
+                {Object.entries(chapterLengths).map(([key, value]) => <option key={key} value={key}>{value.label} · {value.range}</option>)}
+              </select>
+            </label>
           </div>
-          <Button
-            onClick={() => handleGenerate()}
-            disabled={busy || !!pendingSegment}
-            className="mb-1 w-32"
-          >
-            {busy && <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" />}
-            {isSaving ? '保存中…' : busy ? '生成中…' : `创作第 ${nextSequence} 章`}
-          </Button>
+          <div className="flex items-end gap-3">
+            <Textarea id="chapter-instruction" value={instruction} onChange={event => setInstruction(event.target.value)} rows={2}
+              placeholder="例如：两人终于谈起那次误会，多写对话…" disabled={busy || !!draft} className="min-w-0 flex-1 resize-none bg-stone-50" />
+            {isGenerating || isLoading ? <Button variant="outline" onClick={() => { paused.current = true; stop() }} className="mb-1 h-10"><Square aria-hidden="true" className="h-3 w-3" />停止</Button>
+              : <Button onClick={() => draft ? (saveError ? void persistDraft({ ...draft, content: draftText }) : void handleGenerate(true)) : void handleGenerate()} disabled={isSaving || !draftReady} className="mb-1 h-10">
+                {isSaving && <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" />}
+                {isSaving ? '保存中…' : saveError ? '重试保存' : draft ? (draftText.trim() ? '接着写本章' : '重试本章') : `创作第 ${nextSequence} 章`}
+              </Button>}
+          </div>
+          <p className="text-xs text-stone-400">短章更快进入正文 · 内容逐段显示 · 完成后自动保存</p>
         </div>
       </div>
     </div>

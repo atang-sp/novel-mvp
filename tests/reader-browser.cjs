@@ -1,0 +1,106 @@
+// Exercises the real reader/useCompletion and SSE adapter with fixture AI and persistence.
+const esbuild = require('esbuild');
+const { chromium } = require('playwright');
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+const assert = require('node:assert/strict');
+const { chapterStreamResponse } = require('./load-ts.cjs')('src/lib/chapter-stream.ts');
+const root = path.resolve(__dirname, '..');
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+(async () => {
+  const bundle = await esbuild.build({ stdin: { contents: `
+    import React from 'react'; import {createRoot} from 'react-dom/client';
+    import Reader from './src/app/stories/[id]/ReaderClient';
+    const initial=JSON.parse(localStorage.getItem('chapters') || '[{"id":"one","sequence":1,"content":"第一章正文。"},{"id":"two","sequence":2,"content":"第二章正文。"}]');
+    localStorage.setItem('chapters',JSON.stringify(initial));
+    createRoot(document.getElementById('root')).render(<Reader storyId="fixture" initialSegments={initial} premise="两位朋友在雨夜重逢。" initAutoStart={false} initialChapter={Number(new URL(location.href).searchParams.get('chapter')) || undefined}/>);
+  `, loader: 'tsx', resolveDir: root }, bundle: true, write: false, format: 'iife', jsx: 'automatic', alias: { '@': root + '/src' }, plugins: [{ name: 'mock-save', setup(build) {
+    build.onResolve({ filter: /^\.\/actions$/ }, args => args.importer.endsWith('ReaderClient.tsx') ? { path: 'save', namespace: 'fixture' } : undefined);
+    build.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({ loader: 'js', contents: `
+      export async function saveSegment(story,content,prompt,sequence,id){
+        await new Promise(resolve=>setTimeout(resolve,200));
+        const all=JSON.parse(localStorage.getItem('chapters'));
+        const existing=all.find(item=>item.id===id);if(existing)return existing;
+        const saved={id,content,sequence};all.push(saved);localStorage.setItem('chapters',JSON.stringify(all));
+        if(window.failAfterSave){window.failAfterSave=false;throw new Error('lost save acknowledgement')}
+        return saved;
+      }
+    ` }));
+  } }] });
+  let mode = 'success', requests = 0, lastPrompt = '';
+  const server = http.createServer(async (req, res) => {
+    if (req.url === '/bundle.js') { res.setHeader('Content-Type', 'text/javascript'); res.end(bundle.outputFiles[0].text); return; }
+    if (req.url === '/styles.css') { res.setHeader('Content-Type', 'text/css'); const css = path.join(root, '.next/static/css/app/layout.css'); res.end(fs.existsSync(css) ? fs.readFileSync(css) : ''); return; }
+    if (req.url === '/api/generate') {
+      const thisMode = mode, number = ++requests;
+      let body = ''; for await (const chunk of req) body += chunk;
+      lastPrompt = JSON.parse(body).prompt;
+      async function* source() {
+        await delay(200);
+        if (thisMode === 'empty') { yield { type: 'finish', finishReason: 'stop' }; return; }
+        yield { type: 'text-delta', text: `第${number}次请求的第一段。雨落在车站的屋檐上，两位老朋友隔着水雾认出了彼此。\n\n` };
+        await delay(thisMode === 'slow' ? 3000 : 700);
+        if (res.destroyed) return;
+        yield { type: 'text-delta', text: '第二段随后送达，不需要等待整章才开始阅读。' };
+        yield { type: 'finish', finishReason: thisMode === 'length' ? 'length' : 'stop' };
+      }
+      const response = chapterStreamResponse(source());
+      res.writeHead(200, Object.fromEntries(response.headers));
+      for await (const bytes of response.body) { if (res.destroyed) break; res.write(bytes); }
+      res.end(); return;
+    }
+    res.setHeader('Content-Type', 'text/html'); res.end('<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/styles.css"><body class="bg-stone-50"><main class="max-w-3xl mx-auto px-4 py-8"><div id="root"></div></main><script src="/bundle.js"></script></body></html>');
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  let browser;
+  try {
+    browser = await chromium.launch({ headless: true, args: ['--no-sandbox'] });
+    const page = await browser.newPage({ viewport: { width: 1100, height: 900 } });
+    const errors = []; page.on('pageerror', error => errors.push(error.message));
+    await page.goto(`http://127.0.0.1:${server.address().port}`);
+    const saved = () => page.getByText('本章已保存，可以继续创作。', { exact: true }).waitFor();
+    const count = () => page.evaluate(() => JSON.parse(localStorage.getItem('chapters')).length);
+    await page.getByRole('button', { name: '上一章' }).click();
+    await page.reload(); await page.getByRole('heading', { name: '第 1 章', exact: true }).waitFor();
+    await page.getByRole('button', { name: '创作第 3 章' }).click();
+    await page.getByText(/第1次请求的第一段/).waitFor();
+    assert.equal(await page.getByRole('button', { name: '停止', exact: true }).isVisible(), true);
+    assert.ok(!(await page.locator('article').innerText()).includes('第二段随后'));
+    await saved(); assert.equal(await count(), 3);
+    assert.match(lastPrompt, /只创作第 3 章/); assert.match(lastPrompt, /第二章正文/);
+
+    mode = 'length'; await page.getByRole('button', { name: '创作第 4 章' }).click();
+    await page.getByRole('alert').waitFor(); assert.match(await page.getByRole('alert').innerText(), /长度上限/);
+    assert.equal(await count(), 3); await delay(350);
+    await page.reload(); await page.getByRole('alert').waitFor(); assert.match(await page.locator('article').innerText(), /第2次请求的第一段/);
+    assert.equal(requests, 2);
+    mode = 'success'; await page.getByRole('button', { name: '接着写本章', exact: true }).first().click();
+    await saved(); assert.equal(await count(), 4); assert.match(lastPrompt, /本章已经生成的正文/);
+    assert.match(await page.locator('article').innerText(), /第2次请求的第一段/);
+    assert.match(await page.locator('article').innerText(), /第3次请求的第一段/);
+
+    mode = 'empty'; await page.getByRole('button', { name: '创作第 5 章' }).click();
+    await page.getByRole('alert').waitFor(); assert.match(await page.getByRole('alert').innerText(), /没有收到正文/);
+    assert.equal(await count(), 4);
+    mode = 'success'; await page.getByRole('button', { name: '重试本章', exact: true }).first().click(); await saved(); assert.equal(await count(), 5);
+
+    mode = 'slow'; await page.getByRole('button', { name: '创作第 6 章' }).click();
+    await page.getByText(/第6次请求的第一段/).waitFor(); await page.getByRole('button', { name: '停止', exact: true }).click();
+    await page.getByRole('alert').waitFor(); assert.match(await page.getByRole('alert').innerText(), /已暂停/);
+    assert.equal(await count(), 5); await delay(350);
+    fs.mkdirSync(path.join(root, '.test-artifacts'), { recursive: true });
+    await page.screenshot({ path: path.join(root, '.test-artifacts/reader-desktop.png'), fullPage: true });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.screenshot({ path: path.join(root, '.test-artifacts/reader-mobile.png'), fullPage: true });
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    await page.reload(); await page.getByRole('button', { name: '保存当前内容为本章', exact: true }).click(); await saved(); assert.equal(await count(), 6);
+
+    mode = 'success'; await page.evaluate(() => { window.failAfterSave = true; });
+    await page.getByRole('button', { name: '创作第 7 章' }).click(); await page.getByRole('alert').waitFor();
+    assert.equal(await count(), 7); await page.getByRole('button', { name: '重试保存', exact: true }).first().click(); await saved(); assert.equal(await count(), 7);
+    assert.deepEqual(errors, []);
+    console.log('PASS: chapter navigation, first paragraph before completion, truncation/empty handling, local recovery, continuation, stop, partial save, idempotent retry, mobile layout. Fixture AI and persistence.');
+  } finally { if (browser) await browser.close(); server.closeAllConnections(); server.close(); }
+})().catch(error => { console.error(error); process.exitCode = 1; });
