@@ -41,6 +41,8 @@ export default function ReaderClient({ storyId, title, initialSegments, premise,
   const [isShareOpen, setIsShareOpen] = useState(false)
   const [isExportOpen, setIsExportOpen] = useState(false)
   const [isPublic, setIsPublic] = useState(initialIsPublic)
+  const [theme, setTheme] = useState<'paper' | 'eye' | 'night'>('paper')
+  const [fontSize, setFontSize] = useState<'sm' | 'base' | 'lg'>('base')
   const generating = useRef(false)
   const paused = useRef(false)
   const autoStarted = useRef(false)
@@ -212,7 +214,54 @@ ${customInstruction || instruction || '继续推进剧情，刻画人物的动�
           <span>{visibleText.length.toLocaleString()} 字符 · {draft && !selectedChapter ? (localSaved ? '草稿已在此浏览器保留' : '当前草稿') : '已保存正文'}</span>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {/* 阅读器背景色切换 */}
+          <div className="flex items-center gap-1 rounded-lg border border-stone-200 bg-white p-1 shadow-2xs">
+            <button
+              type="button"
+              onClick={() => setTheme('paper')}
+              title="羊皮纸白"
+              className={`h-5 w-5 rounded-full bg-[#fffdf9] border ${theme === 'paper' ? 'border-amber-600 ring-1 ring-amber-600' : 'border-stone-300'}`}
+            />
+            <button
+              type="button"
+              onClick={() => setTheme('eye')}
+              title="柔和护眼绿"
+              className={`h-5 w-5 rounded-full bg-[#e8f3e6] border ${theme === 'eye' ? 'border-emerald-600 ring-1 ring-emerald-600' : 'border-emerald-200'}`}
+            />
+            <button
+              type="button"
+              onClick={() => setTheme('night')}
+              title="深邃夜读黑"
+              className={`h-5 w-5 rounded-full bg-[#1c1917] border ${theme === 'night' ? 'border-amber-400 ring-1 ring-amber-400' : 'border-stone-700'}`}
+            />
+          </div>
+
+          {/* 字号调节 */}
+          <div className="flex items-center rounded-lg border border-stone-200 bg-white p-0.5 text-xs text-stone-600 shadow-2xs">
+            <button
+              type="button"
+              onClick={() => setFontSize('sm')}
+              className={`px-1.5 py-0.5 rounded ${fontSize === 'sm' ? 'bg-stone-100 font-bold text-stone-950' : 'hover:text-stone-900'}`}
+            >
+              A-
+            </button>
+            <button
+              type="button"
+              onClick={() => setFontSize('base')}
+              className={`px-1.5 py-0.5 rounded ${fontSize === 'base' ? 'bg-stone-100 font-bold text-stone-950' : 'hover:text-stone-900'}`}
+            >
+              A
+            </button>
+            <button
+              type="button"
+              onClick={() => setFontSize('lg')}
+              className={`px-1.5 py-0.5 rounded ${fontSize === 'lg' ? 'bg-stone-100 font-bold text-stone-950' : 'hover:text-stone-900'}`}
+            >
+              A+
+            </button>
+          </div>
+
           <Button
             variant="outline"
             size="sm"
@@ -262,12 +311,33 @@ ${customInstruction || instruction || '继续推进剧情，刻画人物的动�
       )}
 
       {(selectedChapter || draft) && (
-        <article key={selectedChapter?.id || 'draft'} className="chapter-enter min-h-72 rounded-2xl border border-stone-100 bg-[#fffdf9] px-5 py-8 shadow-sm sm:px-10 sm:py-10">
-          <div className="mb-8 border-b border-stone-200/70 pb-5 text-center">
-            <p className="mb-2 text-xs tracking-[0.25em] text-stone-400">CHAPTER {selectedChapter?.sequence || draft?.sequence}</p>
-            <h2 className="text-xl font-semibold text-stone-800">第 {selectedChapter?.sequence || draft?.sequence} 章</h2>
+        <article
+          key={selectedChapter?.id || 'draft'}
+          className={`chapter-enter min-h-72 rounded-2xl border px-5 py-8 shadow-sm sm:px-10 sm:py-10 transition-colors ${
+            theme === 'night'
+              ? 'bg-[#181615] border-stone-800 text-stone-200 shadow-stone-950/40'
+              : theme === 'eye'
+              ? 'bg-[#f4f8f3] border-emerald-200/50 text-stone-900 shadow-emerald-950/5'
+              : 'bg-[#fffdf9] border-stone-200/60 text-stone-900 shadow-stone-900/5'
+          }`}
+        >
+          <div className={`mb-8 border-b pb-5 text-center ${theme === 'night' ? 'border-stone-800' : 'border-stone-200/70'}`}>
+            <p className={`mb-2 text-xs tracking-[0.25em] ${theme === 'night' ? 'text-stone-500' : 'text-stone-400'}`}>
+              CHAPTER {selectedChapter?.sequence || draft?.sequence}
+            </p>
+            <h2 className={`text-xl font-semibold ${theme === 'night' ? 'text-stone-100' : 'text-stone-800'}`}>
+              第 {selectedChapter?.sequence || draft?.sequence} 章
+            </h2>
           </div>
-          <div className="prose prose-stone max-w-none prose-p:leading-loose prose-p:indent-8 prose-p:text-lg">
+          <div className={`prose max-w-none prose-p:indent-8 ${
+            theme === 'night' ? 'prose-invert text-stone-300' : 'prose-stone'
+          } ${
+            fontSize === 'sm'
+              ? 'prose-p:text-base prose-p:leading-relaxed'
+              : fontSize === 'lg'
+              ? 'prose-p:text-xl prose-p:leading-loose'
+              : 'prose-p:text-lg prose-p:leading-loose'
+          }`}>
             <ReactMarkdown>{visibleText}</ReactMarkdown>
           </div>
           {!selectedChapter && busy && !draftText && <div className="space-y-4" aria-hidden="true">
@@ -284,26 +354,27 @@ ${customInstruction || instruction || '继续推进剧情，刻画人物的动�
       </nav>}
       {draftReady && !segments.length && !draft && !busy && <div className="rounded-2xl border border-dashed border-stone-300 p-12 text-center text-stone-500">故事从第一段开始。选择篇幅，点击下方按钮开始创作。</div>}
 
-      <div className="fixed bottom-0 left-0 right-0 z-10 border-t border-stone-200 bg-white/95 px-4 pb-5 pt-3 shadow-[0_-8px_30px_-15px_rgba(0,0,0,0.12)] backdrop-blur-sm">
-        <div className="mx-auto max-w-3xl space-y-3">
+      {/* 2026 浮动毛玻璃创作岛 (Floating Glassmorphic Studio Dock) */}
+      <div className="fixed bottom-4 sm:bottom-6 left-1/2 -translate-x-1/2 z-30 w-[95%] max-w-2xl rounded-2xl border border-stone-200/90 bg-white/95 p-3.5 sm:p-4 shadow-2xl shadow-stone-900/15 backdrop-blur-md transition-all">
+        <div className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <label htmlFor="chapter-instruction" className="text-xs font-medium text-stone-500">{draft ? '当前章节' : '下一章的走向（可选）'}</label>
             <label className="flex items-center gap-2 text-xs text-stone-500">篇幅
-              <select aria-label="章节篇幅" value={length} disabled={busy} onChange={event => setLength(event.target.value as ChapterLength)} className="rounded-lg border border-stone-200 bg-stone-50 px-2 py-1">
+              <select aria-label="章节篇幅" value={length} disabled={busy} onChange={event => setLength(event.target.value as ChapterLength)} className="rounded-lg border border-stone-200 bg-stone-50 px-2 py-1 text-xs">
                 {Object.entries(chapterLengths).map(([key, value]) => <option key={key} value={key}>{value.label} · {value.range}</option>)}
               </select>
             </label>
           </div>
           <div className="flex items-end gap-3">
             <Textarea id="chapter-instruction" value={instruction} onChange={event => setInstruction(event.target.value)} rows={2}
-              placeholder="例如：两人终于谈起那次误会，多写对话…" disabled={busy || !!draft} className="min-w-0 flex-1 resize-none bg-stone-50" />
-            {isGenerating || isLoading ? <Button variant="outline" onClick={() => { paused.current = true; stop() }} className="mb-1 h-10"><Square aria-hidden="true" className="h-3 w-3" />停止</Button>
-              : <Button onClick={() => draft ? (saveError ? void persistDraft({ ...draft, content: draftText }) : void handleGenerate(true)) : void handleGenerate()} disabled={isSaving || !draftReady} className="mb-1 h-10">
+              placeholder="例如：两人终于谈起那次误会，多写对话…" disabled={busy || !!draft} className="min-w-0 flex-1 resize-none bg-stone-50 text-sm focus:bg-white" />
+            {isGenerating || isLoading ? <Button variant="outline" onClick={() => { paused.current = true; stop() }} className="mb-0.5 h-10"><Square aria-hidden="true" className="h-3 w-3" />停止</Button>
+              : <Button onClick={() => draft ? (saveError ? void persistDraft({ ...draft, content: draftText }) : void handleGenerate(true)) : void handleGenerate()} disabled={isSaving || !draftReady} className="mb-0.5 h-10 bg-stone-900 hover:bg-stone-800 text-white shadow-xs">
                 {isSaving && <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" />}
                 {isSaving ? '保存中…' : saveError ? '重试保存' : draft ? (draftText.trim() ? '接着写本章' : '重试本章') : `创作第 ${nextSequence} 章`}
               </Button>}
           </div>
-          <p className="text-xs text-stone-400">短章更快进入正文 · 内容逐段显示 · 完成后自动保存</p>
+          <p className="text-[11px] text-stone-400 text-center">短章更快进入正文 · 内容逐段流式显示 · 完成后自动保存</p>
         </div>
       </div>
 

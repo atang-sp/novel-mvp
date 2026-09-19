@@ -1,8 +1,6 @@
 import { createClient } from '@/utils/supabase/server'
 import Link from 'next/link'
-import { Card, CardHeader, CardTitle, CardDescription } from '@/components/ui/card'
-import { buttonVariants } from '@/components/ui/button'
-import { BookOpen, Plus } from 'lucide-react'
+import { BookOpen, Feather, Globe, Lock, Plus, Sparkles, ArrowRight, ExternalLink } from 'lucide-react'
 import { redirect } from 'next/navigation'
 
 export default async function StoriesPage() {
@@ -26,16 +24,18 @@ export default async function StoriesPage() {
   if (error) {
     console.error('[stories.list]', error.message, { code: error.code })
     return (
-      <Card>
-        <CardHeader>
-          <CardTitle>暂时无法加载小说</CardTitle>
-          <CardDescription role="alert">
-            小说列表暂时不可用，请稍后重试。
-          </CardDescription>
-          <p className="text-xs text-stone-500">错误代码：{error.code || 'unknown'}</p>
-          <a href="/stories" className="text-sm underline">重新加载</a>
-        </CardHeader>
-      </Card>
+      <div className="max-w-5xl mx-auto px-4 py-12">
+        <div className="rounded-2xl border border-stone-200 bg-white p-8 text-center space-y-4 shadow-sm">
+          <h2 className="text-xl font-bold text-stone-900">暂时无法加载小说</h2>
+          <p className="text-sm text-stone-500">小说列表暂时不可用，请稍后重试。</p>
+          <p className="text-xs text-stone-400">错误代码：{error.code || 'unknown'}</p>
+          <div className="pt-2">
+            <a href="/stories" className="inline-flex items-center gap-1 text-sm font-medium text-amber-800 hover:underline">
+              重新加载
+            </a>
+          </div>
+        </div>
+      </div>
     )
   }
 
@@ -43,79 +43,189 @@ export default async function StoriesPage() {
   const remainingCredits = balance?.credits ?? 0
 
   return (
-    <div className="space-y-6">
-      <div className="flex items-center justify-between">
+    <div className="max-w-5xl mx-auto px-4 sm:px-6 py-8 sm:py-10 space-y-8">
+      {/* 头部标题与新建按钮 */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold">我的小说</h1>
-          <p className="mt-2 text-sm text-stone-500">你的个人创作空间，随时回看、接着写。</p>
+          <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-stone-900">
+            我的小说书库
+          </h1>
+          <p className="mt-1.5 text-xs sm:text-sm text-stone-500">
+            你的私人长篇创作空间。随时回看、接着写，或一键分享给读者。
+          </p>
         </div>
-        <Link href="/stories/new" className={buttonVariants()}>
-          <Plus aria-hidden="true" className="h-4 w-4" /> 新建小说
-        </Link>
+        <div>
+          <Link
+            href="/stories/new"
+            className="inline-flex items-center justify-center gap-2 rounded-xl bg-stone-900 px-5 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-stone-800 transition-all hover:scale-[1.02]"
+          >
+            <Plus className="h-4 w-4" />
+            新建长篇小说
+          </Link>
+        </div>
       </div>
 
+      {/* Bento Grid 统计卡片 */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <div className="rounded-xl border border-stone-200 bg-white p-5 shadow-sm">
-          <p className="text-sm text-stone-500">已创建小说</p>
-          <p className="mt-2 text-3xl font-semibold">{stories?.length || 0}<span className="ml-2 text-sm font-normal text-stone-500">本</span></p>
-        </div>
-        <div className="rounded-xl border border-stone-200 bg-white p-5 shadow-sm">
-          <p className="text-sm text-stone-500">已保存章节</p>
-          <p className="mt-2 text-3xl font-semibold">{totalChapters}<span className="ml-2 text-sm font-normal text-stone-500">章</span></p>
-        </div>
-        <div className="rounded-xl border border-amber-200 bg-amber-50/50 p-5 shadow-sm">
+        {/* 卡片 1: 创作总本数 */}
+        <div className="rounded-2xl border border-stone-200/80 bg-white p-5 sm:p-6 shadow-xs space-y-3">
           <div className="flex items-center justify-between">
-            <p className="text-sm font-medium text-amber-900">剩余生成额度</p>
+            <p className="text-xs font-medium text-stone-500">已立项长篇</p>
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-stone-100 text-stone-700">
+              <BookOpen className="h-4 w-4" />
+            </div>
+          </div>
+          <div className="flex items-baseline gap-1.5">
+            <span className="text-3xl font-extrabold text-stone-900 tracking-tight">{stories?.length || 0}</span>
+            <span className="text-xs font-normal text-stone-400">部</span>
+          </div>
+        </div>
+
+        {/* 卡片 2: 章节产出 */}
+        <div className="rounded-2xl border border-stone-200/80 bg-white p-5 sm:p-6 shadow-xs space-y-3">
+          <div className="flex items-center justify-between">
+            <p className="text-xs font-medium text-stone-500">已完稿章节</p>
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-stone-100 text-stone-700">
+              <Feather className="h-4 w-4" />
+            </div>
+          </div>
+          <div className="flex items-baseline gap-1.5">
+            <span className="text-3xl font-extrabold text-stone-900 tracking-tight">{totalChapters}</span>
+            <span className="text-xs font-normal text-stone-400">章</span>
+          </div>
+        </div>
+
+        {/* 卡片 3: 创作额度 (琥珀金高亮) */}
+        <div className="rounded-2xl border border-amber-200/80 bg-gradient-to-br from-amber-50/90 to-amber-100/40 p-5 sm:p-6 shadow-xs space-y-3">
+          <div className="flex items-center justify-between">
+            <p className="text-xs font-semibold text-amber-900">可用创作额度</p>
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-amber-200/60 text-amber-800">
+              <Sparkles className="h-4 w-4" />
+            </div>
+          </div>
+          <div className="flex items-baseline justify-between">
+            <div className="flex items-baseline gap-1.5">
+              <span className="text-3xl font-extrabold text-amber-950 tracking-tight">{remainingCredits}</span>
+              <span className="text-xs font-medium text-amber-800">次生成</span>
+            </div>
             {balance?.total_consumed ? (
-              <span className="text-xs text-amber-700">累计已用 {balance.total_consumed} 次</span>
+              <span className="text-[11px] text-amber-700/80">已用 {balance.total_consumed} 次</span>
             ) : null}
           </div>
-          <p className="mt-2 text-3xl font-semibold text-amber-950">{remainingCredits}<span className="ml-2 text-sm font-normal text-amber-800">次</span></p>
         </div>
       </div>
 
+      {/* 小说列表 / 空状态 */}
       {!stories || stories.length === 0 ? (
-        <div className="text-center py-20 text-stone-500">
-          你还没有创建任何小说。点击右上角开始创作吧！
+        <div className="rounded-3xl border border-dashed border-stone-300 bg-white/60 p-12 sm:p-16 text-center space-y-5">
+          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-amber-50 text-amber-800 border border-amber-200/60">
+            <BookOpen className="h-7 w-7" />
+          </div>
+          <div className="space-y-1.5 max-w-sm mx-auto">
+            <h3 className="text-lg font-bold text-stone-900">书架尚空，静候你的第一笔墨</h3>
+            <p className="text-xs sm:text-sm text-stone-500 leading-relaxed">
+              设定角色与开端，AI 将以每秒数十字的高速陪你流式写出属于你的第一部长篇。
+            </p>
+          </div>
+          <div className="pt-2">
+            <Link
+              href="/stories/new"
+              className="inline-flex items-center gap-2 rounded-xl bg-stone-900 px-6 py-3 text-sm font-semibold text-white hover:bg-stone-800 shadow-sm transition-all hover:scale-105"
+            >
+              <Sparkles className="h-4 w-4 text-amber-400" />
+              创建我的第一部小说
+            </Link>
+          </div>
         </div>
       ) : (
-        <div className="grid gap-4 sm:grid-cols-2">
-          {stories.map((story) => (
-            <Card key={story.id} className="transition-shadow hover:shadow-md">
-              <CardHeader>
-                <div className="flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-2">
-                    <BookOpen aria-hidden="true" className="h-5 w-5 text-stone-400" />
-                    {story.is_public ? (
-                      <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-medium text-emerald-700 border border-emerald-200">
-                        已公开
-                      </span>
-                    ) : (
-                      <span className="rounded-full bg-stone-100 px-2.5 py-0.5 text-xs text-stone-500">
-                        私密
-                      </span>
+        <div className="space-y-4">
+          <div className="flex items-center justify-between text-xs font-medium text-stone-400">
+            <span>我的作品列表 ({stories.length})</span>
+            <span>按更新时间排序</span>
+          </div>
+
+          <div className="grid gap-5 sm:grid-cols-2">
+            {stories.map((story) => (
+              <div
+                key={story.id}
+                className="group relative flex flex-col justify-between overflow-hidden rounded-2xl border border-stone-200/80 bg-white p-6 shadow-xs hover:shadow-lg hover:-translate-y-0.5 transition-all"
+              >
+                {/* 拟物书脊微渐变彩边 */}
+                <div className="absolute left-0 top-0 bottom-0 w-1.5 bg-gradient-to-b from-amber-600 via-stone-800 to-amber-900 group-hover:w-2 transition-all" />
+
+                <div className="space-y-3.5 pl-2">
+                  {/* 状态徽标与章节数 */}
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2">
+                      {story.is_public ? (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-medium text-emerald-700 border border-emerald-200">
+                          <Globe className="h-3 w-3" /> 公开读者阅读中
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-stone-100 px-2.5 py-0.5 text-[11px] text-stone-500">
+                          <Lock className="h-3 w-3" /> 私密保全
+                        </span>
+                      )}
+                    </div>
+                    <span className="rounded-full bg-stone-100 px-2.5 py-0.5 text-xs text-stone-600 font-medium">
+                      {story.story_segments.length > 0 ? `${story.story_segments.length} 章` : '待写首章'}
+                    </span>
+                  </div>
+
+                  {/* 标题 */}
+                  <h3 className="text-xl font-bold tracking-tight text-stone-900 group-hover:text-amber-900 transition-colors line-clamp-1">
+                    <Link href={`/stories/${story.id}`}>
+                      {story.title}
+                    </Link>
+                  </h3>
+
+                  {/* 简介 */}
+                  <p className="text-xs sm:text-sm text-stone-500 line-clamp-2 leading-relaxed">
+                    {story.premise || '暂无故事背景设定'}
+                  </p>
+                </div>
+
+                {/* 底部时间与操作按钮群 */}
+                <div className="pt-5 mt-4 border-t border-stone-100 pl-2 space-y-3">
+                  <div className="flex items-center justify-between text-[11px] text-stone-400">
+                    <span>更新于 {new Date(story.updated_at).toLocaleDateString('zh-CN')}</span>
+                    {story.is_public && (
+                      <Link
+                        href={`/share/${story.id}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 text-amber-800 hover:underline"
+                      >
+                        读者页 <ExternalLink className="h-3 w-3" />
+                      </Link>
                     )}
                   </div>
-                  <span className="rounded-full bg-stone-100 px-3 py-1 text-xs text-stone-600">
-                    {story.story_segments.length > 0 ? `${story.story_segments.length} 章` : '等待创作'}
-                  </span>
+
+                  <div className="flex items-center gap-2.5">
+                    <Link
+                      href={`/stories/${story.id}${story.story_segments.length === 0 ? '?init=true' : ''}`}
+                      className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl bg-stone-900 px-4 py-2 text-xs font-semibold text-white hover:bg-stone-800 transition-colors"
+                    >
+                      {story.story_segments.length > 0 ? (
+                        <>继续创作 <ArrowRight className="h-3.5 w-3.5" /></>
+                      ) : (
+                        <><Sparkles className="h-3.5 w-3.5 text-amber-400" /> 开始第一章</>
+                      )}
+                    </Link>
+
+                    {story.story_segments.length > 0 && (
+                      <Link
+                        href={`/stories/${story.id}?chapter=${Math.min(...story.story_segments.map(s => s.sequence))}`}
+                        className="inline-flex items-center justify-center rounded-xl border border-stone-200 px-3.5 py-2 text-xs font-medium text-stone-700 hover:bg-stone-100 transition-colors"
+                      >
+                        从头翻阅
+                      </Link>
+                    )}
+                  </div>
                 </div>
-                <CardTitle className="text-lg">
-                  <Link href={`/stories/${story.id}`} className="hover:underline">{story.title}</Link>
-                </CardTitle>
-                <CardDescription className="line-clamp-2">{story.premise || '暂无简介'}</CardDescription>
-                <p className="text-xs text-stone-400 pt-2">更新于 {new Date(story.updated_at).toLocaleDateString('zh-CN')}</p>
-                <div className="flex flex-wrap gap-3 pt-3">
-                  {story.story_segments.length > 0 && (
-                    <Link href={`/stories/${story.id}?chapter=${Math.min(...story.story_segments.map(segment => segment.sequence))}`} className={buttonVariants({ variant: 'outline' })}>从头阅读</Link>
-                  )}
-                  <Link href={`/stories/${story.id}${story.story_segments.length === 0 ? '?init=true' : ''}`} className={buttonVariants()}>
-                    {story.story_segments.length > 0 ? '继续创作' : '开始第一章'}
-                  </Link>
-                </div>
-              </CardHeader>
-            </Card>
-          ))}
+              </div>
+            ))}
+          </div>
         </div>
       )}
     </div>

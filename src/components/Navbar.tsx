@@ -1,0 +1,101 @@
+import { createClient } from '@/utils/supabase/server'
+import Link from 'next/link'
+import { BookOpen, Feather, LogOut, Plus, Sparkles } from 'lucide-react'
+
+export default async function Navbar() {
+  const supabase = createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+
+  let credits: number | null = null
+  if (user) {
+    const { data: balance } = await supabase
+      .from('user_balances')
+      .select('credits')
+      .eq('user_id', user.id)
+      .single()
+    credits = balance?.credits ?? 0
+  }
+
+  return (
+    <header className="sticky top-0 z-40 w-full border-b border-stone-200/70 bg-[#faf9f6]/80 backdrop-blur-md transition-all">
+      <div className="mx-auto flex h-16 max-w-5xl items-center justify-between px-4 sm:px-6">
+        {/* Brand Logo */}
+        <Link href={user ? '/stories' : '/'} className="flex items-center gap-2.5 group">
+          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-amber-600 to-stone-900 text-white shadow-sm shadow-amber-900/10 group-hover:scale-105 transition-transform">
+            <Feather className="h-4.5 w-4.5" />
+          </div>
+          <div className="flex flex-col">
+            <span className="text-base font-bold tracking-tight text-stone-900 leading-tight">
+              墨韵 AI
+            </span>
+            <span className="text-[10px] text-stone-400 font-medium tracking-wide">
+              长篇故事工坊
+            </span>
+          </div>
+        </Link>
+
+        {/* Right Navigation */}
+        <div className="flex items-center gap-2.5 sm:gap-4">
+          {user ? (
+            <>
+              {/* 我的小说导航 */}
+              <Link
+                href="/stories"
+                className="hidden sm:flex items-center gap-1.5 text-xs font-medium text-stone-600 hover:text-stone-950 transition-colors px-2.5 py-1.5 rounded-lg hover:bg-stone-100"
+              >
+                <BookOpen className="h-3.5 w-3.5 text-stone-500" />
+                我的小说
+              </Link>
+
+              {/* 额度胶囊 */}
+              <Link
+                href="/stories"
+                title="当前剩余创作额度"
+                className="flex items-center gap-1.5 rounded-full border border-amber-200/80 bg-amber-50/80 px-3 py-1 text-xs font-medium text-amber-900 hover:bg-amber-100/70 transition-colors shadow-xs"
+              >
+                <Sparkles className="h-3 w-3 text-amber-600 animate-pulse" />
+                <span>{credits !== null ? `${credits} 次` : '...'}</span>
+              </Link>
+
+              {/* 新建小说快捷入口 */}
+              <Link
+                href="/stories/new"
+                className="inline-flex items-center gap-1 rounded-lg bg-stone-900 px-3 py-1.5 text-xs font-medium text-white shadow-xs hover:bg-stone-800 transition-colors"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span className="hidden xs:inline">新建</span>
+              </Link>
+
+              {/* 登出 */}
+              <form action="/auth/signout" method="post" className="flex items-center">
+                <button
+                  type="submit"
+                  title="退出登录"
+                  className="rounded-lg p-2 text-stone-400 hover:bg-stone-100 hover:text-stone-700 transition-colors"
+                >
+                  <LogOut className="h-4 w-4" />
+                </button>
+              </form>
+            </>
+          ) : (
+            <div className="flex items-center gap-2">
+              <Link
+                href="/login"
+                className="rounded-lg px-3 py-1.5 text-xs font-medium text-stone-600 hover:text-stone-900 transition-colors"
+              >
+                登录
+              </Link>
+              <Link
+                href="/login"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-stone-900 px-3.5 py-1.5 text-xs font-medium text-white shadow-xs hover:bg-stone-800 transition-colors"
+              >
+                <Sparkles className="h-3.5 w-3.5 text-amber-400" />
+                免费开启创作
+              </Link>
+            </div>
+          )}
+        </div>
+      </div>
+    </header>
+  )
+}
