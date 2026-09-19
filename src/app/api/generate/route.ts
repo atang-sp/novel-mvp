@@ -3,7 +3,7 @@ import { createOpenAICompatible } from '@ai-sdk/openai-compatible'
 import { createClient } from '@/utils/supabase/server'
 import { aiBaseURL, aiModel } from '@/lib/ai-config'
 import { chapterStreamResponse } from '@/lib/chapter-stream'
-import { chapterLengths } from '@/lib/chapter-lengths'
+import { chapterLengths, type ChapterLength } from '@/lib/chapter-lengths'
 
 export const maxDuration = 60
 export const runtime = 'nodejs'
@@ -88,7 +88,7 @@ export async function POST(req: Request) {
   // ─────────────────────────────────────────────────────────
 
   try {
-    const length = body.length === 'standard' ? chapterLengths.standard : chapterLengths.short
+    const length = chapterLengths[body.length as ChapterLength] || chapterLengths.short
     const startedAt = Date.now()
     let firstTextMs: number | undefined
     let characters = 0

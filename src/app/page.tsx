@@ -87,7 +87,7 @@ export default async function Home() {
             {/* 底部模拟工具条 */}
             <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-stone-100 text-xs text-stone-400">
               <span className="flex items-center gap-1.5">
-                <Feather className="h-3.5 w-3.5 text-stone-500" /> 篇幅：标准章 (1200–1800 字)
+                <Feather className="h-3.5 w-3.5 text-stone-500" /> 篇幅：首发长章 (1500–2000 字)
               </span>
               <span className="text-amber-700 font-medium bg-amber-50 px-2 py-0.5 rounded">
                 生成完成自动保存草稿

@@ -28,7 +28,7 @@ export default function ReaderClient({ storyId, title, initialSegments, premise,
   const [selectedId, setSelectedId] = useState<string | null>(() =>
     (initialSegments.find(segment => segment.sequence === initialChapter) || initialSegments.at(-1))?.id || null)
   const [instruction, setInstruction] = useState('')
-  const [length, setLength] = useState<ChapterLength>('short')
+  const [length, setLength] = useState<ChapterLength>(initialSegments.length === 0 ? 'initial' : 'short')
   const [draft, setDraft] = useState<Draft | null>(null)
   const [draftReady, setDraftReady] = useState(false)
   const [localSaved, setLocalSaved] = useState(false)
