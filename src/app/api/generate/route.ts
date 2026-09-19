@@ -24,6 +24,21 @@ export async function POST(req: Request) {
   const { data: { user }, error } = await supabase.auth.getUser()
   if (error || !user) return new Response('请先登录。', { status: 401 })
 
+  // ── 检查余额 ──────────────────────────────────────────────
+  const { data: balance, error: balanceError } = await supabase
+    .from('user_balances')
+    .select('credits')
+    .eq('user_id', user.id)
+    .single()
+
+  if (balanceError || !balance) {
+    return new Response('未找到账户余额，请重新登录或联系支持。', { status: 403 })
+  }
+  if (balance.credits <= 0) {
+    return new Response('生成次数已用完，请联系管理员获取更多额度。', { status: 402 })
+  }
+  // ─────────────────────────────────────────────────────────
+
   const body = await req.json().catch(() => null)
   if (!body || typeof body.prompt !== 'string' || !body.prompt.trim() || body.prompt.length > 100000) {
     return new Response('请输入有效的创作要求（最多 100000 字符）。', { status: 400 })
@@ -35,6 +50,16 @@ export async function POST(req: Request) {
   const { data: story, error: storyError } = await supabase.from('stories')
     .select('id').eq('id', body.storyId).eq('user_id', user.id).single()
   if (storyError || !story) return new Response('小说不存在或无权访问。', { status: 404 })
+
+  // ── 扣除余额（先扣再生成，防止重复请求绕过限制）──────────
+  const { error: deductError } = await supabase.rpc('deduct_credit', {
+    p_user_id: user.id,
+  })
+  if (deductError) {
+    console.error('[credits.deduct]', deductError.message)
+    return new Response('扣除额度失败，请稍后重试。', { status: 500 })
+  }
+  // ─────────────────────────────────────────────────────────
 
   const length = body.length === 'standard' ? chapterLengths.standard : chapterLengths.short
   const startedAt = Date.now()

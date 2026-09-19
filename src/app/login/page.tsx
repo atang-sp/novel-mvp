@@ -21,6 +21,23 @@ export default function LoginPage({ searchParams }: { searchParams: { error?: st
               <Label htmlFor="password">密码</Label>
               <Input id="password" name="password" type="password" required />
             </div>
+
+            {/* 邀请码仅注册时需要填写 */}
+            <div className="space-y-2 rounded-lg border border-stone-200 bg-stone-50 p-3">
+              <Label htmlFor="invite_code" className="text-sm font-medium text-stone-700">
+                邀请码
+                <span className="ml-1 text-xs font-normal text-stone-400">（仅注册时需要）</span>
+              </Label>
+              <Input
+                id="invite_code"
+                name="invite_code"
+                type="text"
+                placeholder="NOVEL-2026-XXXX"
+                className="font-mono uppercase tracking-wider"
+                autoComplete="off"
+              />
+            </div>
+
             {searchParams?.error && (
               <p role="alert" className="text-sm text-red-500">{searchParams.error}</p>
             )}
@@ -32,7 +49,7 @@ export default function LoginPage({ searchParams }: { searchParams: { error?: st
                 登录
               </button>
               <button formAction={signup} className="inline-flex h-9 items-center justify-center rounded-md border border-stone-200 bg-white px-4 py-2 text-sm font-medium shadow-sm transition-colors hover:bg-stone-100 hover:text-stone-900 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-stone-950">
-                注册
+                注册（需要邀请码）
               </button>
             </div>
           </form>

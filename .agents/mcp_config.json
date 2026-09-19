@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "supabase-db": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-postgres",
+        "postgresql://postgres:HvVq6KewYxN8iTIV@db.hwsrthsfgmmpqsgrzsnq.supabase.co:5432/postgres"
+      ]     }
+  }
+}
