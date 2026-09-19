@@ -53,6 +53,11 @@ export async function signup(formData: FormData) {
   const { data, error } = await supabase.auth.signUp({
     email,
     password,
+    options: {
+      data: {
+        invite_code: inviteCode,
+      },
+    },
   })
 
   if (error) {
@@ -60,25 +65,25 @@ export async function signup(formData: FormData) {
     redirect(`/login?error=${encodeURIComponent(error.message)}`)
   }
 
-  // 需要邮箱验证，此时 session 为 null
-  if (!data.session || !data.user) {
-    redirect(`/login?message=${encodeURIComponent('请检查邮箱中的确认链接，确认后再登录。')}`)
-  }
-  // ─────────────────────────────────────────────────────────
-
   // ── 用 RPC 原子性完成：消耗邀请码 + 创建钱包 ──────────────
-  const { error: activateError } = await supabase.rpc('activate_invite', {
-    p_user_id: data.user.id,
-    p_code: inviteCode,
-    p_credits: codeRow.initial_credits,
-  })
+  // 只要用户创建成功即刻绑定，不论是否开启了邮箱验证
+  if (data.user?.id) {
+    const { error: activateError } = await supabase.rpc('activate_invite', {
+      p_user_id: data.user.id,
+      p_code: inviteCode,
+      p_credits: codeRow.initial_credits,
+    })
 
-  if (activateError) {
-    // 邀请码激活失败时记录日志，但不回滚已创建的用户
-    // （用户仍然可以登录，额度可由管理员手动补充）
-    console.error('[auth.signup.activate_invite]', activateError.message)
+    if (activateError) {
+      console.error('[auth.signup.activate_invite]', activateError.message)
+    }
   }
   // ─────────────────────────────────────────────────────────
+
+  // 若需要邮箱验证导致即时 session 为空
+  if (!data.session) {
+    redirect(`/login?message=${encodeURIComponent('注册成功！若开启了邮箱验证请查收邮件，或直接输入账号登录。')}`)
+  }
 
   revalidatePath('/', 'layout')
   redirect('/stories')

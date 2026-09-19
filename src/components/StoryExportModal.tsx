@@ -1,0 +1,128 @@
+'use client'
+
+import { useState } from 'react'
+import { Button } from '@/components/ui/button'
+import { Download, FileText, Check, Copy, X } from 'lucide-react'
+import { formatAsPlainText, formatAsMarkdown, downloadTextFile, type ExportSegment } from '@/lib/story-export'
+
+export default function StoryExportModal({
+  isOpen,
+  onClose,
+  title,
+  premise,
+  segments,
+  currentChapter,
+}: {
+  isOpen: boolean
+  onClose: () => void
+  title: string
+  premise?: string
+  segments: ExportSegment[]
+  currentChapter?: ExportSegment | null
+}) {
+  const [copiedAll, setCopiedAll] = useState(false)
+  const [copiedCurrent, setCopiedCurrent] = useState(false)
+
+  if (!isOpen) return null
+
+  const handleExportTxt = () => {
+    const text = formatAsPlainText(title, premise, segments)
+    const filename = `${title || '小说'}.txt`
+    downloadTextFile(filename, text, 'text/plain;charset=utf-8')
+  }
+
+  const handleExportMarkdown = () => {
+    const md = formatAsMarkdown(title, premise, segments)
+    const filename = `${title || '小说'}.md`
+    downloadTextFile(filename, md, 'text/markdown;charset=utf-8')
+  }
+
+  const handleCopyAll = async () => {
+    const text = formatAsPlainText(title, premise, segments)
+    try {
+      await navigator.clipboard.writeText(text)
+      setCopiedAll(true)
+      setTimeout(() => setCopiedAll(false), 2000)
+    } catch {
+      alert('复制失败，请重试')
+    }
+  }
+
+  const handleCopyCurrent = async () => {
+    if (!currentChapter) return
+    try {
+      await navigator.clipboard.writeText(currentChapter.content)
+      setCopiedCurrent(true)
+      setTimeout(() => setCopiedCurrent(false), 2000)
+    } catch {
+      alert('复制失败，请重试')
+    }
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-xs">
+      <div className="w-full max-w-md rounded-2xl border border-stone-200 bg-white p-6 shadow-2xl space-y-5 animate-in fade-in zoom-in-95">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <Download className="h-5 w-5 text-stone-700" />
+            <h3 className="text-lg font-semibold text-stone-900">导出小说</h3>
+          </div>
+          <button
+            onClick={onClose}
+            className="rounded-lg p-1 text-stone-400 hover:bg-stone-100 hover:text-stone-700"
+          >
+            <X className="h-5 w-5" />
+          </button>
+        </div>
+
+        <p className="text-sm text-stone-500">
+          已保存 <strong className="text-stone-800">{segments.length}</strong> 章节。你可以将整部作品导出为本地文件，或一键复制到剪贴板。
+        </p>
+
+        <div className="space-y-3 pt-1">
+          <div className="grid grid-cols-2 gap-3">
+            <Button
+              variant="outline"
+              onClick={handleExportTxt}
+              className="h-16 flex-col gap-1 border-stone-200 hover:border-amber-400 hover:bg-amber-50/50"
+            >
+              <FileText className="h-5 w-5 text-stone-700" />
+              <span className="text-xs font-medium">下载 .TXT 格式</span>
+            </Button>
+
+            <Button
+              variant="outline"
+              onClick={handleExportMarkdown}
+              className="h-16 flex-col gap-1 border-stone-200 hover:border-amber-400 hover:bg-amber-50/50"
+            >
+              <FileText className="h-5 w-5 text-stone-700" />
+              <span className="text-xs font-medium">下载 .MD 格式</span>
+            </Button>
+          </div>
+
+          <div className="flex flex-col gap-2 pt-2">
+            <Button
+              variant="secondary"
+              onClick={handleCopyAll}
+              className="w-full justify-center gap-2"
+            >
+              {copiedAll ? <Check className="h-4 w-4 text-emerald-600" /> : <Copy className="h-4 w-4" />}
+              {copiedAll ? '已复制全书内容' : '复制全书文本至剪贴板'}
+            </Button>
+
+            {currentChapter && (
+              <Button
+                variant="ghost"
+                onClick={handleCopyCurrent}
+                className="w-full justify-center gap-2 text-stone-600 hover:text-stone-900 text-xs"
+              >
+                {copiedCurrent ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
+                {copiedCurrent ? `第 ${currentChapter.sequence} 章已复制` : `仅复制当前第 ${currentChapter.sequence} 章`}
+              </Button>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}

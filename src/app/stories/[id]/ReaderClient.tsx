@@ -6,19 +6,23 @@ import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { saveSegment } from './actions'
 import ReactMarkdown from 'react-markdown'
-import { BookOpen, ChevronLeft, ChevronRight, Loader2, Square, RotateCcw, Check, Copy } from 'lucide-react'
+import { BookOpen, ChevronLeft, ChevronRight, Loader2, Square, RotateCcw, Check, Copy, Share2, Download } from 'lucide-react'
 import ProgressStatus from '@/components/ProgressStatus'
 import { chapterLengths, type ChapterLength } from '@/lib/chapter-lengths'
+import StoryExportModal from '@/components/StoryExportModal'
+import StoryShareModal from '@/components/StoryShareModal'
 
 type Segment = { id: string; content: string; sequence: number }
 type Draft = { id: string; content: string; prompt: string; sequence: number }
 
-export default function ReaderClient({ storyId, initialSegments, premise, initAutoStart, initialChapter }: {
+export default function ReaderClient({ storyId, title, initialSegments, premise, initAutoStart, initialChapter, initialIsPublic = false }: {
   storyId: string
+  title: string
   initialSegments: Segment[]
   premise: string
   initAutoStart: boolean
   initialChapter?: number
+  initialIsPublic?: boolean
 }) {
   const [segments, setSegments] = useState<Segment[]>(initialSegments)
   const [selectedId, setSelectedId] = useState<string | null>(() =>
@@ -34,6 +38,9 @@ export default function ReaderClient({ storyId, initialSegments, premise, initAu
   const [notice, setNotice] = useState('')
   const [justSaved, setJustSaved] = useState(false)
   const [copied, setCopied] = useState(false)
+  const [isShareOpen, setIsShareOpen] = useState(false)
+  const [isExportOpen, setIsExportOpen] = useState(false)
+  const [isPublic, setIsPublic] = useState(initialIsPublic)
   const generating = useRef(false)
   const paused = useRef(false)
   const autoStarted = useRef(false)
@@ -199,8 +206,30 @@ ${customInstruction || instruction || '继续推进剧情，刻画人物的动�
   return (
     <div className="space-y-5 pb-64 sm:pb-52">
       <div className="flex flex-wrap items-center justify-between gap-3 text-sm text-stone-500">
-        <span className="flex items-center gap-2"><BookOpen aria-hidden="true" className="h-4 w-4" /> 已保存 {segments.length} 章</span>
-        <span>{visibleText.length.toLocaleString()} 字符 · {draft && !selectedChapter ? (localSaved ? '草稿已在此浏览器保留' : '当前草稿') : '已保存正文'}</span>
+        <div className="flex items-center gap-2">
+          <span className="flex items-center gap-1.5"><BookOpen aria-hidden="true" className="h-4 w-4" /> 已保存 {segments.length} 章</span>
+          <span className="text-stone-300">·</span>
+          <span>{visibleText.length.toLocaleString()} 字符 · {draft && !selectedChapter ? (localSaved ? '草稿已在此浏览器保留' : '当前草稿') : '已保存正文'}</span>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setIsExportOpen(true)}
+            className="h-8 gap-1.5 text-xs text-stone-700 hover:text-stone-900"
+          >
+            <Download className="h-3.5 w-3.5" /> 导出
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setIsShareOpen(true)}
+            className={`h-8 gap-1.5 text-xs ${isPublic ? 'border-emerald-300 text-emerald-800 bg-emerald-50/50 hover:bg-emerald-100/50' : 'text-stone-700 hover:text-stone-900'}`}
+          >
+            <Share2 className="h-3.5 w-3.5" /> {isPublic ? '已公开分享' : '分享'}
+          </Button>
+        </div>
       </div>
 
       {(segments.length > 0 || draft) && (
@@ -277,6 +306,23 @@ ${customInstruction || instruction || '继续推进剧情，刻画人物的动�
           <p className="text-xs text-stone-400">短章更快进入正文 · 内容逐段显示 · 完成后自动保存</p>
         </div>
       </div>
+
+      <StoryExportModal
+        isOpen={isExportOpen}
+        onClose={() => setIsExportOpen(false)}
+        title={title}
+        premise={premise}
+        segments={segments}
+        currentChapter={selectedChapter}
+      />
+
+      <StoryShareModal
+        isOpen={isShareOpen}
+        onClose={() => setIsShareOpen(false)}
+        storyId={storyId}
+        initialIsPublic={isPublic}
+        onStatusChange={setIsPublic}
+      />
     </div>
   )
 }

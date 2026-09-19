@@ -54,3 +54,49 @@ export async function saveSegment(storyId: string, content: string, promptUsed: 
   revalidatePath('/stories')
   return data as { id: string; content: string; sequence: number }
 }
+
+export async function toggleStoryPublic(storyId: string, isPublic: boolean) {
+  const supabase = createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) throw new Error('请先登录')
+
+  const { error } = await supabase
+    .from('stories')
+    .update({ is_public: isPublic, updated_at: new Date().toISOString() })
+    .eq('id', storyId)
+    .eq('user_id', user.id)
+
+  if (error) {
+    console.error('Failed to toggle public state', error.message)
+    throw new Error('更新公开分享状态失败')
+  }
+
+  revalidatePath(`/stories/${storyId}`)
+  revalidatePath('/stories')
+  revalidatePath(`/share/${storyId}`)
+  return { success: true, isPublic }
+}
+
+export async function getStoryFullContent(storyId: string) {
+  const supabase = createClient()
+  const { data: story, error: storyError } = await supabase
+    .from('stories')
+    .select('id, title, premise, is_public')
+    .eq('id', storyId)
+    .single()
+
+  if (storyError || !story) throw new Error('未找到小说')
+
+  const { data: segments, error: segmentsError } = await supabase
+    .from('story_segments')
+    .select('id, sequence, content')
+    .eq('story_id', storyId)
+    .order('sequence', { ascending: true })
+
+  if (segmentsError) throw new Error('读取章节失败')
+
+  return {
+    story,
+    segments: segments || [],
+  }
+}

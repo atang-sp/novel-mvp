@@ -45,10 +45,12 @@ export default async function StoryReaderPage({
       <ReaderClient
         key={story.id}
         storyId={story.id}
+        title={story.title}
         initialSegments={segments || []}
         premise={story.premise || ''}
         initialChapter={Number(searchParams.chapter) || undefined}
         initAutoStart={searchParams.init === 'true'}
+        initialIsPublic={!!story.is_public}
       />
     </div>
   )

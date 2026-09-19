@@ -10,11 +10,18 @@ export default async function StoriesPage() {
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) redirect('/login')
 
-  const { data: stories, error } = await supabase
-    .from('stories')
-    .select('id, title, premise, updated_at, story_segments(sequence)')
-    .eq('user_id', user.id)
-    .order('updated_at', { ascending: false })
+  const [{ data: stories, error }, { data: balance }] = await Promise.all([
+    supabase
+      .from('stories')
+      .select('id, title, premise, is_public, updated_at, story_segments(sequence)')
+      .eq('user_id', user.id)
+      .order('updated_at', { ascending: false }),
+    supabase
+      .from('user_balances')
+      .select('credits, total_consumed')
+      .eq('user_id', user.id)
+      .single()
+  ])
 
   if (error) {
     console.error('[stories.list]', error.message, { code: error.code })
@@ -33,6 +40,7 @@ export default async function StoriesPage() {
   }
 
   const totalChapters = (stories || []).reduce((total, story) => total + story.story_segments.length, 0)
+  const remainingCredits = balance?.credits ?? 0
 
   return (
     <div className="space-y-6">
@@ -46,14 +54,23 @@ export default async function StoriesPage() {
         </Link>
       </div>
 
-      <div className="grid grid-cols-2 gap-4">
-        <div className="rounded-xl border border-stone-200 bg-white p-5">
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <div className="rounded-xl border border-stone-200 bg-white p-5 shadow-sm">
           <p className="text-sm text-stone-500">已创建小说</p>
           <p className="mt-2 text-3xl font-semibold">{stories?.length || 0}<span className="ml-2 text-sm font-normal text-stone-500">本</span></p>
         </div>
-        <div className="rounded-xl border border-stone-200 bg-white p-5">
+        <div className="rounded-xl border border-stone-200 bg-white p-5 shadow-sm">
           <p className="text-sm text-stone-500">已保存章节</p>
           <p className="mt-2 text-3xl font-semibold">{totalChapters}<span className="ml-2 text-sm font-normal text-stone-500">章</span></p>
+        </div>
+        <div className="rounded-xl border border-amber-200 bg-amber-50/50 p-5 shadow-sm">
+          <div className="flex items-center justify-between">
+            <p className="text-sm font-medium text-amber-900">剩余生成额度</p>
+            {balance?.total_consumed ? (
+              <span className="text-xs text-amber-700">累计已用 {balance.total_consumed} 次</span>
+            ) : null}
+          </div>
+          <p className="mt-2 text-3xl font-semibold text-amber-950">{remainingCredits}<span className="ml-2 text-sm font-normal text-amber-800">次</span></p>
         </div>
       </div>
 
@@ -67,7 +84,18 @@ export default async function StoriesPage() {
             <Card key={story.id} className="transition-shadow hover:shadow-md">
               <CardHeader>
                 <div className="flex items-center justify-between gap-3">
-                  <BookOpen aria-hidden="true" className="h-5 w-5 text-stone-400" />
+                  <div className="flex items-center gap-2">
+                    <BookOpen aria-hidden="true" className="h-5 w-5 text-stone-400" />
+                    {story.is_public ? (
+                      <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-medium text-emerald-700 border border-emerald-200">
+                        已公开
+                      </span>
+                    ) : (
+                      <span className="rounded-full bg-stone-100 px-2.5 py-0.5 text-xs text-stone-500">
+                        私密
+                      </span>
+                    )}
+                  </div>
                   <span className="rounded-full bg-stone-100 px-3 py-1 text-xs text-stone-600">
                     {story.story_segments.length > 0 ? `${story.story_segments.length} 章` : '等待创作'}
                   </span>

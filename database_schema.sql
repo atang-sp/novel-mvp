@@ -156,9 +156,52 @@ BEGIN
 END;
 $$;
 
--- 允许已登录用户调用这两个函数
-GRANT EXECUTE ON FUNCTION public.activate_invite(UUID, TEXT, INT) TO authenticated;
+-- ============================================================
+-- 函数3：refund_credit
+-- 当 AI 生成失败、超时或产生零字符时调用：原子性补还 1 次额度
+-- ============================================================
+CREATE OR REPLACE FUNCTION public.refund_credit(
+    p_user_id UUID
+)
+RETURNS void
+LANGUAGE plpgsql
+SECURITY DEFINER
+AS $$
+BEGIN
+    UPDATE public.user_balances
+    SET credits = credits + 1,
+        total_consumed = GREATEST(0, total_consumed - 1),
+        updated_at = NOW()
+    WHERE user_id = p_user_id;
+END;
+$$;
+
+-- 允许用户及注册流程调用函数
+GRANT EXECUTE ON FUNCTION public.activate_invite(UUID, TEXT, INT) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.deduct_credit(UUID) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.refund_credit(UUID) TO anon, authenticated;
+
+-- ============================================================
+-- 故事公开分享字段与 RLS 策略
+-- ============================================================
+ALTER TABLE public.stories ADD COLUMN IF NOT EXISTS is_public BOOLEAN DEFAULT false;
+
+DROP POLICY IF EXISTS "Public stories are viewable by everyone" ON public.stories;
+CREATE POLICY "Public stories are viewable by everyone"
+ON public.stories FOR SELECT TO public
+USING (is_public = true);
+
+DROP POLICY IF EXISTS "Public story segments are viewable by everyone" ON public.story_segments;
+CREATE POLICY "Public story segments are viewable by everyone"
+ON public.story_segments FOR SELECT TO public
+USING (
+    EXISTS (
+        SELECT 1 FROM public.stories
+        WHERE stories.id = story_segments.story_id
+        AND stories.is_public = true
+    )
+);
+GRANT SELECT ON public.stories, public.story_segments TO anon;
 
 NOTIFY pgrst, 'reload schema';
 COMMIT;
