@@ -21,7 +21,7 @@ export default async function Home() {
         {/* 顶部微章 */}
         <div className="inline-flex items-center gap-2 rounded-full border border-amber-300/60 bg-amber-50/80 px-4 py-1.5 text-xs font-medium text-amber-900 shadow-xs backdrop-blur-xs">
           <Sparkles className="h-3.5 w-3.5 text-amber-600 animate-pulse" />
-          <span>2026 新一代小说创作工坊 · 基于 DeepSeek-V4</span>
+          <span>窈歌AI · 沉浸式小说创作工坊</span>
         </div>
 
         {/* 主标语 */}
@@ -116,18 +116,18 @@ export default async function Home() {
             </div>
             <h3 className="text-lg font-bold text-stone-900">极速流式续写 · 拒绝漫长等待</h3>
             <p className="text-sm text-stone-600 leading-relaxed">
-              底层搭载 DeepSeek-V4 高速推理引擎。点击创作后首段文字毫秒级到达屏幕，逐段沉浸呈现。可随时暂停、调整方向并接着写，不浪费每一个转瞬即逝的灵感。
+              搭载自研沉浸叙事流式引擎。点击创作后首段文字毫秒级到达屏幕，逐段沉浸呈现。可随时暂停、调整方向并接着写，不浪费每一个转瞬即逝的灵感。
             </p>
           </div>
 
-          {/* Bento 2: 48 种灵感组合 */}
+          {/* Bento 2: 144 种灵感组合 */}
           <div className="rounded-2xl border border-stone-200 bg-white p-6 sm:p-8 shadow-xs hover:shadow-md transition-shadow space-y-4">
             <div className="h-10 w-10 rounded-xl bg-purple-100 flex items-center justify-center text-purple-800">
               <Flame className="h-5 w-5" />
             </div>
-            <h3 className="text-lg font-bold text-stone-900">48 种灵感预设</h3>
+            <h3 className="text-lg font-bold text-stone-900">144 种专属灵感组合</h3>
             <p className="text-sm text-stone-600 leading-relaxed">
-              涵盖修仙悬疑、都市职场、赛博科幻等主流题材，搭配鲜明人物性格组合，一键生成抓人眼球的开局第一章。
+              涵盖羞耻心理、威严训诫、清冷隐忍与规矩契约等经典情境，搭配鲜明人物羁绊，一键生成抓人眼球的开篇第一章。
             </p>
           </div>
 

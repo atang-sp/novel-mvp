@@ -9,9 +9,10 @@ import Navbar from "@/components/Navbar";
 import Footer from "@/components/Footer";
 
 export const metadata: Metadata = {
-  title: "墨韵 AI · 沉浸式长篇故事创作工坊",
-  description: "基于 DeepSeek-V4 的现代 AI 长篇小说生成平台。世界观自由设定、原子级防丢稿、极速流式生成与专属读者分享。",
+  title: "窈歌AI · 沉浸式小说创作工坊",
+  description: "窈歌AI 现代小说创作平台。专注角色羁绊与细腻心理，原子级防丢稿、极速流式生成与专属读者分享。",
 };
+
 
 export default function RootLayout({
   children,

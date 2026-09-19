@@ -4,7 +4,7 @@ const loadTS = require('./load-ts.cjs');
 const { buildQuickStory, pairings, writingStyles, quickScenarios } = loadTS('src/lib/quick-story-presets.ts');
 const { composeStoryPremise } = loadTS('src/lib/story-starters.ts');
 
-test('all 48 quick presets contain the selected adult characters, style and opening', () => {
+test('all 144 quick SP presets contain the selected adult characters, style and opening', () => {
   let count = 0;
   for (const pair of pairings) for (const style of writingStyles) for (const scene of quickScenarios) {
     const preset = buildQuickStory(pair.id, style.id, scene.id);
@@ -15,8 +15,8 @@ test('all 48 quick presets contain the selected adult characters, style and open
     assert.ok(preset.title);
     count++;
   }
-  assert.equal(count, 48);
-  assert.equal(buildQuickStory('invalid', 'light', 'reunion'), null);
+  assert.equal(count, 144);
+  assert.equal(buildQuickStory('invalid', 'shame', 'office-door'), null);
 });
 
 test('advanced character text is preserved in the composed prompt', () => {

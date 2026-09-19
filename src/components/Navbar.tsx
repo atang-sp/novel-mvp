@@ -26,10 +26,10 @@ export default async function Navbar() {
           </div>
           <div className="flex flex-col">
             <span className="text-base font-bold tracking-tight text-stone-900 leading-tight">
-              墨韵 AI
+              窈歌AI
             </span>
             <span className="text-[10px] text-stone-400 font-medium tracking-wide">
-              长篇故事工坊
+              小说创作工坊
             </span>
           </div>
         </Link>

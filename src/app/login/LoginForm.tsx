@@ -23,7 +23,7 @@ export default function LoginForm({
           <Feather className="h-5 w-5" />
         </div>
         <h2 className="text-2xl font-bold tracking-tight text-stone-900">
-          {tab === 'login' ? '欢迎回到墨韵 AI' : '开启你的长篇创作之旅'}
+          {tab === 'login' ? '欢迎回到窈歌AI' : '开启你的长篇创作之旅'}
         </h2>
         <p className="text-xs text-stone-500">
           {tab === 'login' ? '登录你的账号，继续未完成的故事' : '输入内测邀请码，立即获赠专属创作额度'}

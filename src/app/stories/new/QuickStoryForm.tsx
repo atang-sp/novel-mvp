@@ -13,8 +13,8 @@ import { BookOpen, Check, ChevronDown, Compass, Feather, Sparkles, Users } from 
 export default function QuickStoryForm() {
   const [state, formAction] = useFormState(createStory, { error: '' })
   const [pairingId, setPairingId] = useState<string>('F/M')
-  const [styleId, setStyleId] = useState<string>('restrained')
-  const [scenarioId, setScenarioId] = useState<string>('workplace')
+  const [styleId, setStyleId] = useState<string>('shame')
+  const [scenarioId, setScenarioId] = useState<string>('office-door')
   const [customTitle, setCustomTitle] = useState('')
   const [notes, setNotes] = useState('')
 
@@ -26,7 +26,7 @@ export default function QuickStoryForm() {
     <form action={formAction} className="space-y-10">
       <input type="hidden" name="creationMode" value="quick" />
 
-      {/* ── 步骤 1：选择角色阵容 ───────────────────────────── */}
+      {/* ── 步骤 1：选择角色羁绊 ───────────────────────────── */}
       <section className="space-y-4 rounded-2xl border border-stone-200/90 bg-white p-6 sm:p-8 shadow-xs">
         <div className="flex items-center gap-2.5 border-b border-stone-100 pb-4">
           <div className="flex h-7 w-7 items-center justify-center rounded-full bg-amber-100 text-amber-900 text-xs font-extrabold">
@@ -34,10 +34,10 @@ export default function QuickStoryForm() {
           </div>
           <div>
             <h2 className="text-base sm:text-lg font-bold text-stone-900 flex items-center gap-2">
-              <Users className="h-4 w-4 text-amber-700" /> 选择主角羁绊阵容
+              <Users className="h-4 w-4 text-amber-700" /> 选择主角羁绊与管教关系
             </h2>
             <p className="text-xs sm:text-sm text-stone-500 mt-0.5">
-              预设人物均为性格鲜明的成年人。左侧角色通常在关系中更为主动，右侧保有独立判断。
+              鲜明立体的两性/同性羁绊组合。左侧角色掌握主导权与规矩，右侧在骄傲与隐忍间受教。
             </p>
           </div>
         </div>
@@ -80,8 +80,11 @@ export default function QuickStoryForm() {
                     </span>
                   </div>
 
-                  <p className="text-xs sm:text-sm text-stone-600 leading-relaxed">
-                    {pairing.first.slice(0, 48)}…
+                  <p className="text-xs sm:text-sm text-stone-600 leading-relaxed line-clamp-2">
+                    {pairing.first}
+                  </p>
+                  <p className="text-xs sm:text-sm text-stone-500 leading-relaxed line-clamp-2">
+                    {pairing.second}
                   </p>
                 </div>
               </label>
@@ -98,15 +101,15 @@ export default function QuickStoryForm() {
           </div>
           <div>
             <h2 className="text-base sm:text-lg font-bold text-stone-900 flex items-center gap-2">
-              <Feather className="h-4 w-4 text-amber-700" /> 选择叙事文风
+              <Feather className="h-4 w-4 text-amber-700" /> 选择 SP 叙事文风（心理拉扯 / 威严训诫）
             </h2>
             <p className="text-xs sm:text-sm text-stone-500 mt-0.5">
-              决定第一章乃至后续章节的对话密度、动作描写与情感推进节奏。
+              决定第一章受罚者的心理羞耻感、动作凌厉程度、规矩威慑力与惩后安抚节奏。
             </p>
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 pt-2">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5 pt-2">
           {writingStyles.map(style => {
             const isSelected = styleId === style.id
             return (
@@ -156,15 +159,15 @@ export default function QuickStoryForm() {
           </div>
           <div>
             <h2 className="text-base sm:text-lg font-bold text-stone-900 flex items-center gap-2">
-              <Compass className="h-4 w-4 text-amber-700" /> 选择第一章起始情境
+              <Compass className="h-4 w-4 text-amber-700" /> 选择第一章起始冲突情境
             </h2>
             <p className="text-xs sm:text-sm text-stone-500 mt-0.5">
-              从一个引人入胜的矛盾或转折点切入，迅速拉近两人距离。
+              从一个具体的违规、犯错或对质切入，迅速营造空气凝固的立规与惩诫张力。
             </p>
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5 pt-2">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5 pt-2">
           {quickScenarios.map(scenario => {
             const isSelected = scenarioId === scenario.id
             return (
