@@ -8,6 +8,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { buildQuickStory, pairings, quickScenarios, writingStyles } from '@/lib/quick-story-presets'
+import { BookOpen, Check, ChevronDown, Compass, Feather, Sparkles, Users } from 'lucide-react'
 
 export default function QuickStoryForm() {
   const [state, formAction] = useFormState(createStory, { error: '' })
@@ -16,79 +17,299 @@ export default function QuickStoryForm() {
   const [scenarioId, setScenarioId] = useState<string>('workplace')
   const [customTitle, setCustomTitle] = useState('')
   const [notes, setNotes] = useState('')
+
   const story = buildQuickStory(pairingId, styleId, scenarioId)!
-  const choiceClass = (selected: boolean) => `block h-full cursor-pointer rounded-xl border p-3 transition-colors ${selected ? 'border-amber-500 bg-amber-50' : 'border-stone-200 hover:bg-stone-50'} focus-within:ring-2 focus-within:ring-amber-600`
+  const currentStyle = writingStyles.find(style => style.id === styleId)
+  const currentScenario = quickScenarios.find(scenario => scenario.id === scenarioId)
 
   return (
-    <form action={formAction} className="space-y-6">
+    <form action={formAction} className="space-y-10">
       <input type="hidden" name="creationMode" value="quick" />
-      <fieldset className="space-y-3">
-        <legend className="font-medium">1. 选择角色组合</legend>
-        <p className="text-xs text-stone-500">F 表示女性，M 表示男性；前者是关系中更主动的一方。预设人物均为成年人。</p>
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-          {pairings.map(pairing => (
-            <label key={pairing.id} className={choiceClass(pairingId === pairing.id)}>
-              <input className="sr-only" type="radio" name="pairingId" value={pairing.id} checked={pairingId === pairing.id} onChange={() => setPairingId(pairing.id)} />
-              <span className="block text-lg font-semibold">{pairing.id}</span>
-              <span className="mt-1 block text-xs text-stone-500">{pairing.label}</span>
-            </label>
-          ))}
-        </div>
-      </fieldset>
 
-      <fieldset className="space-y-3">
-        <legend className="font-medium">2. 想看什么风格？</legend>
-        <div className="grid grid-cols-2 gap-3">
-          {writingStyles.map(style => (
-            <label key={style.id} className={choiceClass(styleId === style.id)}>
-              <input className="sr-only" type="radio" name="styleId" value={style.id} checked={styleId === style.id} onChange={() => setStyleId(style.id)} />
-              <span className="block text-sm font-medium">{style.label}</span>
-              <span className="mt-1 block text-xs text-stone-500">{style.description}</span>
-            </label>
-          ))}
+      {/* ── 步骤 1：选择角色阵容 ───────────────────────────── */}
+      <section className="space-y-4 rounded-2xl border border-stone-200/90 bg-white p-6 sm:p-8 shadow-xs">
+        <div className="flex items-center gap-2.5 border-b border-stone-100 pb-4">
+          <div className="flex h-7 w-7 items-center justify-center rounded-full bg-amber-100 text-amber-900 text-xs font-extrabold">
+            01
+          </div>
+          <div>
+            <h2 className="text-base sm:text-lg font-bold text-stone-900 flex items-center gap-2">
+              <Users className="h-4 w-4 text-amber-700" /> 选择主角羁绊阵容
+            </h2>
+            <p className="text-xs sm:text-sm text-stone-500 mt-0.5">
+              预设人物均为性格鲜明的成年人。左侧角色通常在关系中更为主动，右侧保有独立判断。
+            </p>
+          </div>
         </div>
-      </fieldset>
 
-      <fieldset className="space-y-3">
-        <legend className="font-medium">3. 从哪里开始？</legend>
-        <div className="grid gap-3 sm:grid-cols-3">
-          {quickScenarios.map(scenario => (
-            <label key={scenario.id} className={choiceClass(scenarioId === scenario.id)}>
-              <input className="sr-only" type="radio" name="scenarioId" value={scenario.id} checked={scenarioId === scenario.id} onChange={() => setScenarioId(scenario.id)} />
-              <span className="block text-sm font-medium">{scenario.label}</span>
-              <span className="mt-1 block text-xs leading-relaxed text-stone-500">{scenario.hook}</span>
-            </label>
-          ))}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 pt-2">
+          {pairings.map(pairing => {
+            const isSelected = pairingId === pairing.id
+            return (
+              <label
+                key={pairing.id}
+                className={`relative flex flex-col justify-between cursor-pointer rounded-xl border-2 p-4 sm:p-5 transition-all ${
+                  isSelected
+                    ? 'border-amber-600 bg-amber-50/50 shadow-xs ring-2 ring-amber-600/10'
+                    : 'border-stone-200 bg-white hover:border-stone-300 hover:bg-stone-50/50'
+                }`}
+              >
+                <input
+                  className="sr-only"
+                  type="radio"
+                  name="pairingId"
+                  value={pairing.id}
+                  checked={isSelected}
+                  onChange={() => setPairingId(pairing.id)}
+                />
+
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-base sm:text-lg font-bold text-stone-900">
+                      {pairing.names}
+                    </span>
+                    <span
+                      className={`text-xs font-semibold px-2.5 py-0.5 rounded-full flex items-center gap-1 ${
+                        isSelected
+                          ? 'bg-amber-600 text-white'
+                          : 'bg-stone-100 text-stone-600'
+                      }`}
+                    >
+                      {isSelected && <Check className="h-3 w-3" />}
+                      {pairing.id} · {pairing.label.split('·')[0].trim()}
+                    </span>
+                  </div>
+
+                  <p className="text-xs sm:text-sm text-stone-600 leading-relaxed">
+                    {pairing.first.slice(0, 48)}…
+                  </p>
+                </div>
+              </label>
+            )
+          })}
         </div>
-      </fieldset>
-
-      <section aria-label="故事预览" className="rounded-xl bg-stone-50 p-5 space-y-3">
-        <p className="text-xs text-stone-500">已为你准备好</p>
-        <h2 className="text-xl font-semibold">《{customTitle.trim() || story.title}》</h2>
-        <p className="text-sm font-medium">{story.names} · {writingStyles.find(style => style.id === styleId)?.label}</p>
-        <p className="text-sm leading-relaxed text-stone-600">{story.opening}</p>
-        <details className="text-sm text-stone-600">
-          <summary className="cursor-pointer">看看人物和完整设定</summary>
-          <p className="mt-3 whitespace-pre-wrap leading-relaxed">{story.background}</p>
-        </details>
       </section>
 
-      <details className="rounded-xl border border-stone-200 p-4">
-        <summary className="cursor-pointer text-sm font-medium">还想微调一下？（可选）</summary>
-        <div className="mt-4 space-y-4">
-          <div className="space-y-2">
-            <Label htmlFor="quick-title">自定义标题</Label>
-            <Input id="quick-title" name="title" value={customTitle} onChange={event => setCustomTitle(event.target.value)} placeholder={story.title} />
+      {/* ── 步骤 2：选择写作风格 ───────────────────────────── */}
+      <section className="space-y-4 rounded-2xl border border-stone-200/90 bg-white p-6 sm:p-8 shadow-xs">
+        <div className="flex items-center gap-2.5 border-b border-stone-100 pb-4">
+          <div className="flex h-7 w-7 items-center justify-center rounded-full bg-amber-100 text-amber-900 text-xs font-extrabold">
+            02
           </div>
-          <div className="space-y-2">
-            <Label htmlFor="quick-notes">补充偏好</Label>
-            <Textarea id="quick-notes" name="notes" value={notes} onChange={event => setNotes(event.target.value)} placeholder="例如：多写对话，节奏慢一点；把地点换成成都。" rows={3} />
+          <div>
+            <h2 className="text-base sm:text-lg font-bold text-stone-900 flex items-center gap-2">
+              <Feather className="h-4 w-4 text-amber-700" /> 选择叙事文风
+            </h2>
+            <p className="text-xs sm:text-sm text-stone-500 mt-0.5">
+              决定第一章乃至后续章节的对话密度、动作描写与情感推进节奏。
+            </p>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 pt-2">
+          {writingStyles.map(style => {
+            const isSelected = styleId === style.id
+            return (
+              <label
+                key={style.id}
+                className={`relative flex flex-col justify-between cursor-pointer rounded-xl border-2 p-4 sm:p-5 transition-all ${
+                  isSelected
+                    ? 'border-amber-600 bg-amber-50/50 shadow-xs ring-2 ring-amber-600/10'
+                    : 'border-stone-200 bg-white hover:border-stone-300 hover:bg-stone-50/50'
+                }`}
+              >
+                <input
+                  className="sr-only"
+                  type="radio"
+                  name="styleId"
+                  value={style.id}
+                  checked={isSelected}
+                  onChange={() => setStyleId(style.id)}
+                />
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-base font-bold text-stone-900">
+                      {style.label}
+                    </span>
+                    {isSelected && (
+                      <span className="flex h-5 w-5 items-center justify-center rounded-full bg-amber-600 text-white">
+                        <Check className="h-3.5 w-3.5" />
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs sm:text-sm text-stone-600 leading-relaxed">
+                    {style.description}
+                  </p>
+                </div>
+              </label>
+            )
+          })}
+        </div>
+      </section>
+
+      {/* ── 步骤 3：选择开篇场景 ───────────────────────────── */}
+      <section className="space-y-4 rounded-2xl border border-stone-200/90 bg-white p-6 sm:p-8 shadow-xs">
+        <div className="flex items-center gap-2.5 border-b border-stone-100 pb-4">
+          <div className="flex h-7 w-7 items-center justify-center rounded-full bg-amber-100 text-amber-900 text-xs font-extrabold">
+            03
+          </div>
+          <div>
+            <h2 className="text-base sm:text-lg font-bold text-stone-900 flex items-center gap-2">
+              <Compass className="h-4 w-4 text-amber-700" /> 选择第一章起始情境
+            </h2>
+            <p className="text-xs sm:text-sm text-stone-500 mt-0.5">
+              从一个引人入胜的矛盾或转折点切入，迅速拉近两人距离。
+            </p>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5 pt-2">
+          {quickScenarios.map(scenario => {
+            const isSelected = scenarioId === scenario.id
+            return (
+              <label
+                key={scenario.id}
+                className={`relative flex flex-col justify-between cursor-pointer rounded-xl border-2 p-4 sm:p-5 transition-all ${
+                  isSelected
+                    ? 'border-amber-600 bg-amber-50/50 shadow-xs ring-2 ring-amber-600/10'
+                    : 'border-stone-200 bg-white hover:border-stone-300 hover:bg-stone-50/50'
+                }`}
+              >
+                <input
+                  className="sr-only"
+                  type="radio"
+                  name="scenarioId"
+                  value={scenario.id}
+                  checked={isSelected}
+                  onChange={() => setScenarioId(scenario.id)}
+                />
+
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold px-2 py-0.5 rounded-md bg-stone-100 text-stone-700">
+                      {scenario.label}
+                    </span>
+                    {isSelected && <Check className="h-4 w-4 text-amber-600 font-bold" />}
+                  </div>
+                  <h3 className="text-base font-bold text-stone-900">
+                    《{scenario.title}》
+                  </h3>
+                  <p className="text-xs sm:text-sm text-stone-600 leading-relaxed">
+                    {scenario.hook}
+                  </p>
+                </div>
+              </label>
+            )
+          })}
+        </div>
+      </section>
+
+      {/* ── 步骤 4：新书定妆与开篇引文预览 ───────────────── */}
+      <section className="relative overflow-hidden rounded-2xl border border-stone-200/90 bg-[#fffdf9] p-6 sm:p-8 shadow-sm space-y-5">
+        <div className="absolute left-0 top-0 bottom-0 w-2 bg-gradient-to-b from-amber-600 via-stone-800 to-amber-900" />
+
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-stone-200/70 pb-4 pl-1">
+          <div className="flex items-center gap-2">
+            <BookOpen className="h-5 w-5 text-amber-700" />
+            <span className="text-xs font-semibold tracking-wider text-stone-500 uppercase">
+              即将立项的新作定妆照
+            </span>
+          </div>
+          <span className="text-xs font-medium text-emerald-700 bg-emerald-50 border border-emerald-200/70 px-2.5 py-0.5 rounded-full">
+            已就绪 · 点击即可生成
+          </span>
+        </div>
+
+        <div className="space-y-4 pl-1">
+          <div>
+            <h3 className="text-2xl sm:text-3xl font-extrabold text-stone-900 tracking-tight font-serif">
+              《{customTitle.trim() || story.title}》
+            </h3>
+            <div className="flex flex-wrap items-center gap-2 pt-2 text-xs font-medium">
+              <span className="bg-amber-100/70 text-amber-900 px-2.5 py-1 rounded-md">
+                主角：{story.names}
+              </span>
+              <span className="bg-stone-100 text-stone-700 px-2.5 py-1 rounded-md">
+                风格：{currentStyle?.label}
+              </span>
+              <span className="bg-stone-100 text-stone-700 px-2.5 py-1 rounded-md">
+                场景：{currentScenario?.label}
+              </span>
+            </div>
+          </div>
+
+          {/* 开篇引文卡片 */}
+          <div className="rounded-xl border-l-4 border-amber-600 bg-amber-50/40 p-4 sm:p-5 space-y-2">
+            <p className="text-xs font-semibold text-amber-900/80 tracking-wide uppercase">
+              第一章开篇悬念
+            </p>
+            <p className="text-sm sm:text-base font-serif text-stone-800 leading-relaxed italic">
+              “{story.opening}”
+            </p>
+          </div>
+
+          <details className="text-xs sm:text-sm text-stone-500 group">
+            <summary className="cursor-pointer font-medium text-stone-700 hover:text-stone-950 inline-flex items-center gap-1 py-1">
+              <span>展开查看完整人物设定与世界观背景</span>
+              <ChevronDown className="h-4 w-4 transition-transform group-open:rotate-180" />
+            </summary>
+            <div className="mt-3 rounded-xl border border-stone-200/70 bg-white p-4 font-mono text-xs text-stone-700 whitespace-pre-wrap leading-relaxed">
+              {story.background}
+            </div>
+          </details>
+        </div>
+      </section>
+
+      {/* ── 步骤 5：微调偏好（可选手风琴）───────────────────── */}
+      <details className="rounded-2xl border border-stone-200/90 bg-white p-5 sm:p-6 shadow-xs group">
+        <summary className="cursor-pointer text-sm sm:text-base font-bold text-stone-800 flex items-center justify-between">
+          <span className="flex items-center gap-2">
+            <Sparkles className="h-4 w-4 text-amber-600" />
+            想要自定义书名或微调剧情偏好？（可选）
+          </span>
+          <ChevronDown className="h-4 w-4 text-stone-400 transition-transform group-open:rotate-180" />
+        </summary>
+        <div className="mt-5 space-y-4 pt-4 border-t border-stone-100">
+          <div className="space-y-1.5">
+            <Label htmlFor="quick-title" className="text-xs font-medium text-stone-700">自定义小说标题</Label>
+            <Input
+              id="quick-title"
+              name="title"
+              value={customTitle}
+              onChange={event => setCustomTitle(event.target.value)}
+              placeholder={story.title}
+              className="h-10 text-sm bg-stone-50/50"
+            />
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="quick-notes" className="text-xs font-medium text-stone-700">对第一章的特殊偏好（可选）</Label>
+            <Textarea
+              id="quick-notes"
+              name="notes"
+              value={notes}
+              onChange={event => setNotes(event.target.value)}
+              placeholder="例如：多写眼神和微表情对话；把地点换在冬夜的成都……"
+              rows={3}
+              className="text-sm bg-stone-50/50 leading-relaxed resize-none"
+            />
           </div>
         </div>
       </details>
-      <p className="text-xs text-stone-500">不用写大纲，也不用准备角色卡。直接开始，之后每章都可以调整走向。</p>
-      {state.error && <p role="alert" className="text-sm text-red-600">{state.error}</p>}
-      <CreateStorySubmit />
+
+      {/* 错误提示与开始创作按钮 */}
+      {state.error && (
+        <div className="rounded-xl bg-red-50 border border-red-200 p-4 text-sm text-red-700 font-medium">
+          {state.error}
+        </div>
+      )}
+
+      <div className="space-y-2 pt-2">
+        <CreateStorySubmit />
+        <p className="text-xs text-stone-400 text-center">
+          无需准备大纲，生成后正文自动进入个人书库，每一章均可自由掌控后续走向。
+        </p>
+      </div>
     </form>
   )
 }
