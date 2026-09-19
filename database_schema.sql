@@ -164,16 +164,14 @@ CREATE OR REPLACE FUNCTION public.refund_credit(
     p_user_id UUID
 )
 RETURNS void
-LANGUAGE plpgsql
+LANGUAGE sql
 SECURITY DEFINER
 AS $$
-BEGIN
     UPDATE public.user_balances
     SET credits = credits + 1,
         total_consumed = GREATEST(0, total_consumed - 1),
         updated_at = NOW()
     WHERE user_id = p_user_id;
-END;
 $$;
 
 -- 允许用户及注册流程调用函数

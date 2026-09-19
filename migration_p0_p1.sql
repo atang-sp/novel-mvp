@@ -1,7 +1,3 @@
--- P0与P1数据库升级脚本：故事公开分享与积分安全退还
--- 可以在 Supabase SQL Editor 中执行，可重复执行
-BEGIN;
-
 -- 1. 为 stories 增加 is_public 字段（默认私密 false）
 ALTER TABLE public.stories ADD COLUMN IF NOT EXISTS is_public BOOLEAN DEFAULT false;
 
@@ -25,21 +21,17 @@ USING (
 -- 3. 授予匿名访客读取公开故事及章节的权限
 GRANT SELECT ON public.stories, public.story_segments TO anon;
 
--- 4. 新增积分回滚/退款函数（当 AI 生成超时、异常或输出零字符时原子性补还）
-CREATE OR REPLACE FUNCTION public.refund_credit(
-    p_user_id UUID
-)
+-- 4. 新增积分回滚/退款函数（采用纯 SQL 函数，规避 PL/pgSQL 事务块解析问题）
+CREATE OR REPLACE FUNCTION public.refund_credit(p_user_id UUID)
 RETURNS void
-LANGUAGE plpgsql
+LANGUAGE sql
 SECURITY DEFINER
 AS $$
-BEGIN
     UPDATE public.user_balances
     SET credits = credits + 1,
         total_consumed = GREATEST(0, total_consumed - 1),
         updated_at = NOW()
     WHERE user_id = p_user_id;
-END;
 $$;
 
 -- 5. 权限补齐：允许 anon 与 authenticated 执行邀请码激活及退款函数
@@ -47,4 +39,3 @@ GRANT EXECUTE ON FUNCTION public.activate_invite(UUID, TEXT, INT) TO anon, authe
 GRANT EXECUTE ON FUNCTION public.refund_credit(UUID) TO anon, authenticated;
 
 NOTIFY pgrst, 'reload schema';
-COMMIT;
