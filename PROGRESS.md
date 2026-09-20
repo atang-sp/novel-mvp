@@ -111,3 +111,8 @@
   - 复用了 `/api/extract-memory` 路由，在其 `zod` schema 中扩展了 `chapterTitle`。在抽取记忆时，顺带提取本章的 10 字以内小标题。
   - 修改 `story_segments` 表增加 `title` 字段（通过 `migration_chapter_title.sql`），提取结果会自动回写到相应片段中。
   - 阅读界面和公开分享界面的下拉选单以及章节正文头部已适配显示标题，兼容了旧草稿的纯文本预览，并且 `story-export.ts` (.txt/.md) 文件导出也包含自动提取的小标题。
+
+## 后续：云端草稿同步 (Cloud Draft Sync)
+- **防断电防掉线**：增加了 `story_drafts` 数据表，为每个正在创作的小说建立独一无二的云端草稿寄存机制（通过 `migration_cloud_draft.sql`）。
+- **完全解耦与极速体验**：通过 Server Action (`saveDraftToCloud`)，前端在用户输入时，只要停止操作超过 3 秒，便会自动且静默地将当前的草稿发往服务端 Upsert 保存，不阻塞前台。
+- **并发互斥限制**：`story_drafts` 设定了 `UNIQUE(story_id)`，任何设备只要开启阅读器，就会默认覆盖并拉取唯一的一份正在创作的草稿，完美解决了多端续写或突然清理浏览器缓存后数据彻底遗失的痛点。

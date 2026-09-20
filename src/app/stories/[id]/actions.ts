@@ -132,3 +132,46 @@ export async function submitFeedback(storyId: string, type: 'thumbs_up' | 'thumb
 
   return { success: true }
 }
+
+export async function saveDraftToCloud(storyId: string, draft: { id: string; sequence: number; prompt: string; content: string }) {
+  const supabase = createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) return { success: false }
+
+  const { error } = await supabase
+    .from('story_drafts')
+    .upsert({
+      id: draft.id,
+      story_id: storyId,
+      sequence: draft.sequence,
+      prompt: draft.prompt,
+      content: draft.content,
+      updated_at: new Date().toISOString()
+    }, { onConflict: 'story_id' })
+
+  if (error) {
+    console.error('Failed to save cloud draft', error.message)
+    return { success: false }
+  }
+  return { success: true }
+}
+
+export async function getCloudDraft(storyId: string) {
+  const supabase = createClient()
+  const { data, error } = await supabase
+    .from('story_drafts')
+    .select('id, sequence, prompt, content')
+    .eq('story_id', storyId)
+    .single()
+
+  if (error || !data) return null
+  return data
+}
+
+export async function deleteCloudDraft(storyId: string) {
+  const supabase = createClient()
+  await supabase
+    .from('story_drafts')
+    .delete()
+    .eq('story_id', storyId)
+}

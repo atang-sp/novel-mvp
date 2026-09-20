@@ -31,9 +31,15 @@ export default async function StoryReaderPage({
     .order('sequence', { ascending: true })
 
   if (segmentsError) {
-    console.error('Failed to load segments', segmentsError.message)
-    throw new Error('Failed to load story segments')
+    return <div className="p-8 text-red-500">Failed to load story segments</div>
   }
+
+  // Fetch cloud draft
+  const { data: cloudDraft } = await supabase
+    .from('story_drafts')
+    .select('id, sequence, prompt, content')
+    .eq('story_id', params.id)
+    .single()
 
   return (
     <div className="max-w-3xl mx-auto pt-4 relative">
@@ -47,6 +53,7 @@ export default async function StoryReaderPage({
         storyId={story.id}
         title={story.title}
         initialSegments={segments || []}
+        initialCloudDraft={cloudDraft || null}
         premise={story.premise || ''}
         initialChapter={Number(searchParams.chapter) || undefined}
         initAutoStart={searchParams.init === 'true'}

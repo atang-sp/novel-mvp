@@ -26,9 +26,20 @@ CREATE TABLE IF NOT EXISTS public.story_segments (
     created_at TIMESTAMPTZ DEFAULT NOW()
 );
 
+-- 表2.5：小说云端草稿
+CREATE TABLE IF NOT EXISTS public.story_drafts (
+    id UUID PRIMARY KEY,
+    story_id UUID REFERENCES public.stories(id) ON DELETE CASCADE UNIQUE NOT NULL,
+    sequence INT NOT NULL,
+    prompt TEXT,
+    content TEXT NOT NULL,
+    updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+
 -- 开启 RLS 保护
 ALTER TABLE public.stories ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.story_segments ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.story_drafts ENABLE ROW LEVEL SECURITY;
 
 -- 创建权限策略，确保用户只能看到自己的数据
 DROP POLICY IF EXISTS "Users can only access their own stories" ON public.stories;
@@ -47,8 +58,19 @@ USING (
     )
 );
 
+DROP POLICY IF EXISTS "Users can access drafts of their own stories" ON public.story_drafts;
+CREATE POLICY "Users can access drafts of their own stories"
+ON public.story_drafts FOR ALL TO authenticated
+USING (
+    EXISTS (
+        SELECT 1 FROM public.stories
+        WHERE stories.id = story_drafts.story_id
+        AND stories.user_id = auth.uid()
+    )
+);
+
 GRANT USAGE ON SCHEMA public TO authenticated;
-GRANT SELECT, INSERT, UPDATE, DELETE ON public.stories, public.story_segments TO authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.stories, public.story_segments, public.story_drafts TO authenticated;
 
 -- ============================================================
 -- 表3：邀请码系统

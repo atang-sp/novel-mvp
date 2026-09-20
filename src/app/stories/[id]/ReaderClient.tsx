@@ -4,7 +4,7 @@ import { useCompletion } from '@ai-sdk/react'
 import { useState, useEffect, useRef, useCallback } from 'react'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
-import { saveSegment, submitFeedback } from './actions'
+import { saveSegment, submitFeedback, saveDraftToCloud, deleteCloudDraft } from './actions'
 import ReactMarkdown from 'react-markdown'
 import { BookOpen, ChevronLeft, ChevronRight, Loader2, Square, RotateCcw, Check, Copy, Share2, Download, Dices, Sparkles, MessageSquare, ThumbsUp, ThumbsDown } from 'lucide-react'
 import ProgressStatus from '@/components/ProgressStatus'
@@ -21,12 +21,13 @@ interface Segment {
 }
 type Draft = { id: string; content: string; prompt: string; sequence: number }
 
-export default function ReaderClient({ storyId, title, initialSegments, premise, initAutoStart, initialChapter, initialIsPublic = false }: {
+export default function ReaderClient({ storyId, title, initialSegments, initialCloudDraft, premise, initAutoStart, initialChapter, initialIsPublic = false }: {
   storyId: string
   title: string
   initialSegments: Segment[]
+  initialCloudDraft?: Draft | null
   premise: string
-  initAutoStart: boolean
+  initAutoStart?: boolean
   initialChapter?: number
   initialIsPublic?: boolean
 }) {
@@ -74,31 +75,38 @@ export default function ReaderClient({ storyId, title, initialSegments, premise,
   const draftText = draft ? draft.content + completion : ''
   const liveDraft = useRef<Draft | null>(null)
   liveDraft.current = draft ? { ...draft, content: draftText } : null
-
   useEffect(() => {
     if (restored.current) return
     restored.current = true
-    try {
-      const raw = localStorage.getItem(storageKey)
-      if (raw) {
-        const saved = JSON.parse(raw) as Draft
-        if (typeof saved.id === 'string' && /^[0-9a-f-]{36}$/i.test(saved.id)
-          && typeof saved.content === 'string' && typeof saved.prompt === 'string'
-          && Number.isInteger(saved.sequence) && saved.sequence > 0) {
-          if (initialSegments.some(segment => segment.id === saved.id)) {
-            localStorage.removeItem(storageKey)
-          } else {
-            setDraft(saved)
-            setSelectedId(null)
-            setCompletion('')
-            setLocalSaved(true)
-            setNotice('已恢复上次的草稿。可以接着写，或保存当前内容。')
+
+    if (initialCloudDraft) {
+      if (!initialSegments.some(segment => segment.id === initialCloudDraft.id)) {
+        setDraft(initialCloudDraft)
+        setSelectedId(null)
+      } else {
+        deleteCloudDraft(storyId).catch(() => {})
+      }
+    } else {
+      // Fallback to local storage
+      try {
+        const raw = localStorage.getItem(storageKey)
+        if (raw) {
+          const saved = JSON.parse(raw) as Draft
+          if (typeof saved.id === 'string' && /^[0-9a-f-]{36}$/i.test(saved.id)
+            && typeof saved.content === 'string' && typeof saved.prompt === 'string'
+            && Number.isInteger(saved.sequence) && saved.sequence > 0) {
+            if (initialSegments.some(segment => segment.id === saved.id)) {
+              localStorage.removeItem(storageKey)
+            } else {
+              setDraft(saved)
+              setSelectedId(null)
+            }
           }
         }
-      }
-    } catch { /* Storage may be unavailable; keep the in-memory draft usable. */ }
+      } catch { /* Ignore */ }
+    }
     setDraftReady(true)
-  }, [storageKey, initialSegments, setCompletion])
+  }, [storageKey, initialSegments, setCompletion, initialCloudDraft, storyId])
 
   useEffect(() => {
     if (!draftReady) return
@@ -110,9 +118,23 @@ export default function ReaderClient({ storyId, title, initialSegments, premise,
       } catch { setLocalSaved(false) }
     }
     const timer = window.setTimeout(checkpoint, 200)
+
+    // Cloud sync debounce (3000ms)
+    const cloudTimer = window.setTimeout(() => {
+      if (liveDraft.current) {
+        saveDraftToCloud(storyId, liveDraft.current).catch(() => {})
+      } else {
+        deleteCloudDraft(storyId).catch(() => {})
+      }
+    }, 3000)
+
     window.addEventListener('pagehide', checkpoint)
-    return () => { window.clearTimeout(timer); window.removeEventListener('pagehide', checkpoint) }
-  }, [storageKey, draftReady, draft, draftText])
+    return () => { 
+      window.clearTimeout(timer)
+      window.clearTimeout(cloudTimer)
+      window.removeEventListener('pagehide', checkpoint)
+    }
+  }, [storageKey, draftReady, draft, draftText, storyId])
 
   const selectChapter = useCallback((chapter: Segment) => {
     setSelectedId(chapter.id)
@@ -157,6 +179,7 @@ export default function ReaderClient({ storyId, title, initialSegments, premise,
       setPlotSuggestions([])
       setJustSaved(true)
       try { localStorage.removeItem(storageKey) } catch { /* Already saved remotely. */ }
+      deleteCloudDraft(storyId).catch(() => {})
       
       // Fetch suggestions asynchronously
       void fetchSuggestions(finished.content)
@@ -276,6 +299,7 @@ ${instruction || '继续推进剧情，刻画人物的动作、对话和心理�
     setDraft(null); setCompletion(''); setNotice(''); setSaveError(''); setLocalSaved(false)
     setSelectedId(segments.at(-1)?.id || null)
     try { localStorage.removeItem(storageKey) } catch { /* No stored draft. */ }
+    deleteCloudDraft(storyId).catch(() => {})
   }
   const copyDraft = async () => {
     try { await navigator.clipboard.writeText(draftText); setCopied(true) }
@@ -288,7 +312,7 @@ ${instruction || '继续推进剧情，刻画人物的动作、对话和心理�
         <div className="flex items-center gap-2">
           <span className="flex items-center gap-1.5"><BookOpen aria-hidden="true" className="h-4 w-4" /> 已保存 {segments.length} 章</span>
           <span className="text-stone-300">·</span>
-          <span>{visibleText.length.toLocaleString()} 字符 · {draft && !selectedChapter ? (localSaved ? '草稿已在此浏览器保留' : '当前草稿') : '已保存正文'}</span>
+          <span>{visibleText.length.toLocaleString()} 字符 · {draft && !selectedChapter ? (localSaved ? '草稿已暂存至云端' : '正在输入...') : '已保存正文'}</span>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
