@@ -88,3 +88,9 @@ export async function signup(formData: FormData) {
   revalidatePath('/', 'layout')
   redirect('/stories')
 }
+
+export async function loginWithDiscourse() {
+  // 直接重定向到我们的 Native Discourse SSO 接口
+  // 这个接口会生成 nonce 然后跳转到论坛授权页，无需任何第三方网关
+  redirect('/api/auth/discourse-sso')
+}

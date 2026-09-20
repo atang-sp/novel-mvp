@@ -3,8 +3,8 @@
 import { useState } from 'react'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { login, signup } from './actions'
-import { Feather, KeyRound, Lock, Mail, Sparkles, UserPlus, LogIn } from 'lucide-react'
+import { login, signup, loginWithDiscourse } from './actions'
+import { Feather, KeyRound, Lock, Mail, Sparkles, UserPlus, LogIn, MessageCircle } from 'lucide-react'
 
 export default function LoginForm({
   errorMessage,
@@ -127,14 +127,30 @@ export default function LoginForm({
         )}
 
         {/* 提交按钮 */}
-        <div className="pt-2">
+        <div className="pt-2 space-y-3">
           {tab === 'login' ? (
-            <button
-              formAction={login}
-              className="w-full h-11 inline-flex items-center justify-center gap-2 rounded-xl bg-stone-900 text-white text-sm font-semibold shadow-sm hover:bg-stone-800 transition-colors"
-            >
-              登录我的小说工坊
-            </button>
+            <>
+              <button
+                formAction={login}
+                className="w-full h-11 inline-flex items-center justify-center gap-2 rounded-xl bg-stone-900 text-white text-sm font-semibold shadow-sm hover:bg-stone-800 transition-colors"
+              >
+                登录我的小说工坊
+              </button>
+
+              <div className="relative flex items-center py-1">
+                <div className="grow border-t border-stone-200"></div>
+                <span className="shrink-0 px-3 text-xs text-stone-400">或者</span>
+                <div className="grow border-t border-stone-200"></div>
+              </div>
+
+              <button
+                formAction={loginWithDiscourse}
+                className="w-full h-11 inline-flex items-center justify-center gap-2 rounded-xl border border-amber-200/60 bg-amber-50/50 text-amber-900 text-sm font-bold shadow-sm hover:bg-amber-100/60 transition-colors"
+              >
+                <MessageCircle className="h-4 w-4 text-amber-600" />
+                使用窈歌论坛账号登录
+              </button>
+            </>
           ) : (
             <button
               formAction={signup}

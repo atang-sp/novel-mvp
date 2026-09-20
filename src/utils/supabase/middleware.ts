@@ -23,8 +23,16 @@ export async function updateSession(request: NextRequest) {
     }
   )
 
-  // refreshing the auth token
-  await supabase.auth.getUser()
+  // refreshing the auth token（加 3s 超时保护，防止 Supabase 慢响应导致页面卡死）
+  try {
+    await Promise.race([
+      supabase.auth.getUser(),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 3000)),
+    ])
+  } catch {
+    // 超时或网络错误时静默忽略，不影响页面正常渲染
+  }
 
   return supabaseResponse
 }
+
