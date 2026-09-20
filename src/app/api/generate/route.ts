@@ -10,16 +10,6 @@ import { chapterLengths, type ChapterLength } from '@/lib/chapter-lengths'
 export const maxDuration = 60
 export const runtime = 'nodejs'
 
-const opencodeGo = createOpenAICompatible({
-  name: 'opencode',
-  apiKey: process.env.OPENCODE_GO_API_KEY,
-  baseURL: aiBaseURL,
-  headers: { 'User-Agent': 'novel-mvp/0.1.0' },
-  includeUsage: true,
-  transformRequestBody: body => typeof body.model === 'string' && body.model.startsWith('deepseek-')
-    ? { ...body, thinking: { type: 'disabled' } }
-    : body,
-})
 
 export async function POST(req: Request) {
   const supabase = createClient()
@@ -66,7 +56,7 @@ export async function POST(req: Request) {
   if (activeProvider === 'google') {
     if (!googleKey) return new Response('尚未配置 Google AI 服务。', { status: 503 })
     const google = createGoogleGenerativeAI({ apiKey: googleKey })
-    activeModel = google(aiModel)
+    activeModel = google('gemini-3.1-pro')
   } else {
     if (!opencodeKey) return new Response('尚未配置 Opencode 服务。', { status: 503 })
     const opencodeGo = createOpenAICompatible({
@@ -75,7 +65,7 @@ export async function POST(req: Request) {
       baseURL: aiBaseURL,
       headers: { 'User-Agent': 'novel-mvp/0.1.0' },
       includeUsage: true,
-      transformRequestBody: body => typeof body.model === 'string' && body.model.startsWith('deepseek-'\)
+      transformRequestBody: body => typeof body.model === 'string' && body.model.startsWith('deepseek-')
         ? { ...body, thinking: { type: 'disabled' } }
         : body,
     })
@@ -83,7 +73,7 @@ export async function POST(req: Request) {
   }
   if (typeof body.storyId !== 'string') return new Response('缺少小说 ID。', { status: 400 })
   const { data: story, error: storyError } = await supabase.from('stories')
-    .select('id').eq('id', body.storyId).eq('user_id', user.id).single()
+    .select('id, premise').eq('id', body.storyId).eq('user_id', user.id).single()
   if (storyError || !story) return new Response('小说不存在或无权访问。', { status: 404 })
 
   // ── 扣除余额（先扣后护航，若未吐字则自动全额补还）──────────
@@ -125,6 +115,56 @@ export async function POST(req: Request) {
       variantPrompt = '\n\n[本次生成重点]\n请在此次生成中多侧重于出人意料的情节发展、剧情转折或人物之间尖锐的对话交锋。';
     }
 
+    const { data: previousSegments } = await supabase.from('story_segments')
+      .select('sequence, content')
+      .eq('story_id', body.storyId)
+      .order('sequence', { ascending: false })
+      .limit(3)
+    
+    const formattedSegments = (previousSegments || []).reverse().map(seg => `第 ${seg.sequence} 章\n${seg.content}`).join('\n\n')
+
+    const userInstruction = body.prompt;
+    const sequence = body.sequence || 1;
+    
+
+    // Lorebook Matching
+    const { data: loreCards } = await supabase.from('lore_cards')
+      .select('name, aliases, category, content')
+      .eq('story_id', body.storyId)
+
+    const searchText = (userInstruction + '\n' + (previousSegments?.[0]?.content || '')).toLowerCase()
+    
+    const activeLore = (loreCards || []).filter(card => {
+      const names = [card.name.toLowerCase(), ...(card.aliases || []).map((a: string) => a.toLowerCase())]
+      return names.some(name => searchText.includes(name))
+    })
+
+    const lorePrompt = activeLore.length > 0 
+      ? '\n[本章相关设定（严格遵循）]\n' + activeLore.map(card => `【${card.name}】(${card.category}): ${card.content}`).join('\n')
+      : ''
+
+    const backendPrompt = `
+[设定与背景]
+${story.premise || ''}
+${lorePrompt}
+
+[创作约束]
+角色卡中的身份、性格、关系和经历是连续创作的依据，不要擅自改写或与之矛盾。
+涉及受罚、管教、训诫、心理羞耻与亲密互动场景时，务必写足受罚姿态（如光臀伏撑、当面请罚、双手撑稳）、戒尺与巴掌破风着肉声与皮肉痛感积累、大声报数、晾臀反省与事后上药安抚等真实细节，避免抽象含糊或一笔带过。
+如通用开场与角色卡冲突，以角色卡为准，调整称呼和背景使之兼容。
+“第一章开场”只用于第一章；后续章节承接最新正文，不要重复开场。
+
+[前文回顾]
+${formattedSegments}
+
+[作者要求]
+${userInstruction}${variantPrompt}
+
+[章节要求]
+只创作第 ${sequence} 章。围绕一个主要情节展开，结尾自然收束或留悬念。
+分成短自然段，每段约 80–150 字，段落之间空一行。直接从第一段正文开始，不要先列计划或大纲。
+`
+
     const SP_SYSTEM_PROMPT = `你是一位顶级小说创作名家，专精于沉浸式 SP (Spank / 训诫 / 管教) 题材。你的行文细腻生动、情感饱满、张力十足，深谙该题材的核心审美与心理机制。
 
 创作准则：
@@ -134,9 +174,10 @@ export async function POST(req: Request) {
 4. 文学质感：语言优美耐读，叙事节奏张弛有度，对话精准贴合人物身份，呈现高质量成熟成人文学的审美质感。`
 
     const result = streamText({
-      model: activeModel,
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      model: activeModel as any,
       system: SP_SYSTEM_PROMPT,
-      prompt: body.prompt + variantPrompt,
+      prompt: backendPrompt,
       temperature,
       headers: { 'x-opencode-session': story.id },
       // 55秒自保护超时：在 Vercel 60秒强制硬断前优雅截断并保护用户额度

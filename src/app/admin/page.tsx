@@ -1,7 +1,8 @@
 import { createClient } from '@/utils/supabase/server'
-import { createServerClient } from '@supabase/ssr'
+import { createClient as createSupabaseClient } from '@supabase/supabase-js'
 import { redirect } from 'next/navigation'
-import { Users, Zap, MessageSquare, Settings } from 'lucide-react'\nimport Link from 'next/link'
+import { Users, Zap, MessageSquare, Settings } from 'lucide-react'
+import Link from 'next/link'
 
 export const dynamic = 'force-dynamic'
 
@@ -14,10 +15,10 @@ export default async function AdminDashboard() {
   }
 
   // Use Service Role to bypass RLS and get auth users
-  const adminSupabase = createServerClient(
+  const adminSupabase = createSupabaseClient(
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
     process.env.SUPABASE_SERVICE_ROLE_KEY!,
-    { cookies: {} }
+     
   )
 
   // 1. Total registered users

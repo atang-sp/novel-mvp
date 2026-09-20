@@ -29,7 +29,7 @@ export async function POST(req: Request) {
   if (activeProvider === 'google') {
     if (!googleKey) return new Response('尚未配置 Google AI 服务。', { status: 503 })
     const google = createGoogleGenerativeAI({ apiKey: googleKey })
-    activeModel = google(aiModel)
+    activeModel = google('gemini-3.1-pro')
   } else {
     if (!opencodeKey) return new Response('尚未配置 Opencode 服务。', { status: 503 })
     const opencodeGo = createOpenAICompatible({
@@ -49,7 +49,8 @@ ${body.text.slice(-3000)}
 
   try {
     const { object } = await generateObject({
-      model: activeModel,
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      model: activeModel as any,
       schema: z.object({
         suggestions: z.array(z.string()).length(3)
       }),

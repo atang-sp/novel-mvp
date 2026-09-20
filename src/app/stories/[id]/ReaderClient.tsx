@@ -64,7 +64,7 @@ export default function ReaderClient({ storyId, title, initialSegments, premise,
     api: '/api/generate',
     streamProtocol: 'data',
     experimental_throttle: 50,
-    body: { storyId, length },
+    body: { storyId, length, sequence: draft?.sequence || 1, previousContent: draft?.content || '' },
   })
   const draftText = draft ? draft.content + completion : ''
   const liveDraft = useRef<Draft | null>(null)
@@ -170,27 +170,7 @@ export default function ReaderClient({ storyId, title, initialSegments, premise,
     setSelectedId(null)
     setCopied(false)
     const sequence = draft?.sequence || (segments.length ? Math.max(...segments.map(segment => segment.sequence)) + 1 : 1)
-    const prompt = draft?.prompt || `
-[设定与背景]
-${premise}
-
-[创作约束]
-角色卡中的身份、性格、关系和经历是连续创作的依据，不要擅自改写或与之矛盾。
-涉及受罚、管教、训诫、心理羞耻与亲密互动场景时，务必写足受罚姿态（如光臀伏撑、当面请罚、双手撑稳）、戒尺与巴掌破风着肉声与皮肉痛感积累、大声报数、晾臀反省与事后上药安抚等真实细节，避免抽象含糊或一笔带过。
-如通用开场与角色卡冲突，以角色卡为准，调整称呼和背景使之兼容。
-“第一章开场”只用于第一章；后续章节承接最新正文，不要重复开场。
-
-[前文回顾]
-${segments.slice(-3).map(segment => `第 ${segment.sequence} 章\n${segment.content}`).join('\n\n')}
-
-[作者要求]
-${customInstruction || instruction || '继续推进剧情，刻画人物的动作、对话和心理。'}
-
-[章节要求]
-只创作第 ${sequence} 章。围绕一个主要情节展开，结尾自然收束或留悬念。
-分成短自然段，每段约 80–150 字，段落之间空一行。直接从第一段正文开始，不要先列计划或大纲。
-不要另起下一章，不要输出章节编号、标题、自我介绍或总结。
-`
+    const prompt = draft?.prompt || (customInstruction || instruction || '继续推进剧情，刻画人物的动作、对话和心理。')
     const requestDraft: Draft = { id: draft?.id || crypto.randomUUID(), sequence, prompt, content: resume ? draftText : '' }
     setDraft(requestDraft)
     setCompletion('')
@@ -199,7 +179,7 @@ ${customInstruction || instruction || '继续推进剧情，刻画人物的动�
       : prompt
     const requestPrompt = `${continuationPrompt}\n\n[本次输出篇幅]\n本次约 ${chapterLengths[length].range}，优先完成一个集中场景；已有正文时只补完本章，不再另开章节。`
     try {
-      const result = await complete(requestPrompt, { body: { storyId, length } })
+      const result = await complete(requestPrompt, { body: { storyId, length, sequence, previousContent: resume ? draftText : '' } })
       if (typeof result === 'string' && result.trim()) {
         const finished = { ...requestDraft, content: requestDraft.content + result }
         setDraft(finished)
@@ -213,7 +193,7 @@ ${customInstruction || instruction || '继续推进剧情，刻画人物的动�
       generating.current = false
       setIsGenerating(false)
     }
-  }, [complete, draft, draftText, instruction, isSaving, length, persistDraft, premise, saveError, segments, setCompletion, storyId])
+  }, [complete, draft, draftText, instruction, isSaving, length, persistDraft, saveError, segments, setCompletion, storyId])
 
   const handleGachaMode = useCallback(() => {
     if (generating.current || isSaving || saveError || draft) return
@@ -522,6 +502,7 @@ ${instruction || '继续推进剧情，刻画人物的动作、对话和心理�
         <GachaPanel
           storyId={storyId}
           length={length}
+          sequence={segments.length ? Math.max(...segments.map(s => s.sequence)) + 1 : 1}
           requestPrompt={gachaPrompt}
           onSelect={acceptGachaResult}
           onCancel={() => setGachaMode(false)}

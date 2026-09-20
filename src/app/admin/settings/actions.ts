@@ -1,4 +1,6 @@
-"use server"\n\nimport { setSystemConfig } from "@/lib/config-db"
+"use server"
+
+import { setSystemConfig } from "@/lib/config-db"
 import { revalidatePath } from "next/cache"
 
 export async function saveSettings(formData: FormData) {

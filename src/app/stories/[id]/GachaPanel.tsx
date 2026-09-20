@@ -13,9 +13,10 @@ const VARIANTS: { type: VariantType, label: string, color: string }[] = [
   { type: 'plot', label: '侧重情节转折', color: 'bg-purple-50/50 border-purple-200' },
 ]
 
-function GachaOption({ storyId, length, requestPrompt, variant, onSelect, isActive, onGenerateComplete }: {
+function GachaOption({ storyId, length, sequence, requestPrompt, variant, onSelect, isActive, onGenerateComplete }: {
   storyId: string
   length: string
+  sequence: number
   requestPrompt: string
   variant: { type: VariantType, label: string, color: string }
   onSelect: (content: string) => void
@@ -27,7 +28,7 @@ function GachaOption({ storyId, length, requestPrompt, variant, onSelect, isActi
   const { completion, complete, isLoading, stop } = useCompletion({
     api: '/api/generate',
     streamProtocol: 'data',
-    body: { storyId, length, variantType: variant.type, temperature: 0.85 },
+    body: { storyId, length, sequence, variantType: variant.type, temperature: 0.85 },
     onFinish: () => onGenerateComplete(),
     onError: () => onGenerateComplete(),
   })
@@ -62,9 +63,10 @@ function GachaOption({ storyId, length, requestPrompt, variant, onSelect, isActi
   )
 }
 
-export default function GachaPanel({ storyId, length, requestPrompt, onSelect, onCancel }: {
+export default function GachaPanel({ storyId, length, sequence, requestPrompt, onSelect, onCancel }: {
   storyId: string
   length: string
+  sequence: number
   requestPrompt: string
   onSelect: (content: string) => void
   onCancel: () => void
@@ -84,6 +86,7 @@ export default function GachaPanel({ storyId, length, requestPrompt, onSelect, o
         {VARIANTS.map(variant => (
           <GachaOption 
             key={variant.type}
+            sequence={sequence}
             storyId={storyId}
             length={length}
             requestPrompt={requestPrompt}
