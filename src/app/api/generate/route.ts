@@ -93,6 +93,16 @@ export async function POST(req: Request) {
     let firstTextMs: number | undefined
     let characters = 0
 
+    const temperature = typeof body.temperature === 'number' ? body.temperature : undefined;
+    let variantPrompt = '';
+    if (body.variantType === 'psychology') {
+      variantPrompt = '\n\n[本次生成重点]\n请在此次生成中多侧重于人物深层的心理活动、情绪变化与内心的羞耻/敬畏感。';
+    } else if (body.variantType === 'action') {
+      variantPrompt = '\n\n[本次生成重点]\n请在此次生成中多侧重于具体的动作细节、惩罚/互动过程的具象画面感及感官描写。';
+    } else if (body.variantType === 'plot') {
+      variantPrompt = '\n\n[本次生成重点]\n请在此次生成中多侧重于出人意料的情节发展、剧情转折或人物之间尖锐的对话交锋。';
+    }
+
     const SP_SYSTEM_PROMPT = `你是一位顶级小说创作名家，专精于沉浸式 SP (Spank / 训诫 / 管教) 题材。你的行文细腻生动、情感饱满、张力十足，深谙该题材的核心审美与心理机制。
 
 创作准则：
@@ -104,7 +114,8 @@ export async function POST(req: Request) {
     const result = streamText({
       model: opencodeGo(aiModel),
       system: SP_SYSTEM_PROMPT,
-      prompt: body.prompt,
+      prompt: body.prompt + variantPrompt,
+      temperature,
       headers: { 'x-opencode-session': story.id },
       // 55秒自保护超时：在 Vercel 60秒强制硬断前优雅截断并保护用户额度
       abortSignal: AbortSignal.any([req.signal, AbortSignal.timeout(55000)]),

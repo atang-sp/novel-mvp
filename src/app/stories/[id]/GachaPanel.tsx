@@ -1,0 +1,99 @@
+'use client'
+
+import { useCompletion } from '@ai-sdk/react'
+import { useState, useEffect } from 'react'
+import { Button } from '@/components/ui/button'
+import ReactMarkdown from 'react-markdown'
+import { Loader2, Check } from 'lucide-react'
+
+type VariantType = 'psychology' | 'action' | 'plot'
+const VARIANTS: { type: VariantType, label: string, color: string }[] = [
+  { type: 'psychology', label: '侧重心理刻画', color: 'bg-blue-50/50 border-blue-200' },
+  { type: 'action', label: '侧重动作细节', color: 'bg-rose-50/50 border-rose-200' },
+  { type: 'plot', label: '侧重情节转折', color: 'bg-purple-50/50 border-purple-200' },
+]
+
+function GachaOption({ storyId, length, requestPrompt, variant, onSelect, isActive, onGenerateComplete }: {
+  storyId: string
+  length: string
+  requestPrompt: string
+  variant: { type: VariantType, label: string, color: string }
+  onSelect: (content: string) => void
+  isActive: boolean
+  onGenerateComplete: () => void
+}) {
+  const [started, setStarted] = useState(false)
+  
+  const { completion, complete, isLoading, stop } = useCompletion({
+    api: '/api/generate',
+    streamProtocol: 'data',
+    body: { storyId, length, variantType: variant.type, temperature: 0.85 },
+    onFinish: () => onGenerateComplete(),
+    onError: () => onGenerateComplete(),
+  })
+
+  useEffect(() => {
+    if (isActive && !started) {
+      setStarted(true)
+      void complete(requestPrompt)
+    }
+  }, [isActive, started, complete, requestPrompt])
+
+  return (
+    <div className={`flex flex-col h-[500px] sm:h-[600px] border rounded-xl p-4 transition-all shadow-sm ${variant.color}`}>
+      <div className="flex items-center justify-between mb-4 border-b pb-2 border-stone-200/50">
+        <h3 className="font-semibold text-stone-700 flex items-center gap-2">
+          {variant.label}
+          {isLoading && <Loader2 className="h-3 w-3 animate-spin text-stone-400" />}
+        </h3>
+      </div>
+      <div className="flex-1 overflow-auto prose prose-sm prose-stone mb-4 prose-p:indent-6">
+        <ReactMarkdown>{completion || '正在连接并生成中...'}</ReactMarkdown>
+        {isLoading && <span className="writing-dot inline-block h-4 w-1 rounded-full bg-amber-600 ml-1" />}
+      </div>
+      <div className="flex justify-between items-center mt-auto pt-4 border-t border-stone-200/50">
+        <Button variant="outline" size="sm" onClick={() => stop()} disabled={!isLoading}>停止</Button>
+        <Button size="sm" onClick={() => onSelect(completion)} disabled={isLoading || !completion} className="bg-stone-900 hover:bg-stone-800 text-white">
+          <Check className="h-4 w-4 mr-1" />
+          就选这个
+        </Button>
+      </div>
+    </div>
+  )
+}
+
+export default function GachaPanel({ storyId, length, requestPrompt, onSelect, onCancel }: {
+  storyId: string
+  length: string
+  requestPrompt: string
+  onSelect: (content: string) => void
+  onCancel: () => void
+}) {
+
+  return (
+    <div className="fixed inset-0 z-50 flex flex-col bg-white/80 backdrop-blur-sm p-4 sm:p-8">
+      <div className="flex justify-between items-center mb-6 max-w-7xl mx-auto w-full">
+        <div>
+          <h2 className="text-2xl font-bold text-stone-800">抽卡续写</h2>
+          <p className="text-stone-500 text-sm mt-1">系统正为您生成 3 个不同侧重点的结果。选择最喜欢的一个。</p>
+        </div>
+        <Button variant="ghost" onClick={onCancel}>放弃本次抽卡</Button>
+      </div>
+      
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-4 max-w-7xl mx-auto w-full flex-1 overflow-y-auto pb-20">
+        {VARIANTS.map(variant => (
+          <GachaOption 
+            key={variant.type}
+            storyId={storyId}
+            length={length}
+            requestPrompt={requestPrompt}
+            variant={variant}
+            isActive={true}
+            onSelect={onSelect}
+            onGenerateComplete={() => {}}
+          />
+        ))}
+      </div>
+    </div>
+  )
+}

@@ -6,11 +6,12 @@ import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { saveSegment } from './actions'
 import ReactMarkdown from 'react-markdown'
-import { BookOpen, ChevronLeft, ChevronRight, Loader2, Square, RotateCcw, Check, Copy, Share2, Download } from 'lucide-react'
+import { BookOpen, ChevronLeft, ChevronRight, Loader2, Square, RotateCcw, Check, Copy, Share2, Download, Dices, Sparkles } from 'lucide-react'
 import ProgressStatus from '@/components/ProgressStatus'
 import { chapterLengths, type ChapterLength } from '@/lib/chapter-lengths'
 import StoryExportModal from '@/components/StoryExportModal'
 import StoryShareModal from '@/components/StoryShareModal'
+import GachaPanel from './GachaPanel'
 
 type Segment = { id: string; content: string; sequence: number }
 type Draft = { id: string; content: string; prompt: string; sequence: number }
@@ -43,6 +44,10 @@ export default function ReaderClient({ storyId, title, initialSegments, premise,
   const [isPublic, setIsPublic] = useState(initialIsPublic)
   const [theme, setTheme] = useState<'paper' | 'eye' | 'night'>('paper')
   const [fontSize, setFontSize] = useState<'sm' | 'base' | 'lg'>('base')
+  const [gachaMode, setGachaMode] = useState(false)
+  const [gachaPrompt, setGachaPrompt] = useState('')
+  const [plotSuggestions, setPlotSuggestions] = useState<string[]>([])
+  const [fetchingSuggestions, setFetchingSuggestions] = useState(false)
   const generating = useRef(false)
   const paused = useRef(false)
   const autoStarted = useRef(false)
@@ -107,6 +112,26 @@ export default function ReaderClient({ storyId, title, initialSegments, premise,
     window.history.replaceState(null, '', url)
   }, [])
 
+  const fetchSuggestions = useCallback(async (text: string) => {
+    if (!text.trim()) return
+    setFetchingSuggestions(true)
+    try {
+      const res = await fetch('/api/suggest-plot', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text })
+      })
+      if (res.ok) {
+        const data = await res.json()
+        if (Array.isArray(data) && data.length > 0) setPlotSuggestions(data)
+      }
+    } catch (err) {
+      console.error('Failed to fetch plot suggestions', err)
+    } finally {
+      setFetchingSuggestions(false)
+    }
+  }, [])
+
   const persistDraft = useCallback(async (finished: Draft) => {
     if (!finished.content.trim()) return
     setIsSaving(true)
@@ -119,12 +144,16 @@ export default function ReaderClient({ storyId, title, initialSegments, premise,
       setCompletion('')
       setInstruction('')
       setNotice('')
+      setPlotSuggestions([])
       setJustSaved(true)
       try { localStorage.removeItem(storageKey) } catch { /* Already saved remotely. */ }
+      
+      // Fetch suggestions asynchronously
+      void fetchSuggestions(finished.content)
     } catch {
       setSaveError('保存未确认，正文已保留。请重试保存，不会重复创建本章。')
     } finally { setIsSaving(false) }
-  }, [storyId, storageKey, selectChapter, setCompletion])
+  }, [storyId, storageKey, selectChapter, setCompletion, fetchSuggestions])
 
   const handleGenerate = useCallback(async (resume = false, customInstruction?: string) => {
     if (generating.current || isSaving || saveError || (draft && !resume)) return
@@ -180,6 +209,45 @@ ${customInstruction || instruction || '继续推进剧情，刻画人物的动�
       setIsGenerating(false)
     }
   }, [complete, draft, draftText, instruction, isSaving, length, persistDraft, premise, saveError, segments, setCompletion, storyId])
+
+  const handleGachaMode = useCallback(() => {
+    if (generating.current || isSaving || saveError || draft) return
+    const sequence = segments.length ? Math.max(...segments.map(segment => segment.sequence)) + 1 : 1
+    const prompt = `
+[设定与背景]
+${premise}
+
+[创作约束]
+角色卡中的身份、性格、关系和经历是连续创作的依据，不要擅自改写或与之矛盾。
+涉及受罚、管教、训诫、心理羞耻与亲密互动场景时，务必写足受罚姿态（如光臀伏撑、当面请罚、双手撑稳）、戒尺与巴掌破风着肉声与皮肉痛感积累、大声报数、晾臀反省与事后上药安抚等真实细节，避免抽象含糊或一笔带过。
+如通用开场与角色卡冲突，以角色卡为准，调整称呼和背景使之兼容。
+“第一章开场”只用于第一章；后续章节承接最新正文，不要重复开场。
+
+[前文回顾]
+${segments.slice(-3).map(segment => `第 ${segment.sequence} 章\n${segment.content}`).join('\n\n')}
+
+[作者要求]
+${instruction || '继续推进剧情，刻画人物的动作、对话和心理。'}
+
+[章节要求]
+只创作第 ${sequence} 章。围绕一个主要情节展开，结尾自然收束或留悬念。
+分成短自然段，每段约 80–150 字，段落之间空一行。直接从第一段正文开始，不要先列计划或大纲。
+不要另起下一章，不要输出章节编号、标题、自我介绍或总结。
+`
+    const requestPrompt = `${prompt}\n\n[本次输出篇幅]\n本次约 ${chapterLengths[length].range}，优先完成一个集中场景；已有正文时只补完本章，不再另开章节。`
+    setGachaPrompt(requestPrompt)
+    setGachaMode(true)
+  }, [draft, instruction, isSaving, length, premise, saveError, segments])
+
+  const acceptGachaResult = useCallback(async (content: string) => {
+    if (!content.trim()) return
+    setGachaMode(false)
+    const sequence = segments.length ? Math.max(...segments.map(segment => segment.sequence)) + 1 : 1
+    const newDraft: Draft = { id: crypto.randomUUID(), sequence, prompt: gachaPrompt, content }
+    setDraft(newDraft)
+    setCompletion('')
+    await persistDraft(newDraft)
+  }, [gachaPrompt, persistDraft, segments, setCompletion])
 
   useEffect(() => {
     if (draftReady && !draft && initAutoStart && segments.length === 0 && !autoStarted.current) {
@@ -366,14 +434,37 @@ ${customInstruction || instruction || '继续推进剧情，刻画人物的动�
               </select>
             </label>
           </div>
+          {plotSuggestions.length > 0 && !draft && !busy && (
+            <div className="flex flex-wrap gap-2 mb-2">
+              <span className="text-[10px] uppercase text-stone-400 font-semibold tracking-wider self-center mr-1">灵感提示</span>
+              {plotSuggestions.map((suggestion, idx) => (
+                <button key={idx} onClick={() => setInstruction(suggestion)}
+                  className="text-xs bg-stone-100 hover:bg-stone-200 text-stone-600 px-3 py-1.5 rounded-full transition-colors text-left flex items-center">
+                  <Sparkles className="w-3 h-3 mr-1.5 text-stone-400" />
+                  {suggestion}
+                </button>
+              ))}
+            </div>
+          )}
           <div className="flex items-end gap-3">
             <Textarea id="chapter-instruction" value={instruction} onChange={event => setInstruction(event.target.value)} rows={2}
-              placeholder="例如：两人终于谈起那次误会，多写对话…" disabled={busy || !!draft} className="min-w-0 flex-1 resize-none bg-stone-50 text-sm focus:bg-white" />
+              placeholder={fetchingSuggestions ? '正在构思剧情灵感...' : '例如：两人终于谈起那次误会，多写对话…'} disabled={busy || !!draft} className="min-w-0 flex-1 resize-none bg-stone-50 text-sm focus:bg-white" />
             {isGenerating || isLoading ? <Button variant="outline" onClick={() => { paused.current = true; stop() }} className="mb-0.5 h-10"><Square aria-hidden="true" className="h-3 w-3" />停止</Button>
-              : <Button onClick={() => draft ? (saveError ? void persistDraft({ ...draft, content: draftText }) : void handleGenerate(true)) : void handleGenerate()} disabled={isSaving || !draftReady} className="mb-0.5 h-10 bg-stone-900 hover:bg-stone-800 text-white shadow-xs">
-                {isSaving && <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" />}
-                {isSaving ? '保存中…' : saveError ? '重试保存' : draft ? (draftText.trim() ? '接着写本章' : '重试本章') : `创作第 ${nextSequence} 章`}
-              </Button>}
+              : (
+                <div className="flex flex-col gap-2">
+                  <Button onClick={() => draft ? (saveError ? void persistDraft({ ...draft, content: draftText }) : void handleGenerate(true)) : void handleGenerate()} disabled={isSaving || !draftReady} className="mb-0.5 h-10 bg-stone-900 hover:bg-stone-800 text-white shadow-xs">
+                    {isSaving && <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" />}
+                    {isSaving ? '保存中…' : saveError ? '重试保存' : draft ? (draftText.trim() ? '接着写本章' : '重试本章') : `创作第 ${nextSequence} 章`}
+                  </Button>
+                  {!draft && !saveError && (
+                    <Button onClick={handleGachaMode} variant="outline" size="sm" disabled={isSaving || !draftReady} className="h-8 text-xs border-amber-200 bg-amber-50/50 hover:bg-amber-100/50 text-amber-700">
+                      <Dices aria-hidden="true" className="h-3 w-3 mr-1" />
+                      抽卡 (消耗3点)
+                    </Button>
+                  )}
+                </div>
+              )
+            }
           </div>
           <p className="text-[11px] text-stone-400 text-center">短章更快进入正文 · 内容逐段流式显示 · 完成后自动保存</p>
         </div>
@@ -395,6 +486,16 @@ ${customInstruction || instruction || '继续推进剧情，刻画人物的动�
         initialIsPublic={isPublic}
         onStatusChange={setIsPublic}
       />
+
+      {gachaMode && (
+        <GachaPanel
+          storyId={storyId}
+          length={length}
+          requestPrompt={gachaPrompt}
+          onSelect={acceptGachaResult}
+          onCancel={() => setGachaMode(false)}
+        />
+      )}
     </div>
   )
 }
