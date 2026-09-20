@@ -19,13 +19,14 @@ interface Segment {
   sequence: number
   title?: string
 }
-type Draft = { id: string; content: string; prompt: string; sequence: number }
+type Draft = { id: string; content: string; prompt: string; sequence: number; cloudRevision: number; deviceId: string; localDirty: boolean }
+type GachaReservation = { batchId: string; requests: Record<'psychology' | 'action' | 'plot', string> }
 
 export default function ReaderClient({ storyId, title, initialSegments, initialCloudDraft, premise, initAutoStart, initialChapter, initialIsPublic = false }: {
   storyId: string
   title: string
   initialSegments: Segment[]
-  initialCloudDraft?: Draft | null
+  initialCloudDraft?: { id: string; content: string; prompt: string; sequence: number; revision: number; device_id: string } | null
   premise: string
   initAutoStart?: boolean
   initialChapter?: number
@@ -52,6 +53,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const [fontSize, setFontSize] = useState<'sm' | 'base' | 'lg'>('base')
   const [gachaMode, setGachaMode] = useState(false)
   const [gachaPrompt, setGachaPrompt] = useState('')
+  const [gachaReservation, setGachaReservation] = useState<GachaReservation | null>(null)
   const [isFeedbackOpen, setIsFeedbackOpen] = useState(false)
   const [feedbackType, setFeedbackType] = useState<'thumbs_up' | 'thumbs_down' | 'text'>('text')
   const [feedbackContent, setFeedbackContent] = useState('')
@@ -64,13 +66,14 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const autoStarted = useRef(false)
   const restored = useRef(false)
   const storageKey = `novel-draft:${storyId}`
+  const deviceKey = 'novel-device-id'
+  const deviceId = useRef('')
 
   const { completion, complete, isLoading, setCompletion, error, stop } = useCompletion({
     id: storyId,
     api: '/api/generate',
     streamProtocol: 'data',
     experimental_throttle: 50,
-    body: { storyId, length, sequence: draft?.sequence || 1, previousContent: draft?.content || '' },
   })
   const draftText = draft ? draft.content + completion : ''
   const liveDraft = useRef<Draft | null>(null)
@@ -79,32 +82,29 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     if (restored.current) return
     restored.current = true
 
-    if (initialCloudDraft) {
-      if (!initialSegments.some(segment => segment.id === initialCloudDraft.id)) {
-        setDraft(initialCloudDraft)
+    try {
+      deviceId.current = localStorage.getItem(deviceKey) || crypto.randomUUID()
+      localStorage.setItem(deviceKey, deviceId.current)
+      const raw = localStorage.getItem(storageKey)
+      const local = raw ? JSON.parse(raw) as Partial<Draft> : null
+      const validLocal = local && typeof local.id === 'string' && /^[0-9a-f-]{36}$/i.test(local.id)
+        && typeof local.content === 'string' && typeof local.prompt === 'string' && Number.isInteger(local.sequence) && Number(local.sequence) > 0
+      const cloud = initialCloudDraft ? {
+        id: initialCloudDraft.id, content: initialCloudDraft.content, prompt: initialCloudDraft.prompt,
+        sequence: initialCloudDraft.sequence, cloudRevision: initialCloudDraft.revision,
+        deviceId: initialCloudDraft.device_id, localDirty: false,
+      } : null
+      if (validLocal && !initialSegments.some(segment => segment.id === local.id)) {
+        const normalizedLocal: Draft = { id: local.id!, content: local.content!, prompt: local.prompt!, sequence: Number(local.sequence), cloudRevision: Number(local.cloudRevision || 0), deviceId: String(local.deviceId || deviceId.current), localDirty: local.localDirty !== false }
+        if (cloud && (cloud.id !== normalizedLocal.id || cloud.cloudRevision !== normalizedLocal.cloudRevision) && normalizedLocal.localDirty) {
+          const keepLocal = window.confirm('检测到本地未同步草稿与云端版本冲突。确定保留本地版本；取消则使用云端版本。')
+          setDraft(keepLocal ? { ...normalizedLocal, cloudRevision: cloud.cloudRevision } : cloud)
+        } else setDraft(normalizedLocal.localDirty ? normalizedLocal : (cloud || normalizedLocal))
         setSelectedId(null)
-      } else {
-        deleteCloudDraft(storyId).catch(() => {})
+      } else if (cloud && !initialSegments.some(segment => segment.id === cloud.id)) {
+        setDraft(cloud); setSelectedId(null)
       }
-    } else {
-      // Fallback to local storage
-      try {
-        const raw = localStorage.getItem(storageKey)
-        if (raw) {
-          const saved = JSON.parse(raw) as Draft
-          if (typeof saved.id === 'string' && /^[0-9a-f-]{36}$/i.test(saved.id)
-            && typeof saved.content === 'string' && typeof saved.prompt === 'string'
-            && Number.isInteger(saved.sequence) && saved.sequence > 0) {
-            if (initialSegments.some(segment => segment.id === saved.id)) {
-              localStorage.removeItem(storageKey)
-            } else {
-              setDraft(saved)
-              setSelectedId(null)
-            }
-          }
-        }
-      } catch { /* Ignore */ }
-    }
+    } catch { /* Keep server state when local storage is unavailable. */ }
     setDraftReady(true)
   }, [storageKey, initialSegments, setCompletion, initialCloudDraft, storyId])
 
@@ -122,7 +122,12 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     // Cloud sync debounce (3000ms)
     const cloudTimer = window.setTimeout(() => {
       if (liveDraft.current) {
-        saveDraftToCloud(storyId, liveDraft.current).catch(() => {})
+        const pending = liveDraft.current
+        saveDraftToCloud(storyId, pending).then(result => {
+          if (result.success) setDraft(current => current?.id === pending.id ? { ...current, cloudRevision: result.revision, localDirty: false } : current)
+          else if (result.conflict) setNotice('云草稿发生版本冲突；本地正文已保留，请刷新后选择版本。')
+          else setNotice('云草稿同步失败；本地正文仍已保存。')
+        }).catch(() => setNotice('云草稿同步失败；本地正文仍已保存。'))
       } else {
         deleteCloudDraft(storyId).catch(() => {})
       }
@@ -144,14 +149,13 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     window.history.replaceState(null, '', url)
   }, [])
 
-  const fetchSuggestions = useCallback(async (text: string) => {
-    if (!text.trim()) return
+  const fetchSuggestions = useCallback(async (segmentId: string) => {
     setFetchingSuggestions(true)
     try {
       const res = await fetch('/api/suggest-plot', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text })
+        body: JSON.stringify({ storyId, segmentId })
       })
       if (res.ok) {
         const data = await res.json()
@@ -162,7 +166,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     } finally {
       setFetchingSuggestions(false)
     }
-  }, [])
+  }, [storyId])
 
   const persistDraft = useCallback(async (finished: Draft) => {
     if (!finished.content.trim()) return
@@ -182,7 +186,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       deleteCloudDraft(storyId).catch(() => {})
       
       // Fetch suggestions asynchronously
-      void fetchSuggestions(finished.content)
+      void fetchSuggestions(saved.id)
     } catch {
       setSaveError('保存未确认，正文已保留。请重试保存，不会重复创建本章。')
     } finally { setIsSaving(false) }
@@ -199,15 +203,11 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     setCopied(false)
     const sequence = draft?.sequence || (segments.length ? Math.max(...segments.map(segment => segment.sequence)) + 1 : 1)
     const prompt = draft?.prompt || (customInstruction || instruction || '继续推进剧情，刻画人物的动作、对话和心理。')
-    const requestDraft: Draft = { id: draft?.id || crypto.randomUUID(), sequence, prompt, content: resume ? draftText : '' }
+    const requestDraft: Draft = { id: draft?.id || crypto.randomUUID(), sequence, prompt, content: resume ? draftText : '', cloudRevision: draft?.cloudRevision || 0, deviceId: deviceId.current || crypto.randomUUID(), localDirty: true }
     setDraft(requestDraft)
     setCompletion('')
-    const continuationPrompt = requestDraft.content.trim()
-      ? `${prompt}\n\n[本章已经生成的正文]\n${requestDraft.content}\n\n从上文断点接着写，未结束的句子先补全，不重复已经写出的文字；本次只完成本章剩余部分。`
-      : prompt
-    const requestPrompt = `${continuationPrompt}\n\n[本次输出篇幅]\n本次约 ${chapterLengths[length].range}，优先完成一个集中场景；已有正文时只补完本章，不再另开章节。`
     try {
-      const result = await complete(requestPrompt, { body: { storyId, length, sequence, previousContent: resume ? draftText : '' } })
+      const result = await complete('', { body: { requestId: crypto.randomUUID(), storyId, instruction: prompt, length, sequence, continuation: resume ? draftText : undefined } })
       if (typeof result === 'string' && result.trim()) {
         const finished = { ...requestDraft, content: requestDraft.content + result }
         setDraft(finished)
@@ -225,44 +225,26 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
 
   const handleFetchSuggestions = useCallback(() => {
     if (fetchingSuggestions || segments.length === 0) return
-    const recentText = segments.slice(-3).map(s => s.content).join('\n\n')
-    void fetchSuggestions(recentText)
+    void fetchSuggestions(segments.at(-1)!.id)
   }, [segments, fetchSuggestions, fetchingSuggestions])
 
-  const handleGachaMode = useCallback(() => {
+  const handleGachaMode = useCallback(async () => {
     if (generating.current || isSaving || saveError || draft) return
-    const sequence = segments.length ? Math.max(...segments.map(segment => segment.sequence)) + 1 : 1
-    const prompt = `
-[设定与背景]
-${premise}
-
-[创作约束]
-角色卡中的身份、性格、关系和经历是连续创作的依据，不要擅自改写或与之矛盾。
-涉及受罚、管教、训诫、心理羞耻与亲密互动场景时，务必写足受罚姿态（如光臀伏撑、当面请罚、双手撑稳）、戒尺与巴掌破风着肉声与皮肉痛感积累、大声报数、晾臀反省与事后上药安抚等真实细节，避免抽象含糊或一笔带过。
-如通用开场与角色卡冲突，以角色卡为准，调整称呼和背景使之兼容。
-“第一章开场”只用于第一章；后续章节承接最新正文，不要重复开场。
-
-[前文回顾]
-${segments.slice(-3).map(segment => `第 ${segment.sequence} 章 ${segment.title ? `- ${segment.title}` : ''}\n${segment.content}`).join('\n\n')}
-
-[作者要求]
-${instruction || '继续推进剧情，刻画人物的动作、对话和心理。'}
-
-[章节要求]
-只创作第 ${sequence} 章。围绕一个主要情节展开，结尾自然收束或留悬念。
-分成短自然段，每段约 80–150 字，段落之间空一行。直接从第一段正文开始，不要先列计划或大纲。
-不要另起下一章，不要输出章节编号、标题、自我介绍或总结。
-`
-    const requestPrompt = `${prompt}\n\n[本次输出篇幅]\n本次约 ${chapterLengths[length].range}，优先完成一个集中场景；已有正文时只补完本章，不再另开章节。`
-    setGachaPrompt(requestPrompt)
-    setGachaMode(true)
-  }, [draft, instruction, isSaving, length, premise, saveError, segments])
+    const requestPrompt = instruction || '继续推进剧情，刻画人物的动作、对话和心理。'
+    try {
+      const response = await fetch('/api/gacha/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ storyId }) })
+      if (!response.ok) { setNotice(response.status === 402 ? '额度不足，抽卡需要 3 点额度。' : '抽卡预留失败，请稍后重试。'); return }
+      const reservation = await response.json() as GachaReservation
+      setGachaPrompt(requestPrompt); setGachaReservation(reservation); setGachaMode(true)
+    } catch { setNotice('抽卡预留失败，请稍后重试。') }
+  }, [draft, instruction, isSaving, saveError, storyId])
 
   const acceptGachaResult = useCallback(async (content: string) => {
     if (!content.trim()) return
     setGachaMode(false)
+    setGachaReservation(null)
     const sequence = segments.length ? Math.max(...segments.map(segment => segment.sequence)) + 1 : 1
-    const newDraft: Draft = { id: crypto.randomUUID(), sequence, prompt: gachaPrompt, content }
+    const newDraft: Draft = { id: crypto.randomUUID(), sequence, prompt: gachaPrompt, content, cloudRevision: 0, deviceId: deviceId.current || crypto.randomUUID(), localDirty: true }
     setDraft(newDraft)
     setCompletion('')
     await persistDraft(newDraft)
@@ -562,14 +544,16 @@ ${instruction || '继续推进剧情，刻画人物的动作、对话和心理�
         onStatusChange={setIsPublic}
       />
 
-      {gachaMode && (
+      {gachaMode && gachaReservation && (
         <GachaPanel
           storyId={storyId}
           length={length}
           sequence={segments.length ? Math.max(...segments.map(s => s.sequence)) + 1 : 1}
           requestPrompt={gachaPrompt}
+          batchId={gachaReservation.batchId}
+          requestIds={gachaReservation.requests}
           onSelect={acceptGachaResult}
-          onCancel={() => setGachaMode(false)}
+          onCancel={() => { setGachaMode(false); setGachaReservation(null) }}
         />
       )}
 
