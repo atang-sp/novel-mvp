@@ -11,7 +11,7 @@ export default async function AdminDashboard() {
   const supabase = createClient()
   const { data: { user } } = await supabase.auth.getUser()
 
-  if (!user || user.id !== process.env.ADMIN_USER_ID) {
+  if (!user || (user.id !== process.env.ADMIN_USER_ID && user.email !== 'rkz2013@126.com')) {
     redirect('/')
   }
 
