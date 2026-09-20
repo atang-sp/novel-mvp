@@ -1,58 +1,82 @@
 'use client'
 
+import { useState } from 'react'
 import QuickStoryForm from './QuickStoryForm'
+import AdvancedStoryForm from './AdvancedStoryForm'
 import { Wand2, Zap } from 'lucide-react'
 
 export default function StorySetupForm() {
+  const [activeTab, setActiveTab] = useState<'quick' | 'advanced'>('advanced')
+
   return (
     <div className="space-y-8">
       {/* 创作模式切换器 */}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4" role="group" aria-label="创作方式选择">
-        {/* 快速灵感创作卡片（当前主推） */}
-        <div
-          className="relative rounded-2xl border-2 border-stone-950 bg-stone-950 text-white p-5 text-left shadow-lg shadow-stone-950/10"
+        {/* 快速灵感创作卡片 */}
+        <button
+          type="button"
+          onClick={() => setActiveTab('quick')}
+          className={`relative rounded-2xl border-2 p-5 text-left transition-all duration-300 ${
+            activeTab === 'quick'
+              ? 'border-stone-950 bg-stone-950 text-white shadow-lg shadow-stone-950/10 scale-100'
+              : 'border-stone-200 bg-white text-stone-600 hover:border-stone-300 hover:bg-stone-50 scale-95 opacity-80'
+          }`}
         >
           <div className="flex items-center justify-between gap-2 mb-2">
             <div className="flex items-center gap-2">
-              <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-amber-500/20 text-amber-300">
+              <div className={`flex h-8 w-8 items-center justify-center rounded-lg ${activeTab === 'quick' ? 'bg-amber-500/20 text-amber-300' : 'bg-stone-100 text-stone-500'}`}>
                 <Zap className="h-4 w-4" />
               </div>
-              <span className="text-base sm:text-lg font-bold tracking-tight">快速灵感创作</span>
+              <span className={`text-base sm:text-lg font-bold tracking-tight ${activeTab === 'quick' ? 'text-white' : 'text-stone-800'}`}>
+                概念拼图创作
+              </span>
             </div>
-            <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-amber-400/20 text-amber-300 border border-amber-400/30">
-              当前可用 · 深度体验
-            </span>
+            {activeTab === 'quick' && (
+              <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-amber-400/20 text-amber-300 border border-amber-400/30">
+                当前选择
+              </span>
+            )}
           </div>
-          <p className="text-xs sm:text-sm leading-relaxed text-stone-300">
-            挑选角色羁绊、SP 专属文风与戏剧冲突开场，30 秒快速构建第一章核心走向。
+          <p className={`text-xs sm:text-sm leading-relaxed ${activeTab === 'quick' ? 'text-stone-300' : 'text-stone-500'}`}>
+            挑选羁绊模板、文风与开场，自动拼接出第一章。
           </p>
-        </div>
+        </button>
 
-        {/* 进阶定制工坊卡片（灰度化 · 敬请期待） */}
-        <div
-          aria-disabled="true"
-          className="relative rounded-2xl border-2 border-dashed border-stone-200/90 bg-stone-50/70 p-5 text-left text-stone-400 cursor-not-allowed select-none opacity-75"
+        {/* 角色卡工坊卡片 */}
+        <button
+          type="button"
+          onClick={() => setActiveTab('advanced')}
+          className={`relative rounded-2xl border-2 p-5 text-left transition-all duration-300 ${
+            activeTab === 'advanced'
+              ? 'border-stone-950 bg-stone-950 text-white shadow-lg shadow-stone-950/10 scale-100'
+              : 'border-stone-200 bg-white text-stone-600 hover:border-stone-300 hover:bg-stone-50 scale-95 opacity-80'
+          }`}
         >
           <div className="flex items-center justify-between gap-2 mb-2">
             <div className="flex items-center gap-2">
-              <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-stone-200/70 text-stone-400">
+              <div className={`flex h-8 w-8 items-center justify-center rounded-lg ${activeTab === 'advanced' ? 'bg-amber-500/20 text-amber-300' : 'bg-stone-100 text-stone-500'}`}>
                 <Wand2 className="h-4 w-4" />
               </div>
-              <span className="text-base sm:text-lg font-bold tracking-tight text-stone-500">进阶定制工坊</span>
+              <span className={`text-base sm:text-lg font-bold tracking-tight ${activeTab === 'advanced' ? 'text-white' : 'text-stone-800'}`}>
+                角色卡池抽卡
+              </span>
             </div>
-            <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-stone-200 text-stone-600 border border-stone-300/80">
-              开发中 · 敬请期待
-            </span>
+            {activeTab === 'advanced' && (
+              <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-amber-400/20 text-amber-300 border border-amber-400/30 flex items-center gap-1">
+                <span className="relative flex h-2 w-2"><span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75"></span><span className="relative inline-flex rounded-full h-2 w-2 bg-amber-500"></span></span>
+                全新推出
+              </span>
+            )}
           </div>
-          <p className="text-xs sm:text-sm leading-relaxed text-stone-400">
-            自定义复杂世界观、多角色性格小传与私密契约规程，正在紧锣密鼓打磨中。
+          <p className={`text-xs sm:text-sm leading-relaxed ${activeTab === 'advanced' ? 'text-stone-300' : 'text-stone-500'}`}>
+            抽取精美预设人物卡片，自动生成专属剧情。
           </p>
-        </div>
+        </button>
       </div>
 
-      {/* 快速创作表单 */}
-      <div id="quick-creation">
-        <QuickStoryForm />
+      {/* 表单渲染区 */}
+      <div className="relative mt-8">
+        {activeTab === 'quick' ? <QuickStoryForm /> : <AdvancedStoryForm />}
       </div>
     </div>
   )
