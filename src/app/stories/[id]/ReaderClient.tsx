@@ -223,6 +223,12 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     }
   }, [complete, draft, draftText, instruction, isSaving, length, persistDraft, saveError, segments, setCompletion, storyId])
 
+  const handleFetchSuggestions = useCallback(() => {
+    if (fetchingSuggestions || segments.length === 0) return
+    const recentText = segments.slice(-3).map(s => s.content).join('\n\n')
+    void fetchSuggestions(recentText)
+  }, [segments, fetchSuggestions, fetchingSuggestions])
+
   const handleGachaMode = useCallback(() => {
     if (generating.current || isSaving || saveError || draft) return
     const sequence = segments.length ? Math.max(...segments.map(segment => segment.sequence)) + 1 : 1
@@ -520,10 +526,16 @@ ${instruction || '继续推进剧情，刻画人物的动作、对话和心理�
                     {isSaving ? '保存中…' : saveError ? '重试保存' : draft ? (draftText.trim() ? '接着写本章' : '重试本章') : `创作第 ${nextSequence} 章`}
                   </Button>
                   {!draft && !saveError && (
-                    <Button onClick={handleGachaMode} variant="outline" size="sm" disabled={isSaving || !draftReady} className="h-8 text-xs border-amber-200 bg-amber-50/50 hover:bg-amber-100/50 text-amber-700">
-                      <Dices aria-hidden="true" className="h-3 w-3 mr-1" />
-                      抽卡 (消耗3点)
-                    </Button>
+                    <div className="flex gap-2">
+                      <Button onClick={handleFetchSuggestions} variant="outline" size="sm" disabled={fetchingSuggestions || !draftReady} className="flex-1 h-8 text-xs border-blue-200 bg-blue-50/50 hover:bg-blue-100/50 text-blue-700 px-2">
+                        {fetchingSuggestions ? <Loader2 aria-hidden="true" className="h-3 w-3 mr-1 animate-spin" /> : <Sparkles aria-hidden="true" className="h-3 w-3 mr-1" />}
+                        {fetchingSuggestions ? '构思中...' : '剧情走向'}
+                      </Button>
+                      <Button onClick={handleGachaMode} variant="outline" size="sm" disabled={isSaving || !draftReady} className="flex-1 h-8 text-xs border-amber-200 bg-amber-50/50 hover:bg-amber-100/50 text-amber-700 px-2">
+                        <Dices aria-hidden="true" className="h-3 w-3 mr-1" />
+                        抽卡(消耗3点)
+                      </Button>
+                    </div>
                   )}
                 </div>
               )
