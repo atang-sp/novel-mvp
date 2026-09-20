@@ -2,8 +2,13 @@ import { createClient } from '@/utils/supabase/server'
 import Link from 'next/link'
 import { BookOpen, Feather, Globe, Lock, Plus, Sparkles, ArrowRight, ExternalLink } from 'lucide-react'
 import { redirect } from 'next/navigation'
+import { WelcomeModal } from './WelcomeModal'
 
-export default async function StoriesPage() {
+export default async function StoriesPage({
+  searchParams,
+}: {
+  searchParams: { [key: string]: string | undefined }
+}) {
   const supabase = createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) redirect('/login')
@@ -44,6 +49,16 @@ export default async function StoriesPage() {
 
   return (
     <div className="max-w-5xl mx-auto px-4 sm:px-6 py-8 sm:py-10 space-y-8">
+      {searchParams?.welcome === 'true' && (
+        <WelcomeModal
+          username={searchParams.username || ''}
+          forumScore={searchParams.forumScore || '0'}
+          bonusCredits={searchParams.bonusCredits || '0'}
+          baseCredits={searchParams.baseCredits || '20'}
+          totalCredits={searchParams.totalCredits || '20'}
+        />
+      )}
+
       {/* 头部标题与新建按钮 */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>

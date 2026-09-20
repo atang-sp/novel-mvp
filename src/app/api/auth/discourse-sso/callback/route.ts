@@ -109,6 +109,7 @@ export async function GET(request: NextRequest) {
 
   let userId: string
   const password = deterministicPassword(externalId)
+  let redirectUrl = `${siteUrl}${next}`
 
   if (existingUser) {
     userId = existingUser.id
@@ -166,10 +167,20 @@ export async function GET(request: NextRequest) {
     if (balanceError) {
       console.error('[Discourse SSO] 初始化余额失败:', balanceError)
     }
+
+    // 注入 Welcome 参数供前端读取展示礼包弹窗
+    const urlObj = new URL(redirectUrl, siteUrl)
+    urlObj.searchParams.set('welcome', 'true')
+    urlObj.searchParams.set('username', username)
+    urlObj.searchParams.set('forumScore', forumScore.toString())
+    urlObj.searchParams.set('bonusCredits', bonusCredits.toString())
+    urlObj.searchParams.set('baseCredits', baseCredits.toString())
+    urlObj.searchParams.set('totalCredits', totalCredits.toString())
+    redirectUrl = urlObj.toString()
   }
 
   // ── 7. 静默登录并直接将 Session Cookies 注入重定向 Response ────────────────
-  const response = NextResponse.redirect(`${siteUrl}${next}`)
+  const response = NextResponse.redirect(redirectUrl)
 
   const supabase = createServerClient(
     SUPABASE_URL,
