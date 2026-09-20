@@ -3,6 +3,7 @@ import { createClient as createSupabaseClient } from '@supabase/supabase-js'
 import { redirect } from 'next/navigation'
 import { Users, Zap, MessageSquare, Settings } from 'lucide-react'
 import Link from 'next/link'
+import { InviteCodeManager } from './InviteCodeManager'
 
 export const dynamic = 'force-dynamic'
 
@@ -94,6 +95,9 @@ export default async function AdminDashboard() {
             </div>
           </div>
         </div>
+
+        {/* Invite Codes */}
+        <InviteCodeManager />
 
         {/* Feedbacks */}
         <div className="bg-white rounded-2xl border border-stone-200 shadow-sm overflow-hidden">
