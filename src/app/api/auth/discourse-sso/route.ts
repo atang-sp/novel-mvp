@@ -8,7 +8,6 @@
 
 import { NextResponse } from 'next/server'
 import crypto from 'crypto'
-import { createClient } from '@supabase/supabase-js'
 
 const DISCOURSE_URL = 'https://atang-sp.run.place'
 const SSO_SECRET = process.env.DISCOURSE_SSO_SECRET!
@@ -16,15 +15,6 @@ const SSO_SECRET = process.env.DISCOURSE_SSO_SECRET!
 /** 用 HMAC-SHA256 对 payload 签名 */
 function hmacSha256(payload: string, secret: string): string {
   return crypto.createHmac('sha256', secret).update(payload).digest('hex')
-}
-
-/** 为用户生成一个确定性的强密码（基于 user_id + secret，每次相同） */
-function deterministicPassword(userId: string): string {
-  return crypto
-    .createHmac('sha256', SSO_SECRET)
-    .update(`discourse-sso-user-${userId}`)
-    .digest('base64')
-    .slice(0, 32)
 }
 
 // ─── 去程：发起 Discourse SSO 授权 ────────────────────────────────────────────
