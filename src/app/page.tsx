@@ -31,7 +31,7 @@ export default async function Home() {
             让灵感化为惊艳长文
           </h1>
           <p className="text-base sm:text-xl text-stone-600 leading-relaxed max-w-2xl mx-auto">
-            拒绝套路化“AI 味”。设定独特羁绊，沉浸式互动续写，配合抽卡多走向与智能剧情提示，告别卡文，掌控高质量故事脉络。
+            拒绝无脑和谐与套路化“AI 味”。深谙小众题材的权力张力与情感拉扯，从严厉的规矩管教到隐秘的特殊羁绊。在你的私域空间里，随心推演那些只可意会的故事，掌控真正高质量的剧情脉络。
           </p>
         </div>
 
@@ -94,7 +94,7 @@ export default async function Home() {
           </div>
           
           <div className="flex items-center justify-between pt-4 border-t border-stone-200/60 text-xs text-stone-500 font-medium">
-             <span>告别“AI味”，专注微表情与张力描写</span>
+             <span>专属语料微调，精准拿捏「规矩」与「痛感」的张力，拒绝生硬出戏</span>
              <span className="bg-amber-100 text-amber-800 px-2.5 py-1 rounded-sm shadow-sm">真实生成结果预览</span>
           </div>
         </div>
@@ -129,9 +129,9 @@ export default async function Home() {
             <div className="h-12 w-12 rounded-xl bg-emerald-100 flex items-center justify-center text-emerald-600 border border-emerald-200 shadow-sm">
               <Lightbulb className="h-6 w-6" />
             </div>
-            <h3 className="text-lg font-bold text-stone-900">💡 智能剧情提示</h3>
+            <h3 className="text-lg font-bold text-stone-900">💡 懂你的专属剧情顾问</h3>
             <p className="text-sm text-stone-600 leading-relaxed">
-              告别卡文噩梦！Grok 风格智能剧情顾问，结合前文脉络，实时为你推演下一步的情节爆点与人物互动方向。
+              告别卡文与逻辑崩坏！模型深度学习特定圈层文化，实时为你推演下一步的心理博弈与惩戒互动方向，那些隐晦的圈内痛点，它一眼就懂。
             </p>
           </div>
 
@@ -156,9 +156,9 @@ export default async function Home() {
                 <ShieldCheck className="h-5 w-5" />
               </div>
             </div>
-            <h3 className="text-lg font-bold text-stone-900">资产护航与多格式导出</h3>
+            <h3 className="text-lg font-bold text-stone-900">🔒 私域创作，拒绝扫兴拦截</h3>
             <p className="text-sm text-stone-600 leading-relaxed">
-              因网络失败未产出自动全额退还额度。支持一键开启网页公开分享，同时提供 TXT 与 Markdown 高质量排版导出。
+              把创作的自由完整交还给你。没有严苛的词汇屏蔽，告别动辄被“和谐”的尴尬。小圈子分享无压力，TXT与Markdown多格式导出，让你的灵感安全落地。
             </p>
           </div>
         </div>

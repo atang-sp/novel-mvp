@@ -14,6 +14,15 @@ export default function Footer() {
           <span>·</span>
           <span>余额失败自动退还</span>
           <span>·</span>
+          <a
+            href="https://atang-sp.run.place"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="hover:text-amber-800 transition-colors underline underline-offset-2"
+          >
+            窈歌家园论坛
+          </a>
+          <span>·</span>
           <span>© 2026 窈歌AI</span>
         </div>
       </div>

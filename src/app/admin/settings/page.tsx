@@ -32,8 +32,7 @@ export default async function AdminSettingsPage() {
           <input
             type="password"
             name="OPENCODE_GO_API_KEY"
-            defaultValue={opencodeKey}
-            placeholder="Leave empty to keep current key or enter new key"
+            placeholder={opencodeKey ? "•••••••• (已配置，留空保留原密钥)" : "留空保留原配置，或输入新密钥"}
             className="w-full border-gray-300 rounded-md shadow-sm focus:border-indigo-500 focus:ring-indigo-500"
           />
         </div>
@@ -45,8 +44,7 @@ export default async function AdminSettingsPage() {
           <input
             type="password"
             name="GOOGLE_AI_API_KEY"
-            defaultValue={googleKey}
-            placeholder="Leave empty to keep current key or enter new key"
+            placeholder={googleKey ? "•••••••• (已配置，留空保留原密钥)" : "留空保留原配置，或输入新密钥"}
             className="w-full border-gray-300 rounded-md shadow-sm focus:border-indigo-500 focus:ring-indigo-500"
           />
         </div>

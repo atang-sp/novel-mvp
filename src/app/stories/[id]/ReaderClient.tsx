@@ -400,7 +400,29 @@ ${instruction || '继续推进剧情，刻画人物的动作、对话和心理�
 
       {!busy && draft && (saveError || notice || error) && (
         <section className="rounded-xl border border-amber-200 bg-amber-50 p-4 space-y-3">
-          <p role="alert" className="text-sm leading-relaxed text-amber-900">{saveError || (paused.current ? notice : error?.message || notice)}</p>
+          <p role="alert" className="text-sm leading-relaxed text-amber-900">
+            {(() => {
+              const msg = saveError || (paused.current ? notice : error?.message || notice) || ''
+              if (msg.includes('https://atang-sp.run.place')) {
+                const parts = msg.split('https://atang-sp.run.place')
+                return (
+                  <>
+                    {parts[0]}
+                    <a
+                      href="https://atang-sp.run.place"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="font-medium underline underline-offset-2 hover:text-amber-950"
+                    >
+                      https://atang-sp.run.place
+                    </a>
+                    {parts[1]}
+                  </>
+                )
+              }
+              return msg
+            })()}
+          </p>
           <div className="flex flex-wrap gap-2">
             {saveError ? <Button onClick={() => void persistDraft({ ...draft, content: draftText })}>重试保存</Button>
               : <Button onClick={() => void handleGenerate(true)}><RotateCcw aria-hidden="true" className="h-4 w-4" />{draftText.trim() ? '接着写本章' : '重试本章'}</Button>}
@@ -542,7 +564,17 @@ ${instruction || '继续推进剧情，刻画人物的动作、对话和心理�
       {isFeedbackOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-900/40 backdrop-blur-sm p-4">
           <div className="bg-white rounded-2xl p-6 w-full max-w-sm shadow-xl space-y-4 animate-in fade-in zoom-in-95 duration-200">
-            <h3 className="text-lg font-bold text-stone-800">反馈生成质量</h3>
+            <div className="flex items-center justify-between">
+              <h3 className="text-lg font-bold text-stone-800">反馈生成质量</h3>
+              <a 
+                href="https://atang-sp.run.place" 
+                target="_blank" 
+                rel="noopener noreferrer" 
+                className="text-xs text-amber-700 hover:text-amber-900 hover:underline"
+              >
+                窈歌家园论坛 ↗
+              </a>
+            </div>
             {!feedbackSuccess ? (
               <>
                 <div className="flex gap-2">

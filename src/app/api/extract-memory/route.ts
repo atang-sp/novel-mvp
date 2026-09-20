@@ -39,14 +39,33 @@ export async function POST(req: Request) {
       .select('name, aliases, category, content')
       .eq('story_id', storyId)
 
-    const googleKey = await getSystemConfig('GOOGLE_AI_API_KEY') || ''
-    if (!googleKey) {
-      console.warn('No GOOGLE_AI_API_KEY found, skipping memory extraction')
-      return new Response('No Google AI Key', { status: 503 })
-    }
+    const activeProvider = (await getSystemConfig('ACTIVE_AI_PROVIDER')) || process.env.ACTIVE_AI_PROVIDER || 'opencode'
+    const opencodeKey = (await getSystemConfig('OPENCODE_GO_API_KEY')) || process.env.OPENCODE_GO_API_KEY || ''
+    const googleKey = (await getSystemConfig('GOOGLE_AI_API_KEY')) || process.env.GOOGLE_AI_API_KEY || ''
 
-    const google = createGoogleGenerativeAI({ apiKey: googleKey })
-    const model = google('gemini-3.1-pro')
+    let model;
+    if (activeProvider === 'google') {
+      if (!googleKey) {
+        console.warn('Google AI key not configured, skipping memory extraction')
+        return new Response('AI service not configured', { status: 503 })
+      }
+      const google = createGoogleGenerativeAI({ apiKey: googleKey })
+      model = google('gemini-3.1-pro')
+    } else {
+      if (!opencodeKey) {
+        console.warn('Opencode key not configured, skipping memory extraction')
+        return new Response('AI service not configured', { status: 503 })
+      }
+      const { createOpenAICompatible } = await import('@ai-sdk/openai-compatible')
+      const { aiBaseURL, aiModel } = await import('@/lib/ai-config')
+      const opencodeGo = createOpenAICompatible({
+        name: 'opencode',
+        apiKey: opencodeKey,
+        baseURL: aiBaseURL,
+        headers: { 'User-Agent': 'novel-mvp/0.1.0' },
+      })
+      model = opencodeGo(aiModel)
+    }
 
     const currentOutline = story.long_term_outline || '无'
     const currentLoreCardsText = (loreCards || []).length > 0 

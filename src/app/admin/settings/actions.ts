@@ -12,12 +12,12 @@ export async function saveSettings(formData: FormData) {
     await setSystemConfig("ACTIVE_AI_PROVIDER", activeProvider)
   }
   
-  if (opencodeKey !== undefined) {
-    await setSystemConfig("OPENCODE_GO_API_KEY", opencodeKey)
+  if (opencodeKey !== undefined && opencodeKey.trim() !== "") {
+    await setSystemConfig("OPENCODE_GO_API_KEY", opencodeKey.trim())
   }
   
-  if (googleKey !== undefined) {
-    await setSystemConfig("GOOGLE_AI_API_KEY", googleKey)
+  if (googleKey !== undefined && googleKey.trim() !== "") {
+    await setSystemConfig("GOOGLE_AI_API_KEY", googleKey.trim())
   }
 
   revalidatePath("/admin/settings")

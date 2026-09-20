@@ -35,12 +35,12 @@ export async function POST(req: Request) {
     if (healed) {
       balance = healed
     } else {
-      return new Response('未找到账户余额，请重新登录或联系管理员。', { status: 403 })
+      return new Response('未找到账户余额，请重新登录。如有疑问，请前往窈歌家园论坛（https://atang-sp.run.place）反馈。', { status: 403 })
     }
   }
 
   if (balance.credits <= 0) {
-    return new Response('生成次数已用完，请联系管理员获取更多额度。', { status: 402 })
+    return new Response('生成次数已用完，请前往窈歌家园论坛（https://atang-sp.run.place）参与互动获取更多额度。', { status: 402 })
   }
   // ─────────────────────────────────────────────────────────
 
@@ -48,17 +48,17 @@ export async function POST(req: Request) {
   if (!body || typeof body.prompt !== 'string' || !body.prompt.trim() || body.prompt.length > 100000) {
     return new Response('请输入有效的创作要求（最多 100000 字符）。', { status: 400 })
   }
-  const activeProvider = await getSystemConfig('ACTIVE_AI_PROVIDER') || 'opencode'
-  const opencodeKey = await getSystemConfig('OPENCODE_GO_API_KEY') || ''
-  const googleKey = await getSystemConfig('GOOGLE_AI_API_KEY') || ''
+  const activeProvider = (await getSystemConfig('ACTIVE_AI_PROVIDER')) || process.env.ACTIVE_AI_PROVIDER || 'opencode'
+  const opencodeKey = (await getSystemConfig('OPENCODE_GO_API_KEY')) || process.env.OPENCODE_GO_API_KEY || ''
+  const googleKey = (await getSystemConfig('GOOGLE_AI_API_KEY')) || process.env.GOOGLE_AI_API_KEY || ''
 
   let activeModel;
   if (activeProvider === 'google') {
-    if (!googleKey) return new Response('尚未配置 Google AI 服务。', { status: 503 })
+    if (!googleKey) return new Response('AI 创作服务暂未就绪，请稍后重试或前往窈歌家园论坛（https://atang-sp.run.place）反馈。', { status: 503 })
     const google = createGoogleGenerativeAI({ apiKey: googleKey })
     activeModel = google('gemini-3.1-pro')
   } else {
-    if (!opencodeKey) return new Response('尚未配置 Opencode 服务。', { status: 503 })
+    if (!opencodeKey) return new Response('AI 创作服务暂未就绪，请稍后重试或前往窈歌家园论坛（https://atang-sp.run.place）反馈。', { status: 503 })
     const opencodeGo = createOpenAICompatible({
       name: 'opencode',
       apiKey: opencodeKey,
@@ -223,6 +223,6 @@ ${userInstruction}${variantPrompt}
     return chapterStreamResponse(result.fullStream)
   } catch {
     await refundCreditIfZeroOutput('synchronous_exception')
-    return new Response('服务连接失败，已为您自动补还生成额度，请重试。', { status: 500 })
+    return new Response('服务连接失败，已为您自动补还生成额度。若持续异常，请前往窈歌家园论坛（https://atang-sp.run.place）反馈。', { status: 500 })
   }
 }

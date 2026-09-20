@@ -11,16 +11,22 @@ const supabaseAdmin = createClient(supabaseUrl, supabaseServiceRoleKey, {
 });
 
 export async function getSystemConfig(key: string): Promise<string | null> {
-  const { data, error } = await supabaseAdmin
-    .from('system_configs')
-    .select('value')
-    .eq('key', key)
-    .single();
+  try {
+    const { data, error } = await supabaseAdmin
+      .from('system_configs')
+      .select('value')
+      .eq('key', key)
+      .single();
 
-  if (error || !data) {
-    return null;
+    if (!error && data?.value) {
+      return data.value;
+    }
+  } catch (err) {
+    console.error(`Error fetching system config for ${key}:`, err);
   }
-  return data.value;
+
+  // 兜底回退：若数据库未配置或查询失败，读取系统环境变量
+  return process.env[key] || null;
 }
 
 export async function setSystemConfig(key: string, value: string): Promise<void> {

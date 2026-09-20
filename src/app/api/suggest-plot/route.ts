@@ -21,17 +21,17 @@ export async function POST(req: Request) {
     return new Response('缺少文本上下文。', { status: 400 })
   }
 
-  const activeProvider = await getSystemConfig('ACTIVE_AI_PROVIDER') || 'opencode'
-  const opencodeKey = await getSystemConfig('OPENCODE_GO_API_KEY') || ''
-  const googleKey = await getSystemConfig('GOOGLE_AI_API_KEY') || ''
+  const activeProvider = (await getSystemConfig('ACTIVE_AI_PROVIDER')) || process.env.ACTIVE_AI_PROVIDER || 'opencode'
+  const opencodeKey = (await getSystemConfig('OPENCODE_GO_API_KEY')) || process.env.OPENCODE_GO_API_KEY || ''
+  const googleKey = (await getSystemConfig('GOOGLE_AI_API_KEY')) || process.env.GOOGLE_AI_API_KEY || ''
 
   let activeModel;
   if (activeProvider === 'google') {
-    if (!googleKey) return new Response('尚未配置 Google AI 服务。', { status: 503 })
+    if (!googleKey) return new Response('剧情顾问服务暂未就绪，请稍后重试或前往窈歌家园论坛（https://atang-sp.run.place）反馈。', { status: 503 })
     const google = createGoogleGenerativeAI({ apiKey: googleKey })
     activeModel = google('gemini-3.1-pro')
   } else {
-    if (!opencodeKey) return new Response('尚未配置 Opencode 服务。', { status: 503 })
+    if (!opencodeKey) return new Response('剧情顾问服务暂未就绪，请稍后重试或前往窈歌家园论坛（https://atang-sp.run.place）反馈。', { status: 503 })
     const opencodeGo = createOpenAICompatible({
       name: 'opencode',
       apiKey: opencodeKey,
