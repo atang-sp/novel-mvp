@@ -3,7 +3,7 @@
 import { useState } from 'react'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { login, signup, loginWithDiscourse } from './actions'
+import { login, signup } from './actions'
 import { Feather, KeyRound, Lock, Mail, Sparkles, UserPlus, LogIn, MessageCircle } from 'lucide-react'
 
 export default function LoginForm({
@@ -143,13 +143,13 @@ export default function LoginForm({
                 <div className="grow border-t border-stone-200"></div>
               </div>
 
-              <button
-                formAction={loginWithDiscourse}
+              <a
+                href="/api/auth/discourse-sso"
                 className="w-full h-11 inline-flex items-center justify-center gap-2 rounded-xl border border-amber-200/60 bg-amber-50/50 text-amber-900 text-sm font-bold shadow-sm hover:bg-amber-100/60 transition-colors"
               >
                 <MessageCircle className="h-4 w-4 text-amber-600" />
                 使用窈歌论坛账号登录
-              </button>
+              </a>
             </>
           ) : (
             <button

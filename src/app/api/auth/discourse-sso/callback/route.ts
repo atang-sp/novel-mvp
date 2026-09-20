@@ -10,9 +10,10 @@
  *   5. 首次登录时查询 Discourse 积分并初始化余额
  */
 
-import { NextResponse } from 'next/server'
+import { NextResponse, type NextRequest } from 'next/server'
 import crypto from 'crypto'
 import { createClient as createSupabaseClient } from '@supabase/supabase-js'
+import { createServerClient } from '@supabase/ssr'
 
 const DISCOURSE_URL = 'https://atang-sp.run.place'
 const SSO_SECRET = process.env.DISCOURSE_SSO_SECRET!
@@ -56,7 +57,7 @@ async function getDiscourseScore(username: string): Promise<number> {
   }
 }
 
-export async function GET(request: Request) {
+export async function GET(request: NextRequest) {
   const { searchParams } = new URL(request.url)
   const sso = searchParams.get('sso')
   const sig = searchParams.get('sig')
@@ -107,15 +108,26 @@ export async function GET(request: Request) {
   const existingUser = listData?.users?.find(u => u.email === email)
 
   let userId: string
+  const password = deterministicPassword(externalId)
 
   if (existingUser) {
     userId = existingUser.id
     console.log(`[Discourse SSO] 已有用户: ${userId}`)
+    // 同步确保密码与 deterministicPassword 一致，以便后续静默登录
+    await adminSupabase.auth.admin.updateUserById(userId, {
+      password,
+      user_metadata: {
+        discourse_username: username,
+        discourse_external_id: externalId,
+        full_name: name,
+        avatar_url: avatarUrl,
+        is_discourse_admin: isAdmin,
+      },
+    })
   } else {
     // ── 5. 首次登录：静默创建用户（无需发邮件） ────────────────────────────
     console.log(`[Discourse SSO] 新用户，创建中: ${email}`)
 
-    const password = deterministicPassword(externalId)
     const { data: created, error: createError } = await adminSupabase.auth.admin.createUser({
       email,
       password,
@@ -156,21 +168,36 @@ export async function GET(request: Request) {
     }
   }
 
-  // ── 7. 生成 magic link，让用户直接登录（无需密码） ────────────────────────
-  const { data: linkData, error: linkError } = await adminSupabase.auth.admin.generateLink({
-    type: 'magiclink',
+  // ── 7. 静默登录并直接将 Session Cookies 注入重定向 Response ────────────────
+  const response = NextResponse.redirect(`${siteUrl}${next}`)
+
+  const supabase = createServerClient(
+    SUPABASE_URL,
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
+    {
+      cookies: {
+        getAll() {
+          return request.cookies.getAll()
+        },
+        setAll(cookiesToSet) {
+          cookiesToSet.forEach(({ name, value, options }) => {
+            response.cookies.set(name, value, options)
+          })
+        },
+      },
+    }
+  )
+
+  const { error: signInError } = await supabase.auth.signInWithPassword({
     email,
+    password,
   })
 
-  if (linkError || !linkData?.properties?.action_link) {
-    console.error('[Discourse SSO] 生成登录链接失败:', linkError)
-    return NextResponse.redirect(`${siteUrl}/login?error=login_link_failed`)
+  if (signInError) {
+    console.error('[Discourse SSO] 静默登录失败:', signInError)
+    return NextResponse.redirect(`${siteUrl}/login?error=signin_failed`)
   }
 
-  // magic link 默认指向 Supabase 的回调地址，我们把 redirect_to 替换成我们自己的
-  const magicUrl = new URL(linkData.properties.action_link)
-  magicUrl.searchParams.set('redirect_to', `${siteUrl}${next}`)
-
-  console.log(`[Discourse SSO] ✅ 登录成功，跳转至: ${next}`)
-  return NextResponse.redirect(magicUrl.toString())
+  console.log(`[Discourse SSO] ✅ 登录成功，下发凭证并跳转至: ${next}`)
+  return response
 }
