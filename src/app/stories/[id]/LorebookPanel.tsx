@@ -14,6 +14,7 @@ export type LoreCard = {
   aliases: string[]
   category: string
   content: string
+  entity_state?: Record<string, string>
 }
 
 export default function LorebookPanel({ storyId, onClose }: { storyId: string, onClose: () => void }) {
@@ -133,6 +134,20 @@ export default function LorebookPanel({ storyId, onClose }: { storyId: string, o
                   </Button>
                 </div>
                 <p className="text-sm text-stone-600 whitespace-pre-wrap">{card.content}</p>
+                
+                {card.entity_state && Object.keys(card.entity_state).length > 0 && (
+                  <div className="mt-3 pt-3 border-t border-stone-100">
+                    <h5 className="text-[11px] font-semibold text-stone-400 mb-2 uppercase tracking-wider">精准状态机</h5>
+                    <div className="grid grid-cols-1 gap-1.5">
+                      {Object.entries(card.entity_state).map(([key, value]) => (
+                        <div key={key} className="flex flex-col bg-stone-50 rounded px-2 py-1.5">
+                          <span className="text-[10px] text-stone-400 font-mono mb-0.5">{key}</span>
+                          <span className="text-xs text-stone-700">{value as string}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             ))}
           </div>

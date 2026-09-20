@@ -8,6 +8,7 @@ CREATE TABLE IF NOT EXISTS public.lore_cards (
     aliases TEXT[] DEFAULT '{}',
     category TEXT NOT NULL, -- 'character', 'location', 'item', 'rule'
     content TEXT NOT NULL,
+    entity_state JSONB DEFAULT '{}'::jsonb,
     created_at TIMESTAMPTZ DEFAULT NOW(),
     updated_at TIMESTAMPTZ DEFAULT NOW()
 );

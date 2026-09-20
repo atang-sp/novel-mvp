@@ -13,7 +13,12 @@ import StoryExportModal from '@/components/StoryExportModal'
 import StoryShareModal from '@/components/StoryShareModal'
 import GachaPanel from './GachaPanel'
 
-type Segment = { id: string; content: string; sequence: number }
+interface Segment {
+  id: string
+  content: string
+  sequence: number
+  title?: string
+}
 type Draft = { id: string; content: string; prompt: string; sequence: number }
 
 export default function ReaderClient({ storyId, title, initialSegments, premise, initAutoStart, initialChapter, initialIsPublic = false }: {
@@ -209,7 +214,7 @@ ${premise}
 “第一章开场”只用于第一章；后续章节承接最新正文，不要重复开场。
 
 [前文回顾]
-${segments.slice(-3).map(segment => `第 ${segment.sequence} 章\n${segment.content}`).join('\n\n')}
+${segments.slice(-3).map(segment => `第 ${segment.sequence} 章 ${segment.title ? `- ${segment.title}` : ''}\n${segment.content}`).join('\n\n')}
 
 [作者要求]
 ${instruction || '继续推进剧情，刻画人物的动作、对话和心理。'}
@@ -359,7 +364,7 @@ ${instruction || '继续推进剧情，刻画人物的动作、对话和心理�
           <select id="chapter-select" value={selectedChapter?.id || ''} disabled={busy}
             onChange={event => { const chapter = segments.find(segment => segment.id === event.target.value); if (chapter) selectChapter(chapter); else setSelectedId(null) }}
             className="min-w-0 flex-1 rounded-lg border border-stone-200 bg-stone-50 p-2 text-sm disabled:opacity-60">
-            {segments.map(segment => <option key={segment.id} value={segment.id}>第 {segment.sequence} 章</option>)}
+            {segments.map(segment => <option key={segment.id} value={segment.id}>第 {segment.sequence} 章 {segment.title ? `- ${segment.title}` : `(${segment.content.slice(0, 15).trim()}…)`}</option>)}
             {draft && <option value="">第 {draft.sequence} 章 · {busy ? '创作中' : '草稿'}</option>}
           </select>
         </div>
@@ -410,6 +415,7 @@ ${instruction || '继续推进剧情，刻画人物的动作、对话和心理�
               ? 'prose-p:text-xl prose-p:leading-loose'
               : 'prose-p:text-lg prose-p:leading-loose'
           }`}>
+            {selectedChapter?.title && <h2 className="text-xl font-bold mb-6 mt-0 opacity-80 border-b border-stone-200 pb-2 inline-block">{selectedChapter.title}</h2>}
             <ReactMarkdown>{visibleText}</ReactMarkdown>
           </div>
           {!selectedChapter && busy && !draftText && <div className="space-y-4" aria-hidden="true">

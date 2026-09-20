@@ -5,6 +5,7 @@
 export type ExportSegment = {
   sequence: number
   content: string
+  title?: string
 }
 
 export function formatAsPlainText(
@@ -22,7 +23,7 @@ export function formatAsPlainText(
 
   const sorted = [...segments].sort((a, b) => a.sequence - b.sequence)
   for (const seg of sorted) {
-    parts.push(`==============================\n第 ${seg.sequence} 章\n==============================\n`)
+    parts.push(`==============================\n第 ${seg.sequence} 章 ${seg.title ? `- ${seg.title}` : ''}\n==============================\n`)
     parts.push(`${seg.content.trim()}\n\n`)
   }
 
@@ -44,7 +45,7 @@ export function formatAsMarkdown(
 
   const sorted = [...segments].sort((a, b) => a.sequence - b.sequence)
   for (const seg of sorted) {
-    parts.push(`---\n\n## 第 ${seg.sequence} 章\n\n${seg.content.trim()}\n`)
+    parts.push(`---\n\n## 第 ${seg.sequence} 章 ${seg.title ? `- ${seg.title}` : ''}\n\n${seg.content.trim()}\n`)
   }
 
   return parts.join('\n')

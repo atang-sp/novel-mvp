@@ -55,12 +55,12 @@ export async function saveSegment(storyId: string, content: string, promptUsed: 
   fetch(`${siteUrl}/api/extract-memory`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ storyId, content })
+    body: JSON.stringify({ storyId, segmentId: data.id, content })
   }).catch(err => console.error('Failed to trigger extract-memory:', err))
 
   revalidatePath(`/stories/${storyId}`)
   revalidatePath('/stories')
-  return data as { id: string; content: string; sequence: number }
+  return data as { id: string; content: string; sequence: number; title?: string }
 }
 
 export async function toggleStoryPublic(storyId: string, isPublic: boolean) {
@@ -97,7 +97,7 @@ export async function getStoryFullContent(storyId: string) {
 
   const { data: segments, error: segmentsError } = await supabase
     .from('story_segments')
-    .select('id, sequence, content')
+    .select('id, sequence, title, content')
     .eq('story_id', storyId)
     .order('sequence', { ascending: true })
 

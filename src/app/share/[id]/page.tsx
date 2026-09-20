@@ -73,7 +73,7 @@ export default async function PublicSharePage({
 
   const { data: segments } = await supabase
     .from('story_segments')
-    .select('id, sequence, content')
+    .select('id, sequence, title, content')
     .eq('story_id', params.id)
     .order('sequence', { ascending: true })
 

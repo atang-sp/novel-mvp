@@ -19,6 +19,7 @@ CREATE TABLE IF NOT EXISTS public.story_segments (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     story_id UUID REFERENCES public.stories(id) ON DELETE CASCADE,
     sequence INT NOT NULL,
+    title TEXT,
     prompt_used TEXT,
     content TEXT NOT NULL,
     model TEXT NOT NULL,

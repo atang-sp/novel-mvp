@@ -26,7 +26,7 @@ export default async function StoryReaderPage({
   // Fetch segments
   const { data: segments, error: segmentsError } = await supabase
     .from('story_segments')
-    .select('id, content, sequence')
+    .select('id, sequence, title, content')
     .eq('story_id', params.id)
     .order('sequence', { ascending: true })
 

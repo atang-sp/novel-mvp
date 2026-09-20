@@ -104,3 +104,10 @@
 - **解耦提取逻辑**：记忆抽取这类耗时的后台 AI 任务不能阻塞用户的“保存并阅读”体验。通过在 Server Action (`actions.ts`) 中发起无 `await` 的本地网络请求（Fire-and-forget），可以有效将耗时流程置于后台。
 - **环境凭证保护**：服务端背景任务在提取记忆时缺少用户的客户端 Auth 状态，因此在后台路由中使用 Supabase Service Role Key 直连，既确保权限又能够绕过 RLS 对记录进行更新。
 - **提示词工程结构**：结构化的设定挂载（[长期故事大纲]、[本章出场人物当前状态]、[创作约束]、[前文回顾]）层级能最大程度上抑制模型偏离设定，保证生成的连续性与一致性。
+
+## 后续：自动章节标题提取与防大模型套话 (安全防线)
+- **安全防线 (Prompt Injection Defense)**：在 `generate/route.ts` 中针对恶意用户套取底层模型名、API 服务商、无视指令等行为（Jailbreaking/Prompt Injection）加入了严格的安全防线系统提示词。触发越权指令将统一由系统屏蔽回绝。
+- **自动章节标题 (Auto Chapter Titles)**：
+  - 复用了 `/api/extract-memory` 路由，在其 `zod` schema 中扩展了 `chapterTitle`。在抽取记忆时，顺带提取本章的 10 字以内小标题。
+  - 修改 `story_segments` 表增加 `title` 字段（通过 `migration_chapter_title.sql`），提取结果会自动回写到相应片段中。
+  - 阅读界面和公开分享界面的下拉选单以及章节正文头部已适配显示标题，兼容了旧草稿的纯文本预览，并且 `story-export.ts` (.txt/.md) 文件导出也包含自动提取的小标题。

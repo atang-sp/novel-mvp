@@ -11,6 +11,7 @@ type Segment = {
   id: string
   sequence: number
   content: string
+  title?: string
 }
 
 export default function PublicReaderClient({
@@ -95,7 +96,7 @@ export default function PublicReaderClient({
         >
           {segments.map(s => (
             <option key={s.id} value={s.id}>
-              第 {s.sequence} 章 ({s.content.slice(0, 18).trim()}…)
+              第 {s.sequence} 章 {s.title ? `- ${s.title}` : `(${s.content.slice(0, 18).trim()}…)`}
             </option>
           ))}
         </select>
@@ -106,7 +107,7 @@ export default function PublicReaderClient({
         <article className="min-h-72 rounded-2xl border border-stone-100 bg-[#fffdf9] px-5 py-8 shadow-sm sm:px-10 sm:py-10">
           <div className="mb-8 border-b border-stone-200/70 pb-5 text-center">
             <p className="mb-2 text-xs tracking-[0.25em] text-stone-400">CHAPTER {currentSegment.sequence}</p>
-            <h2 className="text-xl font-semibold text-stone-800">第 {currentSegment.sequence} 章</h2>
+            <h2 className="text-xl font-semibold text-stone-800">第 {currentSegment.sequence} 章 {currentSegment.title ? `· ${currentSegment.title}` : ''}</h2>
           </div>
           <div className="prose prose-stone max-w-none prose-p:leading-loose prose-p:indent-8 prose-p:text-lg">
             <ReactMarkdown>{currentSegment.content}</ReactMarkdown>
