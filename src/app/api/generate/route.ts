@@ -1,5 +1,7 @@
 import { streamText } from 'ai'
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible'
+import { createGoogleGenerativeAI } from '@ai-sdk/google'
+import { getSystemConfig } from '@/lib/config-db'
 import { createClient } from '@/utils/supabase/server'
 import { aiBaseURL, aiModel } from '@/lib/ai-config'
 import { chapterStreamResponse } from '@/lib/chapter-stream'
@@ -56,8 +58,28 @@ export async function POST(req: Request) {
   if (!body || typeof body.prompt !== 'string' || !body.prompt.trim() || body.prompt.length > 100000) {
     return new Response('请输入有效的创作要求（最多 100000 字符）。', { status: 400 })
   }
-  if (!process.env.OPENCODE_GO_API_KEY) {
-    return new Response('尚未配置 AI 服务。', { status: 503 })
+  const activeProvider = await getSystemConfig('ACTIVE_AI_PROVIDER') || 'opencode'
+  const opencodeKey = await getSystemConfig('OPENCODE_GO_API_KEY') || ''
+  const googleKey = await getSystemConfig('GOOGLE_AI_API_KEY') || ''
+
+  let activeModel;
+  if (activeProvider === 'google') {
+    if (!googleKey) return new Response('尚未配置 Google AI 服务。', { status: 503 })
+    const google = createGoogleGenerativeAI({ apiKey: googleKey })
+    activeModel = google(aiModel)
+  } else {
+    if (!opencodeKey) return new Response('尚未配置 Opencode 服务。', { status: 503 })
+    const opencodeGo = createOpenAICompatible({
+      name: 'opencode',
+      apiKey: opencodeKey,
+      baseURL: aiBaseURL,
+      headers: { 'User-Agent': 'novel-mvp/0.1.0' },
+      includeUsage: true,
+      transformRequestBody: body => typeof body.model === 'string' && body.model.startsWith('deepseek-'\)
+        ? { ...body, thinking: { type: 'disabled' } }
+        : body,
+    })
+    activeModel = opencodeGo(aiModel)
   }
   if (typeof body.storyId !== 'string') return new Response('缺少小说 ID。', { status: 400 })
   const { data: story, error: storyError } = await supabase.from('stories')
@@ -112,7 +134,7 @@ export async function POST(req: Request) {
 4. 文学质感：语言优美耐读，叙事节奏张弛有度，对话精准贴合人物身份，呈现高质量成熟成人文学的审美质感。`
 
     const result = streamText({
-      model: opencodeGo(aiModel),
+      model: activeModel,
       system: SP_SYSTEM_PROMPT,
       prompt: body.prompt + variantPrompt,
       temperature,

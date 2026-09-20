@@ -1,7 +1,7 @@
 import { createClient } from '@/utils/supabase/server'
 import { createServerClient } from '@supabase/ssr'
 import { redirect } from 'next/navigation'
-import { Users, Zap, MessageSquare } from 'lucide-react'
+import { Users, Zap, MessageSquare, Settings } from 'lucide-react'\nimport Link from 'next/link'
 
 export const dynamic = 'force-dynamic'
 
@@ -58,9 +58,18 @@ export default async function AdminDashboard() {
   return (
     <div className="min-h-screen bg-stone-50 py-12 px-4 sm:px-6">
       <div className="max-w-5xl mx-auto space-y-8">
-        <div>
-          <h1 className="text-3xl font-bold text-stone-900 tracking-tight">Admin Dashboard</h1>
-          <p className="mt-2 text-stone-500">内测反馈与消耗监控面板</p>
+        <div className="flex justify-between items-center">
+          <div>
+            <h1 className="text-3xl font-bold text-stone-900 tracking-tight">Admin Dashboard</h1>
+            <p className="mt-2 text-stone-500">内测反馈与消耗监控面板</p>
+          </div>
+          <Link 
+            href="/admin/settings" 
+            className="flex items-center gap-2 px-4 py-2 bg-white border border-stone-200 rounded-lg text-sm font-medium text-stone-700 hover:bg-stone-50 shadow-sm"
+          >
+            <Settings className="w-4 h-4" />
+            配置模型
+          </Link>
         </div>
 
         {/* Stats */}
