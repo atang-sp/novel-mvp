@@ -8,9 +8,9 @@ import { Loader2, Check } from 'lucide-react'
 
 type VariantType = 'psychology' | 'action' | 'plot'
 const VARIANTS: { type: VariantType, label: string, color: string }[] = [
-  { type: 'psychology', label: '侧重心理刻画', color: 'bg-blue-50/50 border-blue-200' },
-  { type: 'action', label: '侧重动作细节', color: 'bg-rose-50/50 border-rose-200' },
-  { type: 'plot', label: '侧重情节转折', color: 'bg-purple-50/50 border-purple-200' },
+  { type: 'psychology', label: '侧重羞耻与破防', color: 'bg-blue-50/50 border-blue-200' },
+  { type: 'action', label: '侧重规矩与痛感', color: 'bg-rose-50/50 border-rose-200' },
+  { type: 'plot', label: '侧重温存与安抚', color: 'bg-purple-50/50 border-purple-200' },
 ]
 
 function GachaOption({ storyId, length, sequence, requestPrompt, variant, onSelect, isActive, onGenerateComplete }: {
