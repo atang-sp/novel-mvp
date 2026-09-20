@@ -4,9 +4,9 @@ import { useCompletion } from '@ai-sdk/react'
 import { useState, useEffect, useRef, useCallback } from 'react'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
-import { saveSegment } from './actions'
+import { saveSegment, submitFeedback } from './actions'
 import ReactMarkdown from 'react-markdown'
-import { BookOpen, ChevronLeft, ChevronRight, Loader2, Square, RotateCcw, Check, Copy, Share2, Download, Dices, Sparkles } from 'lucide-react'
+import { BookOpen, ChevronLeft, ChevronRight, Loader2, Square, RotateCcw, Check, Copy, Share2, Download, Dices, Sparkles, MessageSquare, ThumbsUp, ThumbsDown } from 'lucide-react'
 import ProgressStatus from '@/components/ProgressStatus'
 import { chapterLengths, type ChapterLength } from '@/lib/chapter-lengths'
 import StoryExportModal from '@/components/StoryExportModal'
@@ -46,6 +46,11 @@ export default function ReaderClient({ storyId, title, initialSegments, premise,
   const [fontSize, setFontSize] = useState<'sm' | 'base' | 'lg'>('base')
   const [gachaMode, setGachaMode] = useState(false)
   const [gachaPrompt, setGachaPrompt] = useState('')
+  const [isFeedbackOpen, setIsFeedbackOpen] = useState(false)
+  const [feedbackType, setFeedbackType] = useState<'thumbs_up' | 'thumbs_down' | 'text'>('text')
+  const [feedbackContent, setFeedbackContent] = useState('')
+  const [isSubmittingFeedback, setIsSubmittingFeedback] = useState(false)
+  const [feedbackSuccess, setFeedbackSuccess] = useState(false)
   const [plotSuggestions, setPlotSuggestions] = useState<string[]>([])
   const [fetchingSuggestions, setFetchingSuggestions] = useState(false)
   const generating = useRef(false)
@@ -249,6 +254,24 @@ ${instruction || '继续推进剧情，刻画人物的动作、对话和心理�
     await persistDraft(newDraft)
   }, [gachaPrompt, persistDraft, segments, setCompletion])
 
+  const handleFeedbackSubmit = async () => {
+    if (!feedbackContent.trim() && feedbackType === 'text') return
+    setIsSubmittingFeedback(true)
+    try {
+      await submitFeedback(storyId, feedbackType, feedbackContent)
+      setFeedbackSuccess(true)
+      setTimeout(() => {
+        setIsFeedbackOpen(false)
+        setFeedbackSuccess(false)
+        setFeedbackContent('')
+      }, 2000)
+    } catch (e) {
+      console.error(e)
+    } finally {
+      setIsSubmittingFeedback(false)
+    }
+  }
+
   useEffect(() => {
     if (draftReady && !draft && initAutoStart && segments.length === 0 && !autoStarted.current) {
       autoStarted.current = true
@@ -413,6 +436,14 @@ ${instruction || '继续推进剧情，刻画人物的动作、对话和心理�
             {[100, 92, 97, 78].map(width => <div key={width} className="writing-skeleton h-3 rounded" style={{ width: `${width}%` }} />)}
           </div>}
           {!selectedChapter && isGenerating && !!draftText && <span aria-hidden="true" className="writing-dot mt-3 inline-block h-5 w-1 rounded-full bg-amber-600" />}
+          {visibleText && !isGenerating && (
+            <div className={`mt-8 pt-4 border-t flex justify-end ${theme === 'night' ? 'border-stone-800' : 'border-stone-200/50'}`}>
+              <Button variant="ghost" size="sm" className={theme === 'night' ? 'text-stone-500 hover:text-stone-300' : 'text-stone-400 hover:text-stone-600'} onClick={() => setIsFeedbackOpen(true)}>
+                <MessageSquare className="h-4 w-4 mr-1.5" />
+                问题反馈
+              </Button>
+            </div>
+          )}
         </article>
       )}
 
@@ -495,6 +526,46 @@ ${instruction || '继续推进剧情，刻画人物的动作、对话和心理�
           onSelect={acceptGachaResult}
           onCancel={() => setGachaMode(false)}
         />
+      )}
+
+      {isFeedbackOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-900/40 backdrop-blur-sm p-4">
+          <div className="bg-white rounded-2xl p-6 w-full max-w-sm shadow-xl space-y-4 animate-in fade-in zoom-in-95 duration-200">
+            <h3 className="text-lg font-bold text-stone-800">反馈生成质量</h3>
+            {!feedbackSuccess ? (
+              <>
+                <div className="flex gap-2">
+                  <Button variant={feedbackType === 'thumbs_up' ? 'default' : 'outline'} size="sm" className={feedbackType === 'thumbs_up' ? 'bg-amber-600 hover:bg-amber-700' : ''} onClick={() => setFeedbackType('thumbs_up')}>
+                    <ThumbsUp className="w-4 h-4 mr-1.5" /> 很好
+                  </Button>
+                  <Button variant={feedbackType === 'thumbs_down' ? 'default' : 'outline'} size="sm" className={feedbackType === 'thumbs_down' ? 'bg-stone-800 hover:bg-stone-900' : ''} onClick={() => setFeedbackType('thumbs_down')}>
+                    <ThumbsDown className="w-4 h-4 mr-1.5" /> 较差
+                  </Button>
+                  <Button variant={feedbackType === 'text' ? 'default' : 'outline'} size="sm" onClick={() => setFeedbackType('text')}>
+                    其他意见
+                  </Button>
+                </div>
+                <Textarea 
+                  placeholder="具体说说？例如：太水、偏离人设、重复..." 
+                  value={feedbackContent} 
+                  onChange={e => setFeedbackContent(e.target.value)}
+                  className="resize-none h-24"
+                />
+                <div className="flex justify-end gap-2 pt-2">
+                  <Button variant="ghost" onClick={() => setIsFeedbackOpen(false)}>取消</Button>
+                  <Button onClick={handleFeedbackSubmit} disabled={isSubmittingFeedback || (feedbackType === 'text' && !feedbackContent.trim())} className="bg-stone-900 text-white hover:bg-stone-800">
+                    {isSubmittingFeedback ? <Loader2 className="w-4 h-4 animate-spin" /> : '提交反馈'}
+                  </Button>
+                </div>
+              </>
+            ) : (
+              <div className="py-8 text-center text-emerald-600 flex flex-col items-center gap-2">
+                <Check className="w-8 h-8" />
+                <p>感谢您的反馈！</p>
+              </div>
+            )}
+          </div>
+        </div>
       )}
     </div>
   )

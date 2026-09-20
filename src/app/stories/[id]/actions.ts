@@ -100,3 +100,27 @@ export async function getStoryFullContent(storyId: string) {
     segments: segments || [],
   }
 }
+
+export async function submitFeedback(storyId: string, type: 'thumbs_up' | 'thumbs_down' | 'text', content: string) {
+  const supabase = createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) throw new Error('Not logged in')
+
+  const { error } = await supabase
+    .from('user_feedbacks')
+    .insert([
+      {
+        user_id: user.id,
+        story_id: storyId,
+        feedback_type: type,
+        content: content
+      }
+    ])
+
+  if (error) {
+    console.error('Failed to submit feedback', error)
+    throw new Error('反馈提交失败')
+  }
+
+  return { success: true }
+}

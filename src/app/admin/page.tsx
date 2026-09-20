@@ -1,0 +1,135 @@
+import { createClient } from '@/utils/supabase/server'
+import { createServerClient } from '@supabase/ssr'
+import { redirect } from 'next/navigation'
+import { Users, Zap, MessageSquare } from 'lucide-react'
+
+export const dynamic = 'force-dynamic'
+
+export default async function AdminDashboard() {
+  const supabase = createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+
+  if (!user || user.id !== process.env.ADMIN_USER_ID) {
+    redirect('/')
+  }
+
+  // Use Service Role to bypass RLS and get auth users
+  const adminSupabase = createServerClient(
+    process.env.NEXT_PUBLIC_SUPABASE_URL!,
+    process.env.SUPABASE_SERVICE_ROLE_KEY!,
+    { cookies: {} }
+  )
+
+  // 1. Total registered users
+  let totalUsers = 0
+  try {
+    const { data: usersData, error: usersError } = await adminSupabase.auth.admin.listUsers()
+    if (!usersError && usersData?.users) {
+      totalUsers = usersData.users.length
+    }
+  } catch (e) {
+    console.error('Failed to get users', e)
+  }
+
+  // 2. Total API consumed
+  let totalConsumed = 0
+  try {
+    const { data: balances } = await adminSupabase.from('user_balances').select('total_consumed')
+    if (balances) {
+      totalConsumed = balances.reduce((sum, b) => sum + (b.total_consumed || 0), 0)
+    }
+  } catch (e) {
+    console.error('Failed to get balances', e)
+  }
+
+  // 3. Latest 10 feedbacks
+  let feedbacks: { id: string, user_id: string, story_id: string, feedback_type: string, content: string, created_at: string }[] = []
+  try {
+    const { data: fbData } = await adminSupabase
+      .from('user_feedbacks')
+      .select('id, user_id, story_id, feedback_type, content, created_at')
+      .order('created_at', { ascending: false })
+      .limit(10)
+    if (fbData) feedbacks = fbData
+  } catch (e) {
+    console.error('Failed to get feedbacks', e)
+  }
+
+  return (
+    <div className="min-h-screen bg-stone-50 py-12 px-4 sm:px-6">
+      <div className="max-w-5xl mx-auto space-y-8">
+        <div>
+          <h1 className="text-3xl font-bold text-stone-900 tracking-tight">Admin Dashboard</h1>
+          <p className="mt-2 text-stone-500">内测反馈与消耗监控面板</p>
+        </div>
+
+        {/* Stats */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div className="bg-white rounded-2xl border border-stone-200 p-6 shadow-sm flex items-center gap-4">
+            <div className="p-3 bg-blue-50 text-blue-600 rounded-xl">
+              <Users className="w-6 h-6" />
+            </div>
+            <div>
+              <p className="text-sm font-medium text-stone-500">总注册用户</p>
+              <p className="text-2xl font-bold text-stone-900">{totalUsers}</p>
+            </div>
+          </div>
+          <div className="bg-white rounded-2xl border border-stone-200 p-6 shadow-sm flex items-center gap-4">
+            <div className="p-3 bg-amber-50 text-amber-600 rounded-xl">
+              <Zap className="w-6 h-6" />
+            </div>
+            <div>
+              <p className="text-sm font-medium text-stone-500">总计 API 消耗/生成</p>
+              <p className="text-2xl font-bold text-stone-900">{totalConsumed} 次</p>
+            </div>
+          </div>
+        </div>
+
+        {/* Feedbacks */}
+        <div className="bg-white rounded-2xl border border-stone-200 shadow-sm overflow-hidden">
+          <div className="px-6 py-5 border-b border-stone-200 flex items-center gap-2">
+            <MessageSquare className="w-5 h-5 text-stone-400" />
+            <h2 className="text-lg font-medium text-stone-900">最新反馈 (Top 10)</h2>
+          </div>
+          
+          <div className="divide-y divide-stone-200">
+            {feedbacks.length === 0 ? (
+              <div className="px-6 py-8 text-center text-stone-500 text-sm">暂无反馈数据</div>
+            ) : (
+              feedbacks.map((fb) => (
+                <div key={fb.id} className="px-6 py-4 hover:bg-stone-50 transition-colors">
+                  <div className="flex items-start justify-between">
+                    <div className="flex items-center gap-2">
+                      <span className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium ${
+                        fb.feedback_type === 'thumbs_up' ? 'bg-emerald-100 text-emerald-800' :
+                        fb.feedback_type === 'thumbs_down' ? 'bg-rose-100 text-rose-800' :
+                        'bg-stone-100 text-stone-800'
+                      }`}>
+                        {fb.feedback_type === 'thumbs_up' ? '很好' :
+                         fb.feedback_type === 'thumbs_down' ? '较差' : '意见'}
+                      </span>
+                      <span className="text-sm text-stone-500 text-xs">
+                        {new Date(fb.created_at).toLocaleString('zh-CN')}
+                      </span>
+                    </div>
+                    <span className="text-xs text-stone-400 font-mono" title="User ID">
+                      {fb.user_id.slice(0, 8)}...
+                    </span>
+                  </div>
+                  {fb.content && (
+                    <p className="mt-2 text-sm text-stone-700 bg-stone-50 p-3 rounded-lg border border-stone-100">
+                      {fb.content}
+                    </p>
+                  )}
+                  <div className="mt-2 text-xs text-stone-400">
+                    Story ID: {fb.story_id}
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}
