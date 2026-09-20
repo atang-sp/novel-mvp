@@ -4,12 +4,13 @@ import Link from "next/link"
 import { ArrowLeft } from "lucide-react"
 import { getSystemConfig } from "@/lib/config-db"
 import { saveSettings } from "./actions"
+import { isAdminUser } from "@/lib/admin-auth"
 
 export default async function AdminSettingsPage() {
   const supabase = createClient()
   const { data: { user } } = await supabase.auth.getUser()
 
-  if (!user || user.id !== process.env.ADMIN_USER_ID) {
+  if (!isAdminUser(user)) {
     redirect('/')
   }
 

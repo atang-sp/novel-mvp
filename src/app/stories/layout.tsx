@@ -1,6 +1,7 @@
 import { createClient } from '@/utils/supabase/server'
 import { redirect } from 'next/navigation'
 import Link from 'next/link'
+import { isAdminUser } from '@/lib/admin-auth'
 
 export default async function StoriesLayout({ children }: { children: React.ReactNode }) {
   const supabase = createClient()
@@ -28,7 +29,7 @@ export default async function StoriesLayout({ children }: { children: React.Reac
           </Link>
           <div className="text-sm text-stone-500 flex items-center gap-4">
             <Link href="/stories" className="font-medium text-stone-900 hover:underline">我的小说</Link>
-            {(user.id === process.env.ADMIN_USER_ID || user.email === 'rkz2013@126.com') && (
+            {isAdminUser(user) && (
               <Link href="/admin" className="font-medium text-stone-900 hover:underline text-rose-600">后台管理</Link>
             )}
 

@@ -24,6 +24,7 @@ export function InviteCodeManager() {
   // feedback state
   const [copiedCode, setCopiedCode] = useState<string | null>(null)
   const [batchCopied, setBatchCopied] = useState(false)
+  const [notice, setNotice] = useState<{ type: 'success' | 'error', message: string } | null>(null)
   
   const fetchCodes = async () => {
     setIsLoading(true)
@@ -32,6 +33,10 @@ export function InviteCodeManager() {
       setCodes(data)
     } catch (e) {
       console.error(e)
+      setNotice({
+        type: 'error',
+        message: e instanceof Error ? e.message : '邀请码读取失败，请稍后重试。',
+      })
     } finally {
       setIsLoading(false)
     }
@@ -42,13 +47,27 @@ export function InviteCodeManager() {
   }, [])
 
   const handleGenerate = async () => {
-    if (count <= 0 || count > 100) return
+    if (!Number.isInteger(count) || count <= 0 || count > 100) {
+      setNotice({ type: 'error', message: '生成数量必须是 1 到 100 之间的整数。' })
+      return
+    }
+    if (!Number.isInteger(credits) || credits < 0 || credits > 100000) {
+      setNotice({ type: 'error', message: '附赠额度必须是 0 到 100000 之间的整数。' })
+      return
+    }
+
+    setNotice(null)
     setIsGenerating(true)
     try {
-      await generateInviteCodes(count, credits)
+      const generatedCodes = await generateInviteCodes(count, credits)
       await fetchCodes()
+      setNotice({ type: 'success', message: `已成功生成 ${generatedCodes.length} 个邀请码。` })
     } catch (e) {
       console.error(e)
+      setNotice({
+        type: 'error',
+        message: e instanceof Error ? e.message : '邀请码生成失败，请稍后重试。',
+      })
     } finally {
       setIsGenerating(false)
     }
@@ -91,8 +110,11 @@ export function InviteCodeManager() {
             <label className="text-xs font-medium text-stone-500">生成数量</label>
             <input 
               type="number" 
+              min={1}
+              max={100}
+              step={1}
               value={count} 
-              onChange={e => setCount(parseInt(e.target.value))} 
+              onChange={e => setCount(Number(e.target.value))}
               className="w-24 px-3 py-2 border border-stone-200 rounded-lg text-sm bg-white focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 transition-all"
             />
           </div>
@@ -100,8 +122,11 @@ export function InviteCodeManager() {
             <label className="text-xs font-medium text-stone-500">附赠额度 (生成次数)</label>
             <input 
               type="number" 
+              min={0}
+              max={100000}
+              step={1}
               value={credits} 
-              onChange={e => setCredits(parseInt(e.target.value))} 
+              onChange={e => setCredits(Number(e.target.value))}
               className="w-32 px-3 py-2 border border-stone-200 rounded-lg text-sm bg-white focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 transition-all"
             />
           </div>
@@ -114,6 +139,19 @@ export function InviteCodeManager() {
             批量生成
           </button>
         </div>
+        {notice && (
+          <div
+            role={notice.type === 'error' ? 'alert' : 'status'}
+            aria-live="polite"
+            className={`mt-4 rounded-lg border px-3 py-2 text-sm ${
+              notice.type === 'success'
+                ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                : 'border-rose-200 bg-rose-50 text-rose-700'
+            }`}
+          >
+            {notice.message}
+          </div>
+        )}
       </div>
 
       <div className="max-h-[400px] overflow-y-auto p-0">

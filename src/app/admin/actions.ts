@@ -2,6 +2,8 @@
 
 import { createClient as createSupabaseClient } from '@supabase/supabase-js'
 import { createClient } from '@/utils/supabase/server'
+import { isAdminUser } from '@/lib/admin-auth'
+import { revalidatePath } from 'next/cache'
 import crypto from 'crypto'
 
 function generateRandomCode(length = 8) {
@@ -12,8 +14,16 @@ export async function generateInviteCodes(count: number, initialCredits: number)
   const supabase = createClient()
   const { data: { user } } = await supabase.auth.getUser()
 
-  if (!user || user.id !== process.env.ADMIN_USER_ID) {
-    throw new Error('Unauthorized')
+  if (!isAdminUser(user)) {
+    throw new Error('无权执行此操作，请重新登录管理员账号。')
+  }
+
+  if (!Number.isInteger(count) || count < 1 || count > 100) {
+    throw new Error('生成数量必须是 1 到 100 之间的整数。')
+  }
+
+  if (!Number.isInteger(initialCredits) || initialCredits < 0 || initialCredits > 100000) {
+    throw new Error('附赠额度必须是 0 到 100000 之间的整数。')
   }
 
   const adminSupabase = createSupabaseClient(
@@ -37,9 +47,10 @@ export async function generateInviteCodes(count: number, initialCredits: number)
 
   if (error) {
     console.error('Failed to generate invite codes', error)
-    throw new Error('Failed to generate invite codes')
+    throw new Error(`邀请码生成失败：${error.message}`)
   }
 
+  revalidatePath('/admin')
   return codes.map(c => c.code)
 }
 
@@ -47,8 +58,8 @@ export async function getRecentInviteCodes() {
   const supabase = createClient()
   const { data: { user } } = await supabase.auth.getUser()
 
-  if (!user || user.id !== process.env.ADMIN_USER_ID) {
-    throw new Error('Unauthorized')
+  if (!isAdminUser(user)) {
+    throw new Error('无权读取邀请码，请重新登录管理员账号。')
   }
 
   const adminSupabase = createSupabaseClient(
@@ -64,7 +75,7 @@ export async function getRecentInviteCodes() {
 
   if (error) {
     console.error('Failed to get invite codes', error)
-    throw new Error('Failed to get invite codes')
+    throw new Error(`邀请码读取失败：${error.message}`)
   }
 
   return data

@@ -1,9 +1,10 @@
 import { createClient } from '@/utils/supabase/server'
 import { createClient as createSupabaseClient } from '@supabase/supabase-js'
 import { redirect } from 'next/navigation'
-import { Users, Zap, MessageSquare, Settings } from 'lucide-react'
+import { Users, Zap, MessageSquare, Settings, ArrowRight } from 'lucide-react'
 import Link from 'next/link'
 import { InviteCodeManager } from './InviteCodeManager'
+import { isAdminUser } from '@/lib/admin-auth'
 
 export const dynamic = 'force-dynamic'
 
@@ -11,7 +12,7 @@ export default async function AdminDashboard() {
   const supabase = createClient()
   const { data: { user } } = await supabase.auth.getUser()
 
-  if (!user || (user.id !== process.env.ADMIN_USER_ID && user.email !== 'rkz2013@126.com')) {
+  if (!isAdminUser(user)) {
     redirect('/')
   }
 
@@ -25,9 +26,12 @@ export default async function AdminDashboard() {
   // 1. Total registered users
   let totalUsers = 0
   try {
-    const { data: usersData, error: usersError } = await adminSupabase.auth.admin.listUsers()
+    const { data: usersData, error: usersError } = await adminSupabase.auth.admin.listUsers({
+      page: 1,
+      perPage: 1000,
+    })
     if (!usersError && usersData?.users) {
-      totalUsers = usersData.users.length
+      totalUsers = usersData.total || usersData.users.length
     }
   } catch (e) {
     console.error('Failed to get users', e)
@@ -76,15 +80,20 @@ export default async function AdminDashboard() {
 
         {/* Stats */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <div className="bg-white rounded-2xl border border-stone-200 p-6 shadow-sm flex items-center gap-4">
+          <Link
+            href="/admin/users"
+            className="group bg-white rounded-2xl border border-stone-200 p-6 shadow-sm flex items-center gap-4 hover:border-blue-300 hover:shadow-md transition-all"
+            aria-label={`查看 ${totalUsers} 位注册用户的详细信息`}
+          >
             <div className="p-3 bg-blue-50 text-blue-600 rounded-xl">
               <Users className="w-6 h-6" />
             </div>
-            <div>
+            <div className="min-w-0 flex-1">
               <p className="text-sm font-medium text-stone-500">总注册用户</p>
               <p className="text-2xl font-bold text-stone-900">{totalUsers}</p>
             </div>
-          </div>
+            <ArrowRight className="w-5 h-5 text-stone-300 group-hover:text-blue-600 group-hover:translate-x-0.5 transition-all" />
+          </Link>
           <div className="bg-white rounded-2xl border border-stone-200 p-6 shadow-sm flex items-center gap-4">
             <div className="p-3 bg-amber-50 text-amber-600 rounded-xl">
               <Zap className="w-6 h-6" />

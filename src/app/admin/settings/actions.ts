@@ -3,13 +3,14 @@
 import { createClient } from "@/utils/supabase/server"
 import { setSystemConfig } from "@/lib/config-db"
 import { revalidatePath } from "next/cache"
+import { isAdminUser } from "@/lib/admin-auth"
 
 export async function saveSettings(formData: FormData) {
   const supabase = createClient()
   const { data: { user } } = await supabase.auth.getUser()
 
-  if (!user || user.id !== process.env.ADMIN_USER_ID) {
-    throw new Error('Unauthorized')
+  if (!isAdminUser(user)) {
+    throw new Error('无权修改模型配置，请重新登录管理员账号。')
   }
 
   const activeProvider = formData.get("ACTIVE_AI_PROVIDER")?.toString()
