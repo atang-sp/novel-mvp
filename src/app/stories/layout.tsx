@@ -28,6 +28,9 @@ export default async function StoriesLayout({ children }: { children: React.Reac
           </Link>
           <div className="text-sm text-stone-500 flex items-center gap-4">
             <Link href="/stories" className="font-medium text-stone-900 hover:underline">我的小说</Link>
+            {user.id === process.env.ADMIN_USER_ID && (
+              <Link href="/admin" className="font-medium text-stone-900 hover:underline text-rose-600">后台管理</Link>
+            )}
 
             {/* 余额显示 */}
             {credits !== null ? (
