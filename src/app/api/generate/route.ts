@@ -73,7 +73,7 @@ export async function POST(req: Request) {
   }
   if (typeof body.storyId !== 'string') return new Response('缺少小说 ID。', { status: 400 })
   const { data: story, error: storyError } = await supabase.from('stories')
-    .select('id, premise').eq('id', body.storyId).eq('user_id', user.id).single()
+    .select('id, premise, long_term_outline').eq('id', body.storyId).eq('user_id', user.id).single()
   if (storyError || !story) return new Response('小说不存在或无权访问。', { status: 404 })
 
   // ── 扣除余额（先扣后护航，若未吐字则自动全额补还）──────────
@@ -140,15 +140,22 @@ export async function POST(req: Request) {
     })
 
     const lorePrompt = activeLore.length > 0 
-      ? '\n[本章相关设定（严格遵循）]\n' + activeLore.map(card => `【${card.name}】(${card.category}): ${card.content}`).join('\n')
-      : ''
+      ? activeLore.map(card => `【${card.name}】(${card.category}): ${card.content}`).join('\n')
+      : '无'
 
     const backendPrompt = `
-[设定与背景]
+[世界观与初始背景]
 ${story.premise || ''}
+
+[长期故事大纲（重要记忆提取）]
+${story.long_term_outline || '无'}
+
+[本章出场人物/物品当前最新状态]
 ${lorePrompt}
 
 [创作约束]
+角色状态和长期大纲是连续创作的绝对依据。
+当前人物的情绪、身体状态（如前文记录的伤痛、心理防线）必须在当前章中有连贯体现，不要擅自重置。
 角色卡中的身份、性格、关系和经历是连续创作的依据，不要擅自改写或与之矛盾。
 涉及受罚、管教、训诫、心理羞耻与亲密互动场景时，务必写足受罚姿态（如光臀伏撑、当面请罚、双手撑稳）、戒尺与巴掌破风着肉声与皮肉痛感积累、大声报数、晾臀反省与事后上药安抚等真实细节，避免抽象含糊或一笔带过。
 如通用开场与角色卡冲突，以角色卡为准，调整称呼和背景使之兼容。
@@ -157,7 +164,7 @@ ${lorePrompt}
 [前文回顾]
 ${formattedSegments}
 
-[作者要求]
+[作者本章要求]
 ${userInstruction}${variantPrompt}
 
 [章节要求]

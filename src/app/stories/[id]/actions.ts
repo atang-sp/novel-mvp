@@ -50,6 +50,14 @@ export async function saveSegment(storyId: string, content: string, promptUsed: 
 
   if (updateError) console.error('Failed to update story timestamp', updateError.message)
 
+  // 异步触发记忆提取（不阻塞前端）
+  const siteUrl = process.env.NEXT_PUBLIC_SITE_URL || 'http://localhost:3001'
+  fetch(`${siteUrl}/api/extract-memory`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ storyId, content })
+  }).catch(err => console.error('Failed to trigger extract-memory:', err))
+
   revalidatePath(`/stories/${storyId}`)
   revalidatePath('/stories')
   return data as { id: string; content: string; sequence: number }
