@@ -9,7 +9,7 @@ import { getSupabaseAdmin } from '@/lib/supabase-admin'
 export async function confirmDiscourseConnection() {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
-  if (!user?.email) redirect('/login?error=请先登录原有邮箱账号')
+  if (!user?.email) redirect(`/login?error=${encodeURIComponent('请先登录原有邮箱账号')}`)
   const cookieStore = await cookies()
   const token = cookieStore.get('discourse_bind_token')?.value
   if (!token) throw new Error('绑定请求已失效')
@@ -21,5 +21,5 @@ export async function confirmDiscourseConnection() {
   if (error) throw new Error('论坛身份绑定失败')
   await admin.from('identity_binding_intents').update({ consumed_at: new Date().toISOString() }).eq('id', intent.id)
   cookieStore.delete('discourse_bind_token')
-  redirect('/stories?message=论坛账号绑定成功')
+  redirect(`/stories?message=${encodeURIComponent('论坛账号绑定成功')}`)
 }

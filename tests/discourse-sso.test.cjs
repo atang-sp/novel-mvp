@@ -21,3 +21,19 @@ test('SSO payload decoding is bounded and preserves nonce', () => {
   assert.equal(decodeDiscoursePayload('!invalid!'), null)
   assert.equal(decodeDiscoursePayload('A'.repeat(20001)), null)
 })
+
+test('account connect redirects use ASCII-safe encoded query parameters', () => {
+  const fs = require('fs')
+  const path = require('path')
+  const pageFile = fs.readFileSync(path.resolve(__dirname, '../src/app/account/connect/page.tsx'), 'utf8')
+  const actionsFile = fs.readFileSync(path.resolve(__dirname, '../src/app/account/connect/actions.ts'), 'utf8')
+
+  // redirect(...) calls must encode non-ASCII characters to avoid ERR_INVALID_CHAR in Node HTTP header
+  const nonAsciiInRedirect = /redirect\(['"][^'"]*[\u0080-\uFFFF][^'"]*['"]\)/
+  assert.equal(nonAsciiInRedirect.test(pageFile), false, 'page.tsx redirect must not contain literal non-ASCII characters')
+  assert.equal(nonAsciiInRedirect.test(actionsFile), false, 'actions.ts redirect must not contain literal non-ASCII characters')
+
+  assert.match(pageFile, /encodeURIComponent/, 'page.tsx must encode query parameters')
+  assert.match(actionsFile, /encodeURIComponent/, 'actions.ts must encode query parameters')
+})
+
