@@ -250,13 +250,36 @@ create policy feedback_owner_insert on public.user_feedbacks for insert to authe
 create policy identities_owner_select on public.external_identities for select to authenticated using (user_id = (select auth.uid()));
 create policy terms_owner_all on public.adult_terms_acceptances for all to authenticated using (user_id = (select auth.uid())) with check (user_id = (select auth.uid()));
 
+-- Supabase grants broad table privileges to API roles by default. Remove those
+-- defaults before granting only the operations backed by the policies above.
+revoke all privileges on table
+  public.stories,
+  public.story_segments,
+  public.story_drafts,
+  public.lore_cards,
+  public.invitation_codes,
+  public.invite_redemptions,
+  public.user_balances,
+  public.generation_batches,
+  public.generation_requests,
+  public.credit_transactions,
+  public.memory_jobs,
+  public.plot_suggestions,
+  public.user_feedbacks,
+  public.external_identities,
+  public.identity_binding_intents,
+  public.public_story_reports,
+  public.system_configs,
+  public.rate_limits,
+  public.adult_terms_acceptances
+from anon, authenticated;
+
 grant usage on schema public to authenticated;
 grant select, insert, update, delete on public.stories, public.story_segments, public.lore_cards to authenticated;
 grant select on public.story_drafts to authenticated;
 grant select on public.user_balances, public.generation_requests, public.generation_batches, public.credit_transactions, public.memory_jobs, public.plot_suggestions, public.external_identities to authenticated;
 grant insert on public.user_feedbacks to authenticated;
 grant select, insert, update on public.adult_terms_acceptances to authenticated;
-revoke all on public.invitation_codes, public.invite_redemptions, public.system_configs, public.rate_limits, public.identity_binding_intents, public.public_story_reports from anon, authenticated;
 
 create or replace function public.reject_ledger_mutation() returns trigger
 language plpgsql set search_path = '' as $$ begin raise exception 'credit ledger is immutable'; end $$;
