@@ -164,6 +164,14 @@ create table public.external_identities (
   unique (provider, user_id)
 );
 
+create table public.sso_nonces (
+  nonce_hash text primary key check (nonce_hash ~ '^[a-f0-9]{64}$'),
+  provider text not null check (provider = 'discourse'),
+  expires_at timestamptz not null,
+  consumed_at timestamptz,
+  created_at timestamptz not null default now()
+);
+
 create table public.identity_binding_intents (
   id uuid primary key default gen_random_uuid(),
   provider text not null,
@@ -222,6 +230,7 @@ alter table public.memory_jobs enable row level security;
 alter table public.plot_suggestions enable row level security;
 alter table public.user_feedbacks enable row level security;
 alter table public.external_identities enable row level security;
+alter table public.sso_nonces enable row level security;
 alter table public.identity_binding_intents enable row level security;
 alter table public.public_story_reports enable row level security;
 alter table public.system_configs enable row level security;
@@ -267,6 +276,7 @@ revoke all privileges on table
   public.plot_suggestions,
   public.user_feedbacks,
   public.external_identities,
+  public.sso_nonces,
   public.identity_binding_intents,
   public.public_story_reports,
   public.system_configs,

@@ -17,6 +17,13 @@ export async function GET(request: Request) {
   if (!allowed) return new Response('请求过于频繁。', { status: 429 })
 
   const nonce = crypto.randomBytes(32).toString('hex')
+  const nonceHash = crypto.createHash('sha256').update(nonce).digest('hex')
+  const { error: nonceError } = await admin.from('sso_nonces').insert({
+    nonce_hash: nonceHash,
+    provider: 'discourse',
+    expires_at: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
+  })
+  if (nonceError) return new Response('论坛登录暂不可用。', { status: 503 })
   const returnUrl = new URL('/api/auth/discourse-sso/callback', appUrl).toString()
   const payload = Buffer.from(new URLSearchParams({ nonce, return_sso_url: returnUrl }).toString()).toString('base64')
   const sig = signDiscoursePayload(payload, secret)

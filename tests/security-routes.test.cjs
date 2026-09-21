@@ -17,6 +17,8 @@ test('SSO callback has no password login or email auto-link path', () => {
   assert.match(callback, /identity_binding_intents/)
   assert.match(callback, /verifyOtp/)
   assert.match(callback, /discourse_sso_nonce/)
+  assert.match(callback, /from\('sso_nonces'\)/)
+  assert.match(callback, /\.is\('consumed_at', null\)/)
 })
 
 test('generation accepts structured instructions and never accepts a full client prompt', () => {
