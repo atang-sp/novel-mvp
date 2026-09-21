@@ -9,6 +9,11 @@ const { chapterStreamResponse } = require('./load-ts.cjs')('src/lib/chapter-stre
 const root = path.resolve(__dirname, '..');
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 
+const localLib = path.join(process.env.HOME || '', '.local/lib');
+if (fs.existsSync(localLib)) {
+  process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boolean).join(':');
+}
+
 (async () => {
   const bundle = await esbuild.build({ stdin: { contents: `
     import React from 'react'; import {createRoot} from 'react-dom/client';
