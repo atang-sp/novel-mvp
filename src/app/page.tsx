@@ -4,7 +4,7 @@ import Link from 'next/link'
 import { ArrowRight, Download, Feather, ShieldCheck, Sparkles, Wand2, Zap, Dices, Lightbulb } from 'lucide-react'
 
 export default async function Home() {
-  const supabase = createClient()
+  const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
 
   if (user) {

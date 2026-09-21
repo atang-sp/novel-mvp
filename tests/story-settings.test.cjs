@@ -41,8 +41,9 @@ test('save retries with the same draft ID return the existing chapter instead of
     '@/utils/supabase/server': { createClient: () => client }, 'next/cache': { revalidatePath() {} },
   });
   const id = '00000000-0000-4000-8000-000000000001';
-  const first = await saveSegment('story', '正文', 'prompt', 1, id);
-  const retry = await saveSegment('story', '正文', 'prompt', 1, id);
+  const storyId = '00000000-0000-4000-8000-000000000002';
+  const first = await saveSegment(storyId, '正文', 'prompt', 1, id);
+  const retry = await saveSegment(storyId, '正文', 'prompt', 1, id);
   assert.equal(first.id, retry.id);
   assert.equal(stored.size, 1);
 });

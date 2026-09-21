@@ -21,6 +21,9 @@ export default function StoryShareModal({
   const [isPublic, setIsPublic] = useState(initialIsPublic)
   const [isUpdating, setIsUpdating] = useState(false)
   const [copied, setCopied] = useState(false)
+  const [summary, setSummary] = useState('')
+  const [adultsConfirmed, setAdultsConfirmed] = useState(false)
+  const [consentConfirmed, setConsentConfirmed] = useState(false)
 
   if (!isOpen) return null
 
@@ -31,7 +34,7 @@ export default function StoryShareModal({
     setIsUpdating(true)
     const targetState = !isPublic
     try {
-      await toggleStoryPublic(storyId, targetState)
+      await toggleStoryPublic(storyId, targetState ? { isPublic: true, publicSummary: summary, adultsConfirmed, consentConfirmed } : { isPublic: false })
       setIsPublic(targetState)
       onStatusChange?.(targetState)
     } catch {
@@ -68,6 +71,7 @@ export default function StoryShareModal({
         </div>
 
         {/* 公开状态切换卡片 */}
+        {!isPublic && <div className="space-y-3 rounded-xl border border-amber-200 bg-amber-50 p-4"><label className="block text-xs font-semibold">公开简介（不会公开原始设定或提示词）</label><textarea value={summary} maxLength={1000} onChange={event => setSummary(event.target.value)} className="h-24 w-full rounded-lg border bg-white p-2 text-sm"/><label className="flex gap-2 text-xs"><input type="checkbox" checked={adultsConfirmed} onChange={event => setAdultsConfirmed(event.target.checked)}/>我确认作品中的所有人物均明确年满 18 周岁。</label><label className="flex gap-2 text-xs"><input type="checkbox" checked={consentConfirmed} onChange={event => setConsentConfirmed(event.target.checked)}/>我确认作品为虚构并遵守明确同意边界。</label></div>}
         <div className="flex items-center justify-between rounded-xl border border-stone-200 bg-stone-50/70 p-4">
           <div className="flex items-center gap-3">
             <div className={`flex h-10 w-10 items-center justify-center rounded-lg ${isPublic ? 'bg-emerald-100 text-emerald-700' : 'bg-stone-200 text-stone-600'}`}>
@@ -87,7 +91,8 @@ export default function StoryShareModal({
             variant={isPublic ? 'outline' : 'default'}
             size="sm"
             onClick={handleToggle}
-            disabled={isUpdating}
+            disabled={isUpdating || (!isPublic && (!summary.trim() || !adultsConfirmed || !consentConfirmed))}
+            aria-disabled={!isPublic && (!summary.trim() || !adultsConfirmed || !consentConfirmed)}
             className="shrink-0"
           >
             {isUpdating && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />}

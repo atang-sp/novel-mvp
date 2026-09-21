@@ -15,9 +15,9 @@ const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
     import Reader from './src/app/stories/[id]/ReaderClient';
     const initial=JSON.parse(localStorage.getItem('chapters') || '[{"id":"one","sequence":1,"content":"第一章正文。"},{"id":"two","sequence":2,"content":"第二章正文。"}]');
     localStorage.setItem('chapters',JSON.stringify(initial));
-    createRoot(document.getElementById('root')).render(<Reader storyId="fixture" initialSegments={initial} premise="两位朋友在雨夜重逢。" initAutoStart={false} initialChapter={Number(new URL(location.href).searchParams.get('chapter')) || undefined}/>);
-  `, loader: 'tsx', resolveDir: root }, bundle: true, write: false, format: 'iife', jsx: 'automatic', alias: { '@': root + '/src' }, plugins: [{ name: 'mock-save', setup(build) {
-    build.onResolve({ filter: /^\.\/actions$/ }, args => args.importer.endsWith('ReaderClient.tsx') ? { path: 'save', namespace: 'fixture' } : undefined);
+    createRoot(document.getElementById('root')).render(<Reader storyId="00000000-0000-4000-8000-000000000001" title="测试小说" initialSegments={initial} premise="两位成年朋友在雨夜重逢。" initAutoStart={false} initialChapter={Number(new URL(location.href).searchParams.get('chapter')) || undefined}/>);
+  `, loader: 'tsx', resolveDir: root }, bundle: true, write: false, format: 'iife', jsx: 'automatic', alias: { '@': root + '/src' }, define: { 'process.env.NEXT_PUBLIC_SUPABASE_URL': '"http://127.0.0.1:54321"', 'process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY': '"test-key"' }, plugins: [{ name: 'mock-save', setup(build) {
+    build.onResolve({ filter: /actions$/ }, args => (args.importer.endsWith('ReaderClient.tsx') || args.importer.endsWith('StoryShareModal.tsx')) ? { path: 'save', namespace: 'fixture' } : undefined);
     build.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({ loader: 'js', contents: `
       export async function saveSegment(story,content,prompt,sequence,id){
         await new Promise(resolve=>setTimeout(resolve,200));
@@ -27,16 +27,20 @@ const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
         if(window.failAfterSave){window.failAfterSave=false;throw new Error('lost save acknowledgement')}
         return saved;
       }
+      export async function saveDraftToCloud(story,draft){return {success:true,conflict:false,revision:(draft.cloudRevision||0)+1}}
+      export async function deleteCloudDraft(){}
+      export async function submitFeedback(){return {success:true}}
+      export async function toggleStoryPublic(story,input){return {success:true,isPublic:typeof input==='boolean'?input:input.isPublic}}
     ` }));
   } }] });
-  let mode = 'success', requests = 0, lastPrompt = '';
+  let mode = 'success', requests = 0, lastRequest = {};
   const server = http.createServer(async (req, res) => {
     if (req.url === '/bundle.js') { res.setHeader('Content-Type', 'text/javascript'); res.end(bundle.outputFiles[0].text); return; }
     if (req.url === '/styles.css') { res.setHeader('Content-Type', 'text/css'); const css = path.join(root, '.next/static/css/app/layout.css'); res.end(fs.existsSync(css) ? fs.readFileSync(css) : ''); return; }
     if (req.url === '/api/generate') {
       const thisMode = mode, number = ++requests;
       let body = ''; for await (const chunk of req) body += chunk;
-      lastPrompt = JSON.parse(body).prompt;
+      lastRequest = JSON.parse(body);
       async function* source() {
         await delay(200);
         if (thisMode === 'empty') { yield { type: 'finish', finishReason: 'stop' }; return; }
@@ -51,6 +55,7 @@ const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
       for await (const bytes of response.body) { if (res.destroyed) break; res.write(bytes); }
       res.end(); return;
     }
+    if (req.url === '/api/suggest-plot') { res.setHeader('Content-Type', 'application/json'); res.end('[]'); return; }
     res.setHeader('Content-Type', 'text/html'); res.end('<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/styles.css"><body class="bg-stone-50"><main class="max-w-3xl mx-auto px-4 py-8"><div id="root"></div></main><script src="/bundle.js"></script></body></html>');
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -58,8 +63,13 @@ const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
   try {
     browser = await chromium.launch({ headless: true, args: ['--no-sandbox'] });
     const page = await browser.newPage({ viewport: { width: 1100, height: 900 } });
-    const errors = []; page.on('pageerror', error => errors.push(error.message));
+    const errors = []; page.on('pageerror', error => errors.push(error.stack || error.message));
+    page.on('console', message => { if (message.type() === 'error') console.error('browser console:', message.text()); });
     await page.goto(`http://127.0.0.1:${server.address().port}`);
+    await page.getByText('已保存 2 章').waitFor({ timeout: 10000 }).catch(async error => {
+      console.error('reader did not mount:', await page.locator('body').innerText(), errors);
+      throw error;
+    });
     const saved = () => page.getByText('本章已保存，可以继续创作。', { exact: true }).waitFor();
     const count = () => page.evaluate(() => JSON.parse(localStorage.getItem('chapters')).length);
     await page.getByRole('button', { name: '上一章' }).click();
@@ -69,15 +79,15 @@ const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
     assert.equal(await page.getByRole('button', { name: '停止', exact: true }).isVisible(), true);
     assert.ok(!(await page.locator('article').innerText()).includes('第二段随后'));
     await saved(); assert.equal(await count(), 3);
-    assert.match(lastPrompt, /只创作第 3 章/); assert.match(lastPrompt, /第二章正文/);
+    assert.equal(lastRequest.sequence, 3); assert.match(lastRequest.instruction, /继续推进剧情/);
 
     mode = 'length'; await page.getByRole('button', { name: '创作第 4 章' }).click();
     await page.getByRole('alert').waitFor(); assert.match(await page.getByRole('alert').innerText(), /长度上限/);
     assert.equal(await count(), 3); await delay(350);
-    await page.reload(); await page.getByRole('alert').waitFor(); assert.match(await page.locator('article').innerText(), /第2次请求的第一段/);
+    await page.reload(); await page.getByText(/第2次请求的第一段/).waitFor(); assert.match(await page.locator('article').innerText(), /第2次请求的第一段/);
     assert.equal(requests, 2);
     mode = 'success'; await page.getByRole('button', { name: '接着写本章', exact: true }).first().click();
-    await saved(); assert.equal(await count(), 4); assert.match(lastPrompt, /本章已经生成的正文/);
+    await saved(); assert.equal(await count(), 4); assert.match(lastRequest.continuation, /第2次请求的第一段/);
     assert.match(await page.locator('article').innerText(), /第2次请求的第一段/);
     assert.match(await page.locator('article').innerText(), /第3次请求的第一段/);
 

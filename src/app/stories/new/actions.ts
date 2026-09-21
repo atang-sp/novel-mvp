@@ -6,10 +6,11 @@ import { composeStoryPremise, storyStarters } from '@/lib/story-starters'
 import { buildQuickStory } from '@/lib/quick-story-presets'
 
 export async function createStory(_previousState: { error: string }, formData: FormData) {
-  const supabase = createClient()
+  const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
 
   if (!user) redirect('/login')
+  if (String(formData.get('adult_terms')) !== '2026-09-21') return { error: '创作前请确认成人内容条款。' }
 
   const mode = String(formData.get('creationMode') || 'advanced')
   if (mode !== 'quick' && mode !== 'advanced') return { error: '请选择有效的创作方式。' }
@@ -33,6 +34,9 @@ export async function createStory(_previousState: { error: string }, formData: F
   const premise = composeStoryPremise(background, characterCards, opening)
   if (!title || !premise) return { error: '请填写标题，并选择开场或补充角色、背景设定。' }
   if (premise.length > 40000) return { error: '设定内容过长，请控制在 40000 字符以内。' }
+
+  const { error: termsError } = await supabase.from('adult_terms_acceptances').upsert({ user_id: user.id, terms_version: '2026-09-21', accepted_at: new Date().toISOString() })
+  if (termsError) return { error: '成人内容条款确认保存失败，请重试。' }
 
   const { data, error } = await supabase
     .from('stories')

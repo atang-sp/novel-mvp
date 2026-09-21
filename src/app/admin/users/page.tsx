@@ -1,5 +1,5 @@
 import { createClient } from '@/utils/supabase/server'
-import { createClient as createSupabaseClient } from '@supabase/supabase-js'
+import { getSupabaseAdmin } from '@/lib/supabase-admin'
 import { isAdminUser } from '@/lib/admin-auth'
 import { redirect } from 'next/navigation'
 import Link from 'next/link'
@@ -23,17 +23,14 @@ function formatDate(value?: string | null) {
 }
 
 export default async function AdminUsersPage() {
-  const supabase = createClient()
+  const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
 
   if (!isAdminUser(user)) {
     redirect('/')
   }
 
-  const adminSupabase = createSupabaseClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.SUPABASE_SERVICE_ROLE_KEY!,
-  )
+  const adminSupabase = getSupabaseAdmin()
 
   const [usersResult, balancesResult] = await Promise.all([
     adminSupabase.auth.admin.listUsers({ page: 1, perPage: 1000 }),

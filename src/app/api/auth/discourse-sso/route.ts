@@ -1,47 +1,31 @@
-/**
- * Discourse SSO 登录接口（纯 Next.js 原生实现）
- *
- * 流程：
- * GET /api/auth/discourse-sso          → 生成 nonce，重定向到 Discourse 授权
- * GET /api/auth/discourse-sso/callback → 验证签名，解析用户，静默建号并登录
- */
-
-import { NextResponse } from 'next/server'
 import crypto from 'crypto'
-
-const DISCOURSE_URL = 'https://atang-sp.run.place'
-const SSO_SECRET = process.env.DISCOURSE_SSO_SECRET!
-
-/** 用 HMAC-SHA256 对 payload 签名 */
-function hmacSha256(payload: string, secret: string): string {
-  return crypto.createHmac('sha256', secret).update(payload).digest('hex')
-}
-
-// ─── 去程：发起 Discourse SSO 授权 ────────────────────────────────────────────
+import { NextResponse } from 'next/server'
+import { getSupabaseAdmin } from '@/lib/supabase-admin'
+import { isDiscourseSsoEnabled, keyedHash, requestIp, safeInternalPath } from '@/lib/request-security'
+import { signDiscoursePayload } from '@/lib/discourse-sso'
 
 export async function GET(request: Request) {
-  const siteUrl = process.env.NEXT_PUBLIC_SITE_URL || 'http://localhost:3000'
-  const returnPath = new URL(request.url).searchParams.get('next') ?? '/stories'
+  if (!isDiscourseSsoEnabled()) return new Response('论坛登录维护中，请使用邮箱登录。', { status: 503 })
+  const appUrl = process.env.APP_URL
+  const secret = process.env.DISCOURSE_SSO_SECRET
+  const discourseUrl = process.env.DISCOURSE_URL
+  if (!appUrl || !secret || !discourseUrl) return new Response('论坛登录配置不完整。', { status: 503 })
+  const admin = getSupabaseAdmin()
+  const subject = keyedHash(requestIp(request))
+  const { data: allowed, error } = await admin.rpc('check_rate_limit', { p_scope: 'sso:start', p_subject_hash: subject, p_window_seconds: 60, p_limit: 10 })
+  if (error) return new Response('限流服务暂不可用。', { status: 503 })
+  if (!allowed) return new Response('请求过于频繁。', { status: 429 })
 
-  // 生成随机 nonce，存到 cookie 里用于回来时验证
-  const nonce = crypto.randomBytes(16).toString('hex')
-  const returnSsoUrl = `${siteUrl}/api/auth/discourse-sso/callback?next=${encodeURIComponent(returnPath)}`
-
-  const rawPayload = `nonce=${nonce}&return_sso_url=${returnSsoUrl}`
-  const b64Payload = Buffer.from(rawPayload).toString('base64')
-  const sig = hmacSha256(b64Payload, SSO_SECRET)
-
-  const discourseUrl = `${DISCOURSE_URL}/session/sso_provider?sso=${encodeURIComponent(b64Payload)}&sig=${sig}`
-
-  const res = NextResponse.redirect(discourseUrl)
-  // 把 nonce 存入 cookie，回调时校验防重放
-  res.cookies.set('discourse_sso_nonce', nonce, {
-    httpOnly: true,
-    secure: process.env.NODE_ENV === 'production',
-    maxAge: 60 * 10, // 10 分钟有效
-    path: '/',
-    sameSite: 'lax',
-  })
-
-  return res
+  const nonce = crypto.randomBytes(32).toString('hex')
+  const returnUrl = new URL('/api/auth/discourse-sso/callback', appUrl).toString()
+  const payload = Buffer.from(new URLSearchParams({ nonce, return_sso_url: returnUrl }).toString()).toString('base64')
+  const sig = signDiscoursePayload(payload, secret)
+  const target = new URL('/session/sso_provider', discourseUrl)
+  target.searchParams.set('sso', payload)
+  target.searchParams.set('sig', sig)
+  const response = NextResponse.redirect(target)
+  const secure = process.env.NODE_ENV === 'production'
+  response.cookies.set('discourse_sso_nonce', nonce, { httpOnly: true, secure, sameSite: 'lax', path: '/', maxAge: 600 })
+  response.cookies.set('discourse_sso_next', safeInternalPath(new URL(request.url).searchParams.get('next')), { httpOnly: true, secure, sameSite: 'lax', path: '/', maxAge: 600 })
+  return response
 }

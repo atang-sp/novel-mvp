@@ -7,16 +7,17 @@ export default async function StoryReaderPage({
   params,
   searchParams
 }: {
-  params: { id: string }
-  searchParams: { init?: string; chapter?: string }
+  params: Promise<{ id: string }>
+  searchParams: Promise<{ init?: string; chapter?: string }>
 }) {
-  const supabase = createClient()
+  const [{ id }, query] = await Promise.all([params, searchParams])
+  const supabase = await createClient()
 
   // Fetch story
   const { data: story, error: storyError } = await supabase
     .from('stories')
     .select('*')
-    .eq('id', params.id)
+    .eq('id', id)
     .single()
 
   if (storyError || !story) {
@@ -27,7 +28,7 @@ export default async function StoryReaderPage({
   const { data: segments, error: segmentsError } = await supabase
     .from('story_segments')
     .select('id, sequence, title, content')
-    .eq('story_id', params.id)
+    .eq('story_id', id)
     .order('sequence', { ascending: true })
 
   if (segmentsError) {
@@ -37,8 +38,8 @@ export default async function StoryReaderPage({
   // Fetch cloud draft
   const { data: cloudDraft } = await supabase
     .from('story_drafts')
-    .select('id, sequence, prompt, content')
-    .eq('story_id', params.id)
+    .select('id, sequence, prompt, content, revision, device_id, updated_at')
+    .eq('story_id', id)
     .single()
 
   return (
@@ -55,8 +56,8 @@ export default async function StoryReaderPage({
         initialSegments={segments || []}
         initialCloudDraft={cloudDraft || null}
         premise={story.premise || ''}
-        initialChapter={Number(searchParams.chapter) || undefined}
-        initAutoStart={searchParams.init === 'true'}
+        initialChapter={Number(query.chapter) || undefined}
+        initAutoStart={query.init === 'true'}
         initialIsPublic={!!story.is_public}
       />
     </div>

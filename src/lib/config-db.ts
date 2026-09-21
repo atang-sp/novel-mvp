@@ -1,18 +1,12 @@
-import { createClient } from '@supabase/supabase-js';
+import 'server-only'
+import { getSupabaseAdmin } from '@/lib/supabase-admin'
 
-const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
-const supabaseServiceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
-
-const supabaseAdmin = createClient(supabaseUrl, supabaseServiceRoleKey, {
-  auth: {
-    autoRefreshToken: false,
-    persistSession: false,
-  },
-});
+const ALLOWED_KEYS = new Set(['ACTIVE_AI_PROVIDER'])
 
 export async function getSystemConfig(key: string): Promise<string | null> {
+  if (!ALLOWED_KEYS.has(key)) return null
   try {
-    const { data, error } = await supabaseAdmin
+    const { data, error } = await getSupabaseAdmin()
       .from('system_configs')
       .select('value')
       .eq('key', key)
@@ -25,12 +19,13 @@ export async function getSystemConfig(key: string): Promise<string | null> {
     console.error(`Error fetching system config for ${key}:`, err);
   }
 
-  // 兜底回退：若数据库未配置或查询失败，读取系统环境变量
   return process.env[key] || null;
 }
 
 export async function setSystemConfig(key: string, value: string): Promise<void> {
-  const { error } = await supabaseAdmin
+  if (!ALLOWED_KEYS.has(key)) throw new Error('Unsupported system configuration key')
+  if (!['opencode', 'google'].includes(value)) throw new Error('Unsupported AI provider')
+  const { error } = await getSupabaseAdmin()
     .from('system_configs')
     .upsert({ key, value, updated_at: new Date().toISOString() });
 

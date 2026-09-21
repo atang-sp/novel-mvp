@@ -3,7 +3,7 @@ import Link from 'next/link'
 import { BookOpen, Feather, LogOut, Plus, Sparkles } from 'lucide-react'
 
 export default async function Navbar() {
-  const supabase = createClient()
+  const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
 
   let credits: number | null = null

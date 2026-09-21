@@ -3,7 +3,7 @@ import { revalidatePath } from 'next/cache'
 import { NextResponse } from 'next/server'
 
 export async function POST(req: Request) {
-  const supabase = createClient()
+  const supabase = await createClient()
   await supabase.auth.signOut()
 
   revalidatePath('/', 'layout')

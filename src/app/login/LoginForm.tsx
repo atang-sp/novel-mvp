@@ -9,9 +9,13 @@ import { Feather, KeyRound, Lock, Mail, Sparkles, UserPlus, LogIn, MessageCircle
 export default function LoginForm({
   errorMessage,
   infoMessage,
+  discourseEnabled = false,
+  nextPath = '/stories',
 }: {
   errorMessage?: string
   infoMessage?: string
+  discourseEnabled?: boolean
+  nextPath?: string
 }) {
   const [tab, setTab] = useState<'login' | 'signup'>('login')
 
@@ -58,6 +62,7 @@ export default function LoginForm({
 
       {/* 表单区域 */}
       <form className="space-y-4">
+        <input type="hidden" name="next" value={nextPath} />
         {/* 邮箱 */}
         <div className="space-y-1.5">
           <Label htmlFor="email" className="text-xs font-medium text-stone-700 flex items-center gap-1">
@@ -136,20 +141,7 @@ export default function LoginForm({
               >
                 登录我的小说工坊
               </button>
-
-              <div className="relative flex items-center py-1">
-                <div className="grow border-t border-stone-200"></div>
-                <span className="shrink-0 px-3 text-xs text-stone-400">或者</span>
-                <div className="grow border-t border-stone-200"></div>
-              </div>
-
-              <a
-                href="/api/auth/discourse-sso"
-                className="w-full h-11 inline-flex items-center justify-center gap-2 rounded-xl border border-amber-200/60 bg-amber-50/50 text-amber-900 text-sm font-bold shadow-sm hover:bg-amber-100/60 transition-colors"
-              >
-                <MessageCircle className="h-4 w-4 text-amber-600" />
-                使用窈歌论坛账号登录
-              </a>
+              {discourseEnabled && <a href={`/api/auth/discourse-sso?next=${encodeURIComponent(nextPath)}`} className="mt-3 flex h-11 w-full items-center justify-center gap-2 rounded-xl border border-amber-200 bg-amber-50 text-sm font-bold text-amber-900"><MessageCircle className="h-4 w-4"/>使用窈歌论坛账号登录</a>}
             </>
           ) : (
             <button

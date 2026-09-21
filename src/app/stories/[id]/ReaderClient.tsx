@@ -12,6 +12,7 @@ import { chapterLengths, type ChapterLength } from '@/lib/chapter-lengths'
 import StoryExportModal from '@/components/StoryExportModal'
 import StoryShareModal from '@/components/StoryShareModal'
 import GachaPanel from './GachaPanel'
+import LorebookPanel from './LorebookPanel'
 
 interface Segment {
   id: string
@@ -48,6 +49,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const [copied, setCopied] = useState(false)
   const [isShareOpen, setIsShareOpen] = useState(false)
   const [isExportOpen, setIsExportOpen] = useState(false)
+  const [isLorebookOpen, setIsLorebookOpen] = useState(false)
   const [isPublic, setIsPublic] = useState(initialIsPublic)
   const [theme, setTheme] = useState<'paper' | 'eye' | 'night'>('paper')
   const [fontSize, setFontSize] = useState<'sm' | 'base' | 'lg'>('base')
@@ -121,15 +123,13 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
 
     // Cloud sync debounce (3000ms)
     const cloudTimer = window.setTimeout(() => {
-      if (liveDraft.current) {
+      if (liveDraft.current?.localDirty) {
         const pending = liveDraft.current
         saveDraftToCloud(storyId, pending).then(result => {
           if (result.success) setDraft(current => current?.id === pending.id ? { ...current, cloudRevision: result.revision, localDirty: false } : current)
           else if (result.conflict) setNotice('云草稿发生版本冲突；本地正文已保留，请刷新后选择版本。')
           else setNotice('云草稿同步失败；本地正文仍已保存。')
         }).catch(() => setNotice('云草稿同步失败；本地正文仍已保存。'))
-      } else {
-        deleteCloudDraft(storyId).catch(() => {})
       }
     }, 3000)
 
@@ -187,8 +187,15 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       
       // Fetch suggestions asynchronously
       void fetchSuggestions(saved.id)
-    } catch {
-      setSaveError('保存未确认，正文已保留。请重试保存，不会重复创建本章。')
+    } catch (error) {
+      const message = error instanceof Error ? error.message : ''
+      if (message.startsWith('CHAPTER_SEQUENCE_CONFLICT:')) {
+        const latest = Number(message.split(':')[1] || 0)
+        if (window.confirm(`另一设备已保存了第 ${finished.sequence} 章。是否把当前草稿改为第 ${latest + 1} 章？`)) {
+          setDraft(current => current ? { ...current, sequence: latest + 1, localDirty: true } : current)
+          setSaveError(`章节序号冲突，已改为第 ${latest + 1} 章。请点击“重试保存”确认。`)
+        } else setSaveError('章节序号冲突，正文已保留；请检查最新章节后再保存。')
+      } else setSaveError('保存未确认，正文已保留。请重试保存，不会重复创建本章。')
     } finally { setIsSaving(false) }
   }, [storyId, storageKey, selectChapter, setCompletion, fetchSuggestions])
 
@@ -281,13 +288,14 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const selectedChapter = segments[selectedIndex]
   const visibleText = selectedChapter?.content || draftText
   const statusLabel = isSaving ? '正在保存本章…' : draftText ? '正文正在逐段送达' : '正在等待第一段正文…'
-  const discardDraft = () => {
+  const discardDraft = async () => {
     if (draftText && !window.confirm('放弃这份尚未保存的草稿？')) return
+    try { await deleteCloudDraft(storyId) }
+    catch { setNotice('云草稿删除失败，正文仍保留；请稍后重试。'); return }
     autoStarted.current = true
     setDraft(null); setCompletion(''); setNotice(''); setSaveError(''); setLocalSaved(false)
     setSelectedId(segments.at(-1)?.id || null)
     try { localStorage.removeItem(storageKey) } catch { /* No stored draft. */ }
-    deleteCloudDraft(storyId).catch(() => {})
   }
   const copyDraft = async () => {
     try { await navigator.clipboard.writeText(draftText); setCopied(true) }
@@ -354,6 +362,14 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
           <Button
             variant="outline"
             size="sm"
+            onClick={() => setIsLorebookOpen(true)}
+            className="h-8 gap-1.5 text-xs text-stone-700"
+          >
+            <BookOpen className="h-3.5 w-3.5" /> 设定集
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
             onClick={() => setIsExportOpen(true)}
             className="h-8 gap-1.5 text-xs text-stone-700 hover:text-stone-900"
           >
@@ -414,9 +430,8 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
           <div className="flex flex-wrap gap-2">
             {saveError ? <Button onClick={() => void persistDraft({ ...draft, content: draftText })}>重试保存</Button>
               : <Button onClick={() => void handleGenerate(true)}><RotateCcw aria-hidden="true" className="h-4 w-4" />{draftText.trim() ? '接着写本章' : '重试本章'}</Button>}
-            {!!draftText.trim() && !saveError && <Button variant="outline" onClick={() => void persistDraft({ ...draft, content: draftText })}>保存当前内容为本章</Button>}
             {!!draftText && <Button variant="outline" onClick={() => void copyDraft()}><Copy aria-hidden="true" className="h-4 w-4" />{copied ? '已复制' : '复制正文'}</Button>}
-            {!saveError && <Button variant="ghost" onClick={discardDraft}>放弃草稿</Button>}
+            {!saveError && <Button variant="ghost" onClick={() => void discardDraft()}>放弃草稿</Button>}
           </div>
         </section>
       )}
@@ -507,6 +522,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
                     {isSaving && <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" />}
                     {isSaving ? '保存中…' : saveError ? '重试保存' : draft ? (draftText.trim() ? '接着写本章' : '重试本章') : `创作第 ${nextSequence} 章`}
                   </Button>
+                  {draft && !!draftText.trim() && !saveError && <Button variant="outline" size="sm" onClick={() => void persistDraft({ ...draft, content: draftText })}>保存当前内容为本章</Button>}
                   {!draft && !saveError && (
                     <div className="flex gap-2">
                       <Button onClick={handleFetchSuggestions} variant="outline" size="sm" disabled={fetchingSuggestions || !draftReady} className="flex-1 h-8 text-xs border-blue-200 bg-blue-50/50 hover:bg-blue-100/50 text-blue-700 px-2">
@@ -544,6 +560,8 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         onStatusChange={setIsPublic}
       />
 
+      {isLorebookOpen && <LorebookPanel storyId={storyId} onClose={() => setIsLorebookOpen(false)} />}
+
       {gachaMode && gachaReservation && (
         <GachaPanel
           storyId={storyId}
@@ -553,7 +571,12 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
           batchId={gachaReservation.batchId}
           requestIds={gachaReservation.requests}
           onSelect={acceptGachaResult}
-          onCancel={() => { setGachaMode(false); setGachaReservation(null) }}
+          onCancel={() => {
+            void fetch(`/api/gacha/${gachaReservation.batchId}/cancel`, { method: 'POST' }).then(response => {
+              if (!response.ok) setNotice('部分抽卡退款正在后台补偿，请稍后查看余额。')
+            }).catch(() => setNotice('抽卡取消请求未确认；未结算请求会由后台补偿。'))
+            setGachaMode(false); setGachaReservation(null)
+          }}
         />
       )}
 

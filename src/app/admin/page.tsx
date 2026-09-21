@@ -1,15 +1,16 @@
 import { createClient } from '@/utils/supabase/server'
-import { createClient as createSupabaseClient } from '@supabase/supabase-js'
 import { redirect } from 'next/navigation'
 import { Users, Zap, MessageSquare, Settings, ArrowRight } from 'lucide-react'
 import Link from 'next/link'
 import { InviteCodeManager } from './InviteCodeManager'
 import { isAdminUser } from '@/lib/admin-auth'
+import { getSupabaseAdmin } from '@/lib/supabase-admin'
+import { unpublishReportedStory } from './actions'
 
 export const dynamic = 'force-dynamic'
 
 export default async function AdminDashboard() {
-  const supabase = createClient()
+  const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
 
   if (!isAdminUser(user)) {
@@ -17,11 +18,7 @@ export default async function AdminDashboard() {
   }
 
   // Use Service Role to bypass RLS and get auth users
-  const adminSupabase = createSupabaseClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.SUPABASE_SERVICE_ROLE_KEY!,
-     
-  )
+  const adminSupabase = getSupabaseAdmin()
 
   // 1. Total registered users
   let totalUsers = 0
@@ -36,6 +33,9 @@ export default async function AdminDashboard() {
   } catch (e) {
     console.error('Failed to get users', e)
   }
+
+  const { data: reports } = await adminSupabase.from('public_story_reports').select('id, story_id, reason, details, status, created_at').eq('status', 'open').order('created_at', { ascending: false }).limit(50)
+  const { data: failedMemoryJobs } = await adminSupabase.from('memory_jobs').select('id, story_id, segment_id, attempts, last_error, updated_at').eq('status', 'failed').order('updated_at', { ascending: false }).limit(20)
 
   // 2. Total API consumed
   let totalConsumed = 0
@@ -107,6 +107,9 @@ export default async function AdminDashboard() {
 
         {/* Invite Codes */}
         <InviteCodeManager />
+
+        <section className="rounded-2xl border border-stone-200 bg-white p-6 shadow-sm"><h2 className="mb-4 text-lg font-medium">公开故事举报</h2>{!reports?.length ? <p className="text-sm text-stone-500">暂无待处理举报</p> : <div className="space-y-3">{reports.map(report => <div key={report.id} className="flex items-start justify-between gap-4 rounded-lg border p-3 text-sm"><div><p className="font-medium">{report.reason}</p><p className="text-stone-600">{report.details || '未填写详情'}</p><p className="text-xs text-stone-400">Story {report.story_id}</p></div><form action={unpublishReportedStory.bind(null, report.story_id, report.id)}><button className="rounded bg-red-700 px-3 py-1.5 text-white">立即取消公开</button></form></div>)}</div>}</section>
+        <section className="rounded-2xl border border-stone-200 bg-white p-6 shadow-sm"><h2 className="mb-4 text-lg font-medium">失败的长期记忆任务</h2>{!failedMemoryJobs?.length ? <p className="text-sm text-stone-500">暂无失败任务</p> : <div className="space-y-2">{failedMemoryJobs.map(job => <div key={job.id} className="rounded-lg border p-3 text-xs"><p>Story {job.story_id} · Segment {job.segment_id} · {job.attempts} 次</p><p className="mt-1 text-red-700">{job.last_error}</p></div>)}</div>}</section>
 
         {/* Feedbacks */}
         <div className="bg-white rounded-2xl border border-stone-200 shadow-sm overflow-hidden">

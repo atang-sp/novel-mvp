@@ -1,0 +1,39 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      NEXT_PUBLIC_SUPABASE_URL: http://127.0.0.1:54321
+      NEXT_PUBLIC_SUPABASE_ANON_KEY: local-anon-key
+      SUPABASE_SERVICE_ROLE_KEY: local-service-role-key
+      APP_URL: http://127.0.0.1:3000
+      REPORT_HASH_SECRET: ci-report-hash-secret
+      CRON_SECRET: ci-cron-secret
+      DISCOURSE_SSO_ENABLED: "false"
+      ADMIN_USER_IDS: 00000000-0000-0000-0000-000000000000
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - uses: supabase/setup-cli@v1
+        with:
+          version: latest
+      - run: npm ci
+      - run: npm test
+      - run: npx tsc --noEmit
+      - run: npm run lint
+      - run: npm run build
+      - run: npm audit --omit=dev --audit-level=high
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:ui
+      - run: supabase start
+      - run: supabase db reset
+      - run: supabase test db

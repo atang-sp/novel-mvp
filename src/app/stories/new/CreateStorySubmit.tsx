@@ -10,6 +10,10 @@ export default function CreateStorySubmit() {
 
   return (
     <div className="space-y-4 pt-2">
+      <label className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs leading-relaxed text-amber-950">
+        <input name="adult_terms" value="2026-09-21" required type="checkbox" className="mt-0.5" />
+        <span>我已年满 18 周岁，并确认故事中的所有人物均为成年人；作品为虚构且遵守明确同意边界。</span>
+      </label>
       <Button
         type="submit"
         disabled={pending}
@@ -37,4 +41,3 @@ export default function CreateStorySubmit() {
     </div>
   )
 }
-

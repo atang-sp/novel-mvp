@@ -51,7 +51,8 @@ export async function POST(request: Request) {
   if (segmentsError || loreError) return new Response('读取小说上下文失败。', { status: 500 })
 
   let provider
-  try { provider = await getAiModel() }
+  let admin
+  try { provider = await getAiModel(); admin = getSupabaseAdmin() }
   catch (error) {
     console.error('[ai.config]', error instanceof Error ? error.message : 'unknown configuration error')
     return new Response('AI 创作服务暂未配置。', { status: 503 })
@@ -62,15 +63,15 @@ export async function POST(request: Request) {
     : await supabase.rpc('reserve_generation', { p_request_id: input.requestId, p_story_id: input.storyId, p_kind: 'chapter' })
   if (reservation.error) {
     const message = reservation.error.message.toLowerCase()
-    const status = message.includes('insufficient') ? 402 : message.includes('wallet') ? 409 : 400
-    return Response.json({ error: status === 402 ? 'INSUFFICIENT_CREDITS' : 'RESERVATION_FAILED' }, { status })
+    const walletMissing = message.includes('wallet')
+    const status = message.includes('insufficient') ? 402 : walletMissing ? 409 : 400
+    return Response.json({ error: status === 402 ? 'INSUFFICIENT_CREDITS' : walletMissing ? 'ACCOUNT_NOT_INITIALIZED' : 'RESERVATION_FAILED' }, { status })
   }
   const priorStatus = input.reservationId ? reservation.data : reservation.data?.[0]?.request_status
   if (priorStatus && priorStatus !== 'reserved') return Response.json({ error: 'REQUEST_ALREADY_PROCESSED', status: priorStatus }, { status: 409 })
 
-  const admin = getSupabaseAdmin()
   const { data: runningState, error: runningError } = await admin.rpc('mark_generation_running', { p_request_id: input.requestId })
-  if (runningError || runningState !== 'running') return Response.json({ error: 'REQUEST_ALREADY_RUNNING', status: runningState }, { status: 409 })
+  if (runningError || runningState !== 'claimed') return Response.json({ error: 'REQUEST_ALREADY_RUNNING', status: runningState }, { status: 409 })
 
   const orderedSegments = [...(recentSegments || [])].reverse()
   const priorText = orderedSegments.map(segment => `第 ${segment.sequence} 章${segment.title ? ` · ${segment.title}` : ''}\n${segment.content}`).join('\n\n') || '无'
@@ -93,12 +94,13 @@ ${variantInstruction(input.variant)}
 只创作第 ${input.sequence} 章，篇幅约 ${chapterLengths[input.length].range}，围绕一个主要场景推进。`
 
   let characters = 0
+  let outputMarked = false
   let settled = false
   const settle = async (hadOutput: boolean, reason: string) => {
     if (settled) return
     settled = true
-    const { error } = await admin.rpc('settle_generation', { p_request_id: input.requestId, p_had_output: hadOutput, p_error_code: reason })
-    if (error) console.error('[credits.settle.pending]', { requestId: input.requestId, reason, error: error.message })
+    const { data, error } = await admin.rpc('settle_generation', { p_request_id: input.requestId, p_had_output: hadOutput, p_error_code: reason })
+    if (error || data === 'refund_pending' || data === 'running') console.error('[credits.settle.pending]', { requestId: input.requestId, reason, error: error?.message || String(data) })
   }
 
   try {
@@ -108,7 +110,17 @@ ${variantInstruction(input.variant)}
       temperature: input.temperature, headers: { 'x-opencode-session': story.id },
       abortSignal: AbortSignal.any([request.signal, AbortSignal.timeout(55000)]),
       maxOutputTokens: chapterLengths[input.length].tokens, maxRetries: 0,
-      onChunk: ({ chunk }) => { if (chunk.type === 'text-delta') characters += chunk.text.length },
+      onChunk: ({ chunk }) => {
+        if (chunk.type === 'text-delta') {
+          characters += chunk.text.length
+          if (!outputMarked && chunk.text.length > 0) {
+            outputMarked = true
+            void admin.rpc('mark_generation_output', { p_request_id: input.requestId }).then(({ error }) => {
+              if (error) console.error('[credits.output-marker.failed]', { requestId: input.requestId, error: error.message })
+            })
+          }
+        }
+      },
       onFinish: async ({ finishReason, usage }) => {
         await settle(characters > 0, `finish:${finishReason}`)
         console.info('[ai.generate.finish]', { requestId: input.requestId, provider: provider.provider, finishReason, characters, outputTokens: usage.outputTokens })

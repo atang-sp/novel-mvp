@@ -7,7 +7,7 @@ import { saveSettings } from "./actions"
 import { isAdminUser } from "@/lib/admin-auth"
 
 export default async function AdminSettingsPage() {
-  const supabase = createClient()
+  const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
 
   if (!isAdminUser(user)) {
@@ -15,8 +15,6 @@ export default async function AdminSettingsPage() {
   }
 
   const activeProvider = await getSystemConfig("ACTIVE_AI_PROVIDER") || "opencode"
-  const opencodeKey = await getSystemConfig("OPENCODE_GO_API_KEY") || ""
-  const googleKey = await getSystemConfig("GOOGLE_AI_API_KEY") || ""
 
   return (
     <div className="p-8 max-w-2xl mx-auto space-y-6">
@@ -30,7 +28,7 @@ export default async function AdminSettingsPage() {
         </Link>
         <div>
           <h1 className="text-2xl font-bold text-stone-900 tracking-tight">AI 模型配置</h1>
-          <p className="text-xs text-stone-500 mt-0.5">热切换全局 AI 提供商与模型密钥（优先使用此处配置，留空回退环境变量）</p>
+          <p className="text-xs text-stone-500 mt-0.5">这里只切换提供商；API Key 仅从 Vercel 服务端环境变量读取。</p>
         </div>
       </div>
       
@@ -47,30 +45,6 @@ export default async function AdminSettingsPage() {
             <option value="opencode">Opencode Go</option>
             <option value="google">Google AI</option>
           </select>
-        </div>
-
-        <div>
-          <label className="block text-sm font-medium text-gray-700 mb-2">
-            Opencode Go API Key
-          </label>
-          <input
-            type="password"
-            name="OPENCODE_GO_API_KEY"
-            placeholder={opencodeKey ? "•••••••• (已配置，留空保留原密钥)" : "留空保留原配置，或输入新密钥"}
-            className="w-full border-gray-300 rounded-md shadow-sm focus:border-indigo-500 focus:ring-indigo-500"
-          />
-        </div>
-
-        <div>
-          <label className="block text-sm font-medium text-gray-700 mb-2">
-            Google AI API Key
-          </label>
-          <input
-            type="password"
-            name="GOOGLE_AI_API_KEY"
-            placeholder={googleKey ? "•••••••• (已配置，留空保留原密钥)" : "留空保留原配置，或输入新密钥"}
-            className="w-full border-gray-300 rounded-md shadow-sm focus:border-indigo-500 focus:ring-indigo-500"
-          />
         </div>
 
         <button

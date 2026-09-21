@@ -21,6 +21,7 @@ export default function LorebookPanel({ storyId, onClose }: { storyId: string, o
   const [cards, setCards] = useState<LoreCard[]>([])
   const [loading, setLoading] = useState(true)
   const [isAdding, setIsAdding] = useState(false)
+  const [errorMessage, setErrorMessage] = useState('')
   const supabase = createClient()
 
   // form state
@@ -32,8 +33,9 @@ export default function LorebookPanel({ storyId, onClose }: { storyId: string, o
   useEffect(() => {
     const fetchCards = async () => {
       setLoading(true)
-      const { data } = await supabase.from('lore_cards').select('*').eq('story_id', storyId).order('created_at', { ascending: false })
+      const { data, error } = await supabase.from('lore_cards').select('*').eq('story_id', storyId).order('created_at', { ascending: false })
       if (data) setCards(data)
+      if (error) setErrorMessage('设定集加载失败，请稍后重试。')
       setLoading(false)
     }
     fetchCards()
@@ -41,6 +43,7 @@ export default function LorebookPanel({ storyId, onClose }: { storyId: string, o
 
   const handleSave = async () => {
     if (!name.trim() || !content.trim()) return
+    setErrorMessage('')
     const newCard = {
       story_id: storyId,
       name,
@@ -55,13 +58,16 @@ export default function LorebookPanel({ storyId, onClose }: { storyId: string, o
       setName(''); setAliases(''); setContent(''); setCategory('character')
     } else {
       console.error(error)
+      setErrorMessage(error?.code === '23505' ? '同名设定已存在。' : '保存失败，未修改当前列表。')
     }
   }
 
   const handleDelete = async (id: string) => {
     if (!window.confirm('确定要删除这个设定吗？')) return
-    await supabase.from('lore_cards').delete().eq('id', id)
+    const previous = cards
     setCards(cards.filter(c => c.id !== id))
+    const { error } = await supabase.from('lore_cards').delete().eq('id', id)
+    if (error) { setCards(previous); setErrorMessage('删除失败，列表已恢复。') }
   }
 
   return (
@@ -72,6 +78,7 @@ export default function LorebookPanel({ storyId, onClose }: { storyId: string, o
       </div>
       
       <div className="flex-1 overflow-y-auto p-4 space-y-4 bg-stone-50">
+        {errorMessage && <p role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">{errorMessage}</p>}
         {!isAdding && (
           <Button className="w-full" onClick={() => setIsAdding(true)}>
             <Plus className="w-4 h-4 mr-2" /> 新增设定卡片

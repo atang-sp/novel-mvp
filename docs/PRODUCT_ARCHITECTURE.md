@@ -1,62 +1,26 @@
-# 窈歌AI - 产品愿景、架构设计与商业洞察 (Product Vision, Architecture & Business Insights)
+# 安全架构
 
-> 本文档为「窈歌AI」小说创作平台的核心指南，记录了平台的护城河、技术架构、经验教训及未来演进方向。本文档需随着项目的迭代不断更新。
+## 信任边界
 
-## 1. 项目定位与绝对红线 (Positioning & Red Lines)
+- 浏览器只持有 Supabase anon key。Service Role 只通过 `src/lib/supabase-admin.ts` 在服务端按需创建。
+- 用户身份来自 `supabase.auth.getUser()`；管理员只由 `ADMIN_USER_IDS` 中的 UUID 判定。
+- AI Key 只来自服务端环境变量。数据库只保存非敏感的 `ACTIVE_AI_PROVIDER`。
+- 所有用户表启用 RLS；匿名角色不能直读故事、章节、邀请码、Lorebook、额度或配置。
 
-- **核心定位**：沉浸式 SP (Spank / 训诫 / 管教) 小说垂直创作平台。
-- **品牌高度统一**：所有对外称呼、导航栏、页脚、分享链接均统一使用「窈歌AI」，与站长论坛保持心智一致。
-- **🚨 绝对红线（底层黑盒原则）**：严禁向用户暴露任何底层大模型名称（如 DeepSeek、GLM、Claude 等）或技术细节。报错信息需优雅封装（如“服务连接失败”）。对外统一宣传为：**「自研沉浸叙事流式引擎」**。这是防止比价、防止功能横向对比、保持业务独立性的生命线。
+## 注册与额度
 
----
+邮箱注册把邀请码写入 auth metadata。`auth.users` 的触发器锁定真实邀请码行，在一个事务内完成使用次数、钱包、兑换记录和账本。生成接口使用客户端生成的 UUID `requestId` 调用可信预留 RPC；数据库锁定钱包并保证每个请求只扣一次。模型调用只能由 Service Role 结算：有输出收费，零输出退款，失败退款进入补偿扫描。
 
-## 2. 核心商业护城河 (Core Business Moat)
+抽卡先通过 `/api/gacha/start` 原子预留 3 点并创建三个用途固定的子请求。生成路由验证 batch、子请求和 variant 的绑定关系。取消接口只退款尚未启动的子请求；断流任务由 Cron 按是否已经输出决定收费或退款。
 
-为什么用户不直接去用通用大模型，而必须留在「窈歌AI」？
+## 数据与后台任务
 
-1. **系统级审查破壁与题材专精 (Prompt Jailbreaking & Tuning)**
-   - 通用模型对于 SP 题材（痛感、惩罚、脱裤等词汇）有严重的道德审查，容易拒答、说教或一笔带过。
-   - 我们在后端路由注入了强力的 `SP_SYSTEM_PROMPT`，强制模型进入“顶级成人文学名家”的人设，使其敢于且善于输出圈内地道词汇（如：破风着肉脆响、晾臀反省、罚后上药），普通用户极难自行调教出这种效果。
-2. **零门槛的“点菜式”爽感 (Zero-barrier Preset Library)**
-   - 解决了用户的“白纸恐惧症”。预置 144 种 SP 专属组合（4组羁绊 × 6大文风 × 6大开篇），实现即插即用的快感。
-3. **专为小说设计的交互工作流 (Writer-centric Workflow)**
-   - 聊天框不适合写万字长篇。我们提供“章节平铺阅读器”、“本地实时暂存防丢稿”、“Markdown 导出”。
-   - 尤其重要的是**“小步快走”多频互动机制**：首发铺陈长篇幅（1500-2000字），后续迭代采用小步快走（400-800字），让用户能高频干预剧情（指定打多少下、用什么工具），拉满沉浸感并消耗平台额度。
-4. **圈层文化归属感 (Community Alignment)**
-   - UI 质感与特定词汇（如篇幅设定里的“沉浸续写”）深度契合亚文化圈层，打造安全的同好庇护所。
+章节 `(story_id, sequence)` 唯一。保存章节的数据库触发器创建唯一 memory job。Cron worker 使用 `FOR UPDATE SKIP LOCKED` 领取任务，且只领取故事 `last_memory_sequence + 1` 的章节。大纲、标题和 Lorebook 全部成功后才把任务标记为 succeeded；最多重试 5 次。
 
----
+云草稿通过 `save_story_draft` 做 revision compare-and-swap。浏览器始终同步写 localStorage，云端冲突不会覆盖本地正文。
 
-## 3. 技术架构设计 (Technical Architecture)
+## 公开分享与 SSO
 
-- **前端全栈**：Next.js 14.2 (App Router), React 18, Tailwind CSS
-- **AI 引擎对接**：Vercel AI SDK (`streamText`, `useCompletion`), 兼容 OpenAI 协议。
-- **数据持久化**：Supabase PostgreSQL。包含核心表 `stories`, `story_segments`, `user_balances`。
-- **防丢稿与状态管理**：
-  - 本地优先：使用 `localStorage` 实时记录未保存的草稿。
-  - RPC 护航系统：采用**“先扣后退”**机制。调用 `deduct_credit` 扣费，若 API 异常或未吐字，自动执行 `refund_credit` 全额补还，保障用户资产安全。
+公开故事要求成人、虚构与同意边界确认，并单独填写 `public_summary`。18+ Cookie 确认之前，分享页不查询章节。确认后由服务端 Service Role 只取标题、公开简介和正文安全字段；底层表仍不授予 anon。
 
----
-
-## 4. 经验教训与避坑指南 (Lessons Learned & Pitfalls)
-
-1. **Serverless 强制超时陷阱 (The 60s Timeout Limit)**
-   - **坑**：试图一次性生成大几千字，必然导致 Vercel 60秒硬超时，直接断流且体验极差。
-   - **解**：采用“分段约束”与“小步快走”。在 `route.ts` 中设置 `AbortSignal.timeout(55000)` 作为自保护中止信号，确保在硬断前优雅结束流并保留已生成的文本。
-2. **大模型“注水”与剧情暴走 (Model Hallucination on Long Prompts)**
-   - **坑**：要求 AI 一次性写太长，AI 会车轱辘话来回说，或者把需要细腻描写的受罚过程像写大纲一样略过。
-   - **解**：前端提示词动态注入 `[本次输出篇幅] 本次约 400-800 字，优先完成一个集中场景；不再另开章节`，强制 AI 聚焦细节。
-3. **安全词词汇表降级**
-   - **坑**：有时 API 厂商会在中途突然收紧安全策略。
-   - **解**：永远不要把系统级 Prompt 暴露给前端，全部在服务端 `route.ts` 拼接。
-
----
-
-## 5. 演进路线图 (Future Roadmap)
-
-1. **进阶定制工坊 (Advanced Workshop)**
-   - 开放自定义角色卡小传、私家规矩本条款、专属自拟家法工具的自由配置，进一步深化护城河。
-2. **社区深度互通 (Forum SSO & Economy)**
-   - 接入论坛 OAuth 登录，实现论坛积分/金币与窈歌AI 创作额度的自动兑换，打通商业生态闭环。
-3. **包装专有概念 (Proprietary Terminology)**
-   - 将 AI 的技术参数（如 Temperature）包装为“情感激烈度”或“规矩森严度”，持续深化“自研引擎”的心智。
+Discourse SSO 默认关闭。启用后的身份键是 `(provider, external_id)`，回调验证签名和 Cookie nonce，并用一次性 magic-link token 建立 Supabase Session。邮箱相同但尚未映射时必须先登录原账号，在连接页显式确认；流程不会设置或重置密码。

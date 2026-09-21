@@ -3,13 +3,17 @@
 import { createClient } from '@/utils/supabase/server'
 import { revalidatePath } from 'next/cache'
 import { aiModel } from '@/lib/ai-config'
+import { z } from 'zod'
+
+const uuidSchema = z.string().uuid()
 
 export async function saveSegment(storyId: string, content: string, promptUsed: string, sequence: number, segmentId?: string) {
-  const supabase = createClient()
+  const supabase = await createClient()
 
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) throw new Error('Not logged in')
-  if (!content.trim() || !Number.isInteger(sequence) || sequence < 1) throw new Error('Invalid segment')
+  if (!content.trim() || content.length > 50000 || !Number.isInteger(sequence) || sequence < 1) throw new Error('Invalid segment')
+  if (promptUsed.length > 4000 || !uuidSchema.safeParse(storyId).success) throw new Error('Invalid segment')
   if (segmentId && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(segmentId)) throw new Error('Invalid segment ID')
 
   // RLS will ensure they can only insert into their own story
@@ -37,6 +41,10 @@ export async function saveSegment(storyId: string, content: string, promptUsed: 
       return existing as { id: string; content: string; sequence: number }
     }
   }
+  if (error?.code === '23505') {
+    const { data: latest } = await supabase.from('story_segments').select('sequence').eq('story_id', storyId).order('sequence', { ascending: false }).limit(1).maybeSingle()
+    throw new Error(`CHAPTER_SEQUENCE_CONFLICT:${latest?.sequence || 0}`)
+  }
   if (error || !data) {
     console.error('Failed to save segment', error)
     throw new Error('Failed to save segment')
@@ -50,27 +58,34 @@ export async function saveSegment(storyId: string, content: string, promptUsed: 
 
   if (updateError) console.error('Failed to update story timestamp', updateError.message)
 
-  // 异步触发记忆提取（不阻塞前端）
-  const siteUrl = process.env.NEXT_PUBLIC_SITE_URL || 'http://localhost:3001'
-  fetch(`${siteUrl}/api/extract-memory`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ storyId, segmentId: data.id, content })
-  }).catch(err => console.error('Failed to trigger extract-memory:', err))
-
   revalidatePath(`/stories/${storyId}`)
   revalidatePath('/stories')
   return data as { id: string; content: string; sequence: number; title?: string }
 }
 
-export async function toggleStoryPublic(storyId: string, isPublic: boolean) {
-  const supabase = createClient()
+export async function toggleStoryPublic(storyId: string, input: boolean | { isPublic: boolean; publicSummary?: string; adultsConfirmed?: boolean; consentConfirmed?: boolean }) {
+  const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) throw new Error('请先登录')
 
+  const values = typeof input === 'boolean' ? { isPublic: input } : input
+  const summary = values.publicSummary?.trim()
+  if (values.isPublic && (!summary || summary.length > 1000 || !values.adultsConfirmed || !values.consentConfirmed)) {
+    throw new Error('公开前必须填写简介并确认成年人与同意边界。')
+  }
+
   const { error } = await supabase
     .from('stories')
-    .update({ is_public: isPublic, updated_at: new Date().toISOString() })
+    .update({
+      is_public: values.isPublic,
+      ...(values.isPublic ? {
+        public_summary: summary,
+        adults_confirmed: true,
+        consent_confirmed: true,
+        published_at: new Date().toISOString(),
+      } : {}),
+      updated_at: new Date().toISOString(),
+    })
     .eq('id', storyId)
     .eq('user_id', user.id)
 
@@ -82,37 +97,20 @@ export async function toggleStoryPublic(storyId: string, isPublic: boolean) {
   revalidatePath(`/stories/${storyId}`)
   revalidatePath('/stories')
   revalidatePath(`/share/${storyId}`)
-  return { success: true, isPublic }
-}
-
-export async function getStoryFullContent(storyId: string) {
-  const supabase = createClient()
-  const { data: story, error: storyError } = await supabase
-    .from('stories')
-    .select('id, title, premise, is_public')
-    .eq('id', storyId)
-    .single()
-
-  if (storyError || !story) throw new Error('未找到小说')
-
-  const { data: segments, error: segmentsError } = await supabase
-    .from('story_segments')
-    .select('id, sequence, title, content')
-    .eq('story_id', storyId)
-    .order('sequence', { ascending: true })
-
-  if (segmentsError) throw new Error('读取章节失败')
-
-  return {
-    story,
-    segments: segments || [],
-  }
+  return { success: true, isPublic: values.isPublic }
 }
 
 export async function submitFeedback(storyId: string, type: 'thumbs_up' | 'thumbs_down' | 'text', content: string) {
-  const supabase = createClient()
+  const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) throw new Error('Not logged in')
+
+  const parsed = z.object({
+    storyId: z.string().uuid(),
+    type: z.enum(['thumbs_up', 'thumbs_down', 'text']),
+    content: z.string().max(1000),
+  }).safeParse({ storyId, type, content })
+  if (!parsed.success || (type === 'text' && !content.trim())) throw new Error('反馈内容无效')
 
   const { error } = await supabase
     .from('user_feedbacks')
@@ -133,34 +131,34 @@ export async function submitFeedback(storyId: string, type: 'thumbs_up' | 'thumb
   return { success: true }
 }
 
-export async function saveDraftToCloud(storyId: string, draft: { id: string; sequence: number; prompt: string; content: string }) {
-  const supabase = createClient()
-  const { data: { user } } = await supabase.auth.getUser()
-  if (!user) return { success: false }
+export type CloudDraft = { id: string; sequence: number; prompt: string; content: string; revision: number; device_id: string; updated_at?: string }
 
-  const { error } = await supabase
-    .from('story_drafts')
-    .upsert({
-      id: draft.id,
-      story_id: storyId,
-      sequence: draft.sequence,
-      prompt: draft.prompt,
-      content: draft.content,
-      updated_at: new Date().toISOString()
-    }, { onConflict: 'story_id' })
+export async function saveDraftToCloud(storyId: string, draft: { id: string; sequence: number; prompt: string; content: string; cloudRevision: number; deviceId: string }) {
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) return { success: false as const, conflict: false as const }
+
+  const parsed = z.object({ storyId: z.string().uuid(), id: z.string().uuid(), sequence: z.number().int().positive(), prompt: z.string().max(4000), content: z.string().max(50000), cloudRevision: z.number().int().nonnegative(), deviceId: z.string().min(1).max(200) }).safeParse({ storyId, ...draft })
+  if (!parsed.success) return { success: false as const, conflict: false as const }
+  const { data, error } = await supabase.rpc('save_story_draft', {
+    p_story_id: storyId, p_id: draft.id, p_sequence: draft.sequence, p_prompt: draft.prompt,
+    p_content: draft.content, p_device_id: draft.deviceId, p_expected_revision: draft.cloudRevision,
+  }).single()
 
   if (error) {
     console.error('Failed to save cloud draft', error.message)
-    return { success: false }
+    return { success: false as const, conflict: false as const }
   }
-  return { success: true }
+  const result = data as unknown as (CloudDraft & { conflict: boolean }) | null
+  if (result?.conflict) return { success: false as const, conflict: true as const, serverDraft: result }
+  return { success: true as const, conflict: false as const, revision: Number(result?.revision || draft.cloudRevision + 1) }
 }
 
 export async function getCloudDraft(storyId: string) {
-  const supabase = createClient()
+  const supabase = await createClient()
   const { data, error } = await supabase
     .from('story_drafts')
-    .select('id, sequence, prompt, content')
+    .select('id, sequence, prompt, content, revision, device_id, updated_at')
     .eq('story_id', storyId)
     .single()
 
@@ -169,9 +167,7 @@ export async function getCloudDraft(storyId: string) {
 }
 
 export async function deleteCloudDraft(storyId: string) {
-  const supabase = createClient()
-  await supabase
-    .from('story_drafts')
-    .delete()
-    .eq('story_id', storyId)
+  const supabase = await createClient()
+  const { error } = await supabase.rpc('delete_story_draft', { p_story_id: storyId })
+  if (error) throw new Error('删除云草稿失败')
 }

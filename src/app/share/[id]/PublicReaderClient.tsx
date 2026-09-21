@@ -28,6 +28,7 @@ export default function PublicReaderClient({
   const [selectedId, setSelectedId] = useState<string | null>(segments[0]?.id || null)
   const [isExportOpen, setIsExportOpen] = useState(false)
   const [copiedLink, setCopiedLink] = useState(false)
+  const [reportStatus, setReportStatus] = useState('')
 
   const selectedIndex = segments.findIndex(s => s.id === selectedId)
   const currentSegment = selectedIndex >= 0 ? segments[selectedIndex] : segments[0]
@@ -41,6 +42,12 @@ export default function PublicReaderClient({
     } catch {
       alert('复制失败')
     }
+  }
+
+  const reportStory = async () => {
+    if (!window.confirm('确认举报此公开故事？')) return
+    const response = await fetch(`/api/share/${storyId}/report`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reason: 'other', details: '' }) })
+    setReportStatus(response.ok ? '举报已提交，管理员会尽快审核。' : await response.text())
   }
 
   if (!segments || segments.length === 0) {
@@ -137,6 +144,7 @@ export default function PublicReaderClient({
           下一章 <ChevronRight className="h-4 w-4" />
         </Button>
       </nav>
+      <div className="text-center text-xs text-stone-500"><button onClick={reportStory} className="underline underline-offset-2">举报此故事</button>{reportStatus && <p role="status" className="mt-2">{reportStatus}</p>}</div>
 
       {/* 底部转化 Call to Action 横幅 */}
       <section className="rounded-2xl border border-amber-200 bg-gradient-to-br from-amber-50/80 to-amber-100/50 p-6 sm:p-8 text-center space-y-3 mt-8 shadow-xs">

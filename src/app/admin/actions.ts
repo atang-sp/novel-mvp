@@ -1,17 +1,17 @@
 'use server'
 
-import { createClient as createSupabaseClient } from '@supabase/supabase-js'
 import { createClient } from '@/utils/supabase/server'
+import { getSupabaseAdmin } from '@/lib/supabase-admin'
 import { isAdminUser } from '@/lib/admin-auth'
 import { revalidatePath } from 'next/cache'
 import crypto from 'crypto'
 
-function generateRandomCode(length = 8) {
-  return crypto.randomBytes(length).toString('hex').toUpperCase().slice(0, length)
+function generateRandomCode() {
+  return crypto.randomBytes(16).toString('hex').toUpperCase()
 }
 
 export async function generateInviteCodes(count: number, initialCredits: number) {
-  const supabase = createClient()
+  const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
 
   if (!isAdminUser(user)) {
@@ -26,15 +26,12 @@ export async function generateInviteCodes(count: number, initialCredits: number)
     throw new Error('附赠额度必须是 0 到 100000 之间的整数。')
   }
 
-  const adminSupabase = createSupabaseClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.SUPABASE_SERVICE_ROLE_KEY!
-  )
+  const adminSupabase = getSupabaseAdmin()
 
   const codes = []
   for (let i = 0; i < count; i++) {
     codes.push({
-      code: generateRandomCode(8),
+      code: generateRandomCode(),
       max_uses: 1,
       used_count: 0,
       initial_credits: initialCredits
@@ -55,17 +52,14 @@ export async function generateInviteCodes(count: number, initialCredits: number)
 }
 
 export async function getRecentInviteCodes() {
-  const supabase = createClient()
+  const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
 
   if (!isAdminUser(user)) {
     throw new Error('无权读取邀请码，请重新登录管理员账号。')
   }
 
-  const adminSupabase = createSupabaseClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.SUPABASE_SERVICE_ROLE_KEY!
-  )
+  const adminSupabase = getSupabaseAdmin()
 
   const { data, error } = await adminSupabase
     .from('invitation_codes')
@@ -79,4 +73,16 @@ export async function getRecentInviteCodes() {
   }
 
   return data
+}
+
+export async function unpublishReportedStory(storyId: string, reportId: string) {
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!isAdminUser(user)) throw new Error('无权执行此操作')
+  const admin = getSupabaseAdmin()
+  const { error: storyError } = await admin.from('stories').update({ is_public: false, updated_at: new Date().toISOString() }).eq('id', storyId)
+  if (storyError) throw new Error('取消公开失败')
+  const { error: reportError } = await admin.from('public_story_reports').update({ status: 'reviewed' }).eq('id', reportId)
+  if (reportError) throw new Error('举报状态更新失败')
+  revalidatePath('/admin')
 }
