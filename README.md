@@ -14,7 +14,7 @@ supabase db reset
 npm run dev
 ```
 
-数据库只有一个可信来源：[supabase/migrations/20260920000000_security_baseline.sql](supabase/migrations/20260920000000_security_baseline.sql)。不要在 SQL Editor 手工执行根目录脚本；旧的零散 SQL 已移除。
+数据库迁移的唯一可信来源是 [supabase/migrations](supabase/migrations)。不要在 SQL Editor 手工执行根目录脚本；旧的零散 SQL 已移除。
 
 邮箱注册必须把邀请码放入 Supabase `signUp` 的用户 metadata。`auth.users` 触发器会锁定邀请码、核验有效期/禁用状态/使用上限，并在同一事务创建钱包、兑换记录和额度账本。邀请码不允许匿名读取。
 
@@ -45,7 +45,7 @@ npm run bootstrap -- --admin-email owner@example.com --invite-count 10 --credits
 - `/api/generate` 只接收结构化指令；设定、最近章节和 Lorebook 由服务端读取。
 - 每次生成以 UUID `requestId` 原子预留额度；账本不可变，重复请求不重复扣费，零输出最多退款一次。
 - `/api/gacha/start` 在任何模型请求开始前一次性预留 3 点，并签发三个受限子请求。
-- 保存章节后由数据库触发器创建唯一 `memory_jobs`；Vercel 每 5 分钟调用 `/api/internal/memory-jobs`，按章节顺序领取并最多重试 5 次。
+- 保存章节后由数据库触发器创建唯一 `memory_jobs`；Supabase Cron 每 5 分钟调用 `/api/internal/memory-jobs`，按章节顺序领取并最多重试 5 次。
 - 云草稿使用 revision compare-and-swap；冲突保留本地内容并要求选择版本。
 - 公开阅读由服务端安全字段查询提供。年龄确认前不读取正文；页面统一 `noindex,nofollow`，公开数据不含 premise、prompt、模型、长期大纲或 Lorebook。
 
@@ -53,10 +53,18 @@ npm run bootstrap -- --admin-email owner@example.com --invite-count 10 --credits
 
 1. 新建独立 Supabase 项目，从空库执行 `supabase db push`。
 2. 在 Vercel 配置 `.env.example` 中的所有必要变量；不要设置数据库中的 API Key。
-3. `vercel.json` 已配置每 5 分钟的记忆任务。Vercel 项目必须设置同一个 `CRON_SECRET`。
-4. 运行 bootstrap，配置 `ADMIN_USER_IDS`，用邀请码完成一次真实注册。
-5. 在非生产项目演练生成、抽卡、断流退款、草稿冲突、18+ 分享、举报和取消公开。
-6. SSO 保持关闭，直到 nonce、重放、签名、绑定与新用户补偿场景均在目标环境验收。
+3. 在 Vercel 设置随机的 `CRON_SECRET`，并确认生产域名。
+4. 在 Supabase Vault 创建以下两个 secret；不要把值写进迁移或普通配置表：
+
+   ```sql
+   select vault.create_secret('https://your-production-domain.example', 'memory_worker_app_url', 'Vercel production origin');
+   select vault.create_secret('same-random-value-as-vercel', 'memory_worker_cron_secret', 'Memory worker bearer secret');
+   ```
+
+   `20260921000000_schedule_memory_worker.sql` 会安装 `pg_cron`/`pg_net`，并每 5 分钟安全调用 worker。可在 `cron.job`、`cron.job_run_details` 和 `net._http_response` 检查执行结果。
+5. 运行 bootstrap，配置 `ADMIN_USER_IDS`，用邀请码完成一次真实注册。
+6. 在非生产项目演练生成、抽卡、断流退款、草稿冲突、18+ 分享、举报和取消公开。
+7. SSO 保持关闭，直到 nonce、重放、签名、绑定与新用户补偿场景均在目标环境验收。
 
 ## 门禁
 

@@ -1,5 +1,5 @@
 begin;
-select plan(14);
+select plan(18);
 
 select ok(not has_table_privilege('anon', 'public.invitation_codes', 'SELECT'), 'anon cannot read invitation codes');
 select ok(not has_table_privilege('anon', 'public.system_configs', 'SELECT'), 'anon cannot read system config');
@@ -15,6 +15,10 @@ select is((select count(*)::integer from pg_proc p join pg_namespace n on n.oid=
 select col_is_unique('public', 'story_segments', array['story_id','sequence'], 'chapter sequence is unique per story');
 select col_is_unique('public', 'invite_redemptions', 'user_id', 'one invite redemption per user');
 select col_is_unique('public', 'memory_jobs', 'segment_id', 'one memory job per segment');
+select ok(exists(select 1 from pg_extension where extname = 'pg_cron'), 'pg_cron is installed');
+select ok(exists(select 1 from pg_extension where extname = 'pg_net'), 'pg_net is installed');
+select is((select count(*)::integer from cron.job where jobname = 'memory-worker-every-5-minutes' and schedule = '*/5 * * * *' and active), 1, 'one active five-minute memory worker exists');
+select ok(not has_function_privilege('authenticated', 'public.invoke_memory_worker()', 'EXECUTE'), 'users cannot invoke the internal worker');
 
 select * from finish();
 rollback;
