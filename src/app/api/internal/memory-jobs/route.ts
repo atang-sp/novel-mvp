@@ -56,16 +56,17 @@ export async function POST(request: Request) {
       prompt: `当前大纲：\n${story.long_term_outline || '无'}\n\n当前设定：\n${JSON.stringify(lore || [])}\n\n第 ${segment.sequence} 章：\n${segment.content}`,
     })
 
-    for (const card of object.loreCards) {
-      const { error } = await admin.from('lore_cards').upsert({ story_id: job.story_id, ...card, updated_at: new Date().toISOString() }, { onConflict: 'story_id,normalized_name' })
-      if (error) throw new Error(`Lore update failed: ${error.message}`)
-    }
-    const { error: segmentUpdateError } = await admin.from('story_segments').update({ title: object.chapterTitle || null }).eq('id', segment.id)
-    if (segmentUpdateError) throw new Error(`Title update failed: ${segmentUpdateError.message}`)
-    const { data: updatedStory, error: storyUpdateError } = await admin.from('stories').update({ long_term_outline: object.updatedOutline, last_memory_sequence: segment.sequence }).eq('id', job.story_id).eq('last_memory_sequence', story.last_memory_sequence).select('id').maybeSingle()
-    if (storyUpdateError || !updatedStory) throw new Error(`Outline update failed: ${storyUpdateError?.message || 'concurrent update'}`)
-    const { error: doneError } = await admin.from('memory_jobs').update({ status: 'succeeded', locked_at: null, last_error: null, updated_at: new Date().toISOString() }).eq('id', job.id).eq('status', 'running')
-    if (doneError) throw new Error(`Job completion failed: ${doneError.message}`)
+    // Single atomic commit: lore cards + chapter title + outline + job status
+    const { error: commitError } = await admin.rpc('commit_memory_job', {
+      p_job_id: job.id,
+      p_story_id: job.story_id,
+      p_segment_id: job.segment_id,
+      p_lore_cards: JSON.stringify(object.loreCards),
+      p_chapter_title: object.chapterTitle || '',
+      p_updated_outline: object.updatedOutline,
+      p_expected_sequence: segment.sequence,
+    })
+    if (commitError) throw new Error(`Atomic commit failed: ${commitError.message}`)
     return Response.json({ processed: 1, jobId: job.id })
   } catch (error) {
     const message = error instanceof Error ? error.message.slice(0, 500) : 'unknown error'
