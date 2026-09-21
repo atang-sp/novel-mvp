@@ -76,6 +76,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const [seqConflict, setSeqConflict] = useState<{ latest: number; draft: Draft } | null>(null)
   // Discard draft confirmation state
   const [confirmDiscard, setConfirmDiscard] = useState(false)
+  const [showStudioForPast, setShowStudioForPast] = useState(false)
   const generating = useRef(false)
   const paused = useRef(false)
   const autoStarted = useRef(false)
@@ -168,6 +169,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
 
   const selectChapter = useCallback((chapter: Segment) => {
     setSelectedId(chapter.id)
+    setShowStudioForPast(false)
     const url = new URL(window.location.href)
     url.searchParams.set('chapter', String(chapter.sequence))
     url.searchParams.delete('init')
@@ -354,6 +356,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const nextSequence = segments.length ? Math.max(...segments.map(segment => segment.sequence)) + 1 : 1
   const selectedIndex = segments.findIndex(segment => segment.id === selectedId)
   const selectedChapter = segments[selectedIndex]
+  const isLatestChapter = !selectedChapter || selectedIndex === segments.length - 1
   const visibleText = selectedChapter?.content || draftText
   const statusLabel = isSaving ? '正在保存本章…' : draftText ? '正文正在逐段送达' : '正在等待第一段正文…'
   const discardDraft = async () => {
@@ -373,7 +376,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
 
   return (
     <>
-    <div className="space-y-5 pb-64 sm:pb-52">
+    <div className="space-y-5 pb-16">
       <div className="flex flex-wrap items-center justify-between gap-3 text-sm text-stone-500">
         <div className="flex items-center gap-2">
           <span className="flex items-center gap-1.5"><BookOpen aria-hidden="true" className="h-4 w-4" /> 已保存 {segments.length} 章</span>
@@ -566,59 +569,134 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       </nav>}
       {draftReady && !segments.length && !draft && !busy && <div className="rounded-2xl border border-dashed border-stone-300 p-12 text-center text-stone-500">故事从第一段开始。选择篇幅，点击下方按钮开始创作。</div>}
 
-      {/* 2026 浮动毛玻璃创作岛 (Floating Glassmorphic Studio Dock) */}
-      <div className="fixed bottom-4 sm:bottom-6 left-1/2 -translate-x-1/2 z-30 w-[95%] max-w-2xl rounded-2xl border border-stone-200/90 bg-white/95 p-3.5 sm:p-4 shadow-2xl shadow-stone-900/15 backdrop-blur-md transition-all">
-        <div className="space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <label htmlFor="chapter-instruction" className="text-xs font-medium text-stone-500">{draft ? '当前章节' : '下一章的走向（可选）'}</label>
-            <label className="flex items-center gap-2 text-xs text-stone-500">篇幅
-              <select aria-label="章节篇幅" value={length} disabled={busy} onChange={event => setLength(event.target.value as ChapterLength)} className="rounded-lg border border-stone-200 bg-stone-50 px-2 py-1 text-xs">
-                {Object.entries(chapterLengths).map(([key, value]) => <option key={key} value={key}>{value.label} · {value.range}</option>)}
-              </select>
-            </label>
+      {/* 历史章节阅读提示 */}
+      {!isLatestChapter && !draft && !showStudioForPast && (
+        <div className={`mt-6 rounded-2xl border p-5 text-center transition-colors ${
+          theme === 'night'
+            ? 'bg-[#181615] border-stone-800 text-stone-300'
+            : theme === 'eye'
+            ? 'bg-[#f4f8f3] border-emerald-200/70 text-stone-700'
+            : 'bg-stone-50 border-stone-200 text-stone-600'
+        }`}>
+          <p className="text-sm mb-3">当前正在阅读历史章节（第 {selectedChapter?.sequence} 章，全书共 {segments.length} 章）</p>
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => selectChapter(segments[segments.length - 1])}
+              className="gap-1"
+            >
+              前往最新章节（第 {segments[segments.length - 1].sequence} 章）
+              <ChevronRight className="h-4 w-4" />
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => setShowStudioForPast(true)}
+              className="text-xs text-stone-400 hover:text-stone-600"
+            >
+              直接在此构思下一章
+            </Button>
           </div>
-          {plotSuggestions.length > 0 && !draft && !busy && (
-            <div className="flex flex-wrap gap-2 mb-2">
-              <span className="text-[10px] uppercase text-stone-400 font-semibold tracking-wider self-center mr-1">灵感提示</span>
-              {plotSuggestions.map((suggestion, idx) => (
-                <button key={idx} onClick={() => setInstruction(suggestion)}
-                  className="text-xs bg-stone-100 hover:bg-stone-200 text-stone-600 px-3 py-1.5 rounded-full transition-colors text-left flex items-center">
-                  <Sparkles className="w-3 h-3 mr-1.5 text-stone-400" />
-                  {suggestion}
-                </button>
-              ))}
-            </div>
-          )}
-          <div className="flex items-end gap-3">
-            <Textarea id="chapter-instruction" value={instruction} onChange={event => setInstruction(event.target.value)} rows={2}
-              placeholder={fetchingSuggestions ? '正在构思剧情灵感...' : '例如：两人终于谈起那次误会，多写对话…'} disabled={busy || !!draft} className="min-w-0 flex-1 resize-none bg-stone-50 text-sm focus:bg-white" />
-            {isGenerating || isLoading ? <Button variant="outline" onClick={() => { paused.current = true; stop() }} className="mb-0.5 h-10"><Square aria-hidden="true" className="h-3 w-3" />停止</Button>
-              : (
-                <div className="flex flex-col gap-2">
-                  <Button onClick={() => draft ? (saveError ? void persistDraft({ ...draft, content: draftText }) : void handleGenerate(true)) : void handleGenerate()} disabled={isSaving || !draftReady} className="mb-0.5 h-10 bg-stone-900 hover:bg-stone-800 text-white shadow-xs">
-                    {isSaving && <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" />}
-                    {isSaving ? '保存中…' : saveError ? '重试保存' : draft ? (draftText.trim() ? '接着写本章' : '重试本章') : `创作第 ${nextSequence} 章`}
-                  </Button>
-                  {draft && !!draftText.trim() && !saveError && <Button variant="outline" size="sm" onClick={() => void persistDraft({ ...draft, content: draftText })}>保存当前内容为本章</Button>}
-                  {!draft && !saveError && (
-                    <div className="flex gap-2">
-                      <Button onClick={handleFetchSuggestions} variant="outline" size="sm" disabled={fetchingSuggestions || !draftReady} className="flex-1 h-8 text-xs border-blue-200 bg-blue-50/50 hover:bg-blue-100/50 text-blue-700 px-2">
-                        {fetchingSuggestions ? <Loader2 aria-hidden="true" className="h-3 w-3 mr-1 animate-spin" /> : <Sparkles aria-hidden="true" className="h-3 w-3 mr-1" />}
-                        {fetchingSuggestions ? '构思中...' : '剧情走向'}
-                      </Button>
-                      <Button onClick={handleGachaMode} variant="outline" size="sm" disabled={isSaving || !draftReady} className="flex-1 h-8 text-xs border-amber-200 bg-amber-50/50 hover:bg-amber-100/50 text-amber-700 px-2">
-                        <Dices aria-hidden="true" className="h-3 w-3 mr-1" />
-                        抽卡(消耗3点)
-                      </Button>
-                    </div>
-                  )}
-                </div>
-              )
-            }
-          </div>
-          <p className="text-[11px] text-stone-400 text-center">短章更快进入正文 · 内容逐段流式显示 · 完成后自动保存</p>
         </div>
-      </div>
+      )}
+
+      {/* 沉浸式文末创作区 (Inline Studio Section) */}
+      {(isLatestChapter || draft || showStudioForPast || !segments.length) && (
+        <div className={`mt-8 rounded-2xl border p-4 sm:p-6 shadow-xs transition-colors ${
+          theme === 'night'
+            ? 'border-stone-800 bg-[#1c1917] text-stone-200'
+            : theme === 'eye'
+            ? 'border-emerald-200/70 bg-[#f4f8f3] text-stone-900'
+            : 'border-stone-200/90 bg-white text-stone-900'
+        }`}>
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label htmlFor="chapter-instruction" className={`text-xs font-medium ${theme === 'night' ? 'text-stone-400' : 'text-stone-500'}`}>
+                {draft ? '当前章节' : '下一章的走向（可选）'}
+              </label>
+              <label className={`flex items-center gap-2 text-xs ${theme === 'night' ? 'text-stone-400' : 'text-stone-500'}`}>篇幅
+                <select
+                  aria-label="章节篇幅"
+                  value={length}
+                  disabled={busy}
+                  onChange={event => setLength(event.target.value as ChapterLength)}
+                  className={`rounded-lg border px-2 py-1 text-xs ${
+                    theme === 'night'
+                      ? 'border-stone-700 bg-stone-900 text-stone-200'
+                      : 'border-stone-200 bg-stone-50 text-stone-700'
+                  }`}
+                >
+                  {Object.entries(chapterLengths).map(([key, value]) => <option key={key} value={key}>{value.label} · {value.range}</option>)}
+                </select>
+              </label>
+            </div>
+            {plotSuggestions.length > 0 && !draft && !busy && (
+              <div className="flex flex-wrap gap-2 mb-2">
+                <span className="text-[10px] uppercase text-stone-400 font-semibold tracking-wider self-center mr-1">灵感提示</span>
+                {plotSuggestions.map((suggestion, idx) => (
+                  <button key={idx} onClick={() => setInstruction(suggestion)}
+                    className={`text-xs px-3 py-1.5 rounded-full transition-colors text-left flex items-center ${
+                      theme === 'night'
+                        ? 'bg-stone-800 hover:bg-stone-700 text-stone-300'
+                        : 'bg-stone-100 hover:bg-stone-200 text-stone-600'
+                    }`}>
+                    <Sparkles className="w-3 h-3 mr-1.5 text-stone-400" />
+                    {suggestion}
+                  </button>
+                ))}
+              </div>
+            )}
+            <div className="flex items-end gap-3">
+              <Textarea
+                id="chapter-instruction"
+                value={instruction}
+                onChange={event => setInstruction(event.target.value)}
+                rows={2}
+                placeholder={fetchingSuggestions ? '正在构思剧情灵感...' : '例如：两人终于谈起那次误会，多写对话…'}
+                disabled={busy || !!draft}
+                className={`min-w-0 flex-1 resize-none text-sm ${
+                  theme === 'night'
+                    ? 'bg-stone-900 border-stone-700 text-stone-200 placeholder:text-stone-500 focus:bg-stone-950'
+                    : 'bg-stone-50 border-stone-200 text-stone-900 focus:bg-white'
+                }`}
+              />
+              {isGenerating || isLoading ? <Button variant="outline" onClick={() => { paused.current = true; stop() }} className="mb-0.5 h-10"><Square aria-hidden="true" className="h-3 w-3" />停止</Button>
+                : (
+                  <div className="flex flex-col gap-2">
+                    <Button
+                      onClick={() => draft ? (saveError ? void persistDraft({ ...draft, content: draftText }) : void handleGenerate(true)) : void handleGenerate()}
+                      disabled={isSaving || !draftReady}
+                      className={`mb-0.5 h-10 text-white shadow-xs ${
+                        theme === 'night' ? 'bg-amber-600 hover:bg-amber-500' : 'bg-stone-900 hover:bg-stone-800'
+                      }`}
+                    >
+                      {isSaving && <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" />}
+                      {isSaving ? '保存中…' : saveError ? '重试保存' : draft ? (draftText.trim() ? '接着写本章' : '重试本章') : `创作第 ${nextSequence} 章`}
+                    </Button>
+                    {draft && !!draftText.trim() && !saveError && <Button variant="outline" size="sm" onClick={() => void persistDraft({ ...draft, content: draftText })}>保存当前内容为本章</Button>}
+                    {!draft && !saveError && (
+                      <div className="flex gap-2">
+                        <Button onClick={handleFetchSuggestions} variant="outline" size="sm" disabled={fetchingSuggestions || !draftReady} className="flex-1 h-8 text-xs border-blue-200 bg-blue-50/50 hover:bg-blue-100/50 text-blue-700 px-2">
+                          {fetchingSuggestions ? <Loader2 aria-hidden="true" className="h-3 w-3 mr-1 animate-spin" /> : <Sparkles aria-hidden="true" className="h-3 w-3 mr-1" />}
+                          {fetchingSuggestions ? '构思中...' : '剧情走向'}
+                        </Button>
+                        <Button onClick={handleGachaMode} variant="outline" size="sm" disabled={isSaving || !draftReady} className="flex-1 h-8 text-xs border-amber-200 bg-amber-50/50 hover:bg-amber-100/50 text-amber-700 px-2">
+                          <Dices aria-hidden="true" className="h-3 w-3 mr-1" />
+                          抽卡(消耗3点)
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+                )
+              }
+            </div>
+            <p className={`text-[11px] text-center ${theme === 'night' ? 'text-stone-500' : 'text-stone-400'}`}>
+              短章更快进入正文 · 内容逐段流式显示 · 完成后自动保存
+            </p>
+          </div>
+        </div>
+      )}
 
       <StoryExportModal
         isOpen={isExportOpen}
