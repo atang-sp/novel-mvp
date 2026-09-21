@@ -13,6 +13,8 @@ import StoryExportModal from '@/components/StoryExportModal'
 import StoryShareModal from '@/components/StoryShareModal'
 import GachaPanel from './GachaPanel'
 import LorebookPanel from './LorebookPanel'
+import DraftConflictDialog from './DraftConflictDialog'
+import type { CloudDraft } from './actions'
 
 interface Segment {
   id: string
@@ -63,6 +65,17 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const [feedbackSuccess, setFeedbackSuccess] = useState(false)
   const [plotSuggestions, setPlotSuggestions] = useState<string[]>([])
   const [fetchingSuggestions, setFetchingSuggestions] = useState(false)
+  // Draft conflict dialog state
+  const [conflictDialog, setConflictDialog] = useState<{
+    local: { content: string; sequence: number; deviceId: string; updatedAt?: string }
+    server: CloudDraft
+    pendingLocal: Draft
+  } | null>(null)
+  const [conflictSaving, setConflictSaving] = useState(false)
+  // Sequence conflict dialog state
+  const [seqConflict, setSeqConflict] = useState<{ latest: number; draft: Draft } | null>(null)
+  // Discard draft confirmation state
+  const [confirmDiscard, setConfirmDiscard] = useState(false)
   const generating = useRef(false)
   const paused = useRef(false)
   const autoStarted = useRef(false)
@@ -99,8 +112,14 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       if (validLocal && !initialSegments.some(segment => segment.id === local.id)) {
         const normalizedLocal: Draft = { id: local.id!, content: local.content!, prompt: local.prompt!, sequence: Number(local.sequence), cloudRevision: Number(local.cloudRevision || 0), deviceId: String(local.deviceId || deviceId.current), localDirty: local.localDirty !== false }
         if (cloud && (cloud.id !== normalizedLocal.id || cloud.cloudRevision !== normalizedLocal.cloudRevision) && normalizedLocal.localDirty) {
-          const keepLocal = window.confirm('检测到本地未同步草稿与云端版本冲突。确定保留本地版本；取消则使用云端版本。')
-          setDraft(keepLocal ? { ...normalizedLocal, cloudRevision: cloud.cloudRevision } : cloud)
+          // Don't auto-choose — show the conflict dialog instead of window.confirm
+          setConflictDialog({
+            local: { content: normalizedLocal.content, sequence: normalizedLocal.sequence, deviceId: normalizedLocal.deviceId },
+            server: { id: cloud.id, content: cloud.content, prompt: cloud.prompt, sequence: cloud.sequence, revision: cloud.cloudRevision, device_id: cloud.deviceId, updated_at: undefined },
+            pendingLocal: { ...normalizedLocal, cloudRevision: cloud.cloudRevision },
+          })
+          // Set local draft as active but keep local storage untouched; dialog will finalize
+          setDraft(normalizedLocal)
         } else setDraft(normalizedLocal.localDirty ? normalizedLocal : (cloud || normalizedLocal))
         setSelectedId(null)
       } else if (cloud && !initialSegments.some(segment => segment.id === cloud.id)) {
@@ -127,8 +146,14 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         const pending = liveDraft.current
         saveDraftToCloud(storyId, pending).then(result => {
           if (result.success) setDraft(current => current?.id === pending.id ? { ...current, cloudRevision: result.revision, localDirty: false } : current)
-          else if (result.conflict) setNotice('云草稿发生版本冲突；本地正文已保留，请刷新后选择版本。')
-          else setNotice('云草稿同步失败；本地正文仍已保存。')
+          else if (result.conflict && result.serverDraft) {
+            // Show proper conflict dialog so user makes an explicit choice
+            setConflictDialog({
+              local: { content: pending.content, sequence: pending.sequence, deviceId: pending.deviceId },
+              server: result.serverDraft as CloudDraft,
+              pendingLocal: { ...pending, cloudRevision: result.serverDraft.revision },
+            })
+          } else setNotice('云草稿同步失败；本地正文仍已保存。')
         }).catch(() => setNotice('云草稿同步失败；本地正文仍已保存。'))
       }
     }, 3000)
@@ -191,10 +216,8 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       const message = error instanceof Error ? error.message : ''
       if (message.startsWith('CHAPTER_SEQUENCE_CONFLICT:')) {
         const latest = Number(message.split(':')[1] || 0)
-        if (window.confirm(`另一设备已保存了第 ${finished.sequence} 章。是否把当前草稿改为第 ${latest + 1} 章？`)) {
-          setDraft(current => current ? { ...current, sequence: latest + 1, localDirty: true } : current)
-          setSaveError(`章节序号冲突，已改为第 ${latest + 1} 章。请点击“重试保存”确认。`)
-        } else setSaveError('章节序号冲突，正文已保留；请检查最新章节后再保存。')
+        // Show sequence conflict dialog instead of window.confirm — local draft preserved
+        setSeqConflict({ latest, draft: finished })
       } else setSaveError('保存未确认，正文已保留。请重试保存，不会重复创建本章。')
     } finally { setIsSaving(false) }
   }, [storyId, storageKey, selectChapter, setCompletion, fetchSuggestions])
@@ -234,6 +257,51 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     if (fetchingSuggestions || segments.length === 0) return
     void fetchSuggestions(segments.at(-1)!.id)
   }, [segments, fetchSuggestions, fetchingSuggestions])
+
+  // "保留本地" handler: do explicit CAS save using server revision so we overwrite cloud with local
+  const handleKeepLocal = useCallback(async () => {
+    if (!conflictDialog) return
+    setConflictSaving(true)
+    try {
+      const draftToSave = conflictDialog.pendingLocal
+      const result = await saveDraftToCloud(storyId, draftToSave)
+      if (result.success) {
+        setDraft({ ...draftToSave, cloudRevision: result.revision, localDirty: false })
+        setConflictDialog(null)
+      } else if (result.conflict && result.serverDraft) {
+        // CAS failed again — refresh dialog with latest server state
+        setConflictDialog({
+          local: { content: draftToSave.content, sequence: draftToSave.sequence, deviceId: draftToSave.deviceId },
+          server: result.serverDraft as CloudDraft,
+          pendingLocal: { ...draftToSave, cloudRevision: result.serverDraft.revision },
+        })
+      } else {
+        // Network/server error — keep local draft, dismiss dialog, show notice
+        setDraft(conflictDialog.pendingLocal)
+        setConflictDialog(null)
+        setNotice('云草稿同步失败；本地正文仍已保存。')
+      }
+    } catch {
+      setDraft(conflictDialog.pendingLocal)
+      setConflictDialog(null)
+      setNotice('云草稿同步失败；本地正文仍已保存。')
+    } finally {
+      setConflictSaving(false)
+    }
+  }, [conflictDialog, storyId])
+
+  // "使用云端" handler: switch draft to cloud version; local draft will be overwritten on next sync
+  const handleUseCloud = useCallback(() => {
+    if (!conflictDialog) return
+    const cloud = conflictDialog.server
+    const cloudDraft: Draft = {
+      id: cloud.id, content: cloud.content, prompt: cloud.prompt,
+      sequence: cloud.sequence, cloudRevision: cloud.revision,
+      deviceId: cloud.device_id, localDirty: false,
+    }
+    setDraft(cloudDraft)
+    setConflictDialog(null)
+  }, [conflictDialog])
 
   const handleGachaMode = useCallback(async () => {
     if (generating.current || isSaving || saveError || draft) return
@@ -289,7 +357,8 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const visibleText = selectedChapter?.content || draftText
   const statusLabel = isSaving ? '正在保存本章…' : draftText ? '正文正在逐段送达' : '正在等待第一段正文…'
   const discardDraft = async () => {
-    if (draftText && !window.confirm('放弃这份尚未保存的草稿？')) return
+    if (draftText && !confirmDiscard) { setConfirmDiscard(true); return }
+    setConfirmDiscard(false)
     try { await deleteCloudDraft(storyId) }
     catch { setNotice('云草稿删除失败，正文仍保留；请稍后重试。'); return }
     autoStarted.current = true
@@ -303,6 +372,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   }
 
   return (
+    <>
     <div className="space-y-5 pb-64 sm:pb-52">
       <div className="flex flex-wrap items-center justify-between gap-3 text-sm text-stone-500">
         <div className="flex items-center gap-2">
@@ -431,7 +501,14 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
             {saveError ? <Button onClick={() => void persistDraft({ ...draft, content: draftText })}>重试保存</Button>
               : <Button onClick={() => void handleGenerate(true)}><RotateCcw aria-hidden="true" className="h-4 w-4" />{draftText.trim() ? '接着写本章' : '重试本章'}</Button>}
             {!!draftText && <Button variant="outline" onClick={() => void copyDraft()}><Copy aria-hidden="true" className="h-4 w-4" />{copied ? '已复制' : '复制正文'}</Button>}
-            {!saveError && <Button variant="ghost" onClick={() => void discardDraft()}>放弃草稿</Button>}
+            {!saveError && !confirmDiscard && <Button variant="ghost" onClick={() => void discardDraft()}>放弃草稿</Button>}
+            {!saveError && confirmDiscard && (
+              <span className="flex items-center gap-2 text-sm">
+                <span className="text-stone-500">确定放弃草稿？</span>
+                <Button variant="ghost" size="sm" onClick={() => setConfirmDiscard(false)}>取消</Button>
+                <Button variant="destructive" size="sm" onClick={() => void discardDraft()}>确定放弃</Button>
+              </span>
+            )}
           </div>
         </section>
       )}
@@ -630,5 +707,54 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         </div>
       )}
     </div>
+
+    {/* Draft version conflict dialog — shown instead of window.confirm */}
+    {conflictDialog && (
+      <DraftConflictDialog
+        local={conflictDialog.local}
+        server={conflictDialog.server}
+        onKeepLocal={() => void handleKeepLocal()}
+        onUseCloud={handleUseCloud}
+        isSaving={conflictSaving}
+      />
+    )}
+
+    {/* Chapter sequence conflict dialog — shown instead of window.confirm */}
+    {seqConflict && (
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-900/50 backdrop-blur-sm p-4">
+        <div className="bg-white rounded-2xl p-6 w-full max-w-sm shadow-2xl space-y-4 animate-in fade-in zoom-in-95 duration-200">
+          <h2 className="text-lg font-bold text-stone-800">章节序号冲突</h2>
+          <p className="text-sm text-stone-600">
+            另一设备已保存了第 {seqConflict.draft.sequence} 章。您的草稿正文已完整保留。
+          </p>
+          <p className="text-sm text-stone-500">
+            请选择：把当前草稿改为第 {seqConflict.latest + 1} 章再保存，或先检查最新章节再决定。
+          </p>
+          <div className="flex gap-3 pt-1">
+            <Button
+              variant="outline"
+              className="flex-1"
+              onClick={() => {
+                setSaveError('章节序号冲突，正文已保留；请检查最新章节后再保存。')
+                setSeqConflict(null)
+              }}
+            >
+              稍后决定
+            </Button>
+            <Button
+              className="flex-1 bg-stone-900 text-white hover:bg-stone-800"
+              onClick={() => {
+                setDraft(current => current ? { ...current, sequence: seqConflict.latest + 1, localDirty: true } : current)
+                setSaveError(`章节序号冲突，已改为第 ${seqConflict.latest + 1} 章。请点击"重试保存"确认。`)
+                setSeqConflict(null)
+              }}
+            >
+              改为第 {seqConflict.latest + 1} 章
+            </Button>
+          </div>
+        </div>
+      </div>
+    )}
+  </>
   )
 }
