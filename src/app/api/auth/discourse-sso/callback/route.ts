@@ -62,17 +62,32 @@ export async function GET(request: NextRequest) {
       return response
     }
 
+    const provisioningCode = crypto.randomBytes(32).toString('hex').toUpperCase()
+    const provisioning = await admin.from('invitation_codes').insert({
+      code: provisioningCode,
+      initial_credits: 0,
+      max_uses: 1,
+      expires_at: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
+    })
+    if (provisioning.error) return fail('user_provisioning_failed', 500)
     const { data: created, error: createError } = await admin.auth.admin.createUser({
       email, email_confirm: true,
-      app_metadata: { signup_origin: 'discourse' },
-      user_metadata: { discourse_username: username },
+      app_metadata: { account_source: 'discourse' },
+      user_metadata: { discourse_username: username, invite_code: provisioningCode },
     })
-    if (createError || !created.user) return fail('user_creation_failed', 500)
+    if (createError || !created.user) {
+      await admin.from('invitation_codes').delete().eq('code', provisioningCode)
+      return fail('user_creation_failed', 500)
+    }
     userId = created.user.id; createdUser = true
+    const provisioningUpdate = await admin.from('invitation_codes')
+      .update({ created_by: userId, disabled_at: new Date().toISOString() })
+      .eq('code', provisioningCode)
     const identity = await admin.from('external_identities').insert({ provider: 'discourse', external_id: externalId, user_id: userId, username })
-    const grant = identity.error ? null : await admin.rpc('service_grant_credit', { p_user_id: userId, p_amount: 20, p_source: 'sso_grant', p_reference_key: `discourse:${externalId}` })
-    if (identity.error || grant?.error) {
+    const grant = identity.error || provisioningUpdate.error ? null : await admin.rpc('service_grant_credit', { p_user_id: userId, p_amount: 20, p_source: 'sso_grant', p_reference_key: `discourse:${externalId}` })
+    if (provisioningUpdate.error || identity.error || grant?.error) {
       await admin.auth.admin.deleteUser(userId)
+      await admin.from('invitation_codes').delete().eq('code', provisioningCode)
       return fail('new_user_compensated', 500)
     }
   }

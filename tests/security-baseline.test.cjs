@@ -7,6 +7,7 @@ const sql = fs.readFileSync('supabase/migrations/20260920000000_security_baselin
 test('security baseline removes legacy credit RPCs and public sensitive-table access', () => {
   assert.doesNotMatch(sql, /create\s+(or\s+replace\s+)?function\s+public\.(activate_invite|deduct_credit|refund_credit)/i)
   assert.doesNotMatch(sql, /grant\s+select[^;]+invitation_codes[^;]+to\s+(anon|public)/i)
+  assert.doesNotMatch(sql, /signup_origin/i)
   assert.match(sql, /revoke execute on all functions in schema public from public, anon, authenticated/i)
   assert.match(sql, /check \(credits >= 0\)/i)
   assert.match(sql, /unique \(story_id, sequence\)/i)

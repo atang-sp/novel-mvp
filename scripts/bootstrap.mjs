@@ -18,20 +18,42 @@ if (!Number.isInteger(inviteCount) || inviteCount < 1 || inviteCount > 100 || !N
 
 const admin = createClient(url, key, { auth: { autoRefreshToken: false, persistSession: false } })
 const password = `${crypto.randomBytes(24).toString('base64url')}Aa1!`
-const { data: created, error: createError } = await admin.auth.admin.createUser({
-  email, password, email_confirm: true, app_metadata: { signup_origin: 'bootstrap' },
+const provisioningCode = crypto.randomBytes(32).toString('hex').toUpperCase()
+const provisioningExpiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString()
+const { error: provisioningError } = await admin.from('invitation_codes').insert({
+  code: provisioningCode,
+  initial_credits: 0,
+  max_uses: 1,
+  expires_at: provisioningExpiresAt,
 })
-if (createError || !created.user) throw createError || new Error('Admin creation returned no user')
+if (provisioningError) throw provisioningError
+
+const { data: created, error: createError } = await admin.auth.admin.createUser({
+  email,
+  password,
+  email_confirm: true,
+  app_metadata: { account_source: 'bootstrap' },
+  user_metadata: { invite_code: provisioningCode },
+})
+if (createError || !created.user) {
+  await admin.from('invitation_codes').delete().eq('code', provisioningCode)
+  throw createError || new Error('Admin creation returned no user')
+}
 
 const expiresAt = new Date(Date.now() + expiresDays * 86400000).toISOString()
 const invites = Array.from({ length: inviteCount }, () => ({
   code: crypto.randomBytes(16).toString('hex').toUpperCase(), initial_credits: credits,
   max_uses: 1, expires_at: expiresAt, created_by: created.user.id,
 }))
-const { error: inviteError } = await admin.from('invitation_codes').insert(invites)
-if (inviteError) {
+const [{ error: inviteError }, { error: provisioningUpdateError }] = await Promise.all([
+  admin.from('invitation_codes').insert(invites),
+  admin.from('invitation_codes').update({ created_by: created.user.id, disabled_at: new Date().toISOString() }).eq('code', provisioningCode),
+])
+if (inviteError || provisioningUpdateError) {
   await admin.auth.admin.deleteUser(created.user.id)
-  throw inviteError
+  await admin.from('invitation_codes').delete().in('code', invites.map(invite => invite.code))
+  await admin.from('invitation_codes').delete().eq('code', provisioningCode)
+  throw inviteError || provisioningUpdateError
 }
 
 console.log(JSON.stringify({ adminUserId: created.user.id, temporaryPassword: password, inviteCodes: invites.map(invite => invite.code), expiresAt }, null, 2))

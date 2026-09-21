@@ -289,13 +289,8 @@ create or replace function public.initialize_registered_user() returns trigger
 language plpgsql security definer set search_path = '' as $$
 declare
   invite_code text := upper(trim(new.raw_user_meta_data ->> 'invite_code'));
-  signup_origin text := coalesce(new.raw_app_meta_data ->> 'signup_origin', 'email');
   invite public.invitation_codes%rowtype;
 begin
-  if signup_origin in ('discourse', 'bootstrap') then
-    insert into public.user_balances(user_id) values (new.id);
-    return new;
-  end if;
   if invite_code is null or invite_code = '' then raise exception 'a valid invitation code is required'; end if;
   select * into invite from public.invitation_codes where code = invite_code for update;
   if not found or invite.disabled_at is not null or (invite.expires_at is not null and invite.expires_at <= now()) or invite.used_count >= invite.max_uses then
