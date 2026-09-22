@@ -1,0 +1,72 @@
+{
+  "hello": "你好",
+  "Navbar": {
+    "brandName": "窈歌AI",
+    "brandSubtitle": "小说创作工坊",
+    "myStories": "我的小说",
+    "creditsRemainingTooltip": "当前剩余创作额度",
+    "credits": "{count} 次",
+    "newStory": "新建",
+    "logout": "退出登录",
+    "login": "登录",
+    "startCreatingFree": "免费开启创作"
+  },
+  "Metadata": {
+    "title": "窈歌AI · 沉浸式小说创作工坊",
+    "description": "窈歌AI 现代小说创作平台。专注角色羁绊与细腻心理，原子级防丢稿、极速流式生成与专属读者分享。"
+  },
+  "Actions": {
+    "CreateStory": {
+      "acceptTerms": "创作前请确认成人内容条款。",
+      "invalidMode": "请选择有效的创作方式。",
+      "invalidQuickOptions": "请选择有效的角色组合、风格和开场。",
+      "missingFields": "请填写标题，并选择开场或补充角色、背景设定。",
+      "premiseTooLong": "设定内容过长，请控制在 40000 字符以内。",
+      "termsSaveFailed": "成人内容条款确认保存失败，请重试。",
+      "createFailed": "创建失败，请稍后重试。你填写的内容已保留。"
+    }
+  },
+  "HomePage": {
+    "heroTitle": "为「痛」与「爱」而生",
+    "heroSubtitle": "的沉浸式小说工坊",
+    "heroDescription": "抛开束缚，专为特定偏好打造的创作引擎。毫秒级流式响应，多分支抽卡推演，让每一次心理博弈与互动都精准契合你的期待。",
+    "startCreating": "开启创作",
+    "learnFeatures": "了解核心功能",
+    "excerptTitle": "产出示例 / EXCERPT",
+    "excerptNovel": "《无声的契约》",
+    "excerptP1": "戒尺抵在下颌的触感冰冷而生硬，逼迫他不得不微微仰起头。视线被迫交汇，他清楚地看到那双向来深不可测的眼眸底处，正翻涌着不容抗拒的威压。",
+    "excerptP2": "“我给过你解释的机会，”男人的声音低沉，每一个字都像敲击在脆弱的琉璃上，“但看来，你更习惯用隐瞒来试探我的底线。”",
+    "excerptP3": "空气仿佛在这一刻凝滞。他咽了一口唾沫，喉结微滚，却发不出半点声音。膝下的藤垫粗糙得有些硌人，却比不上此刻内心那种被完全看穿的战栗感。",
+    "excerptFooter1": "专属语料微调，精准拿捏「规矩」与「痛感」的张力，拒绝生硬出戏",
+    "excerptFooter2": "真实生成结果预览",
+    "featuresTitle": "解决创作痛点的核心利器",
+    "featuresDescription": "从灵感枯竭到一键产出，我们为你铺平长篇连载的所有障碍。",
+    "feature1Title": "🎲 抽卡式续写：一次生成 3 种走向",
+    "feature1Desc": "还在纠结剧情该如何发展？只需点击生成，系统将一次性提供三种截然不同的后续剧情分支，如同抽卡般充满惊喜。选你最爱，无缝衔接。",
+    "feature2Title": "💡 懂你的专属剧情顾问",
+    "feature2Desc": "告别卡文与逻辑崩坏！模型深度学习特定圈层文化，实时为你推演下一步的心理博弈与惩戒互动方向，那些隐晦的圈内痛点，它一眼就懂。",
+    "feature3Title": "极速流式沉浸续写",
+    "feature3Desc": "毫秒级首字响应，文字如泉水般涌出屏幕。随时打断、随时接续，捕捉所有瞬间灵感。",
+    "feature4Title": "🔒 私域创作，拒绝扫兴拦截",
+    "feature4Desc": "把创作的自由完整交还给你。没有严苛的词汇屏蔽，告别动辄被“和谐”的尴尬。小圈子分享无压力，TXT与Markdown多格式导出，让你的灵感安全落地。",
+    "ctaTitle": "现在开启你的第一部绝妙好文",
+    "ctaDescription": "沉浸式高质量长文创作，等待你的灵感点燃。",
+    "ctaButton": "立即注册创作",
+    "badge": "窈歌AI · 沉浸式高质量长文创作工坊"
+  },
+  "StorySetupForm": {
+    "quickMode": "概念拼图创作",
+    "quickModeDesc": "挑选羁绊模板、文风与开场，自动拼接出第一章。",
+    "advancedMode": "角色卡池抽卡",
+    "advancedModeDesc": "抽取精美预设人物卡片，自动生成专属剧情。",
+    "currentSelection": "当前选择",
+    "newRelease": "全新推出",
+    "modeSelection": "创作方式选择"
+  },
+  "NewStoryPage": {
+    "backToLibrary": "返回我的书库",
+    "wizardBadge": "小说立项向导",
+    "title": "立项一部新的长篇小说",
+    "description": "设定角色阵容与故事开局，AI 将为你毫秒级生成结构完整、文笔沉浸的第一章。"
+  }
+}

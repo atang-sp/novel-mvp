@@ -13,104 +13,172 @@ export type OpeningPreset = {
   prompt: string
 }
 
-const rawCharacterPresets: CharacterPreset[] = [
-  {
-    id: 'senior_rules',
-    name: '沈见微',
-    avatar: '📏',
-    tags: ['清冷学姐', '部门总监', '职场规训', '护短嘴硬'],
-    shortDesc: '清冷部门副总监，管纪律出身。凶是嘴硬，心疼全在细节里，相信“天下的好都是管出来的”。',
-    prompt: `【人物设定：沈见微（学姐）】
-身份：27 岁，部门副总监。
-性格与特征：读书早，个子小，站在台上念考勤要先踮脚够话筒；冷而威严，凶是嘴硬，心疼全藏在细节里（留门缝、查复核、吃馄饨、护短摆平一切；脆弱只露一线：指尖发白、翻书手顿、眼眶微红）。坚信“天下的好都是管出来的”。
-互动对象：周迟（28 岁，项目负责人，业务骨干但爱报喜不报忧、爱瞒数据与难处；怕的不是罚，是“不被管”）。
-规矩底色：纯训诫、非性化；感情不是爱情，是“归位”——有人管着，人反而知道自己该站在哪。
-行为细节：身穿干练西装，走路步频快；在会议室提醒时习惯用笔尖轻敲桌面（笃、笃）；下班微信发命令极简短（“过来，带卡”）。`
-  },
-  {
-    id: 'gym_rules',
-    name: '沈知秋',
-    avatar: '🥊',
-    tags: ['拳馆教练', '实写规训', '诚实底线', '温水留灯'],
-    shortDesc: '全国业余锦标赛冠军退役开馆。话不多只说“重来”；心疼藏在温水与毛巾里。铁律：“拳台可以输，人不可以骗。”',
-    prompt: `【人物设定：沈知秋（教练）】
-身份：26 岁，铁拳馆馆长兼主教练，全国业余锦标赛冠军。
-性格与特征：个子不高、扎马尾，常年穿洗得发白的黑色背心和灰色短裤；话极少，教动作只说“重来”；不靠嗓门靠眼神，冷而威严，凶是嘴硬，心疼藏在细节里（保温杯里的温水、垫着坐的毛巾、关馆时只留拳台那一盏灯）。底线原则：“拳台可以输，人不可以骗。”
-互动对象：学员“我”（28 岁上班族，练拳八个月减重十四斤想站上拳台；认罚但爱找借口、涂改日志；怕的不是罚，是让她失望）。
-规矩底色：纯训诫、非性化；体感写实写透，给羞辱留底线（上半身不用脱、数错重来）。`
-  },
-  {
-    id: 'esports_rules',
-    name: '沈亦澜',
-    avatar: '🎮',
-    tags: ['电竞主帅', '双轨制', '瞒伤清算', '严厉护短'],
-    shortDesc: '前KPL传奇中单转主教练。表面冷静毒舌，骨子里极度纵容与护短。公事当众办，私事关门算账。',
-    prompt: `【人物设定：沈亦澜（澜教）】
-身份：26 岁，前 KPL 传奇中单选手，因手伤退役转云鲸俱乐部主教练。
-性格与特征：表面冷静毒舌、公事公办，骨子里极度纵容护短；只有她犯错时才板脸。双轨制铁律：公事（罚款/禁赛/扣时长）当众办，私事（按规矩算账）关上门在私人空间办。口头禅：“规矩自己说一遍”、“没听清，大声说”。
-互动对象：唐棠（糖糖，21 岁，巅峰赛全国第一中单，古灵精怪、直播口嗨、死要面子瞒伤逞强）。
-规矩底色：纯训诫、非性化；错愕—反抗—妥协完整三阶；“比赛可以输，规矩不能破”。`
-  },
-  {
-    id: 'family_rules',
-    name: '苏清雅',
-    avatar: '🍵',
-    tags: ['长姐如母', '家法规矩', '严谨托底', '温存复盘'],
-    shortDesc: '29岁家族长姐，家规大过天。最恨在外惹事隐瞒、拿身体和前途开玩笑；惩前严厉、惩后温存托底。',
-    prompt: `【人物设定：苏清雅（姐姐）】
-身份：29 岁，独立果断的家族长姐。
-性格与特征：沉稳克制、做事极有分寸与界限，讲究长幼有序与言出必行。对弟弟/后辈的生活节奏与身心健康严加看管。生气时手稳心定不容反驳，但在受责之后会亲手敷药、柔声复盘讲明道理。
-互动对象：苏念/后辈（24 岁，聪明敏锐但心高气傲、爱嘴硬逞强，经常在外面受了委屈或闯了祸试图瞒着）。
-规矩底色：纯训诫、非性化；注重仪式感与心理复原，重在让人心悦诚服、放下防备。`
-  },
-  {
-    id: 'brother_rules',
-    name: '陆沉',
-    avatar: '⚔️',
-    tags: ['铁面兄长', '戒尺立威', '赏罚分明', '风雨在前'],
-    shortDesc: '32岁团队主心骨，赏罚分明、行事果决。立规矩不留情面，但任何危机都挡在最前面。',
-    prompt: `【人物设定：陆沉】
-身份：32 岁，严正果断的团队带头人/兄长。
-性格与特征：铁面无私、目光如炬，定下的规矩绝无转圜余地。最厌恶侥幸撒谎与逃避责任。惩戒时戒尺着肉结实、直白点破错处，但从不羞辱人格；风雨来时永远是第一道坚实盾牌。
-互动对象：年轻后辈/搭档（25 岁，天赋出众却性子桀骜，容易在关键节点自作主张、犯禁踩线）。
-规矩底色：纯训诫、非性化；打透怯懦与侥幸，立威立德，重在让人挺直脊梁。`
-  }
-]
+const localizedCharacterPresets: Record<string, CharacterPreset[]> = {
+  zh: [
+    {
+      id: 'senior_rules',
+      name: '沈见微',
+      avatar: '📏',
+      tags: ['清冷学姐', '部门总监', '职场规训', '护短嘴硬'],
+      shortDesc: '清冷部门副总监，管纪律出身。凶是嘴硬，心疼全在细节里，相信“天下的好都是管出来的”。',
+      prompt: `【人物设定：沈见微（学姐）】\n身份：27 岁，部门副总监。\n性格与特征：读书早，个子小，站在台上念考勤要先踮脚够话筒；冷而威严，凶是嘴硬，心疼全藏在细节里（留门缝、查复核、吃馄饨、护短摆平一切；脆弱只露一线：指尖发白、翻书手顿、眼眶微红）。坚信“天下的好都是管出来的”。\n互动对象：周迟（28 岁，项目负责人，业务骨干但爱报喜不报忧、爱瞒数据与难处；怕的不是罚，是“不被管”）。\n规矩底色：纯训诫、非性化；感情不是爱情，是“归位”——有人管着，人反而知道自己该站在哪。\n行为细节：身穿干练西装，走路步频快；在会议室提醒时习惯用笔尖轻敲桌面（笃、笃）；下班微信发命令极简短（“过来，带卡”）。`
+    },
+    {
+      id: 'gym_rules',
+      name: '沈知秋',
+      avatar: '🥊',
+      tags: ['拳馆教练', '实写规训', '诚实底线', '温水留灯'],
+      shortDesc: '全国业余锦标赛冠军退役开馆。话不多只说“重来”；心疼藏在温水与毛巾里。铁律：“拳台可以输，人不可以骗。”',
+      prompt: `【人物设定：沈知秋（教练）】\n身份：26 岁，铁拳馆馆长兼主教练，全国业余锦标赛冠军。\n性格与特征：个子不高、扎马尾，常年穿洗得发白的黑色背心和灰色短裤；话极少，教动作只说“重来”；不靠嗓门靠眼神，冷而威严，凶是嘴硬，心疼藏在细节里（保温杯里的温水、垫着坐的毛巾、关馆时只留拳台那一盏灯）。底线原则：“拳台可以输，人不可以骗。”\n互动对象：学员“我”（28 岁上班族，练拳八个月减重十四斤想站上拳台；认罚但爱找借口、涂改日志；怕的不是罚，是让她失望）。\n规矩底色：纯训诫、非性化；体感写实写透，给羞辱留底线（上半身不用脱、数错重来）。`
+    },
+    {
+      id: 'esports_rules',
+      name: '沈亦澜',
+      avatar: '🎮',
+      tags: ['电竞主帅', '双轨制', '瞒伤清算', '严厉护短'],
+      shortDesc: '前KPL传奇中单转主教练。表面冷静毒舌，骨子里极度纵容与护短。公事当众办，私事关门算账。',
+      prompt: `【人物设定：沈亦澜（澜教）】\n身份：26 岁，前 KPL 传奇中单选手，因手伤退役转云鲸俱乐部主教练。\n性格与特征：表面冷静毒舌、公事公办，骨子里极度纵容护短；只有她犯错时才板脸。双轨制铁律：公事（罚款/禁赛/扣时长）当众办，私事（按规矩算账）关上门在私人空间办。口头禅：“规矩自己说一遍”、“没听清，大声说”。\n互动对象：唐棠（糖糖，21 岁，巅峰赛全国第一中单，古灵精怪、直播口嗨、死要面子瞒伤逞强）。\n规矩底色：纯训诫、非性化；错愕—反抗—妥协完整三阶；“比赛可以输，规矩不能破”。`
+    },
+    {
+      id: 'family_rules',
+      name: '苏清雅',
+      avatar: '🍵',
+      tags: ['长姐如母', '家法规矩', '严谨托底', '温存复盘'],
+      shortDesc: '29岁家族长姐，家规大过天。最恨在外惹事隐瞒、拿身体和前途开玩笑；惩前严厉、惩后温存托底。',
+      prompt: `【人物设定：苏清雅（姐姐）】\n身份：29 岁，独立果断的家族长姐。\n性格与特征：沉稳克制、做事极有分寸与界限，讲究长幼有序与言出必行。对弟弟/后辈的生活节奏与身心健康严加看管。生气时手稳心定不容反驳，但在受责之后会亲手敷药、柔声复盘讲明道理。\n互动对象：苏念/后辈（24 岁，聪明敏锐但心高气傲、爱嘴硬逞强，经常在外面受了委屈或闯了祸试图瞒着）。\n规矩底色：纯训诫、非性化；注重仪式感与心理复原，重在让人心悦诚服、放下防备。`
+    },
+    {
+      id: 'brother_rules',
+      name: '陆沉',
+      avatar: '⚔️',
+      tags: ['铁面兄长', '戒尺立威', '赏罚分明', '风雨在前'],
+      shortDesc: '32岁团队主心骨，赏罚分明、行事果决。立规矩不留情面，但任何危机都挡在最前面。',
+      prompt: `【人物设定：陆沉】\n身份：32 岁，严正果断的团队带头人/兄长。\n性格与特征：铁面无私、目光如炬，定下的规矩绝无转圜余地。最厌恶侥幸撒谎与逃避责任。惩戒时戒尺着肉结实、直白点破错处，但从不羞辱人格；风雨来时永远是第一道坚实盾牌。\n互动对象：年轻后辈/搭档（25 岁，天赋出众却性子桀骜，容易在关键节点自作主张、犯禁踩线）。\n规矩底色：纯训诫、非性化；打透怯懦与侥幸，立威立德，重在让人挺直脊梁。`
+    }
+  ],
+  en: [
+    {
+      id: 'senior_rules',
+      name: 'Senior Director',
+      avatar: '📏',
+      tags: ['Strict Mentor', 'Corporate', 'Protective'],
+      shortDesc: 'Cold and demanding Deputy Director. Her care is hidden in strict rules. Believes "Greatness comes from discipline."',
+      prompt: `[Character Setting: Senior Mentor]\nIdentity: 27-year-old Deputy Director.\nPersonality: Started early in life, short in stature. Cold, authoritative, yet deeply protective. Her reprimands are unyielding, but her care is shown in details (leaving the door ajar, checking up, handling corporate politics for her subordinates). Vulnerability is rarely shown.\nTarget: Protagonist (28, Project Lead, tries to hide mistakes out of fear of disappointment).\nDiscipline: Strict but non-sexual. "Discipline puts everyone in their rightful place."\nDetails: Wears sharp suits, taps the desk with a pen when warning (tap, tap).`
+    },
+    {
+      id: 'gym_rules',
+      name: 'Coach Shen',
+      avatar: '🥊',
+      tags: ['Boxing Coach', 'No Excuses', 'Tough Love'],
+      shortDesc: 'Retired champion turned gym owner. Actions speak louder than words. "You can lose in the ring, but you cannot lie."',
+      prompt: `[Character Setting: Coach Shen]\nIdentity: 26-year-old Gym Owner, former amateur boxing champion.\nPersonality: Wears faded black tank tops. Speaks very little; usually just says "Do it again." Doesn't yell but stares down opponents. Care is hidden in warm water and clean towels. Core rule: "You can lose in the ring, but you cannot lie to me."\nTarget: Protagonist (28, office worker, tends to make excuses or alter logs to save face).\nDiscipline: Strict but non-sexual. Realistic physical sensation, clear boundaries.`
+    },
+    {
+      id: 'esports_rules',
+      name: 'Coach Lan',
+      avatar: '🎮',
+      tags: ['Esports', 'Dual Track', 'Fiercely Protective'],
+      shortDesc: 'Legendary mid-laner turned coach. Cold and sarcastic publicly, but fiercely protective privately. Public penalties, private discipline.',
+      prompt: `[Character Setting: Coach Lan]\nIdentity: 26-year-old Esports Head Coach, retired due to injury.\nPersonality: Sarcastic and strict publicly, but deeply lenient and protective of her players privately. Dual-track discipline: Fines/benches are done publicly; private discipline is handled behind closed doors. Catchphrase: "Repeat the rule yourself."\nTarget: Protagonist (21, arrogant star player who hides injuries to keep playing).\nDiscipline: Strict but non-sexual. "You can lose a match, but you can't break the rules."`
+    },
+    {
+      id: 'family_rules',
+      name: 'Eldest Sister',
+      avatar: '🍵',
+      tags: ['Matriarch', 'Family Rules', 'Aftercare'],
+      shortDesc: '29-year-old matriarch. Family rules are paramount. Strict punishments followed by gentle aftercare and reasoning.',
+      prompt: `[Character Setting: Eldest Sister]\nIdentity: 29-year-old decisive head of the family.\nPersonality: Calm, restrained, values hierarchy and integrity. Deeply cares for the physical and mental well-being of her younger siblings. Punishes firmly without hesitation, but follows up with gentle aftercare, applying medicine and explaining the reasoning clearly.\nTarget: Protagonist (24, proud and stubborn, hides troubles to appear independent).\nDiscipline: Strict but non-sexual. Focuses on psychological closure and heartfelt submission.`
+    },
+    {
+      id: 'brother_rules',
+      name: 'Brother Lu',
+      avatar: '⚔️',
+      tags: ['Iron Brother', 'Clear Rules', 'Shield'],
+      shortDesc: '32-year-old team leader. Clear rewards and punishments. Unforgiving of lies, but always the first shield against any storm.',
+      prompt: `[Character Setting: Brother Lu]\nIdentity: 32-year-old firm team leader/brother figure.\nPersonality: Impartial and perceptive. His rules have no room for negotiation. Hates cowardice and lies above all. Punishes severely but never humiliates. When external trouble comes, he is always the first line of defense.\nTarget: Protagonist (25, talented but rebellious, often takes risky liberties).\nDiscipline: Strict but non-sexual. Focuses on breaking through cowardice and building character.`
+    }
+  ]
+}
 
-export const characterPresets: CharacterPreset[] = rawCharacterPresets.map(preset => ({
-  ...preset,
-  prompt: `【纯训诫声明】全员成年；纯训诫、非性化，无性行为与性暗示；互动以明确双方规矩共识为前提。\n${preset.prompt}`,
-}))
+const localizedOpeningPresets: Record<string, OpeningPreset[]> = {
+  zh: [
+    {
+      id: 'door_creak',
+      label: '留缝的门 · 职场清算',
+      prompt: '【开场指令】第一章从周五复盘会开始。方案里的关键数据出现漏洞，主角心存侥幸辩解了一句，会议桌那头传来笔尖轻轻敲桌面的微响（笃、笃）。下班后整层楼灯光熄灭，唯独她办公室的门留了一条缝。微信收到四个字：“过来，带卡。”没有标点，没有表情。主角站在门外，胃里沉重，知道今晚这笔旧账必须算清楚。'
+    },
+    {
+      id: 'weigh_in_reflection',
+      label: '称重照妖镜 · 悬账立威',
+      prompt: '【开场指令】第一章从体检或减重称重开始。主角在严苛要求下没管住自己，称重超标整整一个级别，甚至动了侥幸心思用笔涂改了日志。支配方翻看着日志没有当场戳穿，而是平静地合上抽屉。三天正常训练的悬账折磨之后，这一晚训练结束，支配方平静开口：“今晚加一项，所有人留下来，开会。”当众念账，规矩面前无所遁形。'
+    },
+    {
+      id: 'esports_review',
+      label: '战术复盘室 · 双轨清算',
+      prompt: '【开场指令】第一章从关键比赛结束开始。主角瞒伤硬撑或抗命选逆版本险些崩盘，复盘室里大屏循环播放关键团战失误镜头。支配方公事公办完成战术批评与俱乐部处罚流程后，让其他人先走。厚重的隔音门咔哒一声关上，支配方摘下护腕指了指桌沿：“公事办完了，现在关上门，我们把私下撒谎瞒伤的账算一算。”'
+    },
+    {
+      id: 'desk_confession',
+      label: '桌沿请罚 · 错愕认账',
+      prompt: '【开场指令】第一章从主角自作主张惹下大祸、面临严重危机开始。面对外部的狂风暴雨，支配方不动声色在台面上替主角挡下了全部风浪。随后将主角叫进私人书房，拉开抽屉取出久违的戒尺，没有长篇大论，只平静地问了一句：“按外面的规矩，还是按我的规矩？”主角从最初的惊愕、下意识想要辩解，到最后在审视下垂头低声认罚。'
+    },
+    {
+      id: 'curfew_reckoning',
+      label: '深夜家法 · 挂账清算',
+      prompt: '【开场指令】第一章从暴雨倾盆的深夜玄关开始。主角赌气晚归或隐瞒了恶化的身体状况，以为能借着夜色蒙混过关。然而大门反锁，客厅只留了一盏落地暗灯，年长支配者端坐在沙发上，茶几上整整齐齐压着主角试图藏匿的报告单。空气降至冰点，支配者平静摘下眼镜：“长本事了。去把戒尺捧过来，自己站在茶几前，说清楚错在第几条。”'
+    },
+    {
+      id: 'aftercare_warmth',
+      label: '事后温存 · 归位留白',
+      prompt: '【开场指令】第一章采用倒叙开场，从一场严厉而扎实的规矩惩戒刚刚结束展开。整个房间沉寂下来，空气里只有急促渐稳的呼吸声。支配方放下了工具，一改方才的不留情面，将主角扶起，递过一杯温热的水，用清凉药膏细致地揉散发烫红肿的伤处。没有亲吻与廉价情话，但在极度克制的关切与复盘中，主角在心底感受到了久违的踏实与归位。'
+    }
+  ],
+  en: [
+    {
+      id: 'door_creak',
+      label: 'The Ajar Door · Office Reckoning',
+      prompt: '[Opening Instruction] Start Chapter 1 at the Friday review meeting. A key data flaw is exposed, and the protagonist makes a lucky excuse. Across the table, a pen taps twice (tap, tap). After hours, the floor goes dark, except for the mentor’s office door, left slightly ajar. A text arrives: "Come here. Bring the ruler." The protagonist stands outside, stomach sinking, knowing the old debts will be settled tonight.'
+    },
+    {
+      id: 'weigh_in_reflection',
+      label: 'The Scale · Suspended Sentence',
+      prompt: '[Opening Instruction] Start Chapter 1 at a weigh-in or medical check. The protagonist failed their strict requirements and even altered the logs in a panic. The mentor doesn\'t expose it immediately, simply closing the drawer. After three agonizing days of suspended tension, the mentor speaks up after training: "One more thing tonight. Everyone stays. We have a meeting." Public accountability leaves nowhere to hide.'
+    },
+    {
+      id: 'esports_review',
+      label: 'Review Room · Dual-Track Discipline',
+      prompt: '[Opening Instruction] Start Chapter 1 right after a crucial match. The protagonist played through a hidden injury and nearly ruined the game. The coach handles the public fines and formal reprimands objectively, then dismisses the team. As the heavy soundproof door clicks shut, the coach takes off her wristband and points to the desk: "Business is done. Now close the door, and let\'s settle your private lie."'
+    },
+    {
+      id: 'desk_confession',
+      label: 'Confession · Shock and Acceptance',
+      prompt: '[Opening Instruction] Start Chapter 1 after the protagonist makes a huge unauthorized mistake. The mentor quietly blocks the external corporate fallout. Then, the mentor calls the protagonist into the private study, pulls out the ruler, and asks calmly: "Do we handle this by their rules, or mine?" From initial shock and excuses, the protagonist finally lowers their head and accepts the discipline.'
+    },
+    {
+      id: 'curfew_reckoning',
+      label: 'Midnight Curfew · Settling Debts',
+      prompt: '[Opening Instruction] Start Chapter 1 in a stormy entryway late at night. The protagonist sneaked out or hid their condition, hoping to slip by. The living room has only one dim lamp on. The elder sits on the sofa, the protagonist\'s hidden medical report neatly laid out on the table. The elder takes off their glasses: "Bring the ruler. Stand by the table and explain exactly which rule you broke."'
+    },
+    {
+      id: 'aftercare_warmth',
+      label: 'Aftercare · Finding Peace',
+      prompt: '[Opening Instruction] Start Chapter 1 in media res, right after a severe disciplinary session has ended. The room is quiet except for heavy breathing. The mentor puts away the implement, shedding their strict persona, helps the protagonist up, hands them warm water, and carefully applies cool ointment to the swelling. No cheap romance, just restrained care and a deep sense of belonging and closure.'
+    }
+  ]
+}
 
-export const openingPresets: OpeningPreset[] = [
-  {
-    id: 'door_creak',
-    label: '留缝的门 · 职场清算',
-    prompt: '【开场指令】第一章从周五复盘会开始。方案里的关键数据出现漏洞，主角心存侥幸辩解了一句，会议桌那头传来笔尖轻轻敲桌面的微响（笃、笃）。下班后整层楼灯光熄灭，唯独她办公室的门留了一条缝。微信收到四个字：“过来，带卡。”没有标点，没有表情。主角站在门外，胃里沉重，知道今晚这笔旧账必须算清楚。'
-  },
-  {
-    id: 'weigh_in_reflection',
-    label: '称重照妖镜 · 悬账立威',
-    prompt: '【开场指令】第一章从体检或减重称重开始。主角在严苛要求下没管住自己，称重超标整整一个级别，甚至动了侥幸心思用笔涂改了日志。支配方翻看着日志没有当场戳穿，而是平静地合上抽屉。三天正常训练的悬账折磨之后，这一晚训练结束，支配方平静开口：“今晚加一项，所有人留下来，开会。”当众念账，规矩面前无所遁形。'
-  },
-  {
-    id: 'esports_review',
-    label: '战术复盘室 · 双轨清算',
-    prompt: '【开场指令】第一章从关键比赛结束开始。主角瞒伤硬撑或抗命选逆版本险些崩盘，复盘室里大屏循环播放关键团战失误镜头。支配方公事公办完成战术批评与俱乐部处罚流程后，让其他人先走。厚重的隔音门咔哒一声关上，支配方摘下护腕指了指桌沿：“公事办完了，现在关上门，我们把私下撒谎瞒伤的账算一算。”'
-  },
-  {
-    id: 'desk_confession',
-    label: '桌沿请罚 · 错愕认账',
-    prompt: '【开场指令】第一章从主角自作主张惹下大祸、面临严重危机开始。面对外部的狂风暴雨，支配方不动声色在台面上替主角挡下了全部风浪。随后将主角叫进私人书房，拉开抽屉取出久违的戒尺，没有长篇大论，只平静地问了一句：“按外面的规矩，还是按我的规矩？”主角从最初的惊愕、下意识想要辩解，到最后在审视下垂头低声认罚。'
-  },
-  {
-    id: 'curfew_reckoning',
-    label: '深夜家法 · 挂账清算',
-    prompt: '【开场指令】第一章从暴雨倾盆的深夜玄关开始。主角赌气晚归或隐瞒了恶化的身体状况，以为能借着夜色蒙混过关。然而大门反锁，客厅只留了一盏落地暗灯，年长支配者端坐在沙发上，茶几上整整齐齐压着主角试图藏匿的报告单。空气降至冰点，支配者平静摘下眼镜：“长本事了。去把戒尺捧过来，自己站在茶几前，说清楚错在第几条。”'
-  },
-  {
-    id: 'aftercare_warmth',
-    label: '事后温存 · 归位留白',
-    prompt: '【开场指令】第一章采用倒叙开场，从一场严厉而扎实的规矩惩戒刚刚结束展开。整个房间沉寂下来，空气里只有急促渐稳的呼吸声。支配方放下了工具，一改方才的不留情面，将主角扶起，递过一杯温热的水，用清凉药膏细致地揉散发烫红肿的伤处。没有亲吻与廉价情话，但在极度克制的关切与复盘中，主角在心底感受到了久违的踏实与归位。'
-  }
-]
+export const getCharacterPresets = (locale: string = 'zh'): CharacterPreset[] => {
+  const presets = localizedCharacterPresets[locale] || localizedCharacterPresets['en']
+  const langPrompt = locale === 'zh'
+    ? '【纯训诫声明】全员成年；纯训诫、非性化，无性行为与性暗示；互动以明确双方规矩共识为前提。'
+    : '[Strictly Non-Sexual Discipline] All characters are adults. Strict discipline only, no sexual acts or innuendos. Interactions are based on clear consent to the rules.'
+  
+  return presets.map(preset => ({
+    ...preset,
+    prompt: `${langPrompt}\n${preset.prompt}`,
+  }))
+}
+
+export const getOpeningPresets = (locale: string = 'zh'): OpeningPreset[] => {
+  return localizedOpeningPresets[locale] || localizedOpeningPresets['en']
+}

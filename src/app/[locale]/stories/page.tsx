@@ -1,5 +1,5 @@
 import { createClient } from '@/utils/supabase/server'
-import Link from 'next/link'
+import { Link } from '@/i18n/routing'
 import { BookOpen, Feather, Globe, Lock, Plus, Sparkles, ArrowRight, ExternalLink } from 'lucide-react'
 import { redirect } from 'next/navigation'
 

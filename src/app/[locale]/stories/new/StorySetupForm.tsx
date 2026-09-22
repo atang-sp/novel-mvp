@@ -4,14 +4,16 @@ import { useState } from 'react'
 import QuickStoryForm from './QuickStoryForm'
 import AdvancedStoryForm from './AdvancedStoryForm'
 import { Wand2, Zap } from 'lucide-react'
+import { useTranslations } from 'next-intl'
 
 export default function StorySetupForm() {
   const [activeTab, setActiveTab] = useState<'quick' | 'advanced'>('advanced')
+  const t = useTranslations('StorySetupForm')
 
   return (
     <div className="space-y-8">
       {/* 创作模式切换器 */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4" role="group" aria-label="创作方式选择">
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4" role="group" aria-label="{t('modeSelection')}">
         {/* 快速灵感创作卡片 */}
         <button
           type="button"
@@ -28,17 +30,17 @@ export default function StorySetupForm() {
                 <Zap className="h-4 w-4" />
               </div>
               <span className={`text-base sm:text-lg font-bold tracking-tight ${activeTab === 'quick' ? 'text-white' : 'text-stone-800'}`}>
-                概念拼图创作
+                {t('quickMode')}
               </span>
             </div>
             {activeTab === 'quick' && (
               <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-amber-400/20 text-amber-300 border border-amber-400/30">
-                当前选择
+                {t('currentSelection')}
               </span>
             )}
           </div>
           <p className={`text-xs sm:text-sm leading-relaxed ${activeTab === 'quick' ? 'text-stone-300' : 'text-stone-500'}`}>
-            挑选羁绊模板、文风与开场，自动拼接出第一章。
+            {t('quickModeDesc')}
           </p>
         </button>
 
@@ -58,18 +60,18 @@ export default function StorySetupForm() {
                 <Wand2 className="h-4 w-4" />
               </div>
               <span className={`text-base sm:text-lg font-bold tracking-tight ${activeTab === 'advanced' ? 'text-white' : 'text-stone-800'}`}>
-                角色卡池抽卡
+                {t('advancedMode')}
               </span>
             </div>
             {activeTab === 'advanced' && (
               <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-amber-400/20 text-amber-300 border border-amber-400/30 flex items-center gap-1">
                 <span className="relative flex h-2 w-2"><span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75"></span><span className="relative inline-flex rounded-full h-2 w-2 bg-amber-500"></span></span>
-                全新推出
+                {t('newRelease')}
               </span>
             )}
           </div>
           <p className={`text-xs sm:text-sm leading-relaxed ${activeTab === 'advanced' ? 'text-stone-300' : 'text-stone-500'}`}>
-            抽取精美预设人物卡片，自动生成专属剧情。
+            {t('advancedModeDesc')}
           </p>
         </button>
       </div>

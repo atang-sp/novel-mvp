@@ -2,6 +2,7 @@ import { generateObject } from 'ai'
 import { z } from 'zod'
 import { getSupabaseAdmin } from '@/lib/supabase-admin'
 import { getAiModel } from '@/lib/ai-provider'
+import { getPromptProvider } from '@/lib/prompts'
 
 export const runtime = 'nodejs'
 export const maxDuration = 60
@@ -42,18 +43,27 @@ export async function POST(request: Request) {
 
   try {
     const [{ data: story, error: storyError }, { data: segment, error: segmentError }, { data: lore, error: loreError }] = await Promise.all([
-      admin.from('stories').select('long_term_outline, last_memory_sequence').eq('id', job.story_id).single(),
+      admin.from('stories').select('long_term_outline, last_memory_sequence, settings').eq('id', job.story_id).single(),
       admin.from('story_segments').select('id, content, sequence').eq('id', job.segment_id).eq('story_id', job.story_id).single(),
       admin.from('lore_cards').select('name, aliases, category, content, entity_state').eq('story_id', job.story_id),
     ])
     if (storyError || segmentError || loreError || !story || !segment) throw new Error('Memory source data is missing')
     if (segment.sequence !== story.last_memory_sequence + 1) throw new Error('Out-of-order memory job')
+    
+    const locale = (story.settings as Record<string, unknown>)?.language as string || 'zh'
+    const prompts = getPromptProvider(locale)
+    
     const provider = await getAiModel()
     const { object } = await generateObject({
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       model: provider.model as any, schema: resultSchema,
-      system: '提取小说章节中对后续连续性有影响的事实。所有人物均应是明确的成年人。不要扩写正文。',
-      prompt: `当前大纲：\n${story.long_term_outline || '无'}\n\n当前设定：\n${JSON.stringify(lore || [])}\n\n第 ${segment.sequence} 章：\n${segment.content}`,
+      system: prompts.getMemoryJobSystemPrompt(),
+      prompt: prompts.buildMemoryJobPrompt({
+        outline: story.long_term_outline || '',
+        lore: JSON.stringify(lore || []),
+        sequence: segment.sequence,
+        content: segment.content
+      }),
     })
 
     // Single atomic commit: lore cards + chapter title + outline + job status

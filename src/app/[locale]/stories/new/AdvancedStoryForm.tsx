@@ -4,12 +4,17 @@ import { useState } from 'react'
 import { useFormState } from 'react-dom'
 import { createStory } from './actions'
 import CreateStorySubmit from './CreateStorySubmit'
-import { characterPresets, openingPresets } from '@/lib/presets'
+import { getCharacterPresets, getOpeningPresets } from '@/lib/presets'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Check, ChevronRight, User, BookOpen, AlertCircle } from 'lucide-react'
+import { useLocale } from 'next-intl'
 
 export default function AdvancedStoryForm() {
+  const locale = useLocale()
+  const characterPresets = getCharacterPresets(locale)
+  const openingPresets = getOpeningPresets(locale)
+
   const [state, formAction] = useFormState(createStory, { error: '' })
   const [characterId, setCharacterId] = useState<string>(characterPresets[0].id)
   const [openingId, setOpeningId] = useState<string>(openingPresets[0].id)
@@ -24,6 +29,7 @@ export default function AdvancedStoryForm() {
   return (
     <form action={formAction} className="space-y-10 animate-in fade-in slide-in-from-bottom-4 duration-500">
       <input type="hidden" name="creationMode" value="advanced" />
+      <input type="hidden" name="language" value={locale} />
       
       {/* 隐藏字段提交完整的 premise，由于使用原版 action，我们拆分为两个字段发送 */}
       <input type="hidden" name="characterCards" value={selectedCharacter.prompt} />

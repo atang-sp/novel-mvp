@@ -1,133 +1,189 @@
-export const pairings = [
-  {
-    id: 'F/M',
-    label: '女性主管/学姐 · 犯错隐瞒学弟 (F/M)',
-    first: '沈见微，女性，28 岁。清冷干练的部门总监，外表瘦削却极有威严，管纪律出身。凶是嘴硬，心疼全藏在细节里，相信“规矩是护人的铠甲”。',
-    second: '周迟，男性，27 岁。工作能力强但爱报喜不报忧，遇到难处总想自己瞒着扛。看似天不怕地不怕，唯独怕学姐沉下脸叫全名。',
-    names: '沈见微与周迟',
-  },
-  {
-    id: 'M/F',
-    label: '威严先生 · 倔强任性姑娘 (M/F)',
-    first: '周砚，男性，32 岁。沉稳克制、做事极有分寸与界限的年长者。眼神深邃，手稳心定，不怒自威，定下的规矩绝无转圜余地。',
-    second: '苏念，女性，24 岁。聪慧敏锐却任性冲动，习惯逞强嘴硬，不撞南墙不回头。每次做错事被抓现行，又怕又忍不住委屈。',
-    names: '周砚与苏念',
-  },
-  {
-    id: 'M/M',
-    label: '铁面师兄/长官 · 桀骜不驯师弟 (M/M)',
-    first: '陆沉，男性，30 岁。铁面无私的团队主心骨，赏罚分明，行事果决狠辣。立规矩不留情面，但任何危机都会挡在最前面。',
-    second: '江言，男性，25 岁。锋芒毕露的刺头新秀，好胜心极强，易冲动冒险犯禁。唯有面对陆沉的戒尺与审视时，傲骨才会低头。',
-    names: '陆沉与江言',
-  },
-  {
-    id: 'F/F',
-    label: '冷面教练/师姐 · 娇气敏感师妹 (F/F)',
-    first: '沈清禾，女性，29 岁。拳馆馆长兼主教练，身手凌厉，目光洞察人心。平时寡言少语，一旦立案问责，绝不轻饶半分。',
-    second: '许星遥，女性，23 岁。心思细腻敏感，爱撒娇也爱耍小聪明逃避惩训，犯错挨训时眼泪打转，却最依恋师姐的管教。',
-    names: '沈清禾与许星遥',
-  },
-] as const
+// We export types and localized dictionaries
 
-export const writingStyles = [
-  {
-    id: 'shame',
-    label: '羞耻拉扯',
-    description: '光着屁股受罚、晾臀反省，心理防线在审视下寸寸瓦解。',
-    prompt: '文风极度注重羞耻感与体态心理特写。敢于生动描写受罚者当面褪下长裤底裤、光着屁股受罚的局促与难堪。刻画光裸无蔽的臀肉在管教者严厉注视下的紧绷与泛红，特写耳根通红、视线躲闪、脚趾蜷缩、羞耻报数，以及中途被迫“晾臀反省”时的心理防线击溃，将极致的窘迫、委屈与深层的依恋交织呈现。',
-  },
-  {
-    id: 'discipline',
-    label: '威严训诫',
-    description: '戒尺请罚、光臀伏撑，双手撑好规矩报数，打红打透立规矩。',
-    prompt: '文风威严庄重、规矩森严。管教者言出必行、气场沉稳极具压迫感。行文严格体现经典规训流程：受罚者自取工具双手请罚、褪裤伏好、双手撑稳不许乱动阻挡；戒尺与巴掌破风着肉声清脆沉稳、打红打透；受罚者逐下大声报数，乱动加罚，挨完恭敬谢罚；立威立矩，重在心悦诚服。',
-  },
-  {
-    id: 'restrained',
-    label: '清冷隐忍',
-    description: '极简对话、手稳力沉，实写光臀受责与红肿硬棱，事后递温水留门。',
-    prompt: '文风清冷克制、痛感写实。对话极简，动作利落果断。如实描写受罚者褪下衣裤伏于长凳或书桌、光裸受责时皮肉泛起的一道道红肿硬棱；受罚者咬唇强忍痛楚不吭声、指尖攥得发白；施罚者手稳心狠却留有底线，罚后冷言递药、擦拭泪痕、留门守护。',
-  },
-  {
-    id: 'gentle',
-    label: '温和管教',
-    description: '宽严相济，伏在膝头褪裤责打，惩毕拥入怀中上药揉臀抚慰。',
-    prompt: '文风温暖坚定、宽严相济。既有伏在膝头或沙发扶手上褪裤受责的真实痛感（巴掌或软皮拍结实着肉、火辣辣的皮肉受痛），又有深沉细致的Aftercare：惩毕抱入怀中擦去眼泪、涂抹清凉药膏揉散红肿发烫的臀肉、柔声讲明道理与温存复盘。',
-  },
-  {
-    id: 'tension',
-    label: '暗潮张力',
-    description: '性烈傲骨抗拒褪裤，被强势压制剥除伪装，在结实责打下哭腔认错。',
-    prompt: '戏剧冲突激烈，充满意志对抗与力量悬殊。受罚者心高气傲、嘴硬抗拒褪裤伏罚；管教者不急不躁强势压制，亲手剥除其遮羞外物，让其光着屁股受责；在一下下不容反抗的清脆责打中步步瓦解傲骨，直到挣扎化为求饶、哭腔认错并伏低受教。',
-  },
-  {
-    id: 'contract',
-    label: '私密契约',
-    description: '专属约法、扣分清算，光臀伏地规矩报数，将受责作为重构信任的仪式。',
-    prompt: '注重私密秩序与神圣仪式感。描写专属两人的私下规约与清算条款：月底复盘记点、自己脱裤请罚、伏在地毯或软垫上按约受罚；将身体的光裸无蔽与受责视为彻底卸下伪装、向对方交付百分之百信任与身心的重构仪式。',
-  },
-] as const
+export type PairingPreset = {
+  id: string
+  label: string
+  first: string
+  second: string
+  names: string
+}
 
-export const quickScenarios = [
-  {
-    id: 'office-door',
-    title: '关上的办公室门',
-    label: '隐瞒犯错 · 门后清算',
-    hook: '以为抹平了账目，推开办公室门，厚厚的真皮板子正压在红笔圈注的原件上。',
-    setting: '深夜无人的办公大楼。第二位角色私自隐瞒了关键差错并试图蒙混过关，被第一位角色当场抓包。气氛降至冰点，清算在所难免。',
-    opening: '百叶窗早被拉得严严实实。第一位角色反锁上房门，指了指办公桌沿：“过来，长裤底裤全退到膝盖，自己趴好。今天这笔账，你光着屁股一笔笔给我交代清楚。”第二位角色耳根轰的一声烧得滚烫，手指颤抖着搭在皮带扣上。',
-  },
-  {
-    id: 'gym-rules',
-    title: '加倍的馆规',
-    label: '屡犯禁忌 · 戒尺立威',
-    hook: '第三次擅自违规冒险，推开训练馆内室，红木戒尺已经端端正正摆在长凳上。',
-    setting: '私密训练馆或静谧书房。第二位角色一再忽视身体极限擅自违禁，打破了事先约法三章的底线。第一位角色不再听任何辩解，决定严格依照规矩重罚。',
-    opening: '内室里只有戒尺在掌心轻拍的微响。第一位角色面色冷沉：“我说过，再有第三次，规矩翻倍。双手把戒尺捧过来请罚，说清楚错在第几条；请完罚自己脱了运动裤，光着屁股趴在垫子上受着。三十下，双手撑好，自己大声报数，乱动一下加罚五下。”第二位角色眼眶泛红，咬着唇慢吞吞褪下裤子伏低受教。',
-  },
-  {
-    id: 'late-confession',
-    title: '迟到的坦白',
-    label: '作息伤身 · 羞耻复核',
-    hook: '作息全乱还试图藏匿体检单，被堵在起居室，责令光着屁股趴在羊毛毯上自陈错处。',
-    setting: '私密公寓起居室。第二位角色撒谎被识破，身体垮了还试图隐瞒体检报告。第一位角色既心疼又恼火，责令其当面接受规矩审视与惩戒。',
-    opening: '异常指标的体检单被扔在面前。第一位角色拉开抽屉取出竹板：“外裤内裤褪到脚踝跪好，双手背在身后请罚。什么时候把错处报清楚了，什么时候开打；打完趴在沙发上晾臀反省半小时，自己看着办。”第二位角色羞耻得无地自容，垂着头将裤子褪到脚踝。',
-  },
-  {
-    id: 'rainy-curfew',
-    title: '雨夜的惩罚',
-    label: '赌气晚归 · 破防驯服',
-    hook: '赌气在外喝酒断联至深夜，被拽回玄关反锁大门，直接按在玄关长凳上褪裤立规矩。',
-    setting: '暴雨倾盆的玄关门厅。第二位角色为了试探对方在不在乎自己，故意犯险晚归失联。第一位角色冒雨找回后，怒气与后怕交织。',
-    opening: '玄关大门重重甩上，湿透的大衣被扯落。第一位角色冷着脸单手将第二位角色按趴在长凳上，长裤底裤一把扯到膝弯：“长本事了，深夜失联？今天不用戒尺，就在这儿光着屁股好好挨一顿巴掌，打到你长记性为止！”第一记清脆结实的巴掌带着破风声重重落在光裸臀肉上，痛得第二位角色一口气倒抽在胸口。',
-  },
-  {
-    id: 'stand-tall',
-    title: '站直了受着',
-    label: '心志磨砺 · 惩后托底',
-    hook: '大赛前夕因恐惧想要临阵逃脱，被叫进器械室关门责训，戒尺打透怯懦心魔。',
-    setting: '器械室与更衣室后舱。第二位角色因害怕失败而自暴自弃、撒谎逃避。第一位角色深知其潜力和心魔，用最直接严酷的规矩打碎怯懦，并在惩戒后给予坚定托底。',
-    opening: '器械室厚重铁门在身后锁死。第一位角色拔出沉甸甸的木拍：“把长裤底裤退到膝弯，双手撑在跳箱上，背挺直不许弓腰。二十下打完，光着屁股趴在跳箱上晾着反省，想明白了再穿裤子告诉我上不上台。”木拍着肉的沉闷脆响随即在空旷房间内炸开。',
-  },
-  {
-    id: 'contract-reckoning',
-    title: '契约第三款',
-    label: '月末复盘 · 仪式清算',
-    hook: '私密管教契约月末例行复盘，违规记点超标，当夜必须在书房地毯上光臀清算。',
-    setting: '私人书房厚重地毯上。每月例行复盘私密契约执行情况，违约记点必须在当夜全部清算，不得赊账。',
-    opening: '记事本上记录着六次任性逾矩。第一位角色摘下眼镜，指尖敲了敲书桌边缘：“全部折算，一共四十下，分四组执行，每组打完晾臀五分钟反省。自己脱了长裤底裤过来领罚，认不认？”第二位角色低着头褪下裤子，光着屁股在厚地毯上伏趴好：“认罚，请您动手。”',
-  },
-] as const
+export type StylePreset = {
+  id: string
+  label: string
+  prompt: string
+}
 
-export function buildQuickStory(pairingId: string, styleId: string, scenarioId: string) {
+export type ScenarioPreset = {
+  id: string
+  title: string
+  label: string
+  hook: string
+  setting: string
+  opening: string
+}
+
+const localizedPairings: Record<string, PairingPreset[]> = {
+  zh: [
+    {
+      id: 'F/M',
+      label: '女性主管/学姐 · 犯错隐瞒学弟 (F/M)',
+      first: '沈见微，女性，28 岁。清冷干练的部门总监，外表瘦削却极有威严，管纪律出身。凶是嘴硬，心疼全藏在细节里，相信“规矩是护人的铠甲”。',
+      second: '周迟，男性，27 岁。工作能力强但爱报喜不报忧，遇到难处总想自己瞒着扛。看似天不怕地不怕，唯独怕学姐沉下脸叫全名。',
+      names: '沈见微与周迟',
+    },
+    {
+      id: 'M/F',
+      label: '威严先生 · 倔强任性姑娘 (M/F)',
+      first: '周砚，男性，32 岁。沉稳克制、做事极有分寸与界限的年长者。眼神深邃，手稳心定，不怒自威，定下的规矩绝无转圜余地。',
+      second: '苏念，女性，24 岁。聪慧敏锐却任性冲动，习惯逞强嘴硬，不撞南墙不回头。每次做错事被抓现行，又怕又忍不住委屈。',
+      names: '周砚与苏念',
+    },
+    {
+      id: 'M/M',
+      label: '铁面师兄/长官 · 桀骜不驯师弟 (M/M)',
+      first: '陆沉，男性，30 岁。铁面无私的团队主心骨，赏罚分明，行事果决狠辣。立规矩不留情面，但任何危机都会挡在最前面。',
+      second: '江言，男性，25 岁。锋芒毕露的刺头新秀，好胜心极强，易冲动冒险犯禁。唯有面对陆沉的戒尺与审视时，傲骨才会低头。',
+      names: '陆沉与江言',
+    },
+    {
+      id: 'F/F',
+      label: '冷厉主教练 · 隐忍倔强队长 (F/F)',
+      first: '洛青，女性，31 岁。铁血无情的主教练，战术大师。私下极其护短，关起门来拿皮带教规矩绝不手软，惩后温热毛巾伺候。',
+      second: '林逾静，女性，23 岁。极富天赋的队长，责任心极重，哪怕伤病加剧也咬牙硬撑。不怕千军万马，只怕教练更衣室里那句“去脱裤子”。',
+      names: '洛青与林逾静',
+    }
+  ],
+  en: [
+    {
+      id: 'F/M',
+      label: 'Strict Female Mentor · Stubborn Male Junior (F/M)',
+      first: 'Shen, Female, 28. Cold and efficient department director. Strict disciplinarian who believes rules are armor.',
+      second: 'Chi, Male, 27. Capable but hides mistakes to avoid disappointing her. Only fears it when she calls his full name.',
+      names: 'Shen and Chi'
+    },
+    {
+      id: 'M/F',
+      label: 'Stern Guardian · Stubborn Girl (M/F)',
+      first: 'Zhou, Male, 32. Calm, restrained, and deeply authoritative. His rules have absolutely no room for negotiation.',
+      second: 'Nian, Female, 24. Brilliant but impulsive. Hates admitting fault, but quickly breaks down when caught red-handed.',
+      names: 'Zhou and Nian'
+    },
+    {
+      id: 'M/M',
+      label: 'Iron Brother · Rebellious Rookie (M/M)',
+      first: 'Lu, Male, 30. Impartial team leader. Punishes severely but is the first to shield his team from external harm.',
+      second: 'Jiang, Male, 25. Talented and aggressive rookie. Frequently crosses the line but bows his head before Lu\'s ruler.',
+      names: 'Lu and Jiang'
+    },
+    {
+      id: 'F/F',
+      label: 'Cold Coach · Enduring Captain (F/F)',
+      first: 'Luo, Female, 31. Iron-blooded coach. Extremely protective. Uses the belt without hesitation in the locker room.',
+      second: 'Lin, Female, 23. Gifted captain. Endures injuries silently. Fears nothing except the coach saying "Drop your pants."',
+      names: 'Luo and Lin'
+    }
+  ]
+}
+
+const localizedWritingStyles: Record<string, StylePreset[]> = {
+  zh: [
+    {
+      id: 'realistic',
+      label: '正剧与现实质感（强推）',
+      prompt: '【纯训诫声明】无性行为暗示。\n追求现实质感与职场/现实逻辑的严密性。人物绝无无缘无故的挨打，必须有扎实的事件驱动（如隐瞒数据、赛前作弊、工作重大疏漏）。动作描写克制冷厉，注重解皮带、褪裤的羞耻度与空气触感的心理折磨，侧重环境与体征白描（指尖发白、汗湿后背）。',
+    },
+    {
+      id: 'psychological',
+      label: '重度心理张力（心理戏）',
+      prompt: '【纯训诫声明】无性行为暗示。\n将笔墨极度集中在第二位角色内心的恐慌、错愕、死鸭子嘴硬、防线崩溃的全过程。重点描写等待惩罚悬在头顶时的煎熬、脱裤露臀时无处遁形的羞耻心，以及第一位角色洞若观火、只字不说却施加极大压迫感的心理对峙。',
+    },
+    {
+      id: 'action',
+      label: '重度体感与实拍（痛感全开）',
+      prompt: '【纯训诫声明】无性行为暗示。\n大幅增加惩戒过程的实体描写：戒尺/皮带落肉的声响与颜色变化、臀部肌肉不受控制的紧绷与痉挛、强忍痛楚时的抽气与眼泪。工具着肉感要写实写透，必须要求受罚者大声报数确认。疼痛描写淋漓尽致但不恶俗下流。',
+    },
+  ],
+  en: [
+    {
+      id: 'realistic',
+      label: 'Realistic & Grounded',
+      prompt: '[Non-Sexual Discipline] Strict focus on realistic consequences for actions. Punishments are earned through solid events (lying, major failures). Describe the chilling atmosphere, the psychological dread of exposure, and the crisp, clean execution of discipline.',
+    },
+    {
+      id: 'psychological',
+      label: 'Psychological Tension',
+      prompt: '[Non-Sexual Discipline] Focus heavily on the anticipation, dread, and internal breakdown of the junior character. Emphasize the shame of exposure and the unyielding, silent authority of the mentor. The psychological weight of the wait is heavier than the pain itself.',
+    },
+    {
+      id: 'action',
+      label: 'Intense Action & Sensation',
+      prompt: '[Non-Sexual Discipline] Detailed physical descriptions of the discipline. The sound and sting of the implement, the involuntary tension of the muscles, and the struggle to count out loud. Must be clinical, thorough, and strictly non-sexual.',
+    }
+  ]
+}
+
+const localizedScenarios: Record<string, ScenarioPreset[]> = {
+  zh: [
+    {
+      id: 'hide-mistake',
+      title: '隐瞒危机的代价',
+      label: '职场失误 · 剥底线清算',
+      hook: '偷偷隐瞒重大危机差点酿成大祸，被第一位角色关在办公室，扒掉裤子用戒尺/皮带重重清算。',
+      setting: '深夜静谧的办公室/书房，百叶窗已拉下。第二位角色侥幸心理破灭，因害怕牵连对方而选择隐瞒，却不知第一位角色已兜底摆平一切，正等着算这笔“撒谎与不信任”的私账。',
+      opening: '百叶窗哗啦一声拉下，将窗外夜色彻底隔绝。第一位角色抽出抽屉里沉甸甸的红木戒尺，指了指桌沿：“自己把长裤底裤褪了，光着屁股趴上去。敢瞒我这么大的事，今晚不把你皮扒了，你不长记性。”',
+    },
+    {
+      id: 'rebellion-clash',
+      title: '叛逆刺头挨巴掌',
+      label: '冲动顶撞 · 暴力镇压',
+      hook: '赌气在外喝酒断联至深夜，被拽回玄关反锁大门，直接按在玄关长凳上褪裤立规矩。',
+      setting: '暴雨倾盆的玄关门厅。第二位角色为了试探对方在不在乎自己，故意犯险晚归失联。第一位角色冒雨找回后，怒气与后怕交织。',
+      opening: '玄关大门重重甩上，湿透的大衣被扯落。第一位角色冷着脸单手将第二位角色按趴在长凳上，长裤底裤一把扯到膝弯：“长本事了，深夜失联？今天不用戒尺，就在这儿光着屁股好好挨一顿巴掌，打到你长记性为止！”第一记清脆结实的巴掌带着破风声重重落在光裸臀肉上，痛得第二位角色一口气倒抽在胸口。',
+    },
+  ],
+  en: [
+    {
+      id: 'hide-mistake',
+      title: 'The Cost of Hiding',
+      label: 'Workplace Mistake · Strip & Punish',
+      hook: 'Caught hiding a critical error, the junior is brought into the private office, pants down, for a severe reckoning.',
+      setting: 'Late night quiet office, blinds drawn. The junior thought they could handle it alone, but the senior already cleaned up the mess and is now settling the debt of dishonesty.',
+      opening: 'The blinds snap shut. The senior pulls out the heavy mahogany ruler from the drawer and points to the desk edge: "Drop your pants and underwear, and lean over the desk bare. If you thought you could hide something this big from me, I will make sure you never forget tonight."',
+    },
+    {
+      id: 'rebellion-clash',
+      title: 'Rebellion and Spanking',
+      label: 'Impulsive Defiance · Bare Hand',
+      hook: 'Stayed out late drinking out of spite. Dragged back to the entryway, pinned down, and spanked bare over the bench.',
+      setting: 'Stormy entryway. The junior stayed out dangerously late to test the senior. The senior, having searched in the rain, is furious and terrified.',
+      opening: 'The heavy door slams shut, wet coats thrown aside. The senior pins the junior over the hallway bench with one hand, yanking their pants down to the knees: "Testing my limits tonight? No ruler this time. You are getting a bare-handed spanking right here until you learn." The first heavy, stinging slap lands with a loud crack.',
+    }
+  ]
+}
+
+export function getQuickStoryPresets(locale: string = 'zh') {
+  return {
+    pairings: localizedPairings[locale] || localizedPairings['en'],
+    styles: localizedWritingStyles[locale] || localizedWritingStyles['en'],
+    scenarios: localizedScenarios[locale] || localizedScenarios['en'],
+  }
+}
+
+export function buildQuickStory(pairingId: string, styleId: string, scenarioId: string, locale: string = 'zh') {
+  const { pairings, styles, scenarios } = getQuickStoryPresets(locale)
   const pairing = pairings.find(item => item.id === pairingId)
-  const style = writingStyles.find(item => item.id === styleId)
-  const scenario = quickScenarios.find(item => item.id === scenarioId)
+  const style = styles.find(item => item.id === styleId)
+  const scenario = scenarios.find(item => item.id === scenarioId)
   if (!pairing || !style || !scenario) return null
+
+  const isZh = locale === 'zh'
 
   return {
     title: scenario.title,
-    background: `[角色组合：${pairing.id} · ${pairing.names}]\n第一位角色：${pairing.first}\n第二位角色：${pairing.second}\n关系模式：第一位掌握规矩与主导权，第二位虽有独立骄傲但愿受约束管教。\n\n[核心设定与冲突]\n${scenario.setting}\n\n[写作风格要求：${style.label}]\n${style.prompt}`,
+    background: isZh 
+      ? `[角色组合：${pairing.id} · ${pairing.names}]\n第一位角色：${pairing.first}\n第二位角色：${pairing.second}\n关系模式：第一位掌握规矩与主导权，第二位虽有独立骄傲但愿受约束管教。\n\n[核心设定与冲突]\n${scenario.setting}\n\n[写作风格要求：${style.label}]\n${style.prompt}`
+      : `[Pairing: ${pairing.id} - ${pairing.names}]\nFirst Character: ${pairing.first}\nSecond Character: ${pairing.second}\nDynamic: The first holds absolute authority; the second, while proud, is bound by these rules.\n\n[Core Setting & Conflict]\n${scenario.setting}\n\n[Writing Style: ${style.label}]\n${style.prompt}`,
     opening: scenario.opening,
     names: pairing.names,
     hook: scenario.hook,
