@@ -10,7 +10,8 @@
     "test": "node --test tests/*.test.cjs",
     "test:ui": "node tests/reader-browser.cjs",
     "test:db": "supabase test db",
-    "bootstrap": "node scripts/bootstrap.mjs"
+    "bootstrap": "node scripts/bootstrap.mjs",
+    "eval": "npx -y tsx scripts/eval.ts"
   },
   "dependencies": {
     "@ai-sdk/google": "^4.0.76",
@@ -44,6 +45,7 @@
     "eslint-config-next": "15.5.25",
     "playwright": "^1.58.2",
     "postcss": "^8",
+    "server-only": "^0.0.1",
     "tailwindcss": "^3.4.1",
     "typescript": "^5"
   },
