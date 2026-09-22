@@ -1,8 +1,8 @@
 'use client'
 
 import { useState } from 'react'
-import { useFormState } from 'react-dom'
-import { createStory } from './actions'
+import { useRouter } from '@/i18n/routing'
+import { generateMultiStageStory } from './actions'
 import CreateStorySubmit from './CreateStorySubmit'
 import { getCharacterPresets, getOpeningPresets } from '@/lib/presets'
 import { Input } from '@/components/ui/input'
@@ -15,7 +15,43 @@ export default function AdvancedStoryForm() {
   const characterPresets = getCharacterPresets(locale)
   const openingPresets = getOpeningPresets(locale)
 
-  const [state, formAction] = useFormState(createStory, { error: '' })
+
+  const router = useRouter()
+  const [generating, setGenerating] = useState(false)
+  const [generatedContent, setGeneratedContent] = useState('')
+  const [currentStage, setCurrentStage] = useState<{stage: number, label: string} | null>(null)
+  const [errorMsg, setErrorMsg] = useState('')
+
+  const onSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault()
+    setGenerating(true)
+    setErrorMsg('')
+    setGeneratedContent('')
+    
+    try {
+      const formData = new FormData(e.currentTarget)
+      const eventStream = await generateMultiStageStory(formData)
+      
+      for await (const event of eventStream) {
+        if (!event) continue;
+        if (event.type === 'stage_change') {
+          setCurrentStage({ stage: event.stage, label: event.label })
+        } else if (event.type === 'text_delta') {
+          setGeneratedContent(prev => prev + event.text)
+        } else if (event.type === 'finish') {
+          setCurrentStage(null)
+          router.push(`/stories/${event.storyId}`)
+        } else if (event.type === 'error') {
+          setErrorMsg(event.message)
+          setGenerating(false)
+        }
+      }
+    } catch (err) {
+      setErrorMsg('生成失败，请重试')
+      setGenerating(false)
+    }
+  }
+
   const [characterId, setCharacterId] = useState<string>(characterPresets[0].id)
   const [openingId, setOpeningId] = useState<string>(openingPresets[0].id)
   const [title, setTitle] = useState('')
@@ -27,7 +63,7 @@ export default function AdvancedStoryForm() {
   const displayTitle = title || `《与${selectedCharacter.name}的${selectedOpening.label}》`
 
   return (
-    <form action={formAction} className="space-y-10 animate-in fade-in slide-in-from-bottom-4 duration-500">
+    <form onSubmit={onSubmit} className="space-y-10 animate-in fade-in slide-in-from-bottom-4 duration-500">
       <input type="hidden" name="creationMode" value="advanced" />
       <input type="hidden" name="language" value={locale} />
       
@@ -163,12 +199,37 @@ export default function AdvancedStoryForm() {
         </details>
       </section>
 
-      {state.error && (
+      {errorMsg && (
         <div role="alert" className="rounded-xl border border-red-200 bg-red-50/80 p-4 text-sm text-red-700 flex items-center gap-2.5">
           <AlertCircle className="h-5 w-5 text-red-500 shrink-0" />
-          <span>{state.error}</span>
+          <span>{errorMsg}</span>
         </div>
       )}
+
+
+      {generating && (
+        <section className="space-y-4 rounded-2xl border border-amber-200/90 bg-amber-50/30 p-6 sm:p-8 shadow-sm">
+          <div className="flex flex-col space-y-2">
+            <h3 className="text-lg font-bold text-amber-900 flex items-center gap-2">
+              <span className="animate-spin text-amber-600">🌀</span>
+              {currentStage ? currentStage.label : '准备生成中...'}
+            </h3>
+            {currentStage && (
+              <div className="w-full bg-amber-200/50 rounded-full h-2 mt-2 overflow-hidden">
+                <div 
+                  className="bg-amber-600 h-2 rounded-full transition-all duration-500" 
+                  style={{ width: `${(currentStage.stage / 3) * 100}%` }}
+                ></div>
+              </div>
+            )}
+            <div className="mt-4 prose prose-sm max-w-none text-stone-700 whitespace-pre-wrap h-64 overflow-y-auto border border-amber-200 rounded-xl p-4 bg-white shadow-inner">
+              {generatedContent || 'AI 正在提笔...'}
+            </div>
+          </div>
+        </section>
+      )}
+
+      {!generating && (
 
       <div className="space-y-2 pt-2">
         <CreateStorySubmit />
@@ -176,6 +237,7 @@ export default function AdvancedStoryForm() {
           选定角色后，AI 将在后续所有章节中严格遵守该角色的身份、语气与心理软肋。
         </p>
       </div>
+      )}
     </form>
   )
 }

@@ -59,6 +59,19 @@ ${variantInstruction}
 Write only Chapter ${sequence}. Length should be approximately ${lengthRange}. Focus on advancing one main scene. Strictly implement the creation guidelines: maintain realistic anchors, strict causal logic, the 3-stage psychological shift, and restrained cold, short sentences. Stick to the non-sexual disciplinary theme.`
   },
 
+
+  buildMultiStagePrompt({ stage, premise, instruction, context }) {
+    let stageInstruction = '';
+    if (stage === 1) {
+      stageInstruction = '[Stage 1: Setup and hidden tension]\nBuild a realistic setting. Show the dominator\'s authority and the protagonist\'s hidden guilt/fear without any actual punishment. STRICT RULE: Stop immediately. No hitting or stripping allowed.';
+    } else if (stage === 2) {
+      stageInstruction = '[Stage 2: Confrontation and breakdown]\nLies are exposed. The protagonist tries to resist but breaks down. STRICT RULE: Still no hitting, but high pressure physical contact (e.g. holding shoulder) is allowed. Stop immediately.';
+    } else if (stage === 3) {
+      stageInstruction = '[Stage 3: Punishment]\nExecute the punishment strictly with logical physical details, cold tone, and extreme shame. Release the built-up tension.';
+    }
+    return `[World & Characters]\n${premise}\n\n[Author Request]\n${instruction}\n\n${context ? `[Previous context]\n${context}\n\nContinue smoothly.` : ''}\n\n${stageInstruction}`;
+  },
+
   getSuggestPlotPrompt(content) {
     return `Based on the following chapter excerpt, provide 3 different plot suggestions for the next step. Each suggestion must be within 10 words in English.\n\n${content}`
   },

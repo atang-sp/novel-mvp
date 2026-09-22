@@ -1,4 +1,4 @@
-export type Locale = 'zh' | 'en';
+export type Locale = 'zh' | 'en' | 'zh-TW';
 
 export interface PromptProvider {
   getSystemPrompt(): string;
@@ -15,6 +15,13 @@ export interface PromptProvider {
     variantInstruction: string;
     sequence: number;
     lengthRange: string;
+  }): string;
+  
+  buildMultiStagePrompt(params: {
+    stage: 1 | 2 | 3;
+    premise: string;
+    instruction: string; // original custom prompt
+    context?: string;    // accumulated text from previous stages
   }): string;
   
   getSuggestPlotPrompt(content: string): string;

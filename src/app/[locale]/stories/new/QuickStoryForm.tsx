@@ -1,8 +1,8 @@
 'use client'
 
 import { useState } from 'react'
-import { useFormState } from 'react-dom'
-import { createStory } from './actions'
+import { useRouter } from '@/i18n/routing'
+import { generateMultiStageStory } from './actions'
 import CreateStorySubmit from './CreateStorySubmit'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -15,7 +15,43 @@ export default function QuickStoryForm() {
   const locale = useLocale()
   const { pairings, styles: writingStyles, scenarios: quickScenarios } = getQuickStoryPresets(locale)
 
-  const [state, formAction] = useFormState(createStory, { error: '' })
+
+  const router = useRouter()
+  const [generating, setGenerating] = useState(false)
+  const [generatedContent, setGeneratedContent] = useState('')
+  const [currentStage, setCurrentStage] = useState<{stage: number, label: string} | null>(null)
+  const [errorMsg, setErrorMsg] = useState('')
+
+  const onSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault()
+    setGenerating(true)
+    setErrorMsg('')
+    setGeneratedContent('')
+    
+    try {
+      const formData = new FormData(e.currentTarget)
+      const eventStream = await generateMultiStageStory(formData)
+      
+      for await (const event of eventStream) {
+        if (!event) continue;
+        if (event.type === 'stage_change') {
+          setCurrentStage({ stage: event.stage, label: event.label })
+        } else if (event.type === 'text_delta') {
+          setGeneratedContent(prev => prev + event.text)
+        } else if (event.type === 'finish') {
+          setCurrentStage(null)
+          router.push(`/stories/${event.storyId}`)
+        } else if (event.type === 'error') {
+          setErrorMsg(event.message)
+          setGenerating(false)
+        }
+      }
+    } catch (err) {
+      setErrorMsg('生成失败，请重试')
+      setGenerating(false)
+    }
+  }
+
   const [pairingId, setPairingId] = useState<string>(pairings[0].id)
   const [styleId, setStyleId] = useState<string>(writingStyles[0].id)
   const [scenarioId, setScenarioId] = useState<string>(quickScenarios[0].id)
@@ -27,7 +63,7 @@ export default function QuickStoryForm() {
   const currentScenario = quickScenarios.find(scenario => scenario.id === scenarioId)
 
   return (
-    <form action={formAction} className="space-y-10">
+    <form onSubmit={onSubmit} className="space-y-10">
       <input type="hidden" name="creationMode" value="quick" />
       <input type="hidden" name="language" value={locale} />
 
@@ -306,11 +342,36 @@ export default function QuickStoryForm() {
       </details>
 
       {/* 错误提示与开始创作按钮 */}
-      {state.error && (
+      {errorMsg && (
         <div className="rounded-xl bg-red-50 border border-red-200 p-4 text-sm text-red-700 font-medium">
-          {state.error}
+          {errorMsg}
         </div>
       )}
+
+
+      {generating && (
+        <section className="space-y-4 rounded-2xl border border-amber-200/90 bg-amber-50/30 p-6 sm:p-8 shadow-sm">
+          <div className="flex flex-col space-y-2">
+            <h3 className="text-lg font-bold text-amber-900 flex items-center gap-2">
+              <span className="animate-spin text-amber-600">🌀</span>
+              {currentStage ? currentStage.label : '准备生成中...'}
+            </h3>
+            {currentStage && (
+              <div className="w-full bg-amber-200/50 rounded-full h-2 mt-2 overflow-hidden">
+                <div 
+                  className="bg-amber-600 h-2 rounded-full transition-all duration-500" 
+                  style={{ width: `${(currentStage.stage / 3) * 100}%` }}
+                ></div>
+              </div>
+            )}
+            <div className="mt-4 prose prose-sm max-w-none text-stone-700 whitespace-pre-wrap h-64 overflow-y-auto border border-amber-200 rounded-xl p-4 bg-white shadow-inner">
+              {generatedContent || 'AI 正在提笔...'}
+            </div>
+          </div>
+        </section>
+      )}
+
+      {!generating && (
 
       <div className="space-y-2 pt-2">
         <CreateStorySubmit />
@@ -318,6 +379,7 @@ export default function QuickStoryForm() {
           无需准备大纲，生成后正文自动进入个人书库，每一章均可自由掌控后续走向。
         </p>
       </div>
+      )}
     </form>
   )
 }
