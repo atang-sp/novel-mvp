@@ -26,6 +26,24 @@ const localizedStoryStarters: Record<string, StoryStarter[]> = {
       opening: '暴雨倾盆的晚上，主角湿透的衣服还没换下，就被叫进了书房。长辈手里端着茶，眼神却没有丝毫温度：“去把家法请出来。今天不说清楚你去了哪里，就不用睡了。”',
     }
   ],
+  'zh-TW': [
+    {
+      id: 'late-reflection',
+      title: '遲到的反省',
+      genre: '職場 · 懲戒',
+      hook: '搞砸了項目，你被叫到了他的私人辦公室。',
+      background: '現代職場。採用角色卡中的人物身份，以主角犯下嚴重工作失誤為背景。重點描寫上下級之間轉變為嚴厲管教的張力。',
+      opening: '距離下班已經過去兩個小時，主角站在私人辦公室的紅木辦公桌前，連呼吸都不敢用力。項目搞砸的後果比預想的還要嚴重。桌上放著一份重做的數據，旁邊是一把從不輕易拿出來的戒尺。「規矩忘了嗎？」他頭也沒抬，語氣平靜得讓人發指。',
+    },
+    {
+      id: 'family-rules',
+      title: '家規森嚴',
+      genre: '家庭 · 長幼',
+      hook: '因為撒謊逃課，你被長輩要求拿家法。',
+      background: '現代家庭。長輩極其注重家教與規矩。主角聰明卻叛逆，這次觸碰了底線。',
+      opening: '暴雨傾盆的晚上，主角濕透的衣服還沒換下，就被叫進了書房。長輩手裡端著茶，眼神卻沒有絲毫溫度：「去把家法請出來。今天不說清楚你去了哪裡，就不用睡了。」',
+    }
+  ],
   en: [
     {
       id: 'late-reflection',
@@ -47,11 +65,11 @@ const localizedStoryStarters: Record<string, StoryStarter[]> = {
 }
 
 export function getStoryStarters(locale: string = 'zh'): StoryStarter[] {
-  return localizedStoryStarters[locale] || localizedStoryStarters['en']
+  return localizedStoryStarters[locale] || localizedStoryStarters['zh'] || localizedStoryStarters['en']
 }
 
 export function composeStoryPremise(background: string, characterCards: string, opening: string, locale: string = 'zh') {
-  const isZh = locale === 'zh'
+  const isZh = locale === 'zh' || locale === 'zh-TW'
   return [
     isZh ? '[基本设定]' : '[Basic Setting]',
     background.trim(),

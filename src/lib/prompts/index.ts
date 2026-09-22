@@ -1,9 +1,12 @@
 import { zhPromptProvider } from './zh'
 import { enPromptProvider } from './en'
+import { zhTWPromptProvider } from './zh-TW'
 import type { Locale, PromptProvider } from './types'
 
 export function getPromptProvider(locale: string = 'zh'): PromptProvider {
-  return locale === 'en' ? enPromptProvider : zhPromptProvider;
+  if (locale === 'en') return enPromptProvider;
+  if (locale === 'zh-TW') return zhTWPromptProvider;
+  return zhPromptProvider;
 }
 
 export type { Locale, PromptProvider };
