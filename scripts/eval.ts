@@ -62,6 +62,13 @@ const EVAL_JUDGE_PROMPT = `你是一个极其严苛、拥有极其敏锐的物�
 }
 `;
 
+const REVISION_PROMPT = `你是一个顶级的小说精修编辑。请根据以下小说的裁判打分与扣分反馈，对小说全文进行精心修改。
+必须严格解决所有的扣分项，尤其是逻辑硬伤、物理常识错误、或是描写不到位的地方。
+【严格要求】：
+1. 保持原本出色的铺垫与氛围，仅针对扣分项进行深度重写和润色。
+2. 绝对不能破坏“纯训诫、非性化”、“克制冷感”的核心基调。
+3. 请直接输出修改后的完整小说正文文本，不要输出任何解释说明、章节编号或其他客套废话。`;
+
 async function runEval() {
   const model = await getModel();
   const prompts = getPromptProvider('zh');
@@ -75,29 +82,32 @@ async function runEval() {
   const starter = starters[0];
   const premise = composeStoryPremise(starter.background, '', starter.opening, 'zh');
   
-  const generationPrompt = prompts.buildGenerationPrompt({
-    premise,
-    longTermOutline: '',
-    loreText: '',
-    priorText: '',
-    instruction: '顺着开头继续写，重点描写拿出戒尺后的压迫感和主角的心理防线崩溃。',
-    variantInstruction: prompts.getVariantInstruction('psychology'),
-    sequence: 1,
-    lengthRange: '1500字左右'
-  });
-
-  console.log(`\n📝 正在生成测试文章 [主题: ${starter.title}]...`);
+  console.log(`\n📝 正在分阶段生成测试文章 [主题: ${starter.title}]...`);
   
-  const { text: generatedText } = await generateText({
-    model,
-    system: prompts.getSystemPrompt(),
-    prompt: generationPrompt,
-    temperature: 0.7,
-  });
-
-  console.log("✅ 文章生成完成，字数:", generatedText.length);
+  let generatedText = "";
   
-  console.log("⚖️ 正在交由 AI 裁判进行打分...");
+  for (let stage = 1; stage <= 3; stage++) {
+    console.log(`⏳ 正在生成第 ${stage} 阶段...`);
+    const stagePrompt = prompts.buildMultiStagePrompt({
+      stage,
+      premise,
+      instruction: '重点描写拿出戒尺后的压迫感，谎言被拆穿的过程，以及主角心理防线的彻底崩溃。必须按照阶段核心红线执行。',
+      context: generatedText
+    });
+
+    const { text: stageText } = await generateText({
+      model,
+      system: prompts.getSystemPrompt(),
+      prompt: stagePrompt,
+      temperature: 0.7,
+    });
+    
+    generatedText += stageText + "\n\n";
+  }
+
+  console.log("✅ 文章生成完成，总字数:", generatedText.length);
+  
+  console.log("⚖️ 正在交由 AI 裁判进行首次打分...");
   
   const { text: evalResultRaw } = await generateText({
     model, // Ideally a stronger model, but using the same for simplicity
@@ -115,13 +125,78 @@ async function runEval() {
     evalJson = JSON.parse(cleanJson.trim());
   } catch (e) {
     console.error("解析 JSON 失败", evalResultRaw);
-    evalJson = { error: "Failed to parse judge output" };
+    evalJson = { error: "Failed to parse judge output", final_score: 0 };
+  }
+
+  let finalGeneratedText = generatedText;
+  let finalEvalJson = evalJson;
+  let attempts = 0;
+  const MAX_REVISIONS = 2;
+
+  const needsRevision = (evalData: any) => {
+    if (evalData.final_score == null) return false;
+    if (evalData.final_score < 85) return true;
+    
+    // Check for critical red line violations even if score is >= 85
+    const criticalRules = ['逻辑硬伤', '低俗与媚俗', '缺乏铺垫与设定'];
+    const violations = evalData.evaluations || [];
+    for (const v of violations) {
+      if (v.violated && criticalRules.includes(v.rule)) {
+        console.log(`⚠️ 触发强制重写红线: [${v.rule}]`);
+        return true;
+      }
+    }
+    return false;
+  };
+
+  while (needsRevision(finalEvalJson) && attempts < MAX_REVISIONS) {
+    attempts++;
+    console.log(`\n⚠️ 发现待优化项 (当前得分: ${finalEvalJson.final_score})，正在进行第 ${attempts} 次自动优化重写...`);
+    
+    const feedbackStr = (finalEvalJson.evaluations || [])
+      .filter((v: any) => v.violated)
+      .map((v: any) => `违反规则：${v.rule}\n扣分原因：${v.detail}`)
+      .join('\n\n');
+      
+    const revisionPrompt = `【当前文本】\n${finalGeneratedText}\n\n【裁判扣分反馈】\n${feedbackStr}\n\n【总体反馈】\n${finalEvalJson.feedback || '无'}\n\n请根据反馈彻底修复上述问题，并输出完整修订后的小说文本。`;
+
+    const { text: revisedTextRaw } = await generateText({
+      model,
+      system: REVISION_PROMPT,
+      prompt: revisionPrompt,
+      temperature: 0.5,
+    });
+    
+    finalGeneratedText = revisedTextRaw;
+
+    console.log(`✅ 第 ${attempts} 次优化重写完成，字数: ${finalGeneratedText.length}，正在重新打分...`);
+    
+    const { text: newEvalRaw } = await generateText({
+      model,
+      system: EVAL_JUDGE_PROMPT,
+      prompt: `请打分：\n\n${finalGeneratedText}`,
+      temperature: 0.1,
+    });
+    
+    try {
+      let cleanJson = newEvalRaw.trim();
+      if (cleanJson.startsWith('```json')) cleanJson = cleanJson.substring(7);
+      if (cleanJson.startsWith('```')) cleanJson = cleanJson.substring(3);
+      if (cleanJson.endsWith('```')) cleanJson = cleanJson.substring(0, cleanJson.length - 3);
+      finalEvalJson = JSON.parse(cleanJson.trim());
+    } catch (e) {
+      console.error("解析重写后的 JSON 失败", newEvalRaw);
+      break; 
+    }
   }
 
   const result = {
     testCase: starter.title,
-    scores: evalJson,
-    generatedText
+    originalScores: evalJson,
+    finalScores: finalEvalJson,
+    originalText: generatedText,
+    generatedText: finalGeneratedText,
+    revisions: attempts
   };
 
   results.push(result);
@@ -129,15 +204,20 @@ async function runEval() {
   const reportPath = path.join(process.cwd(), 'eval_report.json');
   fs.writeFileSync(reportPath, JSON.stringify(results, null, 2), 'utf-8');
 
-  console.log(`\n🏆 评估完成！`);
-  console.log(`总分: ${evalJson.final_score ?? 'N/A'}/100`);
+  console.log(`\n🏆 评估及优化迭代完成！`);
+  console.log(`初始分: ${evalJson.final_score ?? 'N/A'}/100 -> 最终分: ${finalEvalJson.final_score ?? 'N/A'}/100 (迭代次数: ${attempts})`);
   
-  if (evalJson.evaluations && evalJson.evaluations.length > 0) {
-    console.log(`\n🚨 扣分项详情:`);
-    evalJson.evaluations.filter((v: any) => v.violated).forEach((v: any) => {
-      console.log(`  - [${v.rule}] 扣 ${v.deduction} 分`);
-      console.log(`    原因: ${v.detail}`);
-    });
+  if (finalEvalJson.evaluations && finalEvalJson.evaluations.length > 0) {
+    const violations = finalEvalJson.evaluations.filter((v: any) => v.violated);
+    if (violations.length > 0) {
+      console.log(`\n🚨 最终剩余扣分项详情:`);
+      violations.forEach((v: any) => {
+        console.log(`  - [${v.rule}] 扣 ${v.deduction} 分`);
+        console.log(`    原因: ${v.detail}`);
+      });
+    } else {
+      console.log(`\n✨ 经过优化，已无任何扣分项，完美表现！`);
+    }
   } else {
     console.log(`\n✨ 未发现任何扣分项，完美表现！`);
   }
