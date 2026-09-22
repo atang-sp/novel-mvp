@@ -2,7 +2,7 @@ import { createClient } from '@/utils/supabase/server'
 import { getSupabaseAdmin } from '@/lib/supabase-admin'
 import { isAdminUser } from '@/lib/admin-auth'
 import { redirect } from 'next/navigation'
-import Link from 'next/link'
+import { Link } from '@/i18n/routing'
 import { ArrowLeft, Users } from 'lucide-react'
 
 export const dynamic = 'force-dynamic'

@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { createClient } from '@/utils/supabase/server'
 import { getSupabaseAdmin } from '@/lib/supabase-admin'
 import { getAiModel } from '@/lib/ai-provider'
+import { getPromptProvider } from '@/lib/prompts'
 
 const schema = z.object({ storyId: z.string().uuid(), segmentId: z.string().uuid() })
 
@@ -13,8 +14,13 @@ export async function POST(request: Request) {
   const parsed = schema.safeParse(await request.json().catch(() => null))
   if (!parsed.success) return new Response('请求无效。', { status: 400 })
 
-  const { data: segment } = await supabase.from('story_segments').select('id, content, story_id').eq('id', parsed.data.segmentId).eq('story_id', parsed.data.storyId).single()
+  const { data: segment } = await supabase.from('story_segments').select('id, content, story_id, stories!inner(settings)').eq('id', parsed.data.segmentId).eq('story_id', parsed.data.storyId).single()
   if (!segment) return new Response('章节不存在或无权访问。', { status: 404 })
+  
+  const storiesData = segment.stories as unknown as { settings?: { language?: string } } | { settings?: { language?: string } }[]
+  const firstStory = Array.isArray(storiesData) ? storiesData[0] : storiesData
+  const locale = firstStory?.settings?.language || 'zh'
+  const prompts = getPromptProvider(locale)
   const admin = getSupabaseAdmin()
   const { data: cached } = await admin.from('plot_suggestions').select('suggestions').eq('segment_id', segment.id).maybeSingle()
   if (cached) return Response.json(cached.suggestions)
@@ -39,7 +45,7 @@ export async function POST(request: Request) {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       model: provider.model as any,
       schema: z.object({ suggestions: z.array(z.string().max(30)).length(3) }),
-      prompt: `根据以下小说章节提供 3 个不同方向的下一步剧情提示，每个不超过 15 个汉字。\n\n${segment.content.slice(-3000)}`,
+      prompt: prompts.getSuggestPlotPrompt(segment.content.slice(-3000)),
     })
     const { data, error } = await admin.from('plot_suggestions').update({ suggestions: object.suggestions }).eq('segment_id', segment.id).select('suggestions').single()
     if (error) throw error

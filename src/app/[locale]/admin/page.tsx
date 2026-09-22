@@ -1,7 +1,7 @@
 import { createClient } from '@/utils/supabase/server'
 import { redirect } from 'next/navigation'
 import { Users, Zap, MessageSquare, Settings, ArrowRight } from 'lucide-react'
-import Link from 'next/link'
+import { Link } from '@/i18n/routing'
 import { InviteCodeManager } from './InviteCodeManager'
 import { isAdminUser } from '@/lib/admin-auth'
 import { getSupabaseAdmin } from '@/lib/supabase-admin'

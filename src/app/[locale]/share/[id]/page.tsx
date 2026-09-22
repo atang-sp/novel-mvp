@@ -1,7 +1,7 @@
 import type { Metadata } from 'next'
 import { cookies } from 'next/headers'
 import { notFound } from 'next/navigation'
-import Link from 'next/link'
+import { Link } from '@/i18n/routing'
 import { BookOpen, ShieldCheck } from 'lucide-react'
 import { getSupabaseAdmin } from '@/lib/supabase-admin'
 import PublicReaderClient from './PublicReaderClient'

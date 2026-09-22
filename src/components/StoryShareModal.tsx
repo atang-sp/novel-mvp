@@ -3,7 +3,7 @@
 import { useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Share2, Globe, Lock, Copy, Check, X, ExternalLink, Loader2 } from 'lucide-react'
-import { toggleStoryPublic } from '@/app/stories/[id]/actions'
+import { toggleStoryPublic } from '@/app/[locale]/stories/[id]/actions'
 
 export default function StoryShareModal({
   isOpen,

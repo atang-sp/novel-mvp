@@ -7,24 +7,29 @@ import CreateStorySubmit from './CreateStorySubmit'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
-import { buildQuickStory, pairings, quickScenarios, writingStyles } from '@/lib/quick-story-presets'
+import { getQuickStoryPresets, buildQuickStory } from '@/lib/quick-story-presets'
 import { BookOpen, Check, ChevronDown, Compass, Feather, Sparkles, Users } from 'lucide-react'
+import { useLocale } from 'next-intl'
 
 export default function QuickStoryForm() {
+  const locale = useLocale()
+  const { pairings, styles: writingStyles, scenarios: quickScenarios } = getQuickStoryPresets(locale)
+
   const [state, formAction] = useFormState(createStory, { error: '' })
-  const [pairingId, setPairingId] = useState<string>('F/M')
-  const [styleId, setStyleId] = useState<string>('shame')
-  const [scenarioId, setScenarioId] = useState<string>('office-door')
+  const [pairingId, setPairingId] = useState<string>(pairings[0].id)
+  const [styleId, setStyleId] = useState<string>(writingStyles[0].id)
+  const [scenarioId, setScenarioId] = useState<string>(quickScenarios[0].id)
   const [customTitle, setCustomTitle] = useState('')
   const [notes, setNotes] = useState('')
 
-  const story = buildQuickStory(pairingId, styleId, scenarioId)!
+  const story = buildQuickStory(pairingId, styleId, scenarioId, locale)!
   const currentStyle = writingStyles.find(style => style.id === styleId)
   const currentScenario = quickScenarios.find(scenario => scenario.id === scenarioId)
 
   return (
     <form action={formAction} className="space-y-10">
       <input type="hidden" name="creationMode" value="quick" />
+      <input type="hidden" name="language" value={locale} />
 
       {/* ── 步骤 1：选择角色羁绊 ───────────────────────────── */}
       <section className="space-y-4 rounded-2xl border border-stone-200/90 bg-white p-6 sm:p-8 shadow-xs">
@@ -141,8 +146,8 @@ export default function QuickStoryForm() {
                       </span>
                     )}
                   </div>
-                  <p className="text-xs sm:text-sm text-stone-600 leading-relaxed">
-                    {style.description}
+                  <p className="text-xs text-stone-500 line-clamp-2">
+                    {style.prompt}
                   </p>
                 </div>
               </label>

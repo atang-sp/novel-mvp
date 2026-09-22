@@ -1,7 +1,7 @@
 import { createClient } from '@/utils/supabase/server'
 import { notFound } from 'next/navigation'
 import ReaderClient from './ReaderClient'
-import Link from 'next/link'
+import { Link } from '@/i18n/routing'
 
 export default async function StoryReaderPage({
   params,

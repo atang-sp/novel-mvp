@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button'
 import ReactMarkdown from 'react-markdown'
 import { BookOpen, ChevronLeft, ChevronRight, Download, Share2, Sparkles, Check } from 'lucide-react'
 import StoryExportModal from '@/components/StoryExportModal'
-import Link from 'next/link'
+import { Link } from '@/i18n/routing'
 
 type Segment = {
   id: string

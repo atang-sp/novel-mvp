@@ -1,0 +1,72 @@
+{
+  "hello": "Hello",
+  "Navbar": {
+    "brandName": "YaoGe AI",
+    "brandSubtitle": "Novel Studio",
+    "myStories": "My Stories",
+    "creditsRemainingTooltip": "Remaining Credits",
+    "credits": "{count} Credits",
+    "newStory": "New",
+    "logout": "Sign Out",
+    "login": "Login",
+    "startCreatingFree": "Start for Free"
+  },
+  "Metadata": {
+    "title": "YaoGe AI · Immersive Novel Studio",
+    "description": "YaoGe AI modern novel creation platform. Focus on character bonds and delicate psychology, atomic level draft protection, lightning-fast streaming generation and exclusive reader sharing."
+  },
+  "Actions": {
+    "CreateStory": {
+      "acceptTerms": "Please accept the adult content terms before creating.",
+      "invalidMode": "Please select a valid creation mode.",
+      "invalidQuickOptions": "Please select a valid pairing, style, and opening.",
+      "missingFields": "Please fill in the title and select an opening or provide character/background settings.",
+      "premiseTooLong": "Premise is too long, please keep it under 40000 characters.",
+      "termsSaveFailed": "Failed to save adult content terms acceptance, please try again.",
+      "createFailed": "Creation failed, please try again later. Your input has been saved."
+    }
+  },
+  "HomePage": {
+    "heroTitle": "Born for 'Pain' and 'Love'",
+    "heroSubtitle": "Immersive Novel Studio",
+    "heroDescription": "Cast aside constraints, a creation engine built for specific preferences. Millisecond streaming response, multi-branch gacha deduction, making every psychological game and interaction perfectly match your expectations.",
+    "startCreating": "Start Creating",
+    "learnFeatures": "Learn Features",
+    "excerptTitle": "产出示例 / EXCERPT",
+    "excerptNovel": "The Silent Contract",
+    "excerptP1": "The cold and hard touch of the discipline ruler against his lower jaw forced him to tilt his head up slightly. Their lines of sight were forced to intersect, and he could clearly see the irresistible pressure surging at the bottom of those unfathomable eyes.",
+    "excerptP2": "\"I gave you a chance to explain,\" the man's voice was low, each word like striking fragile glass, \"but it seems you are more accustomed to testing my bottom line with concealment.\"",
+    "excerptP3": "The air seemed to stagnate at this moment. He swallowed, his Adam's apple bobbing slightly, but couldn't make a sound. The rattan mat under his knees was a bit rough and uncomfortable, but it couldn't compare to the trembling feeling of being completely seen through in his heart right now.",
+    "excerptFooter1": "Exclusive corpus fine-tuning, accurately grasping the tension between 'rules' and 'pain', rejecting stiff acting",
+    "excerptFooter2": "Real generation result preview",
+    "featuresTitle": "Core Tools to Solve Creation Pain Points",
+    "featuresDescription": "From exhausted inspiration to one-click generation, we pave the way for all the obstacles of long-form serialization.",
+    "feature1Title": "🎲 Gacha-style Continuation: Generate 3 Directions at Once",
+    "feature1Desc": "Still struggling with how the plot should develop? Just click generate, and the system will provide three completely different subsequent plot branches at once, full of surprises like a gacha. Choose your favorite, seamless connection.",
+    "feature2Title": "💡 Your Exclusive Plot Consultant Who Understands You",
+    "feature2Desc": "Say goodbye to writer's block and logical collapse! The model deeply learns specific circle cultures, deducing the next step of psychological gaming and disciplinary interaction direction for you in real time. It understands those obscure pain points at a glance.",
+    "feature3Title": "Lightning-fast Streaming Immersive Continuation",
+    "feature3Desc": "Millisecond first-word response, words pouring out of the screen like spring water. Interrupt at any time, continue at any time, capturing all momentary inspiration.",
+    "feature4Title": "🔒 Private Domain Creation, Rejecting Disappointing Interception",
+    "feature4Desc": "Return the freedom of creation completely to you. No harsh vocabulary blocking, say goodbye to the embarrassment of being 'harmonized' at every turn. Small circle sharing without pressure, TXT and Markdown multi-format export, let your inspiration land safely.",
+    "ctaTitle": "Start Your First Wonderful Novel Now",
+    "ctaDescription": "Immersive high-quality long-form creation, waiting for your inspiration to ignite.",
+    "ctaButton": "Register and Create Now",
+    "badge": "YaoGe AI · Immersive High-Quality Long-Form Novel Studio"
+  },
+  "StorySetupForm": {
+    "quickMode": "Concept Puzzle Creation",
+    "quickModeDesc": "Select bond templates, writing styles, and openings to automatically piece together the first chapter.",
+    "advancedMode": "Character Gacha",
+    "advancedModeDesc": "Draw beautiful preset character cards to automatically generate exclusive plots.",
+    "currentSelection": "Selected",
+    "newRelease": "New",
+    "modeSelection": "Creation Mode Selection"
+  },
+  "NewStoryPage": {
+    "backToLibrary": "Back to Library",
+    "wizardBadge": "Novel Setup Wizard",
+    "title": "Start a New Long-form Novel",
+    "description": "Set up your character roster and story opening, and AI will generate a complete and immersive first chapter for you in milliseconds."
+  }
+}

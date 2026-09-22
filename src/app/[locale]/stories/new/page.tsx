@@ -1,8 +1,10 @@
 import StorySetupForm from './StorySetupForm'
-import Link from 'next/link'
+import { Link } from '@/i18n/routing'
 import { ArrowLeft, Sparkles } from 'lucide-react'
+import { getTranslations } from 'next-intl/server'
 
-export default function NewStoryPage() {
+export default async function NewStoryPage() {
+  const t = await getTranslations('NewStoryPage')
   return (
     <div className="max-w-4xl mx-auto px-4 sm:px-6 py-8 sm:py-10 space-y-8">
       {/* 顶部返回与页面主标题 */}
@@ -12,20 +14,20 @@ export default function NewStoryPage() {
             href="/stories"
             className="inline-flex items-center gap-1.5 text-xs font-medium text-stone-500 hover:text-stone-900 transition-colors px-2.5 py-1 -ml-2.5 rounded-lg hover:bg-stone-100"
           >
-            <ArrowLeft className="h-3.5 w-3.5" /> 返回我的书库
+            <ArrowLeft className="h-3.5 w-3.5" /> {t('backToLibrary')}
           </Link>
         </div>
 
         <div className="space-y-2">
           <div className="inline-flex items-center gap-2 rounded-full border border-amber-300/70 bg-amber-50/80 px-3 py-1 text-xs font-medium text-amber-900">
             <Sparkles className="h-3 w-3 text-amber-600" />
-            <span>小说立项向导</span>
+            <span>{t('wizardBadge')}</span>
           </div>
           <h1 className="text-3xl sm:text-4xl font-extrabold tracking-tight text-stone-900">
-            立项一部新的长篇小说
+            {t('title')}
           </h1>
           <p className="text-sm sm:text-base text-stone-600 max-w-2xl leading-relaxed">
-            设定角色阵容与故事开局，AI 将为你毫秒级生成结构完整、文笔沉浸的第一章。
+            {t('description')}
           </p>
         </div>
       </div>

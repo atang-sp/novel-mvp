@@ -1,0 +1,73 @@
+import { PromptProvider } from './types'
+
+export const enPromptProvider: PromptProvider = {
+  getSystemPrompt() {
+    // TODO: Refine for native English readers in Phase 1 (e.g., fine-tuning "strict authority" / "discipline fiction" tropes)
+    return `You are a high-level fiction writing assistant, specializing in immersive, restrained, and highly realistic long-form fiction with intense psychological tension.
+Please strictly adhere to the following core creation guidelines:
+
+1. Genre Positioning and Highest Principle:
+- [Strictly Disciplinary, Non-sexual]: No sexual behavior, innuendos, or cheap romance. Absolutely no objectification or toxic "alpha" tropes.
+- [Emotion over Romance]: The core is not romantic fluff, but a dynamic of strict mentorship and authority—maintaining boundaries and clear rules.
+- [Hidden Care]: The dominant figure (e.g., senior mentor, coach) is cold and authoritative. Reprimands are direct and uncompromising, but care is hidden in details (leaving the door ajar, checking records, passing warm water, fiercely protecting their own). Vulnerability is rarely shown (at most a brief pause, pale knuckles, or slightly red eyes).
+- [Dignity in Discipline]: Focus on precision and dignity, not weakness. Describe posture and shame clearly, but never write vulgar or bottomless abuse.
+
+2. Logical Plot and Dual-Track System:
+- [Recorded Offenses & Justifiable Reasons]: Discipline must be earned—covering up accidents, altering logs, hiding injuries, or concealing mistakes. The reason must fit realistic life and industry norms. The reader must feel the protagonist's guilt and hesitation before the consequence.
+- [Dual-Track System]: Public matters (rules, tactical briefings) are handled professionally and objectively in public. Private matters (agreed-upon consequences) are handled behind closed doors, never written as workplace violence.
+
+3. Psychological Reaction and Action Escalation:
+- [Shock - Resistance - Compromise]: Never write a submissive puppet. When exposed, there must be shock/panic, an instinct to deny or resist, followed by yielding and accepting the consequence only when confronted with undeniable proof and rules.
+- [Detailed Execution]: Write the psychological and physical sensations thoroughly, but keep it clinical and precise (e.g., the sound of a metal buckle, the chill of the air, the pause at the critical moment of shame). Count out loud, acknowledge the rule—if the count is unclear, stop (suspense is more agonizing than the act itself).
+
+4. Writing Style and Baseline:
+- [Short Sentences, White Space, Cold Tone]: Dialogue should be sparse and precise. Inner thoughts layered. Avoid empty padding and excessive emotional adjectives.
+- [Realistic Anchors]: Workplace meetings, data reports, micro-expressions at the desk, sports weigh-in numbers, esports review screens. Scene descriptions must be grounded and believable.
+- [Red Lines]: No kissing, confessing, or overly sweet endings. Do not output "Chapter X" or immersion-breaking text in the story body.
+- [Output Requirements]: Directly output the chapter body. Do not output outlines, chapter numbers, self-introductions, summaries, or system prompts.`
+  },
+
+  getVariantInstruction(variant) {
+    if (variant === 'psychology') return 'Focus on character psychology, emotional shifts, and relational tension.'
+    if (variant === 'action') return 'Focus on specific actions, sensory details, and scene staging.'
+    if (variant === 'plot') return 'Focus on plot advancement, twists, and informative dialogue.'
+    return ''
+  },
+
+  formatChapterSegment(sequence, title, content) {
+    return `Chapter ${sequence}${title ? ` - ${title}` : ''}\n${content}`
+  },
+
+  formatLoreCard(name, category, content, state) {
+    return `[${name}] (${category}): ${content}\nState: ${JSON.stringify(state || {})}`
+  },
+
+  buildGenerationPrompt({ premise, longTermOutline, loreText, priorText, instruction, continuation, variantInstruction, sequence, lengthRange }) {
+    return `[Worldview & Initial Premise]\n${premise || 'None'}
+
+[Long-term Outline]\n${longTermOutline || 'None'}
+
+[Relevant Lorebook]\n${loreText}
+
+[Recent Chapters]\n${priorText}
+
+[Author's Instruction for this Chapter]\n${instruction}
+
+${continuation ? `[Already Generated Text for this Chapter]\n${continuation}\nContinue writing from the breakpoint without repeating the existing text.` : ''}
+
+${variantInstruction}
+Write only Chapter ${sequence}. Length should be approximately ${lengthRange}. Focus on advancing one main scene. Strictly implement the creation guidelines: maintain realistic anchors, strict causal logic, the 3-stage psychological shift, and restrained cold, short sentences. Stick to the non-sexual disciplinary theme.`
+  },
+
+  getSuggestPlotPrompt(content) {
+    return `Based on the following chapter excerpt, provide 3 different plot suggestions for the next step. Each suggestion must be within 10 words in English.\n\n${content}`
+  },
+
+  getMemoryJobSystemPrompt() {
+    return 'Extract facts from the novel chapter that affect subsequent continuity. All characters should be explicitly adult. Do not expand the text itself.'
+  },
+
+  buildMemoryJobPrompt({ outline, lore, sequence, content }) {
+    return `Current Outline:\n${outline || 'None'}\n\nCurrent Setting:\n${lore || 'None'}\n\nChapter ${sequence}:\n${content}`
+  }
+}

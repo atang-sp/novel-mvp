@@ -1,10 +1,13 @@
 import { createClient } from '@/utils/supabase/server'
-import Link from 'next/link'
+import { Link } from '@/i18n/routing'
 import { BookOpen, Feather, LogOut, Plus, Sparkles } from 'lucide-react'
+import { getTranslations } from 'next-intl/server'
+import LanguageSwitcher from './LanguageSwitcher'
 
 export default async function Navbar() {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
+  const t = await getTranslations('Navbar')
 
   let credits: number | null = null
   if (user) {
@@ -26,16 +29,18 @@ export default async function Navbar() {
           </div>
           <div className="flex flex-col">
             <span className="text-base font-bold tracking-tight text-stone-900 leading-tight">
-              窈歌AI
+              {t('brandName')}
             </span>
             <span className="text-[10px] text-stone-400 font-medium tracking-wide">
-              小说创作工坊
+              {t('brandSubtitle')}
             </span>
           </div>
         </Link>
 
         {/* Right Navigation */}
         <div className="flex items-center gap-2.5 sm:gap-4">
+          <LanguageSwitcher />
+          
           {user ? (
             <>
               {/* 我的小说导航 */}
@@ -44,17 +49,17 @@ export default async function Navbar() {
                 className="hidden sm:flex items-center gap-1.5 text-xs font-medium text-stone-600 hover:text-stone-950 transition-colors px-2.5 py-1.5 rounded-lg hover:bg-stone-100"
               >
                 <BookOpen className="h-3.5 w-3.5 text-stone-500" />
-                我的小说
+                {t('myStories')}
               </Link>
 
               {/* 额度胶囊 */}
               <Link
                 href="/stories"
-                title="当前剩余创作额度"
+                title={t('creditsRemainingTooltip')}
                 className="flex items-center gap-1.5 rounded-full border border-amber-200/80 bg-amber-50/80 px-3 py-1 text-xs font-medium text-amber-900 hover:bg-amber-100/70 transition-colors shadow-xs"
               >
                 <Sparkles className="h-3 w-3 text-amber-600 animate-pulse" />
-                <span>{credits !== null ? `${credits} 次` : '...'}</span>
+                <span>{credits !== null ? t('credits', { count: credits }) : '...'}</span>
               </Link>
 
               {/* 新建小说快捷入口 */}
@@ -63,14 +68,14 @@ export default async function Navbar() {
                 className="inline-flex items-center gap-1 rounded-lg bg-stone-900 px-3 py-1.5 text-xs font-medium text-white shadow-xs hover:bg-stone-800 transition-colors"
               >
                 <Plus className="h-3.5 w-3.5" />
-                <span className="hidden xs:inline">新建</span>
+                <span className="hidden xs:inline">{t('newStory')}</span>
               </Link>
 
               {/* 登出 */}
               <form action="/auth/signout" method="post" className="flex items-center">
                 <button
                   type="submit"
-                  title="退出登录"
+                  title={t('logout')}
                   className="rounded-lg p-2 text-stone-400 hover:bg-stone-100 hover:text-stone-700 transition-colors"
                 >
                   <LogOut className="h-4 w-4" />
@@ -83,14 +88,14 @@ export default async function Navbar() {
                 href="/login"
                 className="rounded-lg px-3 py-1.5 text-xs font-medium text-stone-600 hover:text-stone-900 transition-colors"
               >
-                登录
+                {t('login')}
               </Link>
               <Link
                 href="/login"
                 className="inline-flex items-center gap-1.5 rounded-lg bg-stone-900 px-3.5 py-1.5 text-xs font-medium text-white shadow-xs hover:bg-stone-800 transition-colors"
               >
                 <Sparkles className="h-3.5 w-3.5 text-amber-400" />
-                免费开启创作
+                {t('startCreatingFree')}
               </Link>
             </div>
           )}
