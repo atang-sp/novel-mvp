@@ -41,3 +41,4 @@ next-env.d.ts
 # local browser verification artifacts
 .test-artifacts/
 .worktrees/
+generated_novel*.md\neval_report.json
