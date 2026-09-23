@@ -42,3 +42,5 @@ next-env.d.ts
 .test-artifacts/
 .worktrees/
 generated_novel*.md\neval_report.json
+generated_novel*.md
+eval_report.json
