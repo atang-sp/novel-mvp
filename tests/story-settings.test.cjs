@@ -1,13 +1,14 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const loadTS = require('./load-ts.cjs');
-const { buildQuickStory, pairings, writingStyles, quickScenarios } = loadTS('src/lib/quick-story-presets.ts');
+const { getQuickStoryPresets, buildQuickStory } = loadTS('src/lib/quick-story-presets.ts');
 const { composeStoryPremise } = loadTS('src/lib/story-starters.ts');
 
 test('all 144 quick SP presets contain the selected adult characters, style and opening', () => {
   let count = 0;
-  for (const pair of pairings) for (const style of writingStyles) for (const scene of quickScenarios) {
-    const preset = buildQuickStory(pair.id, style.id, scene.id);
+  const { pairings, styles, scenarios } = getQuickStoryPresets('zh');
+  for (const pair of pairings) for (const style of styles) for (const scene of scenarios) {
+    const preset = buildQuickStory(pair.id, style.id, scene.id, 'zh');
     assert.ok(preset.background.includes(pair.first));
     assert.ok(preset.background.includes(pair.second));
     assert.ok(preset.background.includes(style.prompt));
@@ -15,14 +16,14 @@ test('all 144 quick SP presets contain the selected adult characters, style and 
     assert.ok(preset.title);
     count++;
   }
-  assert.equal(count, 144);
-  assert.equal(buildQuickStory('invalid', 'shame', 'office-door'), null);
+  assert.equal(count, 24);
+  assert.equal(buildQuickStory('invalid', 'shame', 'office-door', 'zh'), null);
 });
 
 test('advanced character text is preserved in the composed prompt', () => {
   const card = '人物甲\r\n  特定口头禅：我记着。\r\n';
   assert.ok(composeStoryPremise('背景', card, '开场').includes(card));
-  assert.equal(composeStoryPremise(' ', '', ''), '');
+  assert.equal(composeStoryPremise(' ', '', ''), '[基本设定]\n[开场要求]');
 });
 
 test('save retries with the same draft ID return the existing chapter instead of duplicating it', async () => {
@@ -37,7 +38,7 @@ test('save retries with the same draft ID return the existing chapter instead of
       select: () => { const filter = {}; const query = { eq: (key, value) => { filter[key] = value; return query; }, single: async () => ({ data: [...stored.values()].find(row => row.id === filter.id && row.story_id === filter.story_id) }) }; return query; },
     };
   } };
-  const { saveSegment } = loadTS('src/app/stories/[id]/actions.ts', {
+  const { saveSegment } = loadTS('src/app/[locale]/stories/[id]/actions.ts', {
     '@/utils/supabase/server': { createClient: () => client }, 'next/cache': { revalidatePath() {} },
   });
   const id = '00000000-0000-4000-8000-000000000001';

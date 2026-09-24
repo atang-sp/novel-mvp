@@ -47,7 +47,7 @@ describe('auth guard on protected routes', () => {
   })
 
   test('saveSegment server action checks user before inserting', () => {
-    const actions = read('src/app/stories/[id]/actions.ts')
+    const actions = read('src/app/[locale]/stories/[id]/actions.ts')
     const getUserIdx = actions.indexOf('getUser()')
     const insertIdx = actions.indexOf('.insert(')
     assert.ok(getUserIdx !== -1, 'actions must call getUser()')
@@ -55,7 +55,7 @@ describe('auth guard on protected routes', () => {
   })
 
   test('saveDraftToCloud returns early without auth', () => {
-    const actions = read('src/app/stories/[id]/actions.ts')
+    const actions = read('src/app/[locale]/stories/[id]/actions.ts')
     // The function returns { success: false } when no user
     assert.match(actions, /if \(!user\) return \{ success: false/)
   })
@@ -137,13 +137,13 @@ describe('zero-output refund correctness', () => {
 // -------------------------------------------------------------------------
 describe('chapter sequence conflict handling', () => {
   test('saveSegment catches 23505 (unique violation) and preserves content', () => {
-    const actions = read('src/app/stories/[id]/actions.ts')
+    const actions = read('src/app/[locale]/stories/[id]/actions.ts')
     assert.match(actions, /23505/, 'must handle unique constraint violation')
     assert.match(actions, /CHAPTER_SEQUENCE_CONFLICT/, 'must signal sequence conflict to client')
   })
 
   test('ReaderClient preserves draft content on sequence conflict', () => {
-    const client = read('src/app/stories/[id]/ReaderClient.tsx')
+    const client = read('src/app/[locale]/stories/[id]/ReaderClient.tsx')
     // The conflict handler must set draft with preserved content not clear it
     assert.match(client, /seqConflict/, 'must use seqConflict state instead of window.confirm')
     assert.doesNotMatch(client, /window\.confirm.*另一设备/,
@@ -151,7 +151,7 @@ describe('chapter sequence conflict handling', () => {
   })
 
   test('Draft conflict uses explicit dialog not window.confirm', () => {
-    const client = read('src/app/stories/[id]/ReaderClient.tsx')
+    const client = read('src/app/[locale]/stories/[id]/ReaderClient.tsx')
     // Filter out comment lines, then check no actual window.confirm call remains
     const nonCommentLines = client.split('\n')
       .filter(line => !line.trim().startsWith('//') && !line.trim().startsWith('*') && !line.trim().startsWith('/*'))
@@ -168,7 +168,7 @@ describe('chapter sequence conflict handling', () => {
 // -------------------------------------------------------------------------
 describe('18+ content gate', () => {
   test('share page checks age cookie before querying chapter content', () => {
-    const page = read('src/app/share/[id]/page.tsx')
+    const page = read('src/app/[locale]/share/[id]/page.tsx')
     const ageCheckIdx = page.indexOf('ageConfirmed')
     assert.ok(ageCheckIdx !== -1, 'share page must check ageConfirmed')
     // Age gate must come before any DB read of content
@@ -180,7 +180,7 @@ describe('18+ content gate', () => {
   })
 
   test('share page metadata excludes sensitive fields from DB', () => {
-    const page = read('src/app/share/[id]/page.tsx')
+    const page = read('src/app/[locale]/share/[id]/page.tsx')
     // Public share must not select raw premise, settings, prompt_used, model, outline, or lore
     assert.doesNotMatch(page, /select\([^)]*\bpremise\b[^)]*\)/,
       'must not select premise column in public query')
@@ -194,7 +194,7 @@ describe('18+ content gate', () => {
   })
 
   test('share page sets noindex nofollow robots', () => {
-    const page = read('src/app/share/[id]/page.tsx')
+    const page = read('src/app/[locale]/share/[id]/page.tsx')
     assert.match(page, /index: false/, 'noindex must be set')
     assert.match(page, /follow: false/, 'nofollow must be set')
   })
@@ -302,13 +302,13 @@ describe('atomic memory commit migration', () => {
 describe('draft conflict UI', () => {
   test('DraftConflictDialog component exists', () => {
     assert.ok(
-      fs.existsSync(path.resolve(__dirname, '../src/app/stories/[id]/DraftConflictDialog.tsx')),
+      fs.existsSync(path.resolve(__dirname, '../src/app/[locale]/stories/[id]/DraftConflictDialog.tsx')),
       'DraftConflictDialog component must exist'
     )
   })
 
   test('DraftConflictDialog shows both local and server draft details', () => {
-    const dialog = read('src/app/stories/[id]/DraftConflictDialog.tsx')
+    const dialog = read('src/app/[locale]/stories/[id]/DraftConflictDialog.tsx')
     assert.match(dialog, /local\.sequence|local\.content|local\.deviceId/,
       'dialog must show local draft details')
     assert.match(dialog, /server\.sequence|server\.content|server\.device_id/,
@@ -318,7 +318,7 @@ describe('draft conflict UI', () => {
   })
 
   test('handleKeepLocal performs CAS save with server revision', () => {
-    const client = read('src/app/stories/[id]/ReaderClient.tsx')
+    const client = read('src/app/[locale]/stories/[id]/ReaderClient.tsx')
     assert.match(client, /handleKeepLocal/, 'must define handleKeepLocal handler')
     assert.match(client, /saveDraftToCloud/, 'must call saveDraftToCloud in handleKeepLocal')
     // Must re-show dialog on CAS failure: both conditions must exist in the file
@@ -329,7 +329,7 @@ describe('draft conflict UI', () => {
   })
 
   test('local draft is preserved on cloud failure', () => {
-    const client = read('src/app/stories/[id]/ReaderClient.tsx')
+    const client = read('src/app/[locale]/stories/[id]/ReaderClient.tsx')
     // On cloud sync failure, must keep local draft (show notice, not clear draft/storage)
     assert.match(client, /云草稿同步失败；本地正文仍已保存/,
       'must show "local draft preserved" notice on sync failure')

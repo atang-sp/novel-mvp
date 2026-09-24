@@ -45,7 +45,7 @@ export default function CriticPanel({
     <aside
       id="critic-panel"
       aria-label="毒舌主编面板"
-      className={`fixed bottom-6 right-6 z-50 w-full max-w-md rounded-2xl border shadow-2xl backdrop-blur-xl transition-all duration-300 animate-in fade-in slide-in-from-bottom-5 ${
+      className={`fixed bottom-0 right-0 sm:bottom-6 sm:right-6 z-50 w-full sm:max-w-md rounded-t-2xl sm:rounded-2xl border shadow-2xl backdrop-blur-xl transition-all duration-300 animate-in fade-in slide-in-from-bottom-5 ${
         isNight
           ? 'bg-stone-900/95 border-stone-700/80 text-stone-100 shadow-black/60'
           : 'bg-white/95 border-stone-200/90 text-stone-800 shadow-stone-400/40'

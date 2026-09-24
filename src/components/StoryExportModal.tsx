@@ -37,8 +37,11 @@ export default function StoryExportModal({
     downloadTextFile(filename, md, 'text/markdown;charset=utf-8')
   }
 
-  const handleCopyAll = async () => {
-    const text = formatAsPlainText(title, premise, segments)
+  const handleCopyForum = async () => {
+    // 专门为论坛优化的格式：清理多余的换行，保留单换行为双换行（类似 markdown 变现）
+    let text = formatAsPlainText(title, premise, segments)
+    // 替换超过三个换行为两个换行
+    text = text.replace(/\n{3,}/g, '\n\n')
     try {
       await navigator.clipboard.writeText(text)
       setCopiedAll(true)
@@ -51,7 +54,8 @@ export default function StoryExportModal({
   const handleCopyCurrent = async () => {
     if (!currentChapter) return
     try {
-      await navigator.clipboard.writeText(currentChapter.content)
+      const text = currentChapter.content.replace(/\n{3,}/g, '\n\n')
+      await navigator.clipboard.writeText(text)
       setCopiedCurrent(true)
       setTimeout(() => setCopiedCurrent(false), 2000)
     } catch {
@@ -103,11 +107,11 @@ export default function StoryExportModal({
           <div className="flex flex-col gap-2 pt-2">
             <Button
               variant="secondary"
-              onClick={handleCopyAll}
+              onClick={handleCopyForum}
               className="w-full justify-center gap-2"
             >
               {copiedAll ? <Check className="h-4 w-4 text-emerald-600" /> : <Copy className="h-4 w-4" />}
-              {copiedAll ? '已复制全书内容' : '复制全书文本至剪贴板'}
+              {copiedAll ? '已复制全书内容' : '为论坛/Lofter优化复制 (清理多余换行)'}
             </Button>
 
             {currentChapter && (

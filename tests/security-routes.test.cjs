@@ -5,7 +5,7 @@ const fs = require('node:fs')
 const read = path => fs.readFileSync(path, 'utf8')
 
 test('age gate runs before any public story or chapter query', () => {
-  const page = read('src/app/share/[id]/page.tsx')
+  const page = read('src/app/[locale]/share/[id]/page.tsx')
   assert.ok(page.indexOf("if (!ageConfirmed)") < page.indexOf('getSupabaseAdmin()'))
   assert.doesNotMatch(page, /select\([^)]*premise/)
   assert.match(page, /robots:\s*\{ index: false, follow: false \}/)

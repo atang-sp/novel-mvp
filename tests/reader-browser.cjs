@@ -17,7 +17,7 @@ if (fs.existsSync(localLib)) {
 (async () => {
   const bundle = await esbuild.build({ stdin: { contents: `
     import React from 'react'; import {createRoot} from 'react-dom/client';
-    import Reader from './src/app/stories/[id]/ReaderClient';
+    import Reader from './src/app/[locale]/stories/[id]/ReaderClient';
     const initial=JSON.parse(localStorage.getItem('chapters') || '[{"id":"one","sequence":1,"content":"第一章正文。"},{"id":"two","sequence":2,"content":"第二章正文。"}]');
     localStorage.setItem('chapters',JSON.stringify(initial));
     createRoot(document.getElementById('root')).render(<Reader storyId="00000000-0000-4000-8000-000000000001" title="测试小说" initialSegments={initial} premise="两位成年朋友在雨夜重逢。" initAutoStart={false} initialChapter={Number(new URL(location.href).searchParams.get('chapter')) || undefined}/>);

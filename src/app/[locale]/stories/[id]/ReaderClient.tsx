@@ -460,7 +460,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
 
   return (
     <>
-    <div className="space-y-5 pb-16">
+    <div className="space-y-5 pb-48 sm:pb-32">
       <div className="flex flex-wrap items-center justify-between gap-3 text-sm text-stone-500">
         <div className="flex items-center gap-2">
           <span className="flex items-center gap-1.5"><BookOpen aria-hidden="true" className="h-4 w-4" /> 已保存 {segments.length} 章</span>
@@ -731,21 +731,33 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
               <label htmlFor="chapter-instruction" className={`text-xs font-medium ${theme === 'night' ? 'text-stone-400' : 'text-stone-500'}`}>
                 {draft ? '当前章节' : '下一章的走向（可选）'}
               </label>
-              <label className={`flex items-center gap-2 text-xs ${theme === 'night' ? 'text-stone-400' : 'text-stone-500'}`}>篇幅
-                <select
-                  aria-label="章节篇幅"
-                  value={length}
-                  disabled={busy}
-                  onChange={event => setLength(event.target.value as ChapterLength)}
-                  className={`rounded-lg border px-2 py-1 text-xs ${
-                    theme === 'night'
-                      ? 'border-stone-700 bg-stone-900 text-stone-200'
-                      : 'border-stone-200 bg-stone-50 text-stone-700'
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => setIsLorebookOpen(true)}
+                  className={`flex items-center gap-1.5 text-xs font-medium transition-colors hover:underline ${
+                    theme === 'night' ? 'text-amber-400 hover:text-amber-300' : 'text-amber-600 hover:text-amber-700'
                   }`}
                 >
-                  {Object.entries(chapterLengths).map(([key, value]) => <option key={key} value={key}>{value.label} · {value.range}</option>)}
-                </select>
-              </label>
+                  <BookOpen className="h-3.5 w-3.5" />
+                  记忆库与设定
+                </button>
+                <label className={`flex items-center gap-2 text-xs ${theme === 'night' ? 'text-stone-400' : 'text-stone-500'}`}>篇幅
+                  <select
+                    aria-label="章节篇幅"
+                    value={length}
+                    disabled={busy}
+                    onChange={event => setLength(event.target.value as ChapterLength)}
+                    className={`rounded-lg border px-2 py-1 text-xs ${
+                      theme === 'night'
+                        ? 'border-stone-700 bg-stone-900 text-stone-200'
+                        : 'border-stone-200 bg-stone-50 text-stone-700'
+                    }`}
+                  >
+                    {Object.entries(chapterLengths).map(([key, value]) => <option key={key} value={key}>{value.label} · {value.range}</option>)}
+                  </select>
+                </label>
+              </div>
             </div>
             {plotSuggestions.length > 0 && !draft && !busy && (
               <div className="flex flex-wrap gap-2 mb-2">
