@@ -7,7 +7,7 @@ import { z } from 'zod'
 
 const uuidSchema = z.string().uuid()
 
-export async function saveSegment(storyId: string, content: string, promptUsed: string, sequence: number, segmentId?: string) {
+export async function saveSegment(storyId: string, content: string, promptUsed: string, sequence: number, segmentId?: string, skipRevalidate?: boolean) {
   const supabase = await createClient()
 
   const { data: { user } } = await supabase.auth.getUser()
@@ -36,8 +36,10 @@ export async function saveSegment(storyId: string, content: string, promptUsed: 
     const { data: existing } = await supabase.from('story_segments').select('id, content, sequence')
       .eq('id', segmentId).eq('story_id', storyId).single()
     if (existing?.content === content && existing.sequence === sequence) {
-      revalidatePath(`/stories/${storyId}`)
-      revalidatePath('/stories')
+      if (!skipRevalidate) {
+        revalidatePath(`/stories/${storyId}`)
+        revalidatePath('/stories')
+      }
       return existing as { id: string; content: string; sequence: number }
     }
   }
@@ -58,8 +60,10 @@ export async function saveSegment(storyId: string, content: string, promptUsed: 
 
   if (updateError) console.error('Failed to update story timestamp', updateError.message)
 
-  revalidatePath(`/stories/${storyId}`)
-  revalidatePath('/stories')
+  if (!skipRevalidate) {
+    revalidatePath(`/stories/${storyId}`)
+    revalidatePath('/stories')
+  }
   return data as { id: string; content: string; sequence: number; title?: string }
 }
 

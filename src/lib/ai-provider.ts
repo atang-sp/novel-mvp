@@ -17,7 +17,7 @@ export async function getAiModel() {
   if (!apiKey) throw new Error('OPENCODE_GO_API_KEY is not configured')
   const client = createOpenAICompatible({
     name: 'opencode', apiKey, baseURL: aiBaseURL,
-    headers: { 'User-Agent': 'novel-mvp/0.1.0' }, includeUsage: true,
+    headers: { 'User-Agent': 'novel-mvp/0.1.0', 'x-opencode-session': crypto.randomUUID() }, includeUsage: true,
     transformRequestBody: body => typeof body.model === 'string' && body.model.startsWith('deepseek-')
       ? { ...body, thinking: { type: 'disabled' } } : body,
   })

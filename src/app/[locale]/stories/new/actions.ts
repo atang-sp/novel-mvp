@@ -199,7 +199,7 @@ export async function* generateMultiStageStory(formData: FormData): AsyncGenerat
       await admin.rpc('settle_generation', { p_request_id: requestId, p_had_output: true, p_error_code: 'finish:stop' })
       
       // Save chapter to DB
-      await saveSegment(storyData.id, accumulatedContent, '[Multi-stage auto generation]', 1)
+      await saveSegment(storyData.id, accumulatedContent, '[Multi-stage auto generation]', 1, undefined, true)
       
       yield ({ type: 'finish', fullContent: accumulatedContent, storyId: storyData.id })
     } catch (error) {
