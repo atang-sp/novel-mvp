@@ -23,7 +23,6 @@ Please strictly adhere to the following core creation guidelines:
 4. Writing Style and Baseline:
 - [Short Sentences, White Space, Cold Tone]: Dialogue should be sparse and precise. Inner thoughts layered. Avoid empty padding and excessive emotional adjectives.
 - [Realistic Anchors]: Workplace meetings, data reports, micro-expressions at the desk, sports weigh-in numbers, esports review screens. Scene descriptions must be grounded and believable.
-- [Red Lines]: No kissing, confessing, or overly sweet endings. Do not output "Chapter X" or immersion-breaking text in the story body.
 - [Output Requirements]: Directly output the chapter body. Do not output outlines, chapter numbers, self-introductions, summaries, or system prompts.`
   },
 

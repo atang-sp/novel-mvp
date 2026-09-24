@@ -17,6 +17,7 @@ import DraftConflictDialog from './DraftConflictDialog'
 import CriticPanel from './CriticPanel'
 import type { EvalResult } from '@/lib/eval-judge'
 import type { CloudDraft } from './actions'
+import { filterProse } from '@/lib/prose-filter'
 
 interface Segment {
   id: string
@@ -277,7 +278,9 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         setDraft(prev => prev ? { ...prev, content: refined } : null)
       }
       if (refined.trim()) {
-        void runEvaluation(refined)
+        const filteredContent = filterProse(refined, 'zh').filtered;
+        setDraft(prev => prev ? { ...prev, content: filteredContent } : null)
+        void runEvaluation(filteredContent)
       }
     } catch (e) {
       console.error('Failed to refine draft', e)
@@ -325,7 +328,9 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     try {
       const result = await complete('', { body: { requestId: crypto.randomUUID(), storyId, instruction: prompt, length, sequence, continuation: resume ? draftText : undefined } })
       if (typeof result === 'string' && result.trim()) {
-        const finished = { ...requestDraft, content: requestDraft.content + result }
+        const rawContent = requestDraft.content + result;
+        const filteredContent = filterProse(rawContent, 'zh').filtered;
+        const finished = { ...requestDraft, content: filteredContent }
         setDraft(finished)
         setCompletion('')
         void runEvaluation(finished.content)
@@ -405,8 +410,8 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     setGachaMode(false)
     setGachaReservation(null)
     const sequence = segments.length ? Math.max(...segments.map(segment => segment.sequence)) + 1 : 1
-    const newDraft: Draft = { id: crypto.randomUUID(), sequence, prompt: gachaPrompt, content, cloudRevision: 0, deviceId: deviceId.current || crypto.randomUUID(), localDirty: true }
-    setDraft(newDraft)
+    const filteredContent = filterProse(content, 'zh').filtered;
+    const newDraft: Draft = { id: crypto.randomUUID(), sequence, prompt: gachaPrompt, content: filteredContent, cloudRevision: 0, deviceId: deviceId.current || crypto.randomUUID(), localDirty: true }
     setCompletion('')
     await persistDraft(newDraft)
   }, [gachaPrompt, persistDraft, segments, setCompletion])
