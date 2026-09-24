@@ -46,7 +46,7 @@ export default function AdvancedStoryForm() {
           setGenerating(false)
         }
       }
-    } catch (err) {
+    } catch {
       setErrorMsg('生成失败，请重试')
       setGenerating(false)
     }

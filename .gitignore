@@ -44,3 +44,6 @@ next-env.d.ts
 generated_novel*.md\neval_report.json
 generated_novel*.md
 eval_report.json
+
+serial_output*.md
+serial_state.json

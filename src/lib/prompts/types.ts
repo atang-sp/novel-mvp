@@ -20,8 +20,10 @@ export interface PromptProvider {
   buildMultiStagePrompt(params: {
     stage: 1 | 2 | 3;
     premise: string;
-    instruction: string; // original custom prompt
-    context?: string;    // accumulated text from previous stages
+    instruction: string;
+    context?: string;
+    loreText?: string;
+    priorChapterSummary?: string;
   }): string;
   
   getSuggestPlotPrompt(content: string): string;

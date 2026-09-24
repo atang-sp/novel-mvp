@@ -27,6 +27,9 @@ async function getModel() {
       ? { ...body, thinking: { type: 'disabled' } } : body,
   });
   return client(aiModel);
+}
+
+const EVAL_JUDGE_PROMPT = `你是一个极其严苛、拥有极其敏锐的物理逻辑和文学审美的质检员。
 文章的基础分为 100 分。为了避免你遗漏任何规则，你必须【逐一排查】以下 9 条核心红线。每发现一处违反，必须记录并扣分。
 
 【严格扣分规则清单】
@@ -90,14 +93,14 @@ async function runEval() {
   for (let stage = 1; stage <= 3; stage++) {
     console.log(`⏳ 正在生成第 ${stage} 阶段...`);
     const stagePrompt = prompts.buildMultiStagePrompt({
-      stage,
+      stage: stage as 1 | 2 | 3,
       premise,
       instruction: '重点描写拿出戒尺后的压迫感，谎言被拆穿的过程，以及主角心理防线的彻底崩溃。必须按照阶段核心红线执行。',
       context: generatedText
     });
 
     const { text: stageText } = await generateText({
-      model,
+      model: model as any,
       system: prompts.getSystemPrompt(),
       prompt: stagePrompt,
       temperature: 0.7,
@@ -111,7 +114,7 @@ async function runEval() {
   console.log("⚖️ 正在交由 AI 裁判进行首次打分...");
   
   const { text: evalResultRaw } = await generateText({
-    model, // Ideally a stronger model, but using the same for simplicity
+    model: model as any, // Ideally a stronger model: model as any, but using the same for simplicity
     system: EVAL_JUDGE_PROMPT,
     prompt: `请打分：\n\n${generatedText}`,
     temperature: 0.1, // Low temp for more consistent grading
@@ -162,7 +165,7 @@ async function runEval() {
     const revisionPrompt = `【当前文本】\n${finalGeneratedText}\n\n【裁判扣分反馈】\n${feedbackStr}\n\n【总体反馈】\n${finalEvalJson.feedback || '无'}\n\n请根据反馈彻底修复上述问题，并输出完整修订后的小说文本。`;
 
     const { text: revisedTextRaw } = await generateText({
-      model,
+      model: model as any,
       system: REVISION_PROMPT,
       prompt: revisionPrompt,
       temperature: 0.5,
@@ -173,7 +176,7 @@ async function runEval() {
     console.log(`✅ 第 ${attempts} 次优化重写完成，字数: ${finalGeneratedText.length}，正在重新打分...`);
     
     const { text: newEvalRaw } = await generateText({
-      model,
+      model: model as any,
       system: EVAL_JUDGE_PROMPT,
       prompt: `请打分：\n\n${finalGeneratedText}`,
       temperature: 0.1,

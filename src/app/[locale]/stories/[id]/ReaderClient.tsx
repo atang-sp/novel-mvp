@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { saveSegment, submitFeedback, saveDraftToCloud, deleteCloudDraft } from './actions'
 import ReactMarkdown from 'react-markdown'
-import { BookOpen, ChevronLeft, ChevronRight, Loader2, Square, RotateCcw, Check, Copy, Share2, Download, Dices, Sparkles, MessageSquare, ThumbsUp, ThumbsDown } from 'lucide-react'
+import { BookOpen, ChevronLeft, ChevronRight, Loader2, Square, RotateCcw, Check, Copy, Share2, Download, Dices, Sparkles, MessageSquare, ThumbsUp, ThumbsDown, Flame } from 'lucide-react'
 import ProgressStatus from '@/components/ProgressStatus'
 import { chapterLengths, type ChapterLength } from '@/lib/chapter-lengths'
 import StoryExportModal from '@/components/StoryExportModal'
@@ -14,6 +14,8 @@ import StoryShareModal from '@/components/StoryShareModal'
 import GachaPanel from './GachaPanel'
 import LorebookPanel from './LorebookPanel'
 import DraftConflictDialog from './DraftConflictDialog'
+import CriticPanel from './CriticPanel'
+import type { EvalResult } from '@/lib/eval-judge'
 import type { CloudDraft } from './actions'
 
 interface Segment {
@@ -77,6 +79,11 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   // Discard draft confirmation state
   const [confirmDiscard, setConfirmDiscard] = useState(false)
   const [showStudioForPast, setShowStudioForPast] = useState(false)
+  const [evalResult, setEvalResult] = useState<EvalResult | null>(null)
+  const [isEvaluating, setIsEvaluating] = useState(false)
+  const [isRefining, setIsRefining] = useState(false)
+  const [isExtractingMemory, setIsExtractingMemory] = useState(false)
+  const [isCriticOpen, setIsCriticOpen] = useState(false)
   const generating = useRef(false)
   const paused = useRef(false)
   const autoStarted = useRef(false)
@@ -224,6 +231,83 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     } finally { setIsSaving(false) }
   }, [storyId, storageKey, selectChapter, setCompletion, fetchSuggestions])
 
+  const runEvaluation = useCallback(async (text: string) => {
+    if (!text.trim() || text.length < 20) return
+    setIsEvaluating(true)
+    setEvalResult(null)
+    setIsCriticOpen(true)
+    try {
+      const res = await fetch('/api/evaluate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text }),
+      })
+      if (res.ok) {
+        const data = await res.json()
+        setEvalResult(data)
+      }
+    } catch (e) {
+      console.error('Failed to evaluate chapter', e)
+    } finally {
+      setIsEvaluating(false)
+    }
+  }, [])
+
+  const handleRefine = useCallback(async () => {
+    if (!draft || isRefining) return
+    const feedback = evalResult
+      ? evalResult.feedback + '\n' + evalResult.evaluations.filter(e => e.violated).map(e => `[${e.rule}] ${e.detail}`).join('\n')
+      : '请修复逻辑与动作硬伤，提升心理描写细腻度。'
+    setIsRefining(true)
+    try {
+      const res = await fetch('/api/refine', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ originalText: draft.content, feedback }),
+      })
+      if (!res.ok) throw new Error('Refine request failed')
+      const reader = res.body?.getReader()
+      if (!reader) throw new Error('No reader')
+      const decoder = new TextDecoder()
+      let refined = ''
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        refined += decoder.decode(value, { stream: true })
+        setDraft(prev => prev ? { ...prev, content: refined } : null)
+      }
+      if (refined.trim()) {
+        void runEvaluation(refined)
+      }
+    } catch (e) {
+      console.error('Failed to refine draft', e)
+    } finally {
+      setIsRefining(false)
+    }
+  }, [draft, evalResult, isRefining, runEvaluation])
+
+  const handleAcceptAndSave = useCallback(async () => {
+    if (!draft) return
+    setIsExtractingMemory(true)
+    try {
+      await fetch('/api/memory', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          storyId,
+          sequence: draft.sequence,
+          content: draft.content,
+        }),
+      })
+    } catch (e) {
+      console.error('Failed to update memory', e)
+    } finally {
+      setIsExtractingMemory(false)
+    }
+    await persistDraft(draft)
+    setEvalResult(null)
+  }, [draft, persistDraft, storyId])
+
   const handleGenerate = useCallback(async (resume = false, customInstruction?: string) => {
     if (generating.current || isSaving || saveError || (draft && !resume)) return
     generating.current = true
@@ -244,7 +328,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         const finished = { ...requestDraft, content: requestDraft.content + result }
         setDraft(finished)
         setCompletion('')
-        await persistDraft(finished)
+        void runEvaluation(finished.content)
       } else {
         setNotice(paused.current ? '已暂停。正文保留在这里，准备好后可以接着写。'
           : '本次生成未完成。已有内容已保留，可以接着写或重试本章。')
@@ -253,7 +337,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       generating.current = false
       setIsGenerating(false)
     }
-  }, [complete, draft, draftText, instruction, isSaving, length, persistDraft, saveError, segments, setCompletion, storyId])
+  }, [complete, draft, draftText, instruction, isSaving, length, runEvaluation, saveError, segments, setCompletion, storyId])
 
   const handleFetchSuggestions = useCallback(() => {
     if (fetchingSuggestions || segments.length === 0) return
@@ -441,6 +525,25 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
             <BookOpen className="h-3.5 w-3.5" /> 设定集
           </Button>
           <Button
+            id="critic-toggle-btn"
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              setIsCriticOpen(prev => !prev)
+              if (!evalResult && draftText.trim()) {
+                void runEvaluation(draftText)
+              }
+            }}
+            className={`h-8 gap-1.5 text-xs ${
+              evalResult && evalResult.final_score < 85
+                ? 'border-rose-300 text-rose-600 bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40'
+                : 'text-stone-700'
+            }`}
+          >
+            <Flame className="h-3.5 w-3.5 text-rose-500" />
+            {evalResult ? `主编打分: ${evalResult.final_score}分` : '主编质检'}
+          </Button>
+          <Button
             variant="outline"
             size="sm"
             onClick={() => setIsExportOpen(true)}
@@ -562,6 +665,19 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         </article>
       )}
 
+      <CriticPanel
+        evalReport={evalResult}
+        isEvaluating={isEvaluating}
+        isRefining={isRefining}
+        isOpen={isCriticOpen}
+        onClose={() => setIsCriticOpen(false)}
+        onRefine={() => void handleRefine()}
+        onReEvaluate={() => void runEvaluation(draft?.content || '')}
+        onAcceptAndSave={() => void handleAcceptAndSave()}
+        isExtractingMemory={isExtractingMemory}
+        theme={theme}
+      />
+
       {selectedChapter && <nav aria-label="章节翻页" className="flex items-center justify-between">
         <Button variant="outline" disabled={busy || selectedIndex <= 0} onClick={() => selectChapter(segments[selectedIndex - 1])}><ChevronLeft aria-hidden="true" className="h-4 w-4" />上一章</Button>
         <span className="text-sm text-stone-500">{selectedIndex + 1} / {segments.length}</span>
@@ -674,7 +790,39 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
                       {isSaving && <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" />}
                       {isSaving ? '保存中…' : saveError ? '重试保存' : draft ? (draftText.trim() ? '接着写本章' : '重试本章') : `创作第 ${nextSequence} 章`}
                     </Button>
-                    {draft && !!draftText.trim() && !saveError && <Button variant="outline" size="sm" onClick={() => void persistDraft({ ...draft, content: draftText })}>保存当前内容为本章</Button>}
+                    {draft && !!draftText.trim() && !saveError && (
+                      <div className="flex flex-col gap-1.5">
+                        <div className="flex gap-2">
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => setIsCriticOpen(true)}
+                            className="flex-1 h-8 text-xs border-rose-200 bg-rose-50/50 hover:bg-rose-100/60 text-rose-700"
+                          >
+                            <Flame className="w-3.5 h-3.5 mr-1 text-rose-500" />
+                            主编质检 {evalResult ? `(${evalResult.final_score}分)` : ''}
+                          </Button>
+                          <Button
+                            size="sm"
+                            onClick={() => void handleAcceptAndSave()}
+                            disabled={isExtractingMemory || isSaving}
+                            className="flex-1 h-8 text-xs bg-emerald-700 hover:bg-emerald-800 text-white"
+                          >
+                            {isExtractingMemory ? (
+                              <>
+                                <Loader2 className="w-3 h-3 mr-1 animate-spin" />
+                                提取记忆中...
+                              </>
+                            ) : (
+                              '采纳并提取记忆'
+                            )}
+                          </Button>
+                        </div>
+                        <Button variant="ghost" size="sm" className="h-7 text-xs text-stone-500 hover:text-stone-700" onClick={() => void persistDraft({ ...draft, content: draftText })}>
+                          直接保存（跳过记忆提取）
+                        </Button>
+                      </div>
+                    )}
                     {!draft && !saveError && (
                       <div className="flex gap-2">
                         <Button onClick={handleFetchSuggestions} variant="outline" size="sm" disabled={fetchingSuggestions || !draftReady} className="flex-1 h-8 text-xs border-blue-200 bg-blue-50/50 hover:bg-blue-100/50 text-blue-700 px-2">

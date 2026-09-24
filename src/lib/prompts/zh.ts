@@ -63,7 +63,7 @@ ${variantInstruction}
 只创作第 ${sequence} 章，篇幅约 ${lengthRange}，围绕一个主要场景推进。严格落实创作宝典铁律：保持现实锚点、严密因果逻辑、心理三阶与克制冷感短句，坚持纯训诫非性化。`
   },
 
-  buildMultiStagePrompt({ stage, premise, instruction, context }) {
+  buildMultiStagePrompt({ stage, premise, instruction, context, loreText, priorChapterSummary }) {
     let stageInstruction = '';
     if (stage === 1) {
       stageInstruction = `【阶段一核心要求：日常铺垫与心虚隐瞒】
@@ -90,7 +90,7 @@ ${variantInstruction}
   “『刚才那个三，尾音吞了。从头来。』她戒尺压住那块红透的皮肉。我脑子嗡的一声，绝望地咽下带血气的唾沫，『一。』”`;
     }
 
-    return `[世界观与角色设定]
+    return `${loreText ? `[全书世界观与状态记忆库]\n${loreText}\n\n` : ''}${priorChapterSummary ? `[上一章前情提要]\n${priorChapterSummary}\n\n` : ''}[世界观与角色设定]
 ${premise}
 
 [作者特定要求]
@@ -106,10 +106,23 @@ ${stageInstruction}`;
   },
 
   getMemoryJobSystemPrompt() {
-    return '提取小说章节中对后续连续性有影响的事实。所有人物均应是明确的成年人。不要扩写正文。'
+    return `你是一个极其严谨的小说连续性编辑（Continuity Editor）。你需要仔细阅读小说的最新章节，提取影响后续情节发展的事实。
+你必须严格输出合法的 JSON 对象，并且绝对不能改变字段结构，格式如下：
+{
+  "world_rules": ["新建立的规矩1", "规矩2"],
+  "characters": {
+    "角色姓名（如：林晚）": {
+      "role": "角色身份",
+      "physical_state": "伤情或身体状态（如：臀部红肿，疼痛难忍）",
+      "mental_state": "心理状态（如：战栗、屈服、释然）"
+    }
+  },
+  "unresolved_plot_points": ["未解决的剧情线索或任务1", "线索2"],
+  "latest_summary": "本章的剧情极简摘要"
+}`
   },
 
-  buildMemoryJobPrompt({ outline, lore, sequence, content }) {
-    return `当前大纲：\n${outline || '无'}\n\n当前设定：\n${lore || '无'}\n\n第 ${sequence} 章：\n${content}`
+  buildMemoryJobPrompt({ sequence, content }) {
+    return `当前连载进行到第 ${sequence} 章。请根据本章正文，输出并更新 Lorebook。不要扩写正文，仅返回 JSON。\n\n[第 ${sequence} 章正文]：\n${content}`
   }
 }

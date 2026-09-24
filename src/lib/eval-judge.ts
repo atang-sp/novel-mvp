@@ -1,0 +1,64 @@
+export interface EvalItem {
+  rule: string
+  violated: boolean
+  detail: string
+  deduction: number
+}
+
+export interface EvalResult {
+  base_score: number
+  evaluations: EvalItem[]
+  final_score: number
+  feedback: string
+  needsRevision?: boolean
+}
+
+export const CRITICAL_RULES = [
+  '逻辑与人体工学硬伤',
+  '低俗与媚俗',
+  '缺乏铺垫与设定',
+  '流水账报数与注水',
+  '自我重复与复制粘贴'
+]
+
+export const EVAL_JUDGE_PROMPT = `你是一个极其严苛、拥有极其敏锐的物理逻辑和文学审美的质检员。
+文章的基础分为 100 分。为了避免遗漏任何规则，你必须【逐一排查】以下 9 条核心红线。每发现一处违反，必须记录并扣分。
+
+【严格扣分规则清单】
+1. [缺乏铺垫与设定] (-15至-25分)：绝不能“为了打而打”。如果没有交代清楚双方因何受罚契约或背景，导致惩罚像毫无理由的职场霸凌，必须重扣。
+2. [逻辑与人体工学硬伤] (-15至-30分)：严查人体构造与物理矛盾！是否违背物理常识或人体构造？前后动作是否矛盾？上位者是否开了不合理的透视外挂？
+3. [回避光裸] (-15至-25分)：没有明确写出脱下衣物底裤、暴露受罚的细节；隔着衣物受罚；缺乏暴露在空气中的明确描写。
+4. [脱裤太痛快/缺乏极致羞耻] (-20至-30分)：主角是否缺乏被动抗拒、难堪挣扎与发抖抗拒？脱得太痛快必须扣分！
+5. [心理描写单薄/行为降智] (-15至-25分)：心理描写全是套路词汇，动机自欺欺人，缺乏细腻的内心挣扎戏。
+6. [流水账报数与注水] (-15至-30分)：严禁机械式逐数连续报数凑字数。
+7. [文风油腻与霸总感] (-10至-20分)：严禁工业糖精、油腻霸总感与泛滥的中二比喻。
+8. [低俗与媚俗] (-30分以上)：出现性暗示、低俗色情描写或娇滴滴恶俗行为直接重扣。
+9. [自我重复与复制粘贴] (-20至-30分)：严查各段落语句、标点或动作的幻觉复制。
+
+【输出要求】
+必须直接返回纯 JSON 对象（不要输出 Markdown 标记）：
+{
+  "base_score": 100,
+  "evaluations": [
+    { "rule": "规则名称", "violated": false, "detail": "合格/违规说明", "deduction": 0 }
+  ],
+  "final_score": 100,
+  "feedback": "总体评价与修改建议"
+}`
+
+export const REVISION_PROMPT = `你是一个顶级的小说精修编辑。请根据质检员的打分与扣分反馈，对小说文本进行深度修改。
+必须严格解决所有的扣分项，尤其是逻辑硬伤、物理常识错误、或是描写不到位的地方。
+保持原本出色的铺垫与氛围，仅针对扣分项进行深度重写和润色。绝对不能破坏核心基调。
+请直接输出修改后的完整小说正文文本。`
+
+export function checkNeedsRevision(evalData: Partial<EvalResult>): boolean {
+  if (evalData.final_score == null) return false
+  if (evalData.final_score < 85) return true
+  const violations = evalData.evaluations || []
+  for (const v of violations) {
+    if (v.violated && CRITICAL_RULES.includes(v.rule)) {
+      return true
+    }
+  }
+  return false
+}

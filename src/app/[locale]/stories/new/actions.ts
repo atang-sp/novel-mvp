@@ -159,6 +159,7 @@ export async function* generateMultiStageStory(formData: FormData): AsyncGenerat
       yield ({ type: 'stage_change', stage: 1, label: '正在生成第一阶段：建立日常与前戏铺垫...' })
       const prompt1 = prompts.buildMultiStagePrompt({ stage: 1, premise: storyData.premise || '', instruction: opening })
       const { textStream: stream1 } = await streamText({
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
         model: model as any, system: prompts.getSystemPrompt(), prompt: prompt1, temperature: 0.7
       })
       for await (const chunk of stream1) {
@@ -172,6 +173,7 @@ export async function* generateMultiStageStory(formData: FormData): AsyncGenerat
       yield ({ type: 'stage_change', stage: 2, label: '正在生成第二阶段：谎言拆穿与心理对峙...' })
       const prompt2 = prompts.buildMultiStagePrompt({ stage: 2, premise: storyData.premise || '', instruction: opening, context: accumulatedContent })
       const { textStream: stream2 } = await streamText({
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
         model: model as any, system: prompts.getSystemPrompt(), prompt: prompt2, temperature: 0.7
       })
       for await (const chunk of stream2) {
@@ -185,6 +187,7 @@ export async function* generateMultiStageStory(formData: FormData): AsyncGenerat
       yield ({ type: 'stage_change', stage: 3, label: '正在生成第三阶段：防线崩溃与极致清算...' })
       const prompt3 = prompts.buildMultiStagePrompt({ stage: 3, premise: storyData.premise || '', instruction: opening, context: accumulatedContent })
       const { textStream: stream3 } = await streamText({
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
         model: model as any, system: prompts.getSystemPrompt(), prompt: prompt3, temperature: 0.7
       })
       for await (const chunk of stream3) {
