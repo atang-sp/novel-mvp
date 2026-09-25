@@ -4,7 +4,7 @@ import { useCompletion } from '@ai-sdk/react'
 import { useState, useEffect, useRef, useCallback } from 'react'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
-import { saveSegment, submitFeedback, saveDraftToCloud, deleteCloudDraft } from './actions'
+import { saveSegment, submitFeedback, saveDraftToCloud, deleteCloudDraft, replaceSavedSegment } from './actions'
 import ReactMarkdown from 'react-markdown'
 import { BookOpen, ChevronLeft, ChevronRight, Loader2, Square, RotateCcw, Check, Copy, Share2, Download, Dices, Sparkles, MessageSquare, ThumbsUp, ThumbsDown, Flame } from 'lucide-react'
 import ProgressStatus from '@/components/ProgressStatus'
@@ -18,6 +18,7 @@ import CriticPanel from './CriticPanel'
 import type { EvalResult } from '@/lib/eval-judge'
 import type { CloudDraft } from './actions'
 import { filterProse } from '@/lib/prose-filter'
+import { findUniqueSelectedSpan, replaceSourceSpan, type SourceSpan } from '@/lib/selection-rewrite'
 
 interface Segment {
   id: string
@@ -27,14 +28,19 @@ interface Segment {
 }
 type Draft = { id: string; content: string; prompt: string; sequence: number; cloudRevision: number; deviceId: string; localDirty: boolean }
 type GachaReservation = { batchId: string; requests: Record<'psychology' | 'action' | 'plot', string> }
+type RewriteMode = 'pressure' | 'sensory' | 'show'
+type EditSelection = { text: string; source: string; span: SourceSpan | null; segmentId: string | null; draftId: string | null; x: number; y: number }
+const multiStageMarker = /^MULTI_STAGE:([123]):(\d+)$/
+const stageLabels = ['正在生成第一阶段：日常铺垫', '正在生成第二阶段：心理对峙', '正在生成第三阶段：清算落地']
 
-export default function ReaderClient({ storyId, title, initialSegments, initialCloudDraft, premise, initAutoStart, initialChapter, initialIsPublic = false }: {
+export default function ReaderClient({ storyId, title, initialSegments, initialCloudDraft, premise, initAutoStart, initMultiStage, initialChapter, initialIsPublic = false }: {
   storyId: string
   title: string
   initialSegments: Segment[]
   initialCloudDraft?: { id: string; content: string; prompt: string; sequence: number; revision: number; device_id: string } | null
   premise: string
   initAutoStart?: boolean
+  initMultiStage?: boolean
   initialChapter?: number
   initialIsPublic?: boolean
 }) {
@@ -47,6 +53,12 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const [draftReady, setDraftReady] = useState(false)
   const [localSaved, setLocalSaved] = useState(false)
   const [isGenerating, setIsGenerating] = useState(false)
+  const [currentStage, setCurrentStage] = useState<1 | 2 | 3 | null>(null)
+  const [editSelection, setEditSelection] = useState<EditSelection | null>(null)
+  const [rewritePreview, setRewritePreview] = useState<{ selection: EditSelection; replacement: string } | null>(null)
+  const [rewriteBusy, setRewriteBusy] = useState(false)
+  const [rewriteError, setRewriteError] = useState('')
+  const [rewriteStatus, setRewriteStatus] = useState('')
   const [isSaving, setIsSaving] = useState(false)
   const [saveError, setSaveError] = useState('')
   const [notice, setNotice] = useState('')
@@ -87,11 +99,13 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const [isCriticOpen, setIsCriticOpen] = useState(false)
   const generating = useRef(false)
   const paused = useRef(false)
+  const stageAbort = useRef<AbortController | null>(null)
   const autoStarted = useRef(false)
   const restored = useRef(false)
   const storageKey = `novel-draft:${storyId}`
   const deviceKey = 'novel-device-id'
   const deviceId = useRef('')
+  const proseRef = useRef<HTMLDivElement | null>(null)
 
   const { completion, complete, isLoading, setCompletion, error, stop } = useCompletion({
     id: storyId,
@@ -344,6 +358,85 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     }
   }, [complete, draft, draftText, instruction, isSaving, length, runEvaluation, saveError, segments, setCompletion, storyId])
 
+  const handleMultiStage = useCallback(async (resume?: Draft) => {
+    if (generating.current || isSaving || saveError) return
+    const marker = resume?.prompt.match(multiStageMarker)
+    if (resume && !marker) return
+    if (segments.length > 0) return
+    generating.current = true
+    paused.current = false
+    setIsGenerating(true)
+    setNotice('')
+    setSelectedId(null)
+    setCompletion('')
+    let workingDraft: Draft = resume || {
+      id: crypto.randomUUID(), sequence: 1, prompt: 'MULTI_STAGE:1:0', content: '',
+      cloudRevision: 0, deviceId: deviceId.current || crypto.randomUUID(), localDirty: true,
+    }
+    setDraft(workingDraft)
+    let stage = (marker ? Number(marker[1]) : 1) as 1 | 2 | 3
+    let offset = marker ? Number(marker[2]) : 0
+    if (offset > workingDraft.content.length) { setNotice('阶段草稿状态无效，请先保存或放弃草稿。'); generating.current = false; setIsGenerating(false); return }
+    try {
+      for (; stage <= 3; stage = (stage + 1) as 1 | 2 | 3) {
+        if (paused.current) throw new Error('已停止')
+        setCurrentStage(stage)
+        const controller = new AbortController()
+        stageAbort.current = controller
+        const response = await fetch('/api/generate/stage', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: controller.signal,
+          body: JSON.stringify({ requestId: crypto.randomUUID(), storyId, stage,
+            context: workingDraft.content.slice(0, offset), partial: workingDraft.content.slice(offset) }),
+        })
+        if (!response.ok) throw new Error(response.status === 402 ? `额度不足，第 ${stage} 阶段尚未生成；已收到的正文仍在草稿中。` : '阶段请求失败，已收到的正文仍在草稿中。')
+        const reader = response.body?.getReader()
+        if (!reader) throw new Error('未能连接创作服务，草稿已保留。')
+        const decoder = new TextDecoder()
+        let buffer = ''
+        let finished = false
+        const consumeLine = (line: string) => {
+          if (!line.trim()) return
+          const event = JSON.parse(line) as { type: 'delta' | 'finish' | 'error'; text?: string; message?: string }
+          if (event.type === 'delta' && event.text) {
+            workingDraft = { ...workingDraft, content: workingDraft.content + event.text, localDirty: true }
+            setDraft(previous => ({ ...workingDraft, cloudRevision: previous?.cloudRevision || workingDraft.cloudRevision }))
+          } else if (event.type === 'finish') finished = true
+          else if (event.type === 'error') throw new Error(event.message || '本阶段生成失败，草稿已保留。')
+        }
+        while (true) {
+          const { done, value } = await reader.read()
+          if (done) break
+          buffer += decoder.decode(value, { stream: true })
+          const lines = buffer.split('\n')
+          buffer = lines.pop() || ''
+          for (const line of lines) consumeLine(line)
+        }
+        buffer += decoder.decode()
+        if (buffer.trim()) consumeLine(buffer)
+        if (!finished) throw new Error('阶段连接中断，已收到的正文保留在草稿中。')
+        stageAbort.current = null
+        if (stage < 3) {
+          workingDraft = { ...workingDraft, content: workingDraft.content + '\n\n', prompt: `MULTI_STAGE:${stage + 1}:${workingDraft.content.length + 2}`, localDirty: true }
+          offset = workingDraft.content.length
+          setDraft(previous => ({ ...workingDraft, cloudRevision: previous?.cloudRevision || workingDraft.cloudRevision }))
+          try { localStorage.setItem(storageKey, JSON.stringify(workingDraft)) } catch { /* Cloud sync also keeps the draft. */ }
+        }
+      }
+      const finishedDraft = { ...workingDraft, content: filterProse(workingDraft.content, 'zh').filtered, prompt: '[Multi-stage auto generation]' }
+      setDraft(finishedDraft)
+      await persistDraft(finishedDraft)
+    } catch (cause) {
+      stageAbort.current?.abort()
+      setNotice(paused.current ? '已停止。正文保留在草稿中，可继续当前阶段。'
+        : cause instanceof Error ? cause.message : '生成中断，正文已保留在草稿中。')
+    } finally {
+      stageAbort.current = null
+      setCurrentStage(null)
+      generating.current = false
+      setIsGenerating(false)
+    }
+  }, [isSaving, persistDraft, saveError, segments.length, setCompletion, storageKey, storyId])
+
   const handleFetchSuggestions = useCallback(() => {
     if (fetchingSuggestions || segments.length === 0) return
     void fetchSuggestions(segments.at(-1)!.id)
@@ -435,11 +528,12 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   }
 
   useEffect(() => {
-    if (draftReady && !draft && initAutoStart && segments.length === 0 && !autoStarted.current) {
+    if (draftReady && !draft && (initAutoStart || initMultiStage) && segments.length === 0 && !autoStarted.current) {
       autoStarted.current = true
-      void handleGenerate(false, '请根据设定开始第一章，先写一个具体场景，让人物自然出场。')
+      if (initMultiStage) void handleMultiStage()
+      else void handleGenerate(false, '请根据设定开始第一章，先写一个具体场景，让人物自然出场。')
     }
-  }, [draftReady, draft, initAutoStart, segments.length, handleGenerate])
+  }, [draftReady, draft, initAutoStart, initMultiStage, segments.length, handleGenerate, handleMultiStage])
 
   const busy = isGenerating || isLoading || isSaving
   const nextSequence = segments.length ? Math.max(...segments.map(segment => segment.sequence)) + 1 : 1
@@ -447,7 +541,97 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const selectedChapter = segments[selectedIndex]
   const isLatestChapter = !selectedChapter || selectedIndex === segments.length - 1
   const visibleText = selectedChapter?.content || draftText
-  const statusLabel = isSaving ? '正在保存本章…' : draftText ? '正文正在逐段送达' : '正在等待第一段正文…'
+  const statusLabel = isSaving ? '正在保存本章…' : currentStage ? `${stageLabels[currentStage - 1]}（${currentStage}/3）` : draftText ? '正文正在逐段送达' : '正在等待第一段正文…'
+
+  useEffect(() => {
+    setEditSelection(null)
+    setRewritePreview(null)
+    setRewriteError('')
+  }, [selectedId, draft?.id])
+
+  const captureSelection = useCallback(() => {
+    if (busy || rewriteBusy || rewritePreview) return
+    const selection = window.getSelection()
+    if (!selection || selection.isCollapsed || selection.rangeCount === 0) return
+    const range = selection.getRangeAt(0)
+    if (!proseRef.current?.contains(range.commonAncestorContainer)) return
+    const text = selection.toString().trim()
+    if (text.length < 2) return
+    if (text.length > 2000) { setRewriteError('一次最多选中 2000 字。'); return }
+    const rect = range.getBoundingClientRect()
+    const span = findUniqueSelectedSpan(visibleText, text)
+    setEditSelection({
+      text, source: visibleText, span,
+      segmentId: selectedChapter?.id || null, draftId: selectedChapter ? null : draft?.id || null,
+      x: Math.min(Math.max(rect.left + rect.width / 2, 170), window.innerWidth - 170),
+      y: Math.max(8, rect.top - 48),
+    })
+    setRewriteStatus('')
+    setRewriteError(span ? '' : '这段文字无法在原文中唯一定位，请缩小选择范围。')
+  }, [busy, rewriteBusy, rewritePreview, visibleText, selectedChapter, draft])
+
+  useEffect(() => {
+    document.addEventListener('selectionchange', captureSelection)
+    return () => document.removeEventListener('selectionchange', captureSelection)
+  }, [captureSelection])
+
+  const startSelectionRewrite = async (mode: RewriteMode) => {
+    const selection = editSelection
+    if (!selection?.span || rewriteBusy) return
+    setRewriteBusy(true)
+    setRewritePreview(null)
+    setRewriteError('')
+    setRewriteStatus('')
+    try {
+      const response = await fetch('/api/rewrite-selection', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          storyId, mode, selectedText: selection.text,
+          before: selection.source.slice(Math.max(0, selection.span.start - 300), selection.span.start),
+          after: selection.source.slice(selection.span.end, selection.span.end + 300),
+        }),
+      })
+      if (!response.ok) throw new Error(response.status === 429 ? '改写请求太频繁，请稍后再试。' : '局部改写失败，请重试。')
+      const result = await response.json() as { replacement?: string }
+      if (!result.replacement?.trim()) throw new Error('模型没有返回可用正文，请重试。')
+      setRewritePreview({ selection, replacement: result.replacement.trim() })
+      setEditSelection(null)
+      window.getSelection()?.removeAllRanges()
+    } catch (error) {
+      setRewriteError(error instanceof Error ? error.message : '局部改写失败，请重试。')
+    } finally { setRewriteBusy(false) }
+  }
+
+  const applySelectionRewrite = async () => {
+    if (!rewritePreview) return
+    const { selection, replacement } = rewritePreview
+    if (!selection.span) return
+    const currentSource = selection.segmentId ? selectedChapter?.content : draftText
+    const currentId = selection.segmentId ? selectedChapter?.id : draft?.id
+    if (currentSource !== selection.source || currentId !== (selection.segmentId || selection.draftId)) {
+      setRewriteError('正文已发生变化，请重新划线。')
+      setRewritePreview(null)
+      return
+    }
+    const updated = replaceSourceSpan(selection.source, selection.span, replacement)
+    if (!updated.trim() || updated.length > 50000) { setRewriteError('改写后章节长度超出限制。'); return }
+    setRewriteBusy(true)
+    setRewriteError('')
+    try {
+      if (selection.segmentId) {
+        const saved = await replaceSavedSegment(storyId, selection.segmentId, selection.source, updated)
+        setSegments(previous => previous.map(segment => segment.id === saved.id ? { ...segment, content: saved.content } : segment))
+      } else {
+        setDraft(previous => previous?.id === selection.draftId ? { ...previous, content: updated, localDirty: true } : previous)
+        setCompletion('')
+      }
+      setRewritePreview(null)
+      setEditSelection(null)
+      setRewriteStatus('选中片段已替换。')
+    } catch (error) {
+      setRewriteError(error instanceof Error ? error.message : '替换失败，原文未改变。')
+    } finally { setRewriteBusy(false) }
+  }
   const discardDraft = async () => {
     if (draftText && !confirmDiscard) { setConfirmDiscard(true); return }
     setConfirmDiscard(false)
@@ -581,6 +765,10 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
 
       {busy && <ProgressStatus compact label={statusLabel} activeText={!!draftText && !isSaving}
         hint={isSaving ? '正在保存当前章节。' : draftText ? '收到内容就显示，不必等待整章完成。可以随时停止，稍后接着写。' : '正在连接创作服务。首段到达后会立即显示，可以随时停止等待。'} />}
+      {currentStage && <div role="status" className="space-y-1 text-xs text-amber-800">
+        <span>已完成 {currentStage - 1}/3 阶段；当前为第 {currentStage} 阶段。</span>
+        <div className="h-1.5 overflow-hidden rounded-full bg-amber-100"><div className="h-full bg-amber-600 transition-all" style={{ width: `${((currentStage - 1) / 3) * 100}%` }} /></div>
+      </div>}
       {!busy && justSaved && <p role="status" className="flex items-center gap-2 text-sm text-emerald-700"><Check aria-hidden="true" className="h-4 w-4" /> 本章已保存，可以继续创作。</p>}
 
       {!busy && draft && (saveError || notice || error) && (
@@ -610,7 +798,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
           </p>
           <div className="flex flex-wrap gap-2">
             {saveError ? <Button onClick={() => void persistDraft({ ...draft, content: draftText })}>重试保存</Button>
-              : <Button onClick={() => void handleGenerate(true)}><RotateCcw aria-hidden="true" className="h-4 w-4" />{draftText.trim() ? '接着写本章' : '重试本章'}</Button>}
+              : <Button onClick={() => void (multiStageMarker.test(draft.prompt) ? handleMultiStage(draft) : handleGenerate(true))}><RotateCcw aria-hidden="true" className="h-4 w-4" />{multiStageMarker.test(draft.prompt) ? '继续当前阶段' : draftText.trim() ? '接着写本章' : '重试本章'}</Button>}
             {!!draftText && <Button variant="outline" onClick={() => void copyDraft()}><Copy aria-hidden="true" className="h-4 w-4" />{copied ? '已复制' : '复制正文'}</Button>}
             {!saveError && !confirmDiscard && <Button variant="ghost" onClick={() => void discardDraft()}>放弃草稿</Button>}
             {!saveError && confirmDiscard && (
@@ -623,6 +811,20 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
           </div>
         </section>
       )}
+
+      {rewriteStatus && <p role="status" className="text-sm text-emerald-700">{rewriteStatus}</p>}
+      {rewriteError && <p role="alert" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">{rewriteError}</p>}
+      {rewritePreview && <section aria-label="局部改写预览" className="space-y-3 rounded-xl border border-amber-200 bg-amber-50 p-4">
+        <h3 className="text-sm font-semibold text-amber-950">局部改写预览</h3>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div><p className="mb-1 text-xs text-stone-500">原文</p><p className="whitespace-pre-wrap rounded-lg bg-white p-3 text-sm text-stone-700">{rewritePreview.selection.text}</p></div>
+          <div><p className="mb-1 text-xs text-stone-500">建议替换</p><p className="whitespace-pre-wrap rounded-lg bg-white p-3 text-sm text-stone-900">{rewritePreview.replacement}</p></div>
+        </div>
+        <div className="flex gap-2">
+          <Button type="button" disabled={rewriteBusy} onClick={() => void applySelectionRewrite()}>{rewriteBusy ? '正在替换…' : '替换选中内容'}</Button>
+          <Button type="button" variant="outline" disabled={rewriteBusy} onClick={() => setRewritePreview(null)}>取消</Button>
+        </div>
+      </section>}
 
       {(selectedChapter || draft) && (
         <article
@@ -643,7 +845,8 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
               第 {selectedChapter?.sequence || draft?.sequence} 章
             </h2>
           </div>
-          <div className={`prose max-w-none prose-p:indent-8 ${
+          {selectedChapter?.title && <h2 className="mb-6 mt-0 inline-block border-b border-stone-200 pb-2 text-xl font-bold opacity-80">{selectedChapter.title}</h2>}
+          <div ref={proseRef} className={`prose max-w-none prose-p:indent-8 ${
             theme === 'night' ? 'prose-invert text-stone-300' : 'prose-stone'
           } ${
             fontSize === 'sm'
@@ -652,9 +855,17 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
               ? 'prose-p:text-xl prose-p:leading-loose'
               : 'prose-p:text-lg prose-p:leading-loose'
           }`}>
-            {selectedChapter?.title && <h2 className="text-xl font-bold mb-6 mt-0 opacity-80 border-b border-stone-200 pb-2 inline-block">{selectedChapter.title}</h2>}
             <ReactMarkdown>{visibleText}</ReactMarkdown>
           </div>
+          {editSelection && !rewritePreview && !busy && <div role="toolbar" aria-label="划线微操"
+            onMouseDown={event => event.preventDefault()}
+            className="fixed z-40 flex max-w-[calc(100vw-16px)] items-center gap-1 rounded-xl border border-amber-200 bg-white p-1.5 shadow-xl"
+            style={{ left: editSelection.x, top: editSelection.y, transform: 'translateX(-50%)' }}>
+            <button type="button" disabled={!editSelection.span || rewriteBusy} onClick={() => void startSelectionRewrite('pressure')} className="rounded-lg px-2 py-1.5 text-xs font-medium hover:bg-amber-50 disabled:opacity-40">加重压迫</button>
+            <button type="button" disabled={!editSelection.span || rewriteBusy} onClick={() => void startSelectionRewrite('sensory')} className="rounded-lg px-2 py-1.5 text-xs font-medium hover:bg-amber-50 disabled:opacity-40">补充感官</button>
+            <button type="button" disabled={!editSelection.span || rewriteBusy} onClick={() => void startSelectionRewrite('show')} className="rounded-lg px-2 py-1.5 text-xs font-medium hover:bg-amber-50 disabled:opacity-40">Show Not Tell</button>
+            <button type="button" aria-label="关闭划线工具栏" onClick={() => { setEditSelection(null); setRewriteError('') }} className="rounded-lg px-1.5 py-1 text-xs text-stone-500 hover:bg-stone-100">✕</button>
+          </div>}
           {!selectedChapter && busy && !draftText && <div className="space-y-4" aria-hidden="true">
             {[100, 92, 97, 78].map(width => <div key={width} className="writing-skeleton h-3 rounded" style={{ width: `${width}%` }} />)}
           </div>}
@@ -794,18 +1005,18 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
                     : 'bg-stone-50 border-stone-200 text-stone-900 focus:bg-white'
                 }`}
               />
-              {isGenerating || isLoading ? <Button variant="outline" onClick={() => { paused.current = true; stop() }} className="mb-0.5 h-10"><Square aria-hidden="true" className="h-3 w-3" />停止</Button>
+              {isGenerating || isLoading ? <Button variant="outline" onClick={() => { paused.current = true; stageAbort.current?.abort(); stop() }} className="mb-0.5 h-10"><Square aria-hidden="true" className="h-3 w-3" />停止</Button>
                 : (
                   <div className="flex flex-col gap-2">
                     <Button
-                      onClick={() => draft ? (saveError ? void persistDraft({ ...draft, content: draftText }) : void handleGenerate(true)) : void handleGenerate()}
+                      onClick={() => draft ? (saveError ? void persistDraft({ ...draft, content: draftText }) : multiStageMarker.test(draft.prompt) ? void handleMultiStage(draft) : void handleGenerate(true)) : initMultiStage && !segments.length ? void handleMultiStage() : void handleGenerate()}
                       disabled={isSaving || !draftReady}
                       className={`mb-0.5 h-10 text-white shadow-xs ${
                         theme === 'night' ? 'bg-amber-600 hover:bg-amber-500' : 'bg-stone-900 hover:bg-stone-800'
                       }`}
                     >
                       {isSaving && <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" />}
-                      {isSaving ? '保存中…' : saveError ? '重试保存' : draft ? (draftText.trim() ? '接着写本章' : '重试本章') : `创作第 ${nextSequence} 章`}
+                      {isSaving ? '保存中…' : saveError ? '重试保存' : draft ? (multiStageMarker.test(draft.prompt) ? '继续当前阶段' : draftText.trim() ? '接着写本章' : '重试本章') : initMultiStage && !segments.length ? '重试三阶段生成' : `创作第 ${nextSequence} 章`}
                     </Button>
                     {draft && !!draftText.trim() && !saveError && (
                       <div className="flex flex-col gap-1.5">
@@ -857,7 +1068,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
               }
             </div>
             <p className={`text-[11px] text-center ${theme === 'night' ? 'text-stone-500' : 'text-stone-400'}`}>
-              短章更快进入正文 · 内容逐段流式显示 · 完成后自动保存
+              短章更快进入正文 · 内容逐段流式显示 · 完成后可质检并保存
             </p>
           </div>
         </div>

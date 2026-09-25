@@ -23,7 +23,7 @@ export default function CreateStorySubmit() {
         {pending ? (
           <>
             <Loader2 aria-hidden="true" className="h-5 w-5 animate-spin" />
-            <span>正在创建小说并构思第一章…</span>
+          <span>正在创建小说…</span>
           </>
         ) : (
           <>

@@ -1,0 +1,137 @@
+import { streamText } from 'ai'
+import { z } from 'zod'
+import { createClient } from '@/utils/supabase/server'
+import { getSupabaseAdmin } from '@/lib/supabase-admin'
+import { getAiModel } from '@/lib/ai-provider'
+import { getPromptProvider } from '@/lib/prompts'
+import { isLoreCardActive } from '@/lib/lore-activation'
+
+export const maxDuration = 60
+export const runtime = 'nodejs'
+
+const schema = z.object({
+  requestId: z.string().uuid(),
+  storyId: z.string().uuid(),
+  stage: z.union([z.literal(1), z.literal(2), z.literal(3)]),
+  context: z.string().max(50000),
+  partial: z.string().max(50000).default(''),
+}).superRefine((input, ctx) => {
+  if (input.stage > 1 && !input.context.trim()) ctx.addIssue({ code: 'custom', message: 'Previous stage is required' })
+  if (input.context.length + input.partial.length > 50000) ctx.addIssue({ code: 'custom', message: 'Chapter is too long' })
+})
+
+export async function POST(request: Request) {
+  const deadline = AbortSignal.timeout(52000)
+  const supabase = await createClient()
+  const { data: { user }, error: authError } = await supabase.auth.getUser()
+  if (authError || !user) return new Response('请先登录。', { status: 401 })
+
+  const parsed = schema.safeParse(await request.json().catch(() => null))
+  if (!parsed.success) return Response.json({ error: 'INVALID_REQUEST' }, { status: 400 })
+  const input = parsed.data
+  const { data: story, error: storyError } = await supabase.from('stories')
+    .select('id, premise, settings').eq('id', input.storyId).eq('user_id', user.id).single()
+  if (storyError || !story) return new Response('小说不存在或无权访问。', { status: 404 })
+  const { data: existing, error: segmentError } = await supabase.from('story_segments')
+    .select('id').eq('story_id', input.storyId).eq('sequence', 1).maybeSingle()
+  if (segmentError) return new Response('读取章节失败。', { status: 500 })
+  if (existing) return Response.json({ error: 'CHAPTER_ALREADY_SAVED' }, { status: 409 })
+  const { data: loreCards, error: loreError } = await supabase.from('lore_cards')
+    .select('name, aliases, category, content, entity_state, pinned').eq('story_id', input.storyId)
+  if (loreError) return new Response('读取设定集失败。', { status: 500 })
+
+  let provider
+  let admin
+  try { provider = await getAiModel(); admin = getSupabaseAdmin() }
+  catch (error) {
+    console.error('[ai.stage.config]', error instanceof Error ? error.message : 'unknown')
+    return new Response('AI 创作服务暂未配置。', { status: 503 })
+  }
+
+  const reservation = await supabase.rpc('reserve_generation', {
+    p_request_id: input.requestId, p_story_id: input.storyId, p_kind: 'chapter',
+  })
+  if (reservation.error) {
+    const message = reservation.error.message.toLowerCase()
+    return Response.json({ error: message.includes('insufficient') ? 'INSUFFICIENT_CREDITS' : 'RESERVATION_FAILED' },
+      { status: message.includes('insufficient') ? 402 : 400 })
+  }
+  if (reservation.data?.[0]?.request_status !== 'reserved') {
+    return Response.json({ error: 'REQUEST_ALREADY_PROCESSED' }, { status: 409 })
+  }
+  const { data: claim, error: claimError } = await admin.rpc('mark_generation_running', { p_request_id: input.requestId })
+  if (claimError || claim !== 'claimed') return Response.json({ error: 'REQUEST_ALREADY_RUNNING' }, { status: 409 })
+
+  const settings = (story.settings || {}) as Record<string, unknown>
+  const prompts = getPromptProvider(typeof settings.language === 'string' ? settings.language : 'zh')
+  const searchText = `${settings.opening || ''}\n${input.context}\n${input.partial}`
+  const loreText = (loreCards || []).filter(card => isLoreCardActive(card, searchText))
+    .sort((left, right) => Number(right.pinned) - Number(left.pinned))
+    .map(card => `${card.pinned ? `[全局常驻角色：${card.name}。即使只出现代词，也应保持身份与性格；不要擅自改名。]\n` : ''}${prompts.formatLoreCard(card.name, card.category, card.content, card.entity_state)}`).join('\n')
+  const prompt = prompts.buildMultiStagePrompt({
+    stage: input.stage,
+    premise: story.premise || '',
+    instruction: typeof settings.opening === 'string' ? settings.opening : '',
+    context: input.context,
+    loreText,
+  }) + (input.partial ? `\n\n[本阶段已生成的正文]\n${input.partial}\n\n请只从断点继续本阶段，不重复已有正文。` : '')
+  const encoder = new TextEncoder()
+  let hadOutput = false
+  let hasText = false
+  let settled = false
+  const settle = async (reason: string) => {
+    if (settled) return
+    settled = true
+    const { data, error } = await admin.rpc('settle_generation', {
+      p_request_id: input.requestId, p_had_output: hadOutput, p_error_code: reason,
+    })
+    if (error || data === 'running' || data === 'refund_pending') {
+      console.error('[ai.stage.settle]', { requestId: input.requestId, error: error?.message || String(data) })
+    }
+  }
+
+  return new Response(new ReadableStream({
+    async start(controller) {
+      const write = (event: { type: 'delta'; text: string } | { type: 'finish' } | { type: 'error'; message: string }) => {
+        try { controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`)) }
+        catch { /* The reader disconnected; settlement still runs below. */ }
+      }
+      try {
+        const result = streamText({
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          model: provider.model as any, system: prompts.getSystemPrompt(), prompt,
+          temperature: 0.7, maxOutputTokens: input.stage === 3 ? 5000 : 4000,
+          maxRetries: 0,
+          abortSignal: AbortSignal.any([request.signal, deadline]),
+        })
+        let finishReason: string | undefined
+        for await (const part of result.fullStream) {
+          if (part.type === 'text-delta' && part.text) {
+            hasText ||= !!part.text.trim()
+            if (!hadOutput) {
+              hadOutput = true
+              const { error } = await admin.rpc('mark_generation_output', { p_request_id: input.requestId })
+              if (error) console.error('[ai.stage.output-marker]', error.message)
+            }
+            write({ type: 'delta', text: part.text })
+          } else if (part.type === 'finish') finishReason = part.finishReason
+          else if (part.type === 'error') throw part.error
+          else if (part.type === 'abort') throw new Error('stage aborted')
+        }
+        if (!hasText || finishReason !== 'stop') {
+          await settle(`finish:${finishReason || 'incomplete'}`)
+          write({ type: 'error', message: hasText ? '本阶段未完整结束，正文已保留。' : '本阶段没有生成正文，请重试。' })
+        } else {
+          await settle('finish:stop')
+          write({ type: 'finish' })
+        }
+      } catch (error) {
+        await settle('stream_error')
+        console.error('[ai.stage.stream]', { requestId: input.requestId, error: error instanceof Error ? error.message : 'unknown' })
+        write({ type: 'error', message: '生成中断，已收到的正文会保留。' })
+      } finally {
+        try { controller.close() } catch { /* The reader disconnected. */ }
+      }
+    },
+  }), { headers: { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-cache, no-transform', 'X-Accel-Buffering': 'no' } })
+}

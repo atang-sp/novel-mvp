@@ -32,6 +32,12 @@ if (fs.existsSync(localLib)) {
         if(window.failAfterSave){window.failAfterSave=false;throw new Error('lost save acknowledgement')}
         return saved;
       }
+      export async function replaceSavedSegment(story,id,expectedContent,newContent){
+        const all=JSON.parse(localStorage.getItem('chapters'));
+        const chapter=all.find(item=>item.id===id);
+        if(!chapter||chapter.content!==expectedContent)throw new Error('chapter changed');
+        chapter.content=newContent;localStorage.setItem('chapters',JSON.stringify(all));return chapter;
+      }
       export async function saveDraftToCloud(story,draft){return {success:true,conflict:false,revision:(draft.cloudRevision||0)+1}}
       export async function deleteCloudDraft(){}
       export async function submitFeedback(){return {success:true}}
@@ -61,6 +67,7 @@ if (fs.existsSync(localLib)) {
       res.end(); return;
     }
     if (req.url === '/api/suggest-plot') { res.setHeader('Content-Type', 'application/json'); res.end('[]'); return; }
+    if (req.url === '/api/evaluate') { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify({ final_score: 90, base_score: 100, evaluations: [], feedback: '通过', needsRevision: false })); return; }
     res.setHeader('Content-Type', 'text/html'); res.end('<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/styles.css"><body class="bg-stone-50"><main class="max-w-3xl mx-auto px-4 py-8"><div id="root"></div></main><script src="/bundle.js"></script></body></html>');
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -77,13 +84,20 @@ if (fs.existsSync(localLib)) {
     });
     const saved = () => page.getByText('本章已保存，可以继续创作。', { exact: true }).waitFor();
     const count = () => page.evaluate(() => JSON.parse(localStorage.getItem('chapters')).length);
+    const saveCurrentDraft = async () => {
+      await page.getByRole('button', { name: '直接保存（跳过记忆提取）' }).click();
+      await saved();
+    };
     await page.getByRole('button', { name: '上一章' }).click();
     await page.reload(); await page.getByRole('heading', { name: '第 1 章', exact: true }).waitFor();
+    await page.getByRole('button', { name: /前往最新章节/ }).click();
     await page.getByRole('button', { name: '创作第 3 章' }).click();
     await page.getByText(/第1次请求的第一段/).waitFor();
     assert.equal(await page.getByRole('button', { name: '停止', exact: true }).isVisible(), true);
     assert.ok(!(await page.locator('article').innerText()).includes('第二段随后'));
-    await saved(); assert.equal(await count(), 3);
+    await page.getByRole('button', { name: '直接保存（跳过记忆提取）' }).waitFor();
+    assert.equal(await count(), 2);
+    await saveCurrentDraft(); assert.equal(await count(), 3);
     assert.equal(lastRequest.sequence, 3); assert.match(lastRequest.instruction, /继续推进剧情/);
 
     mode = 'length'; await page.getByRole('button', { name: '创作第 4 章' }).click();
@@ -92,14 +106,14 @@ if (fs.existsSync(localLib)) {
     await page.reload(); await page.getByText(/第2次请求的第一段/).waitFor(); assert.match(await page.locator('article').innerText(), /第2次请求的第一段/);
     assert.equal(requests, 2);
     mode = 'success'; await page.getByRole('button', { name: '接着写本章', exact: true }).first().click();
-    await saved(); assert.equal(await count(), 4); assert.match(lastRequest.continuation, /第2次请求的第一段/);
+    await saveCurrentDraft(); assert.equal(await count(), 4); assert.match(lastRequest.continuation, /第2次请求的第一段/);
     assert.match(await page.locator('article').innerText(), /第2次请求的第一段/);
     assert.match(await page.locator('article').innerText(), /第3次请求的第一段/);
 
     mode = 'empty'; await page.getByRole('button', { name: '创作第 5 章' }).click();
     await page.getByRole('alert').waitFor(); assert.match(await page.getByRole('alert').innerText(), /没有收到正文/);
     assert.equal(await count(), 4);
-    mode = 'success'; await page.getByRole('button', { name: '重试本章', exact: true }).first().click(); await saved(); assert.equal(await count(), 5);
+    mode = 'success'; await page.getByRole('button', { name: '重试本章', exact: true }).first().click(); await saveCurrentDraft(); assert.equal(await count(), 5);
 
     mode = 'slow'; await page.getByRole('button', { name: '创作第 6 章' }).click();
     await page.getByText(/第6次请求的第一段/).waitFor(); await page.getByRole('button', { name: '停止', exact: true }).click();
@@ -110,10 +124,12 @@ if (fs.existsSync(localLib)) {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.screenshot({ path: path.join(root, '.test-artifacts/reader-mobile.png'), fullPage: true });
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
-    await page.reload(); await page.getByRole('button', { name: '保存当前内容为本章', exact: true }).click(); await saved(); assert.equal(await count(), 6);
+    await page.reload(); await saveCurrentDraft(); assert.equal(await count(), 6);
 
     mode = 'success'; await page.evaluate(() => { window.failAfterSave = true; });
-    await page.getByRole('button', { name: '创作第 7 章' }).click(); await page.getByRole('alert').waitFor();
+    await page.getByRole('button', { name: '创作第 7 章' }).click();
+    await page.getByRole('button', { name: '直接保存（跳过记忆提取）' }).click();
+    await page.getByRole('alert').waitFor();
     assert.equal(await count(), 7); await page.getByRole('button', { name: '重试保存', exact: true }).first().click(); await saved(); assert.equal(await count(), 7);
     assert.deepEqual(errors, []);
     console.log('PASS: chapter navigation, first paragraph before completion, truncation/empty handling, local recovery, continuation, stop, partial save, idempotent retry, mobile layout. Fixture AI and persistence.');

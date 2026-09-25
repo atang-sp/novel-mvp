@@ -1,0 +1,116 @@
+const esbuild = require('esbuild')
+const { chromium } = require('playwright')
+const http = require('node:http')
+const path = require('node:path')
+const assert = require('node:assert/strict')
+
+const root = path.resolve(__dirname, '..')
+const localLib = path.join(process.env.HOME || '', '.local/lib')
+process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boolean).join(':')
+
+;(async () => {
+  const bundle = await esbuild.build({ stdin: { contents: `
+    import React from 'react'; import { createRoot } from 'react-dom/client';
+    import Reader from './src/app/[locale]/stories/[id]/ReaderClient';
+    createRoot(document.getElementById('root')).render(<Reader storyId="00000000-0000-4000-8000-000000000001" title="三阶段测试" initialSegments={[]} premise="成年人在办公室对峙。" initMultiStage />);
+  `, loader: 'tsx', resolveDir: root }, bundle: true, write: false, format: 'iife', jsx: 'automatic',
+  alias: { '@': root + '/src' },
+  define: { 'process.env.NEXT_PUBLIC_SUPABASE_URL': '"http://127.0.0.1:54321"', 'process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY': '"test-key"' },
+  plugins: [{ name: 'mock-actions', setup(build) {
+    build.onResolve({ filter: /actions$/ }, args => args.importer.endsWith('ReaderClient.tsx') || args.importer.endsWith('StoryShareModal.tsx') ? { path: 'actions', namespace: 'fixture' } : undefined)
+    build.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({ loader: 'js', contents: `
+      export async function saveSegment(story, content, prompt, sequence, id) {
+        localStorage.setItem('savedChapter', JSON.stringify({ content, prompt, sequence, id }));
+        return { id, content, sequence };
+      }
+      export async function replaceSavedSegment(story, id, expectedContent, newContent) {
+        const saved = JSON.parse(localStorage.getItem('savedChapter'));
+        if (saved.id !== id || saved.content !== expectedContent) throw new Error('章节已变化');
+        saved.content = newContent; localStorage.setItem('savedChapter', JSON.stringify(saved));
+        return { id, content: newContent, sequence: saved.sequence };
+      }
+      export async function saveDraftToCloud(story, draft) { return { success: true, conflict: false, revision: (draft.cloudRevision || 0) + 1 }; }
+      export async function deleteCloudDraft() {}
+      export async function submitFeedback() { return { success: true }; }
+      export async function toggleStoryPublic() { return { success: true, isPublic: false }; }
+    ` }))
+  } }] })
+  const requests = []
+  const rewriteModes = []
+  let stageTwoAttempts = 0
+  const server = http.createServer(async (req, res) => {
+    if (req.url === '/bundle.js') { res.setHeader('Content-Type', 'text/javascript'); res.end(bundle.outputFiles[0].text); return }
+    if (req.url === '/api/generate/stage') {
+      let body = ''; for await (const chunk of req) body += chunk
+      const input = JSON.parse(body); requests.push(input)
+      res.writeHead(200, { 'Content-Type': 'application/x-ndjson' })
+      const event = item => res.write(`${JSON.stringify(item)}\n`)
+      if (input.stage === 1) { event({ type: 'delta', text: '铺垫。' }); event({ type: 'finish' }) }
+      if (input.stage === 2) {
+        stageTwoAttempts++
+        if (stageTwoAttempts === 1) { event({ type: 'delta', text: '对峙前半。' }); await new Promise(resolve => setTimeout(resolve, 250)); event({ type: 'error', message: '阶段连接中断' }) }
+        else { event({ type: 'delta', text: '对峙后半。' }); event({ type: 'finish' }) }
+      }
+      if (input.stage === 3) { event({ type: 'delta', text: '清算。' }); event({ type: 'finish' }) }
+      res.end(); return
+    }
+    if (req.url === '/api/rewrite-selection') {
+      let body = ''; for await (const chunk of req) body += chunk
+      const input = JSON.parse(body); rewriteModes.push(input.mode)
+      res.setHeader('Content-Type', 'application/json')
+      res.end(JSON.stringify({ replacement: `${input.mode}${rewriteModes.length}改写后的动作。` })); return
+    }
+    if (req.url === '/api/suggest-plot') { res.setHeader('Content-Type', 'application/json'); res.end('[]'); return }
+    res.setHeader('Content-Type', 'text/html'); res.end('<html lang="zh-CN"><meta charset="utf-8"><style>[role="toolbar"]{position:fixed;background:white;z-index:40}</style><div id="root"></div><script src="/bundle.js"></script></html>')
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  let browser
+  try {
+    browser = await chromium.launch({ headless: true, args: ['--no-sandbox'] })
+    const page = await browser.newPage()
+    const errors = []; page.on('pageerror', error => errors.push(error.message))
+    await page.goto(`http://127.0.0.1:${server.address().port}`)
+    await page.getByText('已完成 1/3 阶段；当前为第 2 阶段。').waitFor({ timeout: 10000 })
+    await page.getByRole('alert').filter({ hasText: '阶段连接中断' }).waitFor({ timeout: 10000 })
+    assert.equal(requests.length, 2)
+    assert.equal(requests[1].context, '铺垫。\n\n')
+    assert.equal(await page.locator('article').innerText().then(text => text.includes('对峙前半')), true)
+    await page.locator('article .prose p').nth(1).scrollIntoViewIfNeeded()
+    await page.evaluate(() => {
+      const node = document.querySelectorAll('article .prose p')[1].firstChild
+      const range = document.createRange(); range.selectNodeContents(node)
+      const selection = window.getSelection(); selection.removeAllRanges(); selection.addRange(range)
+      document.dispatchEvent(new Event('selectionchange'))
+    })
+    await page.getByRole('button', { name: '补充感官', exact: true }).click()
+    await page.getByRole('button', { name: '替换选中内容' }).click()
+    await page.waitForFunction(() => (localStorage.getItem('novel-draft:00000000-0000-4000-8000-000000000001') || '').includes('sensory1改写后的动作。'))
+    await page.reload()
+    await page.getByRole('button', { name: '继续当前阶段' }).first().click()
+    await page.getByText('本章已保存，可以继续创作。', { exact: true }).waitFor({ timeout: 10000 })
+    assert.deepEqual(requests.map(item => item.stage), [1, 2, 2, 3])
+    assert.equal(requests[2].partial, 'sensory1改写后的动作。')
+    assert.match(requests[3].context, /对峙后半/)
+    const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('savedChapter')))
+    assert.equal(saved.sequence, 1)
+    assert.match(saved.content, /铺垫。.*sensory1改写后的动作。.*对峙后半。.*清算。/s)
+    for (const [mode, label] of [['pressure', '加重压迫'], ['sensory', '补充感官'], ['show', 'Show Not Tell']]) {
+      await page.locator('article .prose p').first().scrollIntoViewIfNeeded()
+      await page.evaluate(() => {
+        const node = document.querySelector('article .prose p').firstChild
+        const range = document.createRange(); range.selectNodeContents(node)
+        const selection = window.getSelection(); selection.removeAllRanges(); selection.addRange(range)
+        document.dispatchEvent(new Event('selectionchange'))
+      })
+      await page.getByRole('toolbar', { name: '划线微操' }).waitFor()
+      await page.getByRole('button', { name: label, exact: true }).click()
+      await page.getByRole('region', { name: '局部改写预览' }).waitFor()
+      await page.getByRole('button', { name: '替换选中内容' }).click()
+      await page.getByText('选中片段已替换。').waitFor()
+      assert.match(await page.evaluate(() => JSON.parse(localStorage.getItem('savedChapter')).content), new RegExp(`${mode}${rewriteModes.length}改写后的动作`))
+    }
+    assert.deepEqual(rewriteModes, ['sensory', 'pressure', 'sensory', 'show'])
+    assert.deepEqual(errors, [])
+    console.log('PASS: staged recovery, all three selection actions, draft and saved chapter replacement')
+  } finally { if (browser) await browser.close(); server.closeAllConnections(); server.close() }
+})().catch(error => { console.error(error); process.exitCode = 1 })

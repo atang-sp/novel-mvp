@@ -58,6 +58,7 @@ export default async function StoryReaderPage({
         premise={story.premise || ''}
         initialChapter={Number(query.chapter) || undefined}
         initAutoStart={query.init === 'true'}
+        initMultiStage={query.init === 'multi'}
         initialIsPublic={!!story.is_public}
       />
     </div>

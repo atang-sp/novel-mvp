@@ -34,6 +34,7 @@ jobs:
       - run: npm audit --omit=dev --audit-level=high
       - run: npx playwright install --with-deps chromium
       - run: npm run test:ui
+      - run: npm run test:p0-ui
       - run: supabase start
       - run: supabase db reset
       - run: supabase test db

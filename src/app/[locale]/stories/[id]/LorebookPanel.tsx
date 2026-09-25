@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { Label } from '@/components/ui/label'
-import { X, Plus, Trash2, BookOpen } from 'lucide-react'
+import { X, Plus, Trash2, BookOpen, Pin } from 'lucide-react'
 
 export type LoreCard = {
   id: string
@@ -15,6 +15,7 @@ export type LoreCard = {
   category: string
   content: string
   entity_state?: Record<string, string>
+  pinned: boolean
 }
 
 export default function LorebookPanel({ storyId, onClose }: { storyId: string, onClose: () => void }) {
@@ -29,6 +30,8 @@ export default function LorebookPanel({ storyId, onClose }: { storyId: string, o
   const [aliases, setAliases] = useState('')
   const [category, setCategory] = useState('character')
   const [content, setContent] = useState('')
+  const [pinned, setPinned] = useState(false)
+  const [pinPending, setPinPending] = useState<string | null>(null)
 
   useEffect(() => {
     const fetchCards = async () => {
@@ -49,16 +52,35 @@ export default function LorebookPanel({ storyId, onClose }: { storyId: string, o
       name,
       aliases: aliases.split(',').map(s => s.trim()).filter(Boolean),
       category,
-      content
+      content,
+      pinned: category === 'character' && pinned,
     }
     const { data, error } = await supabase.from('lore_cards').insert([newCard]).select().single()
     if (data) {
       setCards([data, ...cards])
       setIsAdding(false)
-      setName(''); setAliases(''); setContent(''); setCategory('character')
+      setName(''); setAliases(''); setContent(''); setCategory('character'); setPinned(false)
     } else {
       console.error(error)
       setErrorMessage(error?.code === '23505' ? '同名设定已存在。' : '保存失败，未修改当前列表。')
+    }
+  }
+
+  const handleTogglePin = async (card: LoreCard) => {
+    if (pinPending) return
+    setPinPending(card.id)
+    const next = !card.pinned
+    setErrorMessage('')
+    setCards(previous => previous.map(item => item.id === card.id ? { ...item, pinned: next } : item))
+    try {
+      const { data, error } = await supabase.from('lore_cards').update({ pinned: next, updated_at: new Date().toISOString() })
+        .eq('id', card.id).eq('story_id', storyId).select('id, pinned').single()
+      if (error || !data) throw new Error('pin update failed')
+    } catch {
+      setCards(previous => previous.map(item => item.id === card.id ? { ...item, pinned: card.pinned } : item))
+      setErrorMessage('常驻设置保存失败，已恢复原状态。')
+    } finally {
+      setPinPending(null)
     }
   }
 
@@ -109,6 +131,10 @@ export default function LorebookPanel({ storyId, onClose }: { storyId: string, o
               <Label>设定描述</Label>
               <Textarea placeholder="描述具体设定，越具体越好..." className="h-24" value={content} onChange={e => setContent(e.target.value)} />
             </div>
+            {category === 'character' && <label className="flex items-center gap-2 text-sm text-stone-700">
+              <input type="checkbox" checked={pinned} onChange={event => setPinned(event.target.checked)} />
+              全局常驻：每次生成章节都注入此角色设定
+            </label>}
             <div className="flex gap-2 justify-end">
               <Button variant="ghost" size="sm" onClick={() => setIsAdding(false)}>取消</Button>
               <Button size="sm" onClick={handleSave} disabled={!name || !content}>保存</Button>
@@ -135,6 +161,13 @@ export default function LorebookPanel({ storyId, onClose }: { storyId: string, o
                     {card.aliases && card.aliases.length > 0 && (
                       <p className="text-xs text-stone-400 mt-0.5">别名: {card.aliases.join(', ')}</p>
                     )}
+                    {card.category === 'character' && <button type="button" aria-pressed={!!card.pinned}
+                      aria-label={`${card.pinned ? '取消常驻' : '全局常驻'}：${card.name}`}
+                      disabled={pinPending === card.id}
+                      onClick={() => void handleTogglePin(card)}
+                      className={`mt-2 inline-flex items-center gap-1 rounded px-2 py-1 text-xs ${card.pinned ? 'bg-amber-100 text-amber-900' : 'bg-stone-100 text-stone-600'}`}>
+                      <Pin className="h-3 w-3" />{card.pinned ? '已全局常驻' : '全局常驻'}
+                    </button>}
                   </div>
                   <Button variant="ghost" size="icon" className="h-6 w-6 text-red-500 opacity-0 group-hover:opacity-100 transition-opacity" onClick={() => handleDelete(card.id)}>
                     <Trash2 className="w-3.5 h-3.5" />

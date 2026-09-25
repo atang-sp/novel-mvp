@@ -72,6 +72,7 @@ npm run bootstrap -- --admin-email owner@example.com --invite-count 10 --credits
 ```bash
 npm test
 npm run test:ui
+npm run test:p0-ui
 npx tsc --noEmit
 npm run lint
 npm run build

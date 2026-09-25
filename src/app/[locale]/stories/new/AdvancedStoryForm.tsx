@@ -2,7 +2,7 @@
 
 import { useState } from 'react'
 import { useRouter } from '@/i18n/routing'
-import { generateMultiStageStory } from './actions'
+import { createStoryForGeneration } from './actions'
 import CreateStorySubmit from './CreateStorySubmit'
 import { getCharacterPresets, getOpeningPresets } from '@/lib/presets'
 import { Input } from '@/components/ui/input'
@@ -18,36 +18,19 @@ export default function AdvancedStoryForm() {
 
   const router = useRouter()
   const [generating, setGenerating] = useState(false)
-  const [generatedContent, setGeneratedContent] = useState('')
-  const [currentStage, setCurrentStage] = useState<{stage: number, label: string} | null>(null)
   const [errorMsg, setErrorMsg] = useState('')
 
   const onSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault()
     setGenerating(true)
     setErrorMsg('')
-    setGeneratedContent('')
-    
     try {
       const formData = new FormData(e.currentTarget)
-      const eventStream = await generateMultiStageStory(formData)
-      
-      for await (const event of eventStream) {
-        if (!event) continue;
-        if (event.type === 'stage_change') {
-          setCurrentStage({ stage: event.stage, label: event.label })
-        } else if (event.type === 'text_delta') {
-          setGeneratedContent(prev => prev + event.text)
-        } else if (event.type === 'finish') {
-          setCurrentStage(null)
-          router.push(`/stories/${event.storyId}`)
-        } else if (event.type === 'error') {
-          setErrorMsg(event.message)
-          setGenerating(false)
-        }
-      }
-    } catch {
-      setErrorMsg('生成失败，请重试')
+      const result = await createStoryForGeneration(formData)
+      if ('error' in result) throw new Error(result.error)
+      router.push(`/stories/${result.id}?init=multi`)
+    } catch (error) {
+      setErrorMsg(error instanceof Error ? error.message : '创建小说失败，请稍后重试。')
       setGenerating(false)
     }
   }
@@ -212,19 +195,8 @@ export default function AdvancedStoryForm() {
           <div className="flex flex-col space-y-2">
             <h3 className="text-lg font-bold text-amber-900 flex items-center gap-2">
               <span className="animate-spin text-amber-600">🌀</span>
-              {currentStage ? currentStage.label : '准备生成中...'}
+              正在创建小说，完成后将进入三阶段生成…
             </h3>
-            {currentStage && (
-              <div className="w-full bg-amber-200/50 rounded-full h-2 mt-2 overflow-hidden">
-                <div 
-                  className="bg-amber-600 h-2 rounded-full transition-all duration-500" 
-                  style={{ width: `${(currentStage.stage / 3) * 100}%` }}
-                ></div>
-              </div>
-            )}
-            <div className="mt-4 prose prose-sm max-w-none text-stone-700 whitespace-pre-wrap h-64 overflow-y-auto border border-amber-200 rounded-xl p-4 bg-white shadow-inner">
-              {generatedContent || 'AI 正在提笔...'}
-            </div>
           </div>
         </section>
       )}
@@ -234,7 +206,7 @@ export default function AdvancedStoryForm() {
       <div className="space-y-2 pt-2">
         <CreateStorySubmit />
         <p className="text-xs text-stone-400 text-center">
-          选定角色后，AI 将在后续所有章节中严格遵守该角色的身份、语气与心理软肋。
+          第一章分三阶段生成，每阶段消耗 1 点额度；中断时已生成正文会保存在草稿中。
         </p>
       </div>
       )}

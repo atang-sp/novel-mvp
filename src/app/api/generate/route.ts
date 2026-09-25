@@ -6,6 +6,7 @@ import { getAiModel } from '@/lib/ai-provider'
 import { chapterStreamResponse } from '@/lib/chapter-stream'
 import { chapterLengths } from '@/lib/chapter-lengths'
 import { getPromptProvider } from '@/lib/prompts'
+import { isLoreCardActive } from '@/lib/lore-activation'
 
 export const maxDuration = 60
 export const runtime = 'nodejs'
@@ -35,7 +36,7 @@ export async function POST(request: Request) {
   const [{ data: story, error: storyError }, { data: recentSegments, error: segmentsError }, { data: loreCards, error: loreError }] = await Promise.all([
     supabase.from('stories').select('id, premise, long_term_outline, settings').eq('id', input.storyId).eq('user_id', user.id).single(),
     supabase.from('story_segments').select('sequence, title, content').eq('story_id', input.storyId).order('sequence', { ascending: false }).limit(3),
-    supabase.from('lore_cards').select('name, aliases, category, content, entity_state').eq('story_id', input.storyId),
+    supabase.from('lore_cards').select('name, aliases, category, content, entity_state, pinned').eq('story_id', input.storyId),
   ])
   if (storyError || !story) return new Response('小说不存在或无权访问。', { status: 404 })
   if (segmentsError || loreError) return new Response('读取小说上下文失败。', { status: 500 })
@@ -69,8 +70,9 @@ export async function POST(request: Request) {
   const orderedSegments = [...(recentSegments || [])].reverse()
   const priorText = orderedSegments.map(segment => prompts.formatChapterSegment(segment.sequence, segment.title, segment.content)).join('\n\n') || '无'
   const searchText = `${input.instruction}\n${input.continuation || ''}\n${orderedSegments.at(-1)?.content || ''}`.toLowerCase()
-  const activeLore = (loreCards || []).filter(card => [card.name, ...(card.aliases || [])].some(name => searchText.includes(String(name).toLowerCase())))
-  const loreText = activeLore.map(card => prompts.formatLoreCard(card.name, card.category, card.content, card.entity_state)).join('\n') || '无'
+  const activeLore = (loreCards || []).filter(card => isLoreCardActive(card, searchText))
+    .sort((left, right) => Number(right.pinned) - Number(left.pinned))
+  const loreText = activeLore.map(card => `${card.pinned ? `[全局常驻角色：${card.name}。即使只出现代词，也应保持身份与性格；不要擅自改名。]\n` : ''}${prompts.formatLoreCard(card.name, card.category, card.content, card.entity_state)}`).join('\n') || '无'
   
   const prompt = prompts.buildGenerationPrompt({
     premise: story.premise || '',

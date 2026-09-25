@@ -67,6 +67,29 @@ export async function saveSegment(storyId: string, content: string, promptUsed: 
   return data as { id: string; content: string; sequence: number; title?: string }
 }
 
+export async function replaceSavedSegment(storyId: string, segmentId: string, expectedContent: string, newContent: string) {
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) throw new Error('请先登录。')
+  if (!uuidSchema.safeParse(storyId).success || !uuidSchema.safeParse(segmentId).success
+    || !expectedContent || expectedContent.length > 50000 || !newContent.trim() || newContent.length > 50000) {
+    throw new Error('局部修改内容无效。')
+  }
+  const { data, error } = await supabase.rpc('replace_story_segment', {
+    p_story_id: storyId, p_segment_id: segmentId,
+    p_expected_content: expectedContent, p_new_content: newContent,
+  }).single()
+  if (error || !data) {
+    if (error?.code === 'P0001') throw new Error('章节已在其他位置修改，请刷新后重新划线。')
+    console.error('[chapter.selection-rewrite.save]', error?.message || 'no row returned')
+    throw new Error('局部修改保存失败，原文未改变。')
+  }
+  revalidatePath(`/stories/${storyId}`)
+  revalidatePath('/stories')
+  const saved = data as { segment_id: string; updated_content: string; segment_sequence: number }
+  return { id: saved.segment_id, content: saved.updated_content, sequence: saved.segment_sequence }
+}
+
 export async function toggleStoryPublic(storyId: string, input: boolean | { isPublic: boolean; publicSummary?: string; adultsConfirmed?: boolean; consentConfirmed?: boolean }) {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
