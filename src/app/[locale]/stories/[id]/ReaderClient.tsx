@@ -102,9 +102,14 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const [showStudioForPast, setShowStudioForPast] = useState(false)
   const [evalResult, setEvalResult] = useState<EvalResult | null>(null)
   const [evaluatedContent, setEvaluatedContent] = useState<string | null>(null)
+  const [evaluatedSourceId, setEvaluatedSourceId] = useState<string | null>(null)
   const [isEvaluating, setIsEvaluating] = useState(false)
   const [isRefining, setIsRefining] = useState(false)
+  const [refineMessage, setRefineMessage] = useState('')
+  const [refineFailed, setRefineFailed] = useState(false)
   const [isCriticOpen, setIsCriticOpen] = useState(false)
+  const evaluationRequestId = useRef(0)
+  const reviewAndSaveInFlight = useRef(false)
   const generating = useRef(false)
   const paused = useRef(false)
   const stageAbort = useRef<AbortController | null>(null)
@@ -240,8 +245,12 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   }, [memoryUpdate?.sequence, memoryUpdate?.status, storyId])
 
   const selectChapter = useCallback((chapter: Segment) => {
+    evaluationRequestId.current += 1
+    setIsEvaluating(false)
     setSelectedId(chapter.id)
     setShowStudioForPast(false)
+    setRefineMessage('')
+    setRefineFailed(false)
     const url = new URL(window.location.href)
     url.searchParams.set('chapter', String(chapter.sequence))
     url.searchParams.delete('init')
@@ -349,82 +358,121 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     return true
   }, [storyId, storageKey, selectChapter, setCompletion, fetchSuggestions, isPublic, t])
 
-  const runEvaluation = useCallback(async (text: string, saved?: { id: string; sequence: number }): Promise<EvalResult | null> => {
+  const runEvaluation = useCallback(async (text: string, saved?: { id: string; sequence: number }, draftTarget?: { id: string; sequence: number }): Promise<EvalResult | null> => {
+    const requestId = ++evaluationRequestId.current
+    const sourceId = saved?.id || draftTarget?.id || draft?.id || null
+    const sequence = saved?.sequence || draftTarget?.sequence || draft?.sequence || segments.length + 1
     if (text.trim().length < 10) {
+      setIsEvaluating(false)
       setEvalResult(incompleteReview(t('incompleteReview')))
       setEvaluatedContent(text.trim())
+      setEvaluatedSourceId(sourceId)
       setIsCriticOpen(true)
       return null
     }
     setIsEvaluating(true)
     setEvalResult(null)
     setEvaluatedContent(null)
+    setEvaluatedSourceId(null)
     setIsCriticOpen(true)
     try {
       const res = await fetch('/api/evaluate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text, storyId, locale, sequence: saved?.sequence || draft?.sequence || segments.length + 1, ...(saved ? { replacementSegmentId: saved.id } : {}) }),
+        body: JSON.stringify({ text, storyId, locale, sequence, ...(saved ? { replacementSegmentId: saved.id } : {}) }),
       })
       if (res.ok) {
         const data = await res.json() as EvalResult
+        if (requestId !== evaluationRequestId.current) return null
         setEvalResult(data)
         setEvaluatedContent(text.trim())
+        setEvaluatedSourceId(sourceId)
         return data
       }
       throw new Error('Evaluation request failed')
     } catch (e) {
+      if (requestId !== evaluationRequestId.current) return null
       console.error('Failed to evaluate chapter', e)
       setEvalResult(incompleteReview(t('incompleteReview')))
       setEvaluatedContent(text.trim())
+      setEvaluatedSourceId(sourceId)
       return null
     } finally {
-      setIsEvaluating(false)
+      if (requestId === evaluationRequestId.current) setIsEvaluating(false)
     }
-  }, [storyId, draft?.sequence, segments.length, locale, t])
+  }, [storyId, draft?.id, draft?.sequence, segments.length, locale, t])
 
   const handleRefine = useCallback(async () => {
-    if (!draft || isRefining || evalResult?.reviewStatus !== 'complete' || evaluatedContent !== draftText.trim()) return
-    const feedback = evalResult
-      ? evalResult.feedback + '\n' + evalResult.evaluations.filter(e => e.violated).map(e => `[${e.rule}] ${e.detail}`).join('\n')
-      : t('refineDefaultFeedback')
+    if (!draft || isRefining || isSaving || reviewAndSaveInFlight.current || evalResult?.reviewStatus !== 'complete' || evaluatedSourceId !== draft.id || evaluatedContent !== draftText.trim()) return
     const firstIssue = evalResult?.continuityIssues?.find(issue => issue.blocking)
+    const firstViolation = evalResult.evaluations.find(item => item.violated)
+    const feedback = (firstIssue?.detail || firstViolation?.detail || evalResult.feedback || t('refineDefaultFeedback')).slice(0, 8000)
+    const source = draftText
+    setRefineMessage('')
+    setRefineFailed(false)
     setIsRefining(true)
     try {
       const res = await fetch('/api/refine', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ originalText: draft.content, feedback, issueCode: firstIssue?.code, evidence: firstIssue?.evidence }),
+        body: JSON.stringify({ originalText: source, feedback, issueCode: firstIssue?.code || firstViolation?.rule, evidence: firstIssue?.evidence?.slice(0, 300) }),
       })
-      if (!res.ok) throw new Error('Refine request failed')
-      const fix = await res.json() as { old: string; replacement: string }
-      if (draft.content.split(fix.old).length !== 2) throw new Error('Refine target is no longer unique')
-      const refined = draft.content.replace(fix.old, fix.replacement)
-      if (refined.trim()) {
-        const filteredContent = filterProse(refined, locale as 'zh' | 'en' | 'zh-TW').filtered
-        setDraft(prev => prev ? { ...prev, content: filteredContent, localDirty: true } : null)
-        void runEvaluation(filteredContent)
+      if (!res.ok) {
+        const details = await res.json().catch(() => null) as { error?: string } | null
+        throw new Error(details?.error || (res.status === 429 ? 'RATE_LIMITED' : 'REFINE_INCOMPLETE'))
       }
+      const fix = await res.json() as { old: string; replacement: string }
+      if (liveDraft.current?.id !== draft.id || liveDraft.current.content !== source) throw new Error('SOURCE_CHANGED')
+      if (!fix.old || source.split(fix.old).length !== 2) throw new Error('TARGET_NOT_UNIQUE')
+      const refined = source.replace(fix.old, fix.replacement)
+      const filteredContent = filterProse(refined, locale as 'zh' | 'en' | 'zh-TW').filtered
+      if (!filteredContent.trim() || filteredContent === source) throw new Error('NO_CHANGE')
+      setDraft(prev => prev?.id === draft.id ? { ...prev, content: filteredContent, localDirty: true } : prev)
+      setCompletion('')
+      setRefineMessage(t('refineApplied'))
+      void runEvaluation(filteredContent)
     } catch (e) {
       console.error('Failed to refine draft', e)
+      const code = e instanceof Error ? e.message : ''
+      setRefineFailed(true)
+      setRefineMessage(code === 'TARGET_NOT_UNIQUE' ? t('refineTargetMissing')
+        : code === 'SOURCE_CHANGED' ? t('sourceChanged')
+        : code === 'RATE_LIMITED' || code === 'AI_CONCURRENCY_LIMITED' ? t('refineRateLimited')
+        : code === 'NO_CHANGE' ? t('refineNoChange')
+        : t('refineFailed'))
     } finally {
       setIsRefining(false)
     }
-  }, [draft, draftText, evalResult, evaluatedContent, isRefining, runEvaluation, t, locale])
+  }, [draft, draftText, evalResult, evaluatedContent, evaluatedSourceId, isRefining, isSaving, runEvaluation, setCompletion, t, locale])
 
   const handleAcceptAndSave = useCallback(async () => {
-    if (!draft || isEvaluating || isSaving) return
+    if (!draft || isEvaluating || isSaving || isRefining || isGenerating || isLoading || reviewAndSaveInFlight.current) return
+    reviewAndSaveInFlight.current = true
     const current = { ...draft, content: draftText }
-    const review = !saveRequiresReview && evaluatedContent === draftText.trim() && evalResult?.reviewStatus === 'complete' ? evalResult : await runEvaluation(draftText)
-    if (review?.reviewStatus !== 'complete' || review.needsRevision) return
-    if (await persistDraft(current)) {
-      setEvalResult(null)
-      setEvaluatedContent(null)
+    try {
+      const review = !saveRequiresReview && evaluatedContent === draftText.trim() && evaluatedSourceId === draft.id && evalResult?.reviewStatus === 'complete' ? evalResult : await runEvaluation(draftText)
+      const latest = liveDraft.current
+      if (!latest || latest.id !== current.id || latest.sequence !== current.sequence || latest.content !== current.content) {
+        setNotice(t('draftChangedDuringReview'))
+        return
+      }
+      if (review?.reviewStatus !== 'complete' || review.needsRevision) return
+      if (await persistDraft(current)) {
+        setEvalResult(null)
+        setEvaluatedContent(null)
+        setEvaluatedSourceId(null)
+      }
+    } finally {
+      reviewAndSaveInFlight.current = false
     }
-  }, [draft, draftText, evalResult, evaluatedContent, isEvaluating, isSaving, persistDraft, runEvaluation, saveRequiresReview])
+  }, [draft, draftText, evalResult, evaluatedContent, evaluatedSourceId, isEvaluating, isGenerating, isLoading, isRefining, isSaving, persistDraft, runEvaluation, saveRequiresReview, t])
 
   const handleGenerate = useCallback(async (resume = false, customInstruction?: string) => {
     if (generating.current || isSaving || saveError || memoryUpdate?.status === 'pending' || memoryUpdate?.status === 'failed' || (draft && !resume)) return
+    evaluationRequestId.current += 1
+    setIsEvaluating(false)
+    setRefineMessage('')
+    setRefineFailed(false)
     generating.current = true
     paused.current = false
     setIsGenerating(true)
@@ -446,7 +494,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         const finished = { ...requestDraft, content: filteredContent }
         setDraft(previous => ({ ...finished, cloudRevision: previous?.id === finished.id ? previous.cloudRevision : finished.cloudRevision }))
         setCompletion('')
-        void runEvaluation(finished.content)
+        void runEvaluation(finished.content, undefined, finished)
       } else {
         setNotice(paused.current ? t('paused') : t('generationIncomplete'))
       }
@@ -462,6 +510,8 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     const marker = resume?.prompt.match(multiStageMarker)
     if (resume && !marker) return
     if (segments.length > 0) return
+    evaluationRequestId.current += 1
+    setIsEvaluating(false)
     generating.current = true
     paused.current = false
     setIsGenerating(true)
@@ -524,7 +574,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       }
       const finishedDraft = { ...workingDraft, content: filterProse(workingDraft.content, locale as 'zh' | 'en' | 'zh-TW').filtered, prompt: '[Multi-stage auto generation]' }
       setDraft(previous => ({ ...finishedDraft, cloudRevision: previous?.id === finishedDraft.id ? previous.cloudRevision : finishedDraft.cloudRevision, localDirty: true }))
-      await runEvaluation(finishedDraft.content)
+      await runEvaluation(finishedDraft.content, undefined, finishedDraft)
     } catch (cause) {
       stageAbort.current?.abort()
       setNotice(paused.current ? t('stoppedWithDraft')
@@ -642,7 +692,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const selectedChapter = segments[selectedIndex]
   const isLatestChapter = !selectedChapter || selectedIndex === segments.length - 1
   const visibleText = selectedChapter?.content || draftText
-  const currentEvalResult = evaluatedContent === visibleText.trim() ? evalResult : null
+  const currentEvalResult = evaluatedContent === visibleText.trim() && evaluatedSourceId === (selectedChapter?.id || draft?.id || null) ? evalResult : null
   const stageLabel = currentStage ? t(currentStage === 1 ? 'stageDaily' : currentStage === 2 ? 'stagePsychological' : 'stageResolution') : ''
   const statusLabel = isSaving ? t('savingCurrent') : currentStage ? `${stageLabel} (${currentStage}/3)` : draftText ? t('statusStreaming') : t('statusWaiting')
 
@@ -722,6 +772,8 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     setRewriteError('')
     try {
       if (selection.segmentId) {
+        evaluationRequestId.current += 1
+        setIsEvaluating(false)
         const reviewResponse = await fetch('/api/evaluate', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ storyId, locale, sequence: selectedChapter?.sequence, replacementSegmentId: selection.segmentId, text: updated }),
@@ -734,13 +786,17 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         const saved = await replaceSavedSegment(storyId, selection.segmentId, selection.source, updated)
         setSegments(previous => previous.map(segment => segment.id === saved.id ? { ...segment, content: saved.content } : segment))
         setEvaluatedContent(saved.content.trim())
+        setEvaluatedSourceId(saved.id)
         setIsPublic(false)
         setNotice(t('rewriteSaved'))
       } else {
+        evaluationRequestId.current += 1
+        setIsEvaluating(false)
         setDraft(previous => previous?.id === selection.draftId ? { ...previous, content: updated, localDirty: true } : previous)
         setCompletion('')
         setEvalResult(null)
         setEvaluatedContent(null)
+        setEvaluatedSourceId(null)
       }
       setRewritePreview(null)
       setEditSelection(null)
@@ -855,7 +911,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
             size="sm"
             onClick={() => {
               setIsCriticOpen(prev => !prev)
-              if (!currentEvalResult && visibleText.trim()) {
+              if (!isCriticOpen && !currentEvalResult && visibleText.trim() && !isEvaluating) {
                 void runEvaluation(visibleText, selectedChapter)
               }
             }}
@@ -891,7 +947,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         <div className="flex items-center gap-3 rounded-xl border border-stone-200 bg-white p-3">
           <label htmlFor="chapter-select" className="shrink-0 text-sm font-medium">{t('chapterDirectory')}</label>
           <select id="chapter-select" value={selectedChapter?.id || ''} disabled={busy}
-            onChange={event => { const chapter = segments.find(segment => segment.id === event.target.value); if (chapter) selectChapter(chapter); else setSelectedId(null) }}
+            onChange={event => { const chapter = segments.find(segment => segment.id === event.target.value); if (chapter) selectChapter(chapter); else { evaluationRequestId.current += 1; setIsEvaluating(false); setSelectedId(null) } }}
             className="min-w-0 flex-1 rounded-lg border border-stone-200 bg-stone-50 p-2 text-sm disabled:opacity-60">
             {segments.map(segment => <option key={segment.id} value={segment.id}>{t('chapterOption', { sequence: segment.sequence.toLocaleString(locale) })} {segment.title ? `- ${segment.title}` : `(${segment.content.slice(0, 15).trim()}…)`}</option>)}
             {draft && <option value="">{t('draftOption', { sequence: draft.sequence.toLocaleString(locale), status: busy ? t('generating') : t('draft') })}</option>}
@@ -1006,12 +1062,16 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
             {!selectedChapter && draft && editingDraft ? <Textarea
               aria-label={t('editDraftAria')}
               value={draftText}
+              disabled={isSaving}
               onChange={event => {
+                evaluationRequestId.current += 1
+                setIsEvaluating(false)
                 const content = event.target.value
                 setCompletion('')
                 setDraft(previous => previous ? { ...previous, content, prompt: multiStageMarker.test(previous.prompt) ? '手工编辑草稿' : previous.prompt, localDirty: true } : null)
                 setEvalResult(null)
                 setEvaluatedContent(null)
+                setEvaluatedSourceId(null)
                 setSaveRequiresReview(true)
                 setNotice(t('draftEdited'))
               }}
@@ -1047,10 +1107,13 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         evalReport={currentEvalResult}
         isEvaluating={isEvaluating}
         isRefining={isRefining}
+        canRefine={!!draft && !selectedChapter}
+        refineMessage={refineMessage}
+        refineFailed={refineFailed}
         isOpen={isCriticOpen}
         onClose={() => setIsCriticOpen(false)}
         onRefine={() => void handleRefine()}
-        onReEvaluate={() => void runEvaluation(visibleText, selectedChapter)}
+        onReEvaluate={() => { setRefineMessage(''); setRefineFailed(false); void runEvaluation(visibleText, selectedChapter) }}
         onAcceptAndSave={draft && !selectedChapter ? () => void handleAcceptAndSave() : undefined}
         isSaving={isSaving}
         theme={theme}
@@ -1195,7 +1258,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
                           <Button
                             size="sm"
                             onClick={() => void handleAcceptAndSave()}
-                            disabled={isEvaluating || isSaving}
+                            disabled={isEvaluating || isRefining || isSaving || isGenerating || isLoading}
                             className="flex-1 h-8 text-xs bg-emerald-700 hover:bg-emerald-800 text-white"
                           >
                             {isEvaluating || isSaving ? (

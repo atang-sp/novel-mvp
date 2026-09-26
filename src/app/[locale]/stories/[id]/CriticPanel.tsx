@@ -10,6 +10,9 @@ interface CriticPanelProps {
   evalReport: EvalResult | null
   isEvaluating: boolean
   isRefining: boolean
+  canRefine: boolean
+  refineMessage?: string
+  refineFailed?: boolean
   isOpen: boolean
   onClose: () => void
   onRefine: () => void
@@ -23,6 +26,9 @@ export default function CriticPanel({
   evalReport,
   isEvaluating,
   isRefining,
+  canRefine,
+  refineMessage,
+  refineFailed = false,
   isOpen,
   onClose,
   onRefine,
@@ -37,6 +43,7 @@ export default function CriticPanel({
   if (!isOpen) return null
 
   const finalScore = evalReport?.final_score ?? 0
+  const isIncomplete = evalReport?.reviewStatus !== 'complete'
   const isPassing = evalReport?.reviewStatus === 'complete' && finalScore >= 85 && !evalReport?.needsRevision
   const violations = (evalReport?.evaluations || []).filter(e => e.violated)
   const passings = (evalReport?.evaluations || []).filter(e => !e.violated)
@@ -89,7 +96,7 @@ export default function CriticPanel({
             variant="ghost"
             size="sm"
             onClick={onReEvaluate}
-            disabled={isEvaluating || isRefining}
+            disabled={isEvaluating || isRefining || isSaving}
             className="h-7 px-2 text-xs text-stone-500 hover:text-stone-900 dark:hover:text-stone-100"
             title={t('reEvaluateTitle')}
           >
@@ -122,6 +129,16 @@ export default function CriticPanel({
         </div>
       )}
 
+      {refineMessage && (
+        <p role={refineFailed ? 'alert' : 'status'} className={`mx-5 my-3 rounded-lg border px-3 py-2 text-xs ${refineFailed ? 'border-rose-300 bg-rose-50 text-rose-800 dark:bg-rose-950/40 dark:text-rose-200' : 'border-emerald-300 bg-emerald-50 text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200'}`}>
+          {refineMessage}
+        </p>
+      )}
+
+      {!isEvaluating && !evalReport && (
+        <p className="px-5 py-4 text-sm text-stone-500 dark:text-stone-400">{t('noReport')}</p>
+      )}
+
       {/* Main Content */}
       {!isEvaluating && evalReport && (
         <div className="p-5 space-y-4 max-h-[75vh] overflow-y-auto">
@@ -143,14 +160,14 @@ export default function CriticPanel({
                 ) : (
                   <>
                     <AlertTriangle className="w-4 h-4 text-rose-500" />
-                    <span className="text-rose-700 dark:text-rose-400">{evalReport.reviewStatus === 'incomplete' ? t('incomplete') : t('violations', { score: finalScore })}</span>
+                    <span className="text-rose-700 dark:text-rose-400">{isIncomplete ? t('incomplete') : violations.length ? t('violations', { score: finalScore }) : t('reviewNeedsRevision', { score: finalScore })}</span>
                   </>
                 )}
               </div>
               <p className="text-xs text-stone-600 dark:text-stone-400">
                 {isPassing
-                  ? t('passedDescription')
-                  : evalReport.reviewStatus === 'incomplete' ? evalReport.feedback : t('violationDescription', { count: violations.length })}
+                  ? violations.length ? t('passedWithNotes', { count: violations.length }) : t('passedDescription')
+                  : isIncomplete ? evalReport.feedback : violations.length ? t('violationDescription', { count: violations.length }) : t('reviewNeedsRevisionDescription')}
               </p>
             </div>
 
@@ -161,7 +178,7 @@ export default function CriticPanel({
                   isPassing ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'
                 }`}
               >
-                {finalScore}
+                {isIncomplete ? '—' : finalScore}
                 <span className="text-xs font-normal text-stone-400 ml-0.5">/100</span>
               </div>
             </div>
@@ -169,16 +186,20 @@ export default function CriticPanel({
 
           {/* Action Row */}
           <div className="flex flex-col gap-2 pt-1">
-            {!isPassing && evalReport.reviewStatus === 'complete' && (
+            {!isPassing && evalReport.reviewStatus === 'complete' && canRefine && (
               <Button
                 id="critic-auto-refine-btn"
                 onClick={onRefine}
-                disabled={isRefining}
+                disabled={isRefining || isSaving}
                 className="w-full h-10 bg-gradient-to-r from-rose-600 via-rose-500 to-amber-600 hover:from-rose-500 hover:to-amber-500 text-white font-medium text-xs sm:text-sm shadow-md shadow-rose-500/20 transition-all active:scale-[0.98] rounded-xl flex items-center justify-center gap-2"
               >
                 <Wand2 className={`w-4 h-4 ${isRefining ? 'animate-spin' : ''}`} />
                 {isRefining ? t('refining') : t('refine')}
               </Button>
+            )}
+
+            {!isPassing && evalReport.reviewStatus === 'complete' && !canRefine && (
+              <p className="text-xs text-stone-500 dark:text-stone-400">{t('savedRefineHint')}</p>
             )}
 
             {onAcceptAndSave && (

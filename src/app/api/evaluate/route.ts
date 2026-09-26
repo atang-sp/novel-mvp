@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto'
 import { createClient } from '@/utils/supabase/server'
 import { getSupabaseAdmin } from '@/lib/supabase-admin'
 import { getAiModel } from '@/lib/ai-provider'
-import { EVAL_JUDGE_PROMPT, checkNeedsRevision, validateEvalEvidence } from '@/lib/eval-judge'
+import { EDITORIAL_RULES, EVAL_JUDGE_PROMPT, checkNeedsRevision, validateEvalEvidence } from '@/lib/eval-judge'
 import { inspectChapter, planContext, SerialStateSchema, type ContinuityIssue, type SerialState } from '@/lib/serial-continuity'
 import { acquireAiRequestGuard } from '@/lib/ai-request-guard'
 
@@ -104,6 +104,11 @@ export async function POST(request: Request) {
     if (clean.endsWith('```')) clean = clean.substring(0, clean.length - 3)
 
     const evalResult = validateEvalEvidence(JSON.parse(clean.trim()), rawText, chapterPlan)
+    const reviewedRules = new Set(evalResult.evaluations.map(item => item.rule))
+    if (evalResult.evaluations.length !== EDITORIAL_RULES.length ||
+      EDITORIAL_RULES.some(rule => !reviewedRules.has(rule))) throw new Error('Incomplete editorial rules')
+    evalResult.base_score = 100
+    evalResult.final_score = Math.max(0, 100 - evalResult.evaluations.reduce((total, item) => total + item.deduction, 0))
     const evidence = evalResult.plotEvidence
     if (!evidence) throw new Error('Missing plot evidence')
     if (serialState && parsed.data.sequence) {

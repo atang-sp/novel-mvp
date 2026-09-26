@@ -52,7 +52,13 @@ if (fs.existsSync(localLib)) {
       export async function getStoryShareStatus(){const isPublic=localStorage.getItem('public')==='true';return {isPublic,reason:isPublic?'':'章节记忆更新或连续性复核尚未完成。'}}
     ` }));
   } }] });
-  let mode = 'success', reviewMode = 'complete', requests = 0, reviews = 0, lastRequest = {};
+  let mode = 'success', reviewMode = 'complete', refineMode = 'target-missing', reviewDelay = false, requests = 0, reviews = 0, lastRequest = {};
+  const pendingReviews = [];
+  const reviewPayload = (score = 90, feedback = '通过') => ({
+    final_score: score, base_score: 100, evaluations: [], feedback, reviewStatus: 'complete', needsRevision: false,
+    literaryScores: { prose: 88, continuity: 90, plotProgress: 85 }, plotEvidence: { quote: '正文证据', resolvedPromises: [] },
+  });
+  const sendReview = (res, result) => { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(result)); };
   const server = http.createServer(async (req, res) => {
     if (req.url === '/bundle.js') { res.setHeader('Content-Type', 'text/javascript'); res.end(bundle.outputFiles[0].text); return; }
     if (req.url === '/styles.css') { res.setHeader('Content-Type', 'text/css'); const css = path.join(root, '.next/static/css/app/layout.css'); res.end(fs.existsSync(css) ? fs.readFileSync(css) : ''); return; }
@@ -76,9 +82,26 @@ if (fs.existsSync(localLib)) {
     }
     if (req.url === '/api/suggest-plot') { res.setHeader('Content-Type', 'application/json'); res.end('[]'); return; }
     if (req.url.startsWith('/api/memory?')) { res.setHeader('Content-Type', 'application/json'); res.end('{"status":"complete"}'); return; }
-    if (req.url === '/api/evaluate') { reviews++; res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(reviewMode === 'complete'
-      ? { final_score: 90, base_score: 100, evaluations: [], feedback: '通过', reviewStatus: 'complete', needsRevision: false, literaryScores: { prose: 88, continuity: 90, plotProgress: 85 }, plotEvidence: { quote: '正文证据', resolvedPromises: [] } }
-      : { final_score: 0, base_score: 100, evaluations: [], feedback: '未完成评审，请重试。', reviewStatus: 'incomplete', needsRevision: true })); return; }
+    if (req.url === '/api/evaluate') {
+      reviews++;
+      let body = ''; for await (const chunk of req) body += chunk;
+      if (reviewDelay) { pendingReviews.push({ res, input: JSON.parse(body) }); return; }
+      sendReview(res, reviewMode === 'complete' ? reviewPayload()
+        : reviewMode === 'needs-revision' ? {
+          ...reviewPayload(70, '问题片段需要修改'), needsRevision: true,
+          evaluations: [{ rule: '缺乏铺垫与设定', violated: true, detail: '草稿片段需要修改', deduction: 30 }],
+        } : { final_score: 0, base_score: 100, evaluations: [], feedback: '未完成评审，请重试。', reviewStatus: 'incomplete', needsRevision: true });
+      return;
+    }
+    if (req.url === '/api/refine') {
+      let body = ''; for await (const chunk of req) body += chunk;
+      const input = JSON.parse(body);
+      assert.match(input.originalText, /草稿片段需要修改/);
+      res.setHeader('Content-Type', 'application/json');
+      if (refineMode === 'target-missing') { res.statusCode = 422; res.end('{"error":"TARGET_NOT_UNIQUE"}'); }
+      else res.end(JSON.stringify({ old: '草稿片段需要修改。', replacement: '草稿片段已经修复。' }));
+      return;
+    }
     res.setHeader('Content-Type', 'text/html'); res.end('<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/styles.css"><body class="bg-stone-50"><main class="max-w-3xl mx-auto px-4 py-8"><div id="root"></div></main><script src="/bundle.js"></script></body></html>');
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -189,7 +212,63 @@ if (fs.existsSync(localLib)) {
     await page.getByRole('button', { name: '分享', exact: true }).click();
     await page.getByText('章节记忆更新或连续性复核尚未完成。').waitFor();
     assert.equal(await page.getByText('专属分享链接').count(), 0);
+
+    await page.getByRole('button', { name: '创作第 13 章' }).click();
+    await page.getByRole('button', { name: '直接编辑草稿' }).waitFor();
+    await page.getByRole('button', { name: '直接编辑草稿' }).click();
+    const changingDraft = page.getByRole('textbox', { name: '编辑未提交章节草稿' });
+    await changingDraft.fill((await changingDraft.inputValue()) + '\n复核前的编辑。');
+    reviewDelay = true;
+    await page.getByRole('button', { name: '质检并保存章节' }).click();
+    for (let i = 0; pendingReviews.length < 1 && i < 100; i++) await delay(50);
+    assert.equal(pendingReviews.length, 1);
+    await changingDraft.fill((await changingDraft.inputValue()) + '\n复核期间的新编辑。');
+    sendReview(pendingReviews.shift().res, reviewPayload());
+    await page.getByText('复核期间草稿已改变，本次未保存。请重新质检当前正文。').waitFor();
+    assert.equal(await count(), 12, 'an older reviewed snapshot must not be saved');
+    assert.match(await changingDraft.inputValue(), /复核期间的新编辑/);
+    reviewDelay = false;
+    await saveCurrentDraft(); assert.equal(await count(), 13);
+    assert.match(await page.evaluate(() => JSON.parse(localStorage.getItem('chapters')).at(-1).content), /复核期间的新编辑/);
+
+    reviewDelay = true;
+    const reviewsBeforeClose = reviews;
+    await page.locator('#critic-toggle-btn').click();
+    assert.equal(reviews, reviewsBeforeClose, 'closing the panel must not start another review');
+    await page.locator('#critic-toggle-btn').click();
+    for (let i = 0; pendingReviews.length < 1 && i < 100; i++) await delay(50);
+    assert.equal(pendingReviews.length, 1);
+    await page.getByRole('button', { name: '上一章' }).click();
+    await page.locator('#critic-re-eval-btn').click();
+    for (let i = 0; pendingReviews.length < 2 && i < 100; i++) await delay(50);
+    assert.equal(pendingReviews.length, 2);
+    assert.equal(pendingReviews[0].input.sequence, 13);
+    assert.equal(pendingReviews[1].input.sequence, 12);
+    sendReview(pendingReviews[1].res, reviewPayload(92, '当前章节的复核'));
+    await page.locator('#critic-panel').getByText('当前章节的复核').waitFor();
+    sendReview(pendingReviews[0].res, reviewPayload(96, '旧章节的复核'));
+    await delay(250);
+    assert.equal(await page.locator('#critic-panel').getByText('旧章节的复核').count(), 0);
+    assert.equal(await page.locator('#critic-panel').getByText('当前章节的复核').count(), 1);
+
+    reviewDelay = false;
+    reviewMode = 'needs-revision';
+    await page.addInitScript(() => localStorage.setItem('novel-draft:00000000-0000-4000-8000-000000000001', JSON.stringify({
+      id: '00000000-0000-4000-8000-000000000014', sequence: 14, prompt: '测试草稿',
+      content: '草稿片段需要修改。后续事实保持一致。', cloudRevision: 0, deviceId: 'browser-test', localDirty: true,
+    })));
+    await page.reload();
+    await page.getByText('草稿片段需要修改。后续事实保持一致。').waitFor();
+    await page.locator('#critic-toggle-btn').click();
+    await page.locator('#critic-auto-refine-btn').waitFor();
+    await page.locator('#critic-auto-refine-btn').click();
+    await page.getByRole('alert').getByText(/无法唯一定位/).waitFor();
+    assert.equal(await page.locator('article').getByText('草稿片段需要修改。后续事实保持一致。').count(), 1);
+    refineMode = 'success';
+    await page.locator('#critic-auto-refine-btn').click();
+    await page.getByText('草稿片段已经修复。后续事实保持一致。').waitFor();
+    await page.getByRole('status').getByText(/问题片段已替换/).waitFor();
     assert.deepEqual(errors, []);
-    console.log('PASS: chapter navigation, streaming, partial save, idempotent retry, incomplete review blocking, stale receipt re-review, mobile layout. Fixture AI and persistence.');
+    console.log('PASS: reader flow, stale review isolation, edits during review, and refine failure/success. Fixture AI and persistence.');
   } finally { if (browser) await browser.close(); server.closeAllConnections(); server.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

@@ -38,6 +38,18 @@ export const CRITICAL_RULES = [
   '自我重复与复制粘贴'
 ]
 
+export const EDITORIAL_RULES = [
+  '缺乏铺垫与设定',
+  '逻辑与人体工学硬伤',
+  '回避光裸',
+  '脱裤太痛快/缺乏极致羞耻',
+  '心理描写单薄/行为降智',
+  '流水账报数与注水',
+  '文风油腻与霸总感',
+  '低俗与媚俗',
+  '自我重复与复制粘贴',
+] as const
+
 export const EVAL_JUDGE_PROMPT = `你是一个极其严苛、拥有极其敏锐的物理逻辑和文学审美的质检员。
 文章的基础分为 100 分。为了避免遗漏任何规则，你必须【逐一排查】以下 9 条核心红线。每发现一处违反，必须记录并扣分。
 
@@ -123,6 +135,10 @@ export function validateEvalEvidence(value: unknown, content: string, chapterPla
   }
   if (!Number.isFinite(result.final_score) || result.final_score < 0 || result.final_score > 100 ||
     !Array.isArray(result.evaluations) || typeof result.feedback !== 'string' || !result.feedback.trim() ||
+    result.evaluations.some(item => !item || typeof item.rule !== 'string' || !item.rule.trim() ||
+      typeof item.violated !== 'boolean' || typeof item.detail !== 'string' || !item.detail.trim() ||
+      typeof item.deduction !== 'number' || !Number.isFinite(item.deduction) || item.deduction < 0 || item.deduction > 100 ||
+      (item.violated ? item.deduction === 0 : item.deduction !== 0)) ||
     !result.literaryScores || (['prose', 'continuity', 'plotProgress'] as const).some(key => {
       const score = result.literaryScores?.[key]
       return typeof score !== 'number' || !Number.isFinite(score) || score < 0 || score > 100
