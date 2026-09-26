@@ -15,10 +15,12 @@ function workerFixture(delta) {
   let prompt = ''
   let commit = null
   let retry = null
+  const wakes = []
   const admin = {
     rpc: async (name, args) => {
       if (name === 'claim_memory_job') return { data: [job], error: null }
       if (name === 'commit_memory_job') { commit = args; return { data: null, error: null } }
+      if (name === 'wake_memory_worker_if_runnable') { wakes.push(name); return { data: null, error: null } }
       throw new Error(`Unexpected RPC ${name}`)
     },
     from: table => {
@@ -41,7 +43,7 @@ function workerFixture(delta) {
     '@/lib/supabase-admin': { getSupabaseAdmin: () => admin },
     '@/lib/ai-provider': { getAiModel: async () => ({ model: {} }) },
   })
-  return { POST, state, get prompt() { return prompt }, get commit() { return commit }, get retry() { return retry } }
+  return { POST, state, get prompt() { return prompt }, get commit() { return commit }, get retry() { return retry }, wakes }
 }
 
 async function runWorker(fixture) {
@@ -60,6 +62,7 @@ test('formal memory worker reads prior outline and lore, then retains old facts 
   const response = await runWorker(fixture)
   assert.equal(response.status, 200)
   assert.equal((await response.json()).processed, 1)
+  assert.equal(fixture.wakes.length, 1)
   assert.match(fixture.prompt, /旧大纲：原始数据已经封存/)
   assert.match(fixture.prompt, /谨慎的负责人/)
   assert.match(fixture.prompt, /sealed-source/)
@@ -114,4 +117,5 @@ test('formal memory worker rejects conflicting fact updates before database comm
   assert.equal(fixture.commit, null)
   assert.equal(fixture.retry.status, 'retry')
   assert.match(fixture.retry.last_error, /FACT_CONFLICT/)
+  assert.equal(fixture.wakes.length, 1)
 })

@@ -19,6 +19,7 @@ const migrations = [
   '20260925095000_import_private_serial_trial.sql',
   '20260925095100_hide_share_on_segment_write.sql',
   '20260925095200_guard_serial_writes.sql',
+  '20260926100000_ai_controls_and_chapter_plans.sql',
 ]
 ;(async () => {
   const pg = await PGlite.create({ extensions: { pgcrypto, pgtap } })
@@ -43,6 +44,11 @@ const migrations = [
     assert.equal(tap.filter(line => line.startsWith('ok ')).length, 12)
     assert.equal(tap.some(line => line.startsWith('not ok ')), false)
     console.log('PGTAP 12/12 passed')
+    const controlsResult = await pg.exec(fs.readFileSync(path.join(root, 'supabase/tests/ai-controls.test.sql'), 'utf8'))
+    const controlsTap = controlsResult.flatMap(item => item.rows || []).map(row => Object.values(row).join(' '))
+    assert.equal(controlsTap.filter(line => line.startsWith('ok ')).length, 12)
+    assert.equal(controlsTap.some(line => line.startsWith('not ok ')), false)
+    console.log('PGTAP AI controls 12/12 passed')
     const user = '00000000-0000-4000-8000-000000000001'
     const content1 = '第一章已经明确行动，人物终于拿到了纸质证据。'
     const content2 = '第二章将纸质证据当面交给了负责人，并决定继续核查。'
@@ -55,6 +61,38 @@ const migrations = [
     await pg.exec('set role authenticated')
     const created = await pg.query('insert into public.stories(user_id,title,premise,settings) values($1,$2,$3,$4::jsonb) returning id', [user, '测试小说', '主角：林晚', JSON.stringify({ serialState: state })])
     const story = created.rows[0].id
+    await pg.exec('reset role')
+    await pg.query("select set_config('request.jwt.claims', '{\"role\":\"service_role\"}', false)")
+    const missingFirstPlan = structuredClone(state)
+    missingFirstPlan.chapterPlans = plans.filter(plan => plan.chapter !== 1)
+    await pg.query('update public.stories set settings=$2::jsonb where id=$1', [story, JSON.stringify({ serialState: missingFirstPlan })])
+    const planned = await pg.query('select * from public.persist_story_chapter_plan($1,$2,1,$3::jsonb,$4::jsonb)', [
+      story, user, JSON.stringify(missingFirstPlan), JSON.stringify({ chapter: 1, objective: '建立明确调查目标', beats: ['找到原始记录', '核实记录来源'], requiredPayoffs: [] }),
+    ])
+    assert.equal(planned.rows[0].status, 'stored')
+    assert.equal(planned.rows[0].serial_state.chapterPlans.filter(plan => plan.chapter === 1).length, 1)
+    const duplicatePlan = await pg.query('select * from public.persist_story_chapter_plan($1,$2,1,$3::jsonb,$4::jsonb)', [
+      story, user, JSON.stringify(missingFirstPlan), JSON.stringify({ chapter: 1, objective: '不同目标但不可覆盖', beats: ['找到另一记录', '核实另一来源'], requiredPayoffs: [] }),
+    ])
+    assert.equal(duplicatePlan.rows[0].status, 'exists')
+    await pg.query('update public.stories set settings=$2::jsonb where id=$1', [story, JSON.stringify({ serialState: state })])
+    console.log('RUNTIME missing chapter plan is validated, atomically stored, and immutable on retry')
+    const leases = await Promise.all([
+      pg.query('select public.acquire_ai_request_lease($1,$2,$3,180) as acquired', ['00000000-0000-4000-8000-000000000101', user, 'evaluate']),
+      pg.query('select public.acquire_ai_request_lease($1,$2,$3,180) as acquired', ['00000000-0000-4000-8000-000000000102', user, 'refine']),
+      pg.query('select public.acquire_ai_request_lease($1,$2,$3,180) as acquired', ['00000000-0000-4000-8000-000000000103', user, 'evaluate']),
+    ])
+    assert.deepEqual(leases.map(result => result.rows[0].acquired).sort(), [false, true, true])
+    await pg.query("update public.ai_request_leases set expires_at=now()-interval '1 second' where user_id=$1", [user])
+    const reaped = await pg.query('select public.reap_ai_request_leases() as deleted')
+    assert.equal(reaped.rows[0].deleted, 2)
+    const afterExpiry = await pg.query('select public.acquire_ai_request_lease($1,$2,$3,180) as acquired', ['00000000-0000-4000-8000-000000000104', user, 'refine'])
+    assert.equal(afterExpiry.rows[0].acquired, true)
+    const released = await pg.query('select public.release_ai_request_lease($1) as released', ['00000000-0000-4000-8000-000000000104'])
+    assert.equal(released.rows[0].released, true)
+    console.log('RUNTIME cross-endpoint AI cap rejects a third lease and expiry/release recovers capacity')
+    await pg.query("select set_config('request.jwt.claims', '{\"role\":\"authenticated\"}', false)")
+    await pg.exec('set role authenticated')
     async function rejects(sql, params, pattern) {
       try { await pg.query(sql, params); throw new Error('unexpected success') }
       catch (e) { if (e.message === 'unexpected success') throw e; assert.match(e.message, pattern) }

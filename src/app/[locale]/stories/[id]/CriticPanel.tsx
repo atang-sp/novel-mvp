@@ -210,6 +210,18 @@ export default function CriticPanel({
               <ul className="mt-2 space-y-1 list-disc pl-4">{evalReport.continuityIssues.map((issue, index) => <li key={`${issue.code}-${index}`}>{issue.code === 'MISSING_CONTEXT' ? t('missingContext') : issue.detail}{issue.evidence ? `: ${issue.evidence}` : ''}</li>)}</ul>
             </div>
           )}
+          {evalReport.planEvidence && (
+            <div className="rounded-lg border border-emerald-300 bg-emerald-50 p-3 text-xs text-emerald-950 dark:border-emerald-900 dark:bg-emerald-950/30 dark:text-emerald-100">
+              <strong>{t('planEvidence')}</strong>
+              <p className="mt-2"><span className="font-semibold">{t('planObjective')}:</span> “{evalReport.planEvidence.objectiveQuote}”</p>
+              {!!evalReport.planEvidence.beats.length && (
+                <ul className="mt-2 space-y-1 list-disc pl-4">{evalReport.planEvidence.beats.map((item, index) => <li key={`beat-${index}`}><span className="font-semibold">{item.beat}</span>: “{item.quote}”</li>)}</ul>
+              )}
+              {!!evalReport.planEvidence.requiredPayoffs.length && (
+                <ul className="mt-2 space-y-1 list-disc pl-4">{evalReport.planEvidence.requiredPayoffs.map((item, index) => <li key={`payoff-${index}`}><span className="font-semibold">{item.payoff}</span>: “{item.quote}”</li>)}</ul>
+              )}
+            </div>
+          )}
 
           {/* Violations List */}
           {violations.length > 0 && (

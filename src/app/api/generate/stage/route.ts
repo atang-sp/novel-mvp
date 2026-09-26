@@ -6,6 +6,7 @@ import { getAiModel } from '@/lib/ai-provider'
 import { getPromptProvider } from '@/lib/prompts'
 import { isLoreCardActive } from '@/lib/lore-activation'
 import { SerialStateSchema, planContext } from '@/lib/serial-continuity'
+import { ensureChapterPlan } from '@/lib/chapter-planning'
 
 export const maxDuration = 120
 export const runtime = 'nodejs'
@@ -43,10 +44,10 @@ export async function POST(request: Request) {
 
   const settings = (story.settings || {}) as Record<string, unknown>
   const serialState = SerialStateSchema.safeParse(settings.serialState)
-  if (!serialState.success || story.last_memory_sequence !== 0 || !serialState.data.chapterPlans.some(plan => plan.chapter === 1)) {
+  if (story.last_memory_sequence !== 0) {
     return Response.json({ error: 'CONTINUITY_CONTEXT_PENDING' }, { status: 409 })
   }
-  const serialContext = planContext(serialState.data, 1)
+  if (!serialState.success) return Response.json({ error: 'CHAPTER_PLAN_UNAVAILABLE', retryable: true }, { status: 503 })
 
   let provider
   let admin
@@ -55,6 +56,19 @@ export async function POST(request: Request) {
     console.error('[ai.stage.config]', error instanceof Error ? error.message : 'unknown')
     return new Response('AI 创作服务暂未配置。', { status: 503 })
   }
+
+  const ensuredPlan = await ensureChapterPlan({
+    admin, storyId: input.storyId, userId: user.id, sequence: 1,
+    premise: story.premise || '', outline: '', settings,
+    recentSegments: [], signal: request.signal,
+  })
+  if (!ensuredPlan.ok) {
+    const status = ensuredPlan.error === 'CONTINUITY_CONTEXT_PENDING' ? 409 : 503
+    return Response.json({ error: ensuredPlan.error, retryable: status === 503 }, { status })
+  }
+  const currentState = SerialStateSchema.safeParse(ensuredPlan.state)
+  if (!currentState.success) return Response.json({ error: 'CHAPTER_PLAN_UNAVAILABLE', retryable: true }, { status: 503 })
+  const serialContext = planContext(currentState.data, 1)
 
   const reservation = await supabase.rpc('reserve_generation', {
     p_request_id: input.requestId, p_story_id: input.storyId, p_kind: 'chapter',

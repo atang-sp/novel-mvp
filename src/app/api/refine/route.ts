@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { createClient } from '@/utils/supabase/server'
 import { getAiModel } from '@/lib/ai-provider'
 import { parseJsonObject } from '@/lib/serial-continuity'
+import { acquireAiRequestGuard } from '@/lib/ai-request-guard'
 
 export const maxDuration = 60
 export const runtime = 'nodejs'
@@ -21,6 +22,9 @@ export async function POST(request: Request) {
   if (authError || !user) return new Response('请先登录。', { status: 401 })
   const parsed = requestSchema.safeParse(await request.json().catch(() => null))
   if (!parsed.success) return Response.json({ error: 'INVALID_REQUEST' }, { status: 400 })
+  const guard = await acquireAiRequestGuard(user.id, 'refine')
+  if (!guard.ok) return Response.json({ error: guard.error, retryable: guard.status === 503 }, { status: guard.status })
+  try {
   let ai
   try { ai = await getAiModel() }
   catch { return new Response('AI 服务暂未配置。', { status: 503 }) }
@@ -44,5 +48,8 @@ export async function POST(request: Request) {
   } catch (error) {
     console.error('[ai.refine]', error instanceof Error ? error.message : 'unknown')
     return Response.json({ error: 'REFINE_INCOMPLETE' }, { status: 503 })
+  }
+  } finally {
+    await guard.release()
   }
 }

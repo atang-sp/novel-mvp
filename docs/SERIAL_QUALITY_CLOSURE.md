@@ -1,10 +1,14 @@
 # 连载小说质量闭环：部署前实现与验证记录
 
-本文记录 2026-09-25 的试跑与部署前验证。2026-09-26，七项后续数据库迁移已应用到目标 Supabase；实际发布与托管环境验收状态以对应 GitHub Release 为准。
+本文保留 2026-09-25 的样稿演练记录，并记录 2026-09-26 的 v0.9 收敛实现和 staging 核验。生产迁移、应用发布与 Discourse SSO 启用不在本轮范围内。
 
 ## 当前状态
 
-代码已实现全书状态、逐章计划、记忆增量合并、定稿评审、局部修改复查、五章全书复核和私有导入入口。没有部署数据库迁移，也没有公开或导入旧五章样稿。五章新稿已完成共享校验与全书复核，私有导入 dry run 通过；第五章模型事实抽取多次失败后使用了有原文证据的编辑修正增量。人工复核另发现第二章“明天审计”与第三章同日下午审计冲突，已局部改成“今天下午”，同步更新各章记忆快照、重新评审，并对改动片段重新抽取事实，全部再次通过。两项人工介入均记录在 manifest 中。相关迁移现已在临时 PGlite PostgreSQL 中执行，并以真实五章新稿验证了私有导入、作者开启分享与局部修改后的记忆重建排队；远端 Supabase 端到端流程仍未验证，因此整体目标尚未验收完成。
+v0.9 代码已补齐英文连续性规则、章节计划自动补写、评审计划证据、评审/精修限流与并发租约、旧故事重建唤醒和私有分享读取顺序。新的迁移 `20260926100000_ai_controls_and_chapter_plans` 已应用到用户确认的 staging 项目 `hwsrthsfgmmpqsgrzsnq`；迁移台账为 15 项，最新版本正确，表/RPC、service-role 权限、PostgREST schema、Auth health 和 cron 配置均已核验。cron 为每 5 分钟一次，最近 24 小时 288 次记录均成功；Vault 中已配置 worker URL 与密钥。其 URL 指向 `novel-mvp.vercel.app`，未确认该站点与此 staging 项目绑定。staging 数据库事务内的租约竞争、释放和过期回收 smoke test 通过，事务已回滚。
+
+本轮在本地运行本次 Next 代码、连接 staging Auth/PostgREST，并手动调用 staging worker 路由完成了核心 API 旅程：Auth 注册、生成、带计划证据评审、Data API 保存、记忆提交；注入视角冲突后 worker 将任务放入退避重试，局部替换后重评并重新提交成功；又验证私有分享返回 404、公开页年龄门、年龄确认、公开阅读、举报和分享关闭/重开。共发起 5 次模型请求。应用代码没有部署到托管环境；Vault worker URL 指向哪个 Vercel/Supabase 环境仍未确认，所以托管 cron 尚未证明执行本轮代码。
+
+浏览器登录自动化因运行环境缺少 `libnspr4.so` 无法启动；Auth 注册通过 staging Auth API 完成，测试故事由 service role 创建，分享切换通过认证 Data API 完成，未覆盖登录/建故事 UI 与分享切换 server action。清理时发现不可变 `credit_transactions` 与生成请求的外键阻止删除测试账号/故事；为保留账本完整性，没有绕过该约束。测试账号已封禁并改为不可投递的 `.invalid` 地址；故事已设为私有并清除正文、评审凭据、记忆快照、任务及举报；临时邀请码已禁用。留下的仅有匿名化账号/故事壳及两条不可变账本记录。Discourse SSO 保持关闭；生产数据库和生产应用未触碰。两个本机辅助脚本仍为未跟踪文件，没有纳入版本管理。
 
 ## 生成流程前后
 
@@ -16,17 +20,17 @@
 | 修改 | 整章重写 | 试跑只替换唯一定位的问题片段，随后重新评审与抽取；已保存章节局部改写先评审，再重建后续记忆 |
 | 交付 | 试跑 Markdown 与阅读页脱节 | 仅五章全书审查通过后可由管理员导入为私有故事；作者仍须通过现有 18+ 与同意确认自行公开 |
 
-已公开故事若被局部改写，数据库事务先关闭公开状态、重置受影响章节及后续记忆任务。新增章节也会在插入事务中关闭公开状态；分享页先读章节再核对公开状态，并对有全书状态的故事复查记忆进度。复核完成后作者才可重新开启分享。局部改写在数据库中存储已评审的去首尾空白正文，使内容与评审凭据使用相同字节；修改第二章及以后时保留此前章节的大纲摘要，丢弃从修改章开始的旧摘要。阅读页已移除“跳过记忆提取”的无效保存入口；未完成评审不会保存，正文改变或评审凭据过期时会重新质检。数据库迁移还约束直接 Data API 写入：作者不能直接改全书状态、最后记忆章节或受保护设定卡，章节插入须有匹配正文的评审凭据。设定集界面不把 worker 管理的连续性档案呈现为可编辑卡片。
+已公开故事若被局部改写，数据库事务先关闭公开状态、重置受影响章节及后续记忆任务。新增章节也会在插入事务中关闭公开状态；分享页现在先确认故事仍公开，再读取章节，并对有全书状态的故事复查记忆进度。复核完成后作者才可重新开启分享。局部改写在数据库中存储已评审的去首尾空白正文，使内容与评审凭据使用相同字节；修改第二章及以后时保留此前章节的大纲摘要，丢弃从修改章开始的旧摘要。阅读页已移除“跳过记忆提取”的无效保存入口；未完成评审不会保存，正文改变或评审凭据过期时会重新质检。数据库迁移还约束直接 Data API 写入：作者不能直接改全书状态、最后记忆章节或受保护设定卡，章节插入须有匹配正文的评审凭据。设定集界面不把 worker 管理的连续性档案呈现为可编辑卡片。
 
 ## 改动文件
 
-- 共享状态与质量判断：`src/lib/serial-continuity.ts`、`src/lib/eval-judge.ts`、`src/lib/prompts/zh.ts`。
+- 共享状态与质量判断：`src/lib/serial-continuity.ts`、`src/lib/eval-judge.ts`、`src/lib/chapter-planning.ts`、`src/lib/ai-request-guard.ts`、`src/lib/prompts/zh.ts`。
 - 试跑、局部复评和私有导入：`scripts/generate_serial.ts`、`scripts/revise_serial_trial.ts`、`scripts/import_serial_trial.ts`、`.gitignore`。
 - 临时数据库运行验证：`scripts/verify_serial_db_local.cjs`、`package.json`、`package-lock.json`。
 - 正式生成、评审和记忆：`src/app/api/generate/route.ts`、`src/app/api/generate/stage/route.ts`、`src/app/api/evaluate/route.ts`、`src/app/api/refine/route.ts`、`src/app/api/memory/route.ts`、`src/app/api/internal/memory-jobs/route.ts`。
 - 故事与分享界面：`src/app/[locale]/stories/new/actions.ts`、`src/app/[locale]/stories/[id]/actions.ts`、`src/app/[locale]/stories/[id]/ReaderClient.tsx`、`src/app/[locale]/stories/[id]/CriticPanel.tsx`、`src/app/[locale]/stories/[id]/LorebookPanel.tsx`、`src/app/[locale]/share/[id]/page.tsx`。
-- 数据库：`supabase/migrations/20260925094500_serial_state_memory_commit.sql`、`20260925094600_review_receipts.sql`、`20260925094800_serial_state_rebuild.sql`、`20260925094900_queue_legacy_serial_rebuild.sql`、`20260925095000_import_private_serial_trial.sql`、`20260925095100_hide_share_on_segment_write.sql`、`20260925095200_guard_serial_writes.sql`。
-- 回归：`tests/serial-continuity.test.cjs`、`tests/serial-share.test.cjs`、`tests/stage-generation.test.cjs`、`tests/lore-selection.test.cjs`、`tests/story-settings.test.cjs`、`tests/reader-browser.cjs`、`tests/memory-worker.test.cjs`、`supabase/tests/serial-quality.test.sql`。
+- 数据库：前述连载迁移及 `supabase/migrations/20260926100000_ai_controls_and_chapter_plans.sql`；新迁移已应用到 staging，不涉及生产。
+- 回归：除既有覆盖外，新增 `tests/chapter-planning.test.cjs`、`tests/ai-request-guard.test.cjs`、`tests/ai-api-guard.test.cjs` 和 `supabase/tests/ai-controls.test.sql`。`count_chars.py` 与 `generate_novel.py` 仅保留为本机未跟踪辅助脚本，不纳入版本管理。
 
 ## 样稿回归与演练
 
@@ -40,18 +44,19 @@
 
 ## 验证命令
 
-- `npm test`：发版时 103 项通过，0 失败；连续性回归使用仓库内固定五章样本，不依赖被忽略的个人试写文件。新增回归覆盖引言正文叙述人称、较晚出现的“今天/明天”日期矛盾、跨章次日日期、约定漏提取、角色规范姓名及承诺兑现证据不可被改写、评审失败、缺计划时不扣额度、分享边界、错误评审引文、多条线索同时解决，以及正式记忆 worker 读取旧大纲与设定卡、保留旧事实并在冲突时拒绝提交。
+- `npm test`：本轮 122 项通过，0 失败；新增回归覆盖英文/中文人称和星期、英文明确承诺、计划自动补写失败与并发竞态、计划证据真实性、限流/并发租约、缺计划不扣额度、分享边界及 worker 连续唤醒。
 - `npm run test:ui`：浏览器夹具验证逐段生成、局部正文保存、幂等重试、未完成评审阻断保存、评审凭据失效后重新质检，以及移动端布局；夹具模型与持久化不是远端服务。
+- `npm run test:p0-ui`：创建流程、分阶段恢复、选区操作、设定卡固定和余额更新夹具通过。
 - `npm run lint`：通过，0 警告。
 - `npx tsc --noEmit --pretty false`：通过。
 - `npm run build`：通过。
 - `git diff --check`：通过。
-- `pglast.parse_sql`：`20260925*.sql` 全部 8 个迁移文件及新 pgTAP 文件通过 PostgreSQL 外层语法解析；此项只验证语法，函数和触发器运行另由下述临时数据库测试覆盖。
-- `npm run test:db:local`：12 个适用迁移在 PGlite PostgreSQL 18 中执行，pgTAP 12/12 通过。运行路径验证未评审正文插入拒绝、凭据匹配后插入成功、作者公开、追加章节自动隐藏分享、直接写全书状态与连续性卡被拒绝、记忆原子提交与快照同步、私有五章导入、作者开启分享、局部修改后的精确正文存储和五章记忆任务重排，以及旧故事一次性重建。新增带真实 worker 连续性卡的第二章改写案例：直接删卡仍被拒绝，受授权的改写事务可清理旧卡、保留第一章大纲并清除第二章旧摘要。此本地测试用轻量 `auth` 与 `cron` 桩，不覆盖托管 Supabase 调度。
+- `npm run test:db:local`：13 个适用迁移在临时 PGlite PostgreSQL 中执行；既有 pgTAP 12/12、新增 AI 控制 pgTAP 12/12 通过，并验证章节计划持久化/不可覆盖及租约竞争、释放、过期回收。其余运行路径覆盖评审凭据、私有导入、记忆提交、局部修改和旧故事重建。此本地测试用轻量 `auth` 与 `cron` 桩，不覆盖托管 worker 的模型调用。
 - `node scripts/verify_serial_db_local.cjs --trial-artifact`：使用已完成的真实五章新稿和六份记忆快照在临时数据库执行私有导入，检查五章、六快照、无重复记忆任务、不扣额度、作者可开启分享；随后在临时副本执行已评审局部修改，验证自动关闭分享与重建排队。运行时发现并修复了 `replace_story_segment` 中两处 `segment_id` 的 PL/pgSQL 歧义，以及受保护连续性卡令章节改写事务失败的问题；修复后复跑通过。真实远端没有导入。
 - `npx tsx scripts/revise_serial_trial.ts --patch-file serial_quality_patch.json --reextract-existing --use-recorded-extraction`：复用已绑定 SHA-256 的第 2 章原评审与新模型事实抽取，验证改动时间线、全部快照和五章全书复核，返回 `bookAudit: passed`、`modelCalls: 50`。新修改默认重新调用评审和事实抽取；失败状态可按同一补丁重试。
 - `npx tsx scripts/import_serial_trial.ts --owner-id 00000000-0000-4000-8000-000000000001 --dry-run`：在未完成时正确拒绝；局部复评与五章复核后返回 `{"valid":true,"chapters":5,"title":"迟到的反省","visibility":"private","editorialCorrections":2}`。该检查不连接数据库。此前入口的顶层 `await` 与项目 CommonJS `tsx` 不兼容，已修复。
-- `supabase test db`：未运行；环境没有 Supabase CLI、Docker 或 PostgreSQL 命令。PGlite 临时数据库测试补充了 PL/pgSQL 的实际执行，但仍不等同于 Supabase 托管环境。最新只读探测中，目标 PostgREST 对 `serial_state_snapshots` 和 `story_review_receipts` 均返回 `404/PGRST205`，service role 的 OpenAPI 路径中也没有私有导入与旧故事重建 RPC；当前远端尚不具备完整迁移，不能完成私有导入或旧故事重建。没有部署迁移。
+- staging 迁移通过 Supabase Management API 的事务提交并同步写入迁移台账；普通 CLI 直连 PostgreSQL 的 migration list 探测因网络连接失败，不能作为 staging 状态证据。提交后远端 catalog、RPC 签名/权限和 PostgREST OpenAPI 均已复核。Auth health 返回 200；worker URL 无授权请求返回 401。租约竞争 smoke test 在事务内回滚，没有保留租约记录。
+- `supabase test db`：未运行。临时 PGlite 测试覆盖了 SQL 函数和触发器执行，但与托管 PostgreSQL、Auth、worker 运行时仍不同。
 
 ## 私有导入操作
 
@@ -68,15 +73,10 @@ npx tsx scripts/import_serial_trial.ts --owner-id <account-uuid>
 
 | 完成条件 | 当前证据 | 判定 |
 | --- | --- | --- |
-| 1. 持久全书状态与逐章计划 | `serialState`、初始快照和五个不同计划写入故事；生成 API 和试跑按当前章读取计划；样稿人称回归通过 | 离线通过；目标数据库迁移未部署 |
-| 2. 旧大纲与记忆增量合并 | 正式 worker 运行测试证明读取旧大纲和设定卡、保留旧事实、阻断冲突；PGlite 验证原子提交和快照 | 离线通过；托管 worker 尚未串联验证 |
-| 3. 定稿门禁与三项文学评分 | 旧样稿的跨章人称、日期和第五章未收束被阻断；失败评审返回未完成；浏览器夹具验证保存须复评 | 离线通过；托管评审与 Data API 尚未串联验证 |
-| 4. 局部修改与五章复核 | 新稿五章全书审查通过；第二章局部修正后重评并重抽事实；PGlite 验证已保存章节改写后的记忆重排 | 有两项人工修正；第五章自动抽取和托管重建尚未完整通过 |
-| 5. 私有导入、权限和分享边界 | 导入 dry run 通过；真实五章产物在临时数据库私有导入，余额不变，作者可自行开启分享，修改后自动隐藏 | 临时数据库通过；目标 Supabase 缺表和 RPC，真实导入与公开链接未验收 |
+| 1. 持久全书状态、章节计划与 AI 请求保护 | PGlite 与 staging 真实数据库验证原子计划持久化、租约竞争/释放/过期和 service-role 权限；staging 生成和评审读取计划成功 | 本地和 staging DB/API 通过；尚未部署托管应用 |
+| 2. 记忆 worker 连续处理与失败重试 | staging 第 1 章记忆提交成功；确定性连续性冲突进入退避 `retry`；局部替换后任务提交成功 | 手动调用本地代码连接 staging 通过；托管 cron 的目标环境未确认 |
+| 3. 评审计划兑现门禁 | staging 模型评审返回有效 `planEvidence` 并写入匹配正文的评审凭据；伪造/缺失证据由本地回归拒绝 | staging API 与离线回归通过 |
+| 4. 局部修改、公开状态与年龄确认/举报 | staging 认证 RPC 改写成功，公开/私有路由状态、年龄确认和举报均实测；所有测试正文和举报已清除 | staging 本地代码旅程通过；登录与切换分享的 UI server action 未覆盖 |
+| 5. 完整用户旅程 | Auth 注册、生成、评审、保存、记忆、失败重试、编辑、分享关闭/重开、年龄门和举报已串联 | API/数据库旅程通过；未部署代码、未验证托管 worker URL 与 Vercel 环境绑定 |
 
-继续托管验收需要由获授权的环境维护者先应用本次数据库迁移，再提供目标账号 UUID（账号须已完成成人条款与余额初始化），在目标环境运行私有导入、记忆 worker、作者开启分享与局部修改回归。原任务明确要求不要部署或直接公开，当前未执行这两项操作。模型提供方没有可读取的剩余额度接口；只能报告 manifest 中的调用和 token 用量，剩余额度需要提供方后台或额度接口确认。
-
-1. 当前远端缺少连载状态快照与评审凭据表，也缺少私有导入与旧故事重建 RPC；数据库迁移未部署。临时 PGlite 数据库已执行相关函数和触发器，并验证了私有导入事务与记忆原子提交，但实际 Supabase Auth、PostgREST、定时调度、模型 worker 串联及部署后的权限行为仍需在目标环境端到端验证；不能声称托管数据库流程已通过。
-2. 新试跑的第五章事实增量需要编辑修正，自动抽取尚未在第五章连续成功。未来仍需复测无人工介入的五章流程。旧样稿不合格，不可作为导入对象。
-3. 旧故事在创建时没有 `serialState` 或初始快照；作者可从故事页启动一次性逐章记忆重建，期间分享会关闭。临时数据库已验证一次性排队与重复请求拒绝，逐章模型 worker 及重建失败后的修改仍未做端到端实测。私有试跑导入现在同时写入每章记忆快照，允许之后安全重建受修改章节。
-4. 模型评分只是文学参考；通过依据还包括独立规则、原文证据、承诺兑现和全书复核。剧情推进与同一事件的语义重复仍依赖模型判断，未做人工盲审。
+剩余验收是确认 staging 应用部署目标与 Vault worker URL 指向 staging，再在该托管站点重跑 API/UI 流程。测试账号不能从 Auth 删除，因为不可变交易账本外键；它已封禁、匿名化，故事正文和业务子记录已清除。旧样稿第五章仍有已记录的人工编辑修正；不能作为“全自动五章生成”成功的证据。模型提供方没有可读取的剩余额度接口，本轮不报告模型费用或 token 总量。

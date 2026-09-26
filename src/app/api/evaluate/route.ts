@@ -6,6 +6,7 @@ import { getSupabaseAdmin } from '@/lib/supabase-admin'
 import { getAiModel } from '@/lib/ai-provider'
 import { EVAL_JUDGE_PROMPT, checkNeedsRevision, validateEvalEvidence } from '@/lib/eval-judge'
 import { inspectChapter, planContext, SerialStateSchema, type ContinuityIssue, type SerialState } from '@/lib/serial-continuity'
+import { acquireAiRequestGuard } from '@/lib/ai-request-guard'
 
 export const maxDuration = 120
 export const runtime = 'nodejs'
@@ -38,9 +39,14 @@ export async function POST(request: Request) {
     return Response.json({ error: 'TEXT_TOO_SHORT', message: '文字过短，无需质检。' }, { status: 400 })
   }
 
+  const guard = await acquireAiRequestGuard(user.id, 'evaluate')
+  if (!guard.ok) return Response.json({ error: guard.error, retryable: guard.status === 503 }, { status: guard.status })
+
+  try {
   let continuityIssues: ContinuityIssue[] = []
   let contextComplete = false
   let serialState: SerialState | null = null
+  let chapterPlan: SerialState['chapterPlans'][number] | undefined
   let reviewedMemorySequence = 0
   let outputLocale: 'zh' | 'zh-TW' | 'en' = parsed.data.locale || 'zh'
   if (parsed.data.storyId && parsed.data.sequence) {
@@ -62,8 +68,9 @@ export async function POST(request: Request) {
     if (!priorError && stateResult.success) {
       reviewedMemorySequence = parsed.data.replacementSegmentId ? parsed.data.sequence - 1 : story.last_memory_sequence
       serialState = stateResult.data
+      chapterPlan = stateResult.data.chapterPlans.find(plan => plan.chapter === parsed.data.sequence)
       continuityIssues = inspectChapter(rawText, stateResult.data, parsed.data.sequence, (prior || []).map(item => item.content))
-      contextComplete = parsed.data.replacementSegmentId ? true : story.last_memory_sequence === parsed.data.sequence - 1
+      contextComplete = !!chapterPlan && (parsed.data.replacementSegmentId ? true : story.last_memory_sequence === parsed.data.sequence - 1)
     }
   }
 
@@ -85,7 +92,7 @@ export async function POST(request: Request) {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       model: ai.model as any,
       system: `${EVAL_JUDGE_PROMPT}\n\n${languageInstruction}`,
-      prompt: `请对以下小说文本进行严格质检打分，并给出剧情推进及承诺兑现的正文原句证据。不得把未发生的情节算作已完成。\n\n[全书约束及本章计划]\n${serialState ? planContext(serialState, parsed.data.sequence!) : '无'}\n\n[本章正文]\n${rawText}\n\n必须填写 literaryScores 和 plotEvidence。plotEvidence.quote 直接复制正文中唯一的剧情推进原句；resolvedPromises 对每个已兑现的到期承诺填写原 ID 和兑现原句。不得用概述代替引文。`,
+      prompt: `请对以下小说文本进行严格质检打分，并给出剧情推进及承诺兑现的正文原句证据。不得把未发生的情节算作已完成。\n\n[全书约束及本章计划]\n${serialState && chapterPlan ? planContext(serialState, parsed.data.sequence!) : '无'}\n\n[本章正文]\n${rawText}\n\n必须填写 literaryScores 和 plotEvidence。plotEvidence.quote 直接复制正文中唯一的剧情推进原句；resolvedPromises 对每个已兑现的到期承诺填写原 ID 和兑现原句。不得用概述代替引文。${chapterPlan ? `\n\n本章计划存在时必须额外填写 planEvidence：objectiveQuote 是证明目标推进或完成的正文原句；beats 必须按原顺序逐项列出这些节拍，并为每项提供正文引文；requiredPayoffs 必须逐项列出全部必需回收点并提供正文引文。beat/payoff 字段必须与计划文字完全一致。\n计划目标：${chapterPlan.objective}\n计划节拍：${JSON.stringify(chapterPlan.beats)}\n必需回收点：${JSON.stringify(chapterPlan.requiredPayoffs)}` : ''}`,
       temperature: 0.1,
       abortSignal: AbortSignal.timeout(110000),
       maxRetries: 0,
@@ -96,7 +103,7 @@ export async function POST(request: Request) {
     if (clean.startsWith('```')) clean = clean.substring(3)
     if (clean.endsWith('```')) clean = clean.substring(0, clean.length - 3)
 
-    const evalResult = validateEvalEvidence(JSON.parse(clean.trim()), rawText)
+    const evalResult = validateEvalEvidence(JSON.parse(clean.trim()), rawText, chapterPlan)
     const evidence = evalResult.plotEvidence
     if (!evidence) throw new Error('Missing plot evidence')
     if (serialState && parsed.data.sequence) {
@@ -141,5 +148,8 @@ export async function POST(request: Request) {
       continuityIssues: [{ code: 'REVIEW_FAILED', detail: incompleteMessage, blocking: true }],
       needsRevision: true,
     }, { status: 200 })
+  }
+  } finally {
+    await guard.release()
   }
 }

@@ -487,6 +487,8 @@
     "scoreContinuity": "Continuity",
     "scorePlot": "Plot progression",
     "continuityGate": "Continuity and plot checks",
+    "planEvidence": "Chapter plan evidence",
+    "planObjective": "Chapter objective",
     "deductions": "Deductions and reasons",
     "points": "pts",
     "feedback": "Editor feedback:",

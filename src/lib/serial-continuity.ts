@@ -5,7 +5,13 @@ const fact = z.object({ key: z.string().min(1), value: z.string().min(1), eviden
 const character = z.object({ id: z.string().min(1), name: z.string().min(1), aliases: z.array(z.string()).default([]), aliasEvidence: z.record(z.string(), evidence).optional(), role: z.string().min(1), physicalState: z.string().optional(), mentalState: z.string().optional(), evidence, stateEvidence: evidence.optional() })
 const promise = z.object({ id: z.string().min(1), dueChapter: z.number().int().positive(), description: z.string().min(1), evidence, resolvedBy: evidence.optional() })
 const resolvedThread = z.object({ key: z.string().min(1), value: z.string().min(1), openedBy: evidence, resolvedBy: evidence })
-const plan = z.object({ chapter: z.number().int().positive(), objective: z.string().min(1), beats: z.array(z.string()).min(1), requiredPayoffs: z.array(z.string()).default([]) })
+const plan = z.object({ chapter: z.number().int().positive(), objective: z.string().min(1).max(300), beats: z.array(z.string().min(1).max(200)).min(1).max(5), requiredPayoffs: z.array(z.string().min(1).max(200)).max(6).default([]) })
+export const ChapterPlanSchema = plan
+export const GeneratedChapterPlanSchema = plan.extend({
+  objective: z.string().trim().min(5).max(300),
+  beats: z.array(z.string().trim().min(3).max(200)).min(2).max(5),
+  requiredPayoffs: z.array(z.string().trim().min(2).max(200)).max(6).default([]),
+})
 
 export const SerialStateSchema = z.object({
   version: z.literal(1),
@@ -17,7 +23,7 @@ export const SerialStateSchema = z.object({
   promises: z.array(promise),
   unresolved: z.array(fact),
   resolvedThreads: z.array(resolvedThread).default([]),
-  chapterPlans: z.array(plan),
+  chapterPlans: z.array(ChapterPlanSchema),
   localArc: z.object({ goal: z.string().min(1), dueChapter: z.number().int().positive(), resolvedBy: evidence.optional() }),
   lastReviewedChapter: z.number().int().nonnegative(),
 })
@@ -40,7 +46,7 @@ export const SerialDeltaSchema = z.object({
   unresolved: z.array(fact).max(6).default([]),
   resolvedThreads: z.array(z.object({ key: z.string().min(1), resolvedBy: evidence })).max(30).default([]),
   localArcResolvedBy: evidence.nullable().optional(),
-  futurePlans: z.array(plan).max(5).default([]),
+  futurePlans: z.array(ChapterPlanSchema).max(5).default([]),
 })
 export type SerialDelta = z.infer<typeof SerialDeltaSchema>
 
@@ -144,10 +150,27 @@ export function serialExtractionPrompt(previous: SerialState, chapter: number, c
 
 function explicitCommitments(content: string, chapter: number): z.infer<typeof promise>[] {
   const items: z.infer<typeof promise>[] = []
-  for (const match of content.matchAll(/“([^”]{0,140}明天[^”]{0,140})”/g)) {
+  const seen = new Set<string>()
+  const add = (quote: string, index: number) => {
+    const clipped = quote.trim().slice(0, 300)
+    if (!clipped || seen.has(clipped)) return
+    seen.add(clipped)
+    items.push({ id: `commitment:${chapter}:${index}`, dueChapter: chapter + 1, description: clipped, evidence: { chapter, quote: clipped } })
+  }
+  for (const match of content.matchAll(/[“「]([^”」]{0,240})[”」]/g)) {
     const quote = match[1]
-    if (!/(?:交给|交到|放在|带上|来一趟|见面|赴约|开会|完成|核对)/.test(quote)) continue
-    items.push({ id: `commitment:${chapter}:${match.index}`, dueChapter: chapter + 1, description: quote, evidence: { chapter, quote } })
+    if (/明天/.test(quote) && /(?:交给|交到|提交|发送|送|放在|带上|来一趟|见面|赴约|开会|完成|核对|说明|处理|归还|偿还)/.test(quote)) {
+      add(quote, match.index || 0)
+    }
+  }
+  const sentencePattern = /[^.!?。！？;；\n]+[.!?。！？;；]?/g
+  for (const match of content.matchAll(sentencePattern)) {
+    const sentence = match[0].trim()
+    if (!/\b(?:I|we)(?:\s+(?:will|shall|must|need to|have to|promise(?:d)?(?:\s+to|\s+that)?|guarantee(?:d)?(?:\s+that)?|swear(?:\s+that)?|agree(?:d)?(?:\s+to|\s+that)?|commit(?:ted)?\s+to|undertake)|['’]ll)\b/i.test(sentence)) continue
+    if (!/\b(?:tomorrow|by\s+(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)|before\s+(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)|the\s+next\s+day)\b/i.test(sentence) && !/\b(?:I|we)\s+promise\b/i.test(sentence)) continue
+    if (!/\b(?:send|submit|deliver|bring|return|finish|complete|check|verify|meet|call|pay|write|file|hand|put|leave|come|show|explain|fix|resolve|provide|make sure|take care)\b/i.test(sentence)) continue
+    const index = (match.index || 0) + (match[0].length - match[0].trimStart().length)
+    add(sentence, index)
   }
   return items
 }
@@ -181,14 +204,14 @@ export function normalizeSerialDeltaShape(raw: unknown): unknown {
   return result
 }
 
-export function initialSerialState(pov: 'first' | 'third', protagonist: string, localGoal: string, plans: z.infer<typeof plan>[]): SerialState {
+export function initialSerialState(pov: 'first' | 'third', protagonist: string, localGoal: string, plans: z.infer<typeof ChapterPlanSchema>[]): SerialState {
   if (new Set(plans.map(p => p.chapter)).size !== plans.length || plans.length < 5 || !plans.some(p => p.chapter === 5)) throw new Error('Five distinct chapter plans are required')
   return SerialStateSchema.parse({ version: 1, pov, protagonist, characters: [], facts: [], timeline: [], promises: [], unresolved: [], chapterPlans: plans, localArc: { goal: localGoal, dueChapter: 5 }, lastReviewedChapter: 0 })
 }
 
 export function defaultSerialState(opening: string, premise: string): SerialState {
-  const narration = opening.replace(/“[^”]*”|「[^」]*」|"[^"]*"/g, '')
-  const pov = /我|\bI\b|\bmy\b/i.test(narration) ? 'first' : 'third'
+  const narration = opening.replace(/“[^”]*”|‘[^’]*’|「[^」]*」|"[^"]*"|(?<!\w)'[^'\n]{2,}'(?!\w)/g, '')
+  const pov = /我|\b(?:I|me|my|mine|we|us|our|ours)\b/i.test(narration) ? 'first' : 'third'
   const protagonist = /(?:主角|主人公|姓名)[：:]\s*([\u4e00-\u9fa5]{2,4})/.exec(premise)?.[1] || '主角'
   return initialSerialState(pov, protagonist, '解决开篇的主要冲突，给出可核查的阶段结果', [
     { chapter: 1, objective: '建立主要冲突与明确的短期目标', beats: ['说明人物和事件起因', '让主角作出第一项具体行动'], requiredPayoffs: [] },
@@ -285,30 +308,79 @@ export function mergeSerialState(previous: SerialState, proposed: SerialState, c
 }
 
 function narrative(text: string): string {
-  return text.replace(/“[^”]*”|「[^」]*」|\"[^\"]*\"/g, '')
+  return text.replace(/“[^”]*”|‘[^’]*’|「[^」]*」|\"[^\"]*\"|(?<!\w)'[^'\n]{2,}'(?!\w)/g, '')
+}
+
+const ENGLISH_WEEKDAYS: Record<string, number> = {
+  monday: 1, tuesday: 2, wednesday: 3, thursday: 4, friday: 5, saturday: 6, sunday: 7,
+}
+const CHINESE_WEEKDAYS: Record<string, number> = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 日: 7, 天: 7 }
+
+function weekdayNumber(value: string): number | undefined {
+  return CHINESE_WEEKDAYS[value] ?? ENGLISH_WEEKDAYS[value.toLowerCase()]
+}
+
+function todayWeekdayMentions(text: string): { index: number; day: number }[] {
+  const mentions: { index: number; day: number }[] = []
+  for (const match of text.matchAll(/今天(?:是|为)?周([一二三四五六日天])/g)) mentions.push({ index: match.index || 0, day: weekdayNumber(match[1])! })
+  for (const match of text.matchAll(/\btoday(?:\s+is|\s+was)?\s*[, :]?\s*(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)\b/gi)) mentions.push({ index: match.index || 0, day: weekdayNumber(match[1])! })
+  return mentions.sort((left, right) => left.index - right.index)
+}
+
+function tomorrowWeekdayMentions(text: string): { index: number; day: number; match: string }[] {
+  const mentions: { index: number; day: number; match: string }[] = []
+  for (const match of text.matchAll(/明天(?:是)?周([一二三四五六日天])/g)) mentions.push({ index: match.index || 0, day: weekdayNumber(match[1])!, match: match[0] })
+  for (const match of text.matchAll(/\btomorrow(?:\s+will\s+be|\s+is)?\s*[,(:]?\s*(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)\b/gi)) mentions.push({ index: match.index || 0, day: weekdayNumber(match[1])!, match: match[0] })
+  return mentions.sort((left, right) => left.index - right.index)
+}
+
+function chapterWeekday(text: string): { index: number; day: number } | undefined {
+  const chinese = /周([一二三四五六日天])/.exec(text.slice(0, 180))
+  if (chinese) return { index: chinese.index || 0, day: weekdayNumber(chinese[1])! }
+  const english = /\b(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)\b/i.exec(text.slice(0, 180))
+  if (english) return { index: english.index || 0, day: weekdayNumber(english[1])! }
+  return undefined
+}
+
+function dayAdvanceCount(text: string): number {
+  return [...text.matchAll(/第二天|次日|隔天|\b(?:the\s+)?(?:next|following)\s+day\b|\bthe\s+day\s+after\b/gi)].length
 }
 
 export function inspectChapter(content: string, previous: SerialState, chapter: number, priorContents: string[] = []): ContinuityIssue[] {
   const issues: ContinuityIssue[] = []
   const prose = narrative(content)
-  const first = (prose.match(/我(?:的|们|想|看|听|知|说|站|走|手|心|把|抬|低|又|没|不|在|是|被|能|要|只|还|忽|终|感|身|闭|睁|转|坐|起|记)/g) || []).length
-  const third = (prose.match(new RegExp(`${escapeRegExp(previous.protagonist)}|她(?:的|想|看|听|知|说|站|走|手|心|把|抬|低|又|没|不|在|是|被|能|要|只|还|忽|终|感|身|闭|睁|转|坐|起|记)`, 'g')) || []).length
+  const chineseFirst = (prose.match(/我(?:的|们|想|看|听|知|说|站|走|手|心|把|抬|低|又|没|不|在|是|被|能|要|只|还|忽|终|感|身|闭|睁|转|坐|起|记)/g) || []).length
+  const chineseThird = (prose.match(new RegExp(`${escapeRegExp(previous.protagonist)}|她(?:的|想|看|听|知|说|站|走|手|心|把|抬|低|又|没|不|在|是|被|能|要|只|还|忽|终|感|身|闭|睁|转|坐|起|记)`, 'g')) || []).length
+  const first = chineseFirst + (prose.match(/\b(?:I|me|my|mine|we|us|our|ours)\b/gi) || []).length
+  const third = chineseThird + (prose.match(/\b(?:he|she|they)\b/gi) || []).length
   if (previous.pov === 'first' && third >= 8 && third > first * 2) issues.push({ code: 'POV_SWITCH', detail: `第${chapter}章主体变成第三人称`, blocking: true })
   if (previous.pov === 'third' && first >= 8 && first > third * 2) issues.push({ code: 'POV_SWITCH', detail: `第${chapter}章主体变成第一人称`, blocking: true })
-  const weekday = /周([一二三四五六日天])/.exec(content.slice(0, 180))?.[1]
-  const weekdayIndex: Record<string, number> = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 日: 7, 天: 7 }
-  const explicitToday = [...content.matchAll(/今天(?:是|为)?周([一二三四五六日天])/g)]
-  for (const match of content.matchAll(/明天(?:是)?周([一二三四五六日天])/g)) {
-    const currentDay = explicitToday.filter(item => item.index < match.index).at(-1)
-    if (currentDay && /(?:第二天|次日|隔天)/.test(content.slice(currentDay.index + currentDay[0].length, match.index))) continue
-    const reference = currentDay?.[1] || weekday
-    if (reference && weekdayIndex[match[1]] !== weekdayIndex[reference] % 7 + 1)
-      issues.push({ code: 'DAY_CONFLICT', detail: `周${reference}的明天被写成周${match[1]}`, evidence: match[0], blocking: true })
+  const explicitToday = todayWeekdayMentions(content)
+  const openingWeekday = chapterWeekday(content)
+  for (const tomorrow of tomorrowWeekdayMentions(content)) {
+    const currentDay = explicitToday.filter(item => item.index < tomorrow.index).at(-1) || openingWeekday
+    if (!currentDay) continue
+    const advance = dayAdvanceCount(content.slice(currentDay.index, tomorrow.index))
+    const expected = ((currentDay.day - 1 + advance + 1) % 7) + 1
+    if (tomorrow.day !== expected) {
+      const reference = Object.entries(CHINESE_WEEKDAYS).find(([, day]) => day === currentDay.day)?.[0]
+      const actual = Object.entries(CHINESE_WEEKDAYS).find(([, day]) => day === tomorrow.day)?.[0]
+      const label = reference ? `周${reference}` : Object.keys(ENGLISH_WEEKDAYS).find(key => ENGLISH_WEEKDAYS[key] === currentDay.day)
+      const tomorrowLabel = actual ? `周${actual}` : Object.keys(ENGLISH_WEEKDAYS).find(key => ENGLISH_WEEKDAYS[key] === tomorrow.day)
+      issues.push({ code: 'DAY_CONFLICT', detail: `${label}的明天被写成${tomorrowLabel}`, evidence: tomorrow.match, blocking: true })
+    }
   }
-  const priorDay = [...(priorContents.at(-1)?.slice(-350) || '').matchAll(/今天(?:是|为)?周([一二三四五六日天])/g)].at(-1)?.[1]
-  const followingDay = /(?:第二天|次日|隔天)[^。！？\n]{0,30}?周([一二三四五六日天])/.exec(content.slice(0, 220))
-  if (priorDay && followingDay && weekdayIndex[followingDay[1]] !== weekdayIndex[priorDay] % 7 + 1) {
-    issues.push({ code: 'CROSS_CHAPTER_DAY_CONFLICT', detail: `前章今天是周${priorDay}，次日被写成周${followingDay[1]}`, evidence: followingDay[0], blocking: true })
+  const priorTail = priorContents.at(-1)?.slice(-350) || ''
+  const priorDay = todayWeekdayMentions(priorTail).at(-1)
+  const followingDay = /(?:第二天|次日|隔天|\b(?:the\s+)?(?:next|following)\s+day\b|\bthe\s+day\s+after\b)[^。！？.!?\n]{0,80}?(?:周([一二三四五六日天])|(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday))/i.exec(content.slice(0, 220))
+  if (priorDay && followingDay) {
+    const mentionedDay = weekdayNumber(followingDay[1] || followingDay[2])
+    const expected = (priorDay.day % 7) + 1
+    if (mentionedDay && mentionedDay !== expected) {
+      const previousLabel = Object.keys(ENGLISH_WEEKDAYS).find(key => ENGLISH_WEEKDAYS[key] === priorDay.day)
+      const nextLabel = followingDay[1] ? `周${followingDay[1]}` : followingDay[2]
+      issues.push({ code: 'CROSS_CHAPTER_DAY_CONFLICT', detail: `前章今天是${previousLabel}，次日被写成${nextLabel}`, evidence: followingDay[0], blocking: true })
+    }
   }
   const paragraphs = prose.split(/\n\s*\n/).map(p => p.trim()).filter(p => p.length >= 45)
   const previousParagraphs = new Set(priorContents.flatMap(text => narrative(text).split(/\n\s*\n/).map(p => p.trim()).filter(p => p.length >= 45)))

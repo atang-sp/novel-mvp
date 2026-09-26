@@ -48,6 +48,7 @@ export async function queueLegacyContinuityRebuild(storyId: string, locale: stri
   const seed = defaultSerialState(first?.content || String(settings?.opening || ''), story.premise || '')
   const { error } = await supabase.rpc('queue_legacy_serial_rebuild', { p_story_id: storyId, p_initial_state: seed })
   if (error) throw new Error(t('legacyRebuildFailed'))
+  await wakeMemoryWorker()
   revalidatePath(`/stories/${storyId}`)
   revalidatePath(`/share/${storyId}`)
 }

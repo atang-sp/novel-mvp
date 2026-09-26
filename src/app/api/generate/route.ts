@@ -8,6 +8,7 @@ import { chapterLengths } from '@/lib/chapter-lengths'
 import { getPromptProvider } from '@/lib/prompts'
 import { isLoreCardActive } from '@/lib/lore-activation'
 import { SerialStateSchema, planContext } from '@/lib/serial-continuity'
+import { ensureChapterPlan } from '@/lib/chapter-planning'
 
 export const maxDuration = 60
 export const runtime = 'nodejs'
@@ -42,14 +43,6 @@ export async function POST(request: Request) {
   if (storyError || !story) return new Response('小说不存在或无权访问。', { status: 404 })
   if (segmentsError || loreError) return new Response('读取小说上下文失败。', { status: 500 })
 
-  const locale = (story.settings as Record<string, unknown>)?.language as string || 'zh'
-  const prompts = getPromptProvider(locale)
-  const serialState = SerialStateSchema.safeParse((story.settings as Record<string, unknown>)?.serialState)
-  if (!serialState.success || !serialState.data.chapterPlans.some(plan => plan.chapter === input.sequence) || story.last_memory_sequence !== input.sequence - 1) {
-    return Response.json({ error: 'CONTINUITY_CONTEXT_PENDING' }, { status: 409 })
-  }
-  const serialContext = planContext(serialState.data, input.sequence)
-
   let provider
   let admin
   try { provider = await getAiModel(); admin = getSupabaseAdmin() }
@@ -57,6 +50,24 @@ export async function POST(request: Request) {
     console.error('[ai.config]', error instanceof Error ? error.message : 'unknown configuration error')
     return new Response('AI 创作服务暂未配置。', { status: 503 })
   }
+
+  const settings = (story.settings || {}) as Record<string, unknown>
+  const ensuredPlan = await ensureChapterPlan({
+    admin, storyId: input.storyId, userId: user.id, sequence: input.sequence,
+    premise: story.premise || '', outline: story.long_term_outline, settings,
+    recentSegments: recentSegments || [], signal: request.signal,
+  })
+  if (!ensuredPlan.ok) {
+    const status = ensuredPlan.error === 'CONTINUITY_CONTEXT_PENDING' ? 409 : 503
+    return Response.json({ error: ensuredPlan.error, retryable: status === 503 }, { status })
+  }
+  const serialState = SerialStateSchema.safeParse(ensuredPlan.state)
+  if (!serialState.success || story.last_memory_sequence !== input.sequence - 1) {
+    return Response.json({ error: 'CONTINUITY_CONTEXT_PENDING' }, { status: 409 })
+  }
+  const locale = settings.language as string || 'zh'
+  const prompts = getPromptProvider(locale)
+  const serialContext = planContext(serialState.data, input.sequence)
 
   const reservation = input.reservationId
     ? await supabase.rpc('consume_reserved_generation', { p_request_id: input.requestId, p_batch_id: input.reservationId, p_story_id: input.storyId, p_kind: input.variant! })

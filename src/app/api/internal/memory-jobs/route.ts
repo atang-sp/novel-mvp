@@ -6,6 +6,15 @@ import { applySerialDelta, auditSerialBook, canonicalizeSerialDelta, defaultSeri
 export const runtime = 'nodejs'
 export const maxDuration = 120
 
+async function wakeWorkerForNextJob(admin: ReturnType<typeof getSupabaseAdmin>) {
+  try {
+    const { error } = await admin.rpc('wake_memory_worker_if_runnable')
+    if (error) console.error('[memory.worker.wake]', error.message)
+  } catch (error) {
+    console.error('[memory.worker.wake]', error instanceof Error ? error.message : 'unknown')
+  }
+}
+
 export async function POST(request: Request) {
   const expected = process.env.CRON_SECRET
   const authorization = request.headers.get('authorization')
@@ -86,6 +95,7 @@ export async function POST(request: Request) {
       p_expected_sequence: segment.sequence,
     })
     if (commitError) throw new Error(`Atomic commit failed: ${commitError.message}`)
+    await wakeWorkerForNextJob(admin)
     return Response.json({ processed: 1, jobId: job.id })
   } catch (error) {
     const message = error instanceof Error ? error.message.slice(0, 500) : 'unknown error'
@@ -96,6 +106,7 @@ export async function POST(request: Request) {
       next_attempt_at: new Date(Date.now() + delaySeconds * 1000).toISOString(), updated_at: new Date().toISOString(),
     }).eq('id', job.id).eq('status', 'running')
     if (retryError) console.error('[memory.retry.failed]', { jobId: job.id, error: retryError.message })
+    else await wakeWorkerForNextJob(admin)
     console.error('[memory.job.failed]', { jobId: job.id, attempt: job.attempts, error: message })
     return Response.json({ processed: 1, failed: true }, { status: 500 })
   }

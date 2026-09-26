@@ -18,6 +18,16 @@ test('the stored narration viewpoint follows the opening rather than quoted dial
   assert.equal(defaultSerialState('我抬头看见负责人站在门口。', '主角：林晚').pov, 'first')
   assert.equal(defaultSerialState('林晚走到门口。她问：“我能进来吗？”', '主角：林晚').pov, 'third')
   assert.equal(defaultSerialState('I walked into the office. "Are you ready?" she asked.', 'Protagonist: Lin').pov, 'first')
+  assert.equal(defaultSerialState('She walked into the office and checked the locked door.', 'Protagonist: Lin').pov, 'third')
+})
+
+test('English first/third person switches are detected while dialogue is ignored', () => {
+  const thirdPersonText = Array.from({ length: 9 }, () => 'She walked to the office, and her colleague closed the door.').join(' ')
+  const firstPersonText = Array.from({ length: 9 }, () => 'I checked the office, and my colleague closed the door.').join(' ')
+  assert.ok(inspectChapter(thirdPersonText, state(), 1).some(issue => issue.code === 'POV_SWITCH'))
+  assert.ok(inspectChapter(firstPersonText, initialSerialState('third', 'Lin', 'finish the audit', plans), 1).some(issue => issue.code === 'POV_SWITCH'))
+  const quoted = `"${thirdPersonText}" I read the statement aloud.`
+  assert.equal(inspectChapter(quoted, state(), 1).some(issue => issue.code === 'POV_SWITCH'), false)
 })
 
 test('five chapter fixture is present and POV switch is blocking', () => {
@@ -48,6 +58,16 @@ test('an explicit next-day weekday contradiction across chapters is blocking', (
   assert.ok(wrong.some(issue => issue.code === 'CROSS_CHAPTER_DAY_CONFLICT'))
   const right = inspectChapter('第二天一早，周日的会议提前开始。', state(), 2, prior)
   assert.equal(right.some(issue => issue.code === 'CROSS_CHAPTER_DAY_CONFLICT'), false)
+})
+
+test('English weekday conflicts are checked within and across chapters', () => {
+  const wrong = inspectChapter('Today is Saturday. Tomorrow is Monday, and I will submit the report.', state(), 1)
+  const right = inspectChapter('Today is Saturday. Tomorrow is Sunday, and I will submit the report.', state(), 1)
+  assert.ok(wrong.some(issue => issue.code === 'DAY_CONFLICT'))
+  assert.equal(right.some(issue => issue.code === 'DAY_CONFLICT'), false)
+  const prior = ['At the end of the shift, I confirmed that today is Saturday.']
+  assert.ok(inspectChapter('The next day, Monday morning, we reviewed the report.', state(), 2, prior).some(issue => issue.code === 'CROSS_CHAPTER_DAY_CONFLICT'))
+  assert.equal(inspectChapter('The next day, Sunday morning, we reviewed the report.', state(), 2, prior).some(issue => issue.code === 'CROSS_CHAPTER_DAY_CONFLICT'), false)
 })
 
 test('old facts survive omission, while unsupported identity changes are blocked', () => {
@@ -144,18 +164,48 @@ test('a 100-point model score with false plot evidence cannot pass', () => {
   assert.throws(() => validateEvalEvidence({ ...valid, plotEvidence: { quote: '我核对了凭证', resolvedPromises: [], localArcPayoffQuote: '并未出现的目标兑现' } }, '我核对了凭证。'), /Incomplete evaluation evidence/)
 })
 
+test('serial chapter review requires exact evidence for the goal, every beat, and every payoff', () => {
+  const content = 'I found the signed ledger. I matched the entries against the bank copy. The missing transfer was confirmed.'
+  const plan = { objective: 'confirm the missing transfer', beats: ['find the signed ledger', 'compare both copies'], requiredPayoffs: ['identify the missing transfer'] }
+  const result = {
+    final_score: 100, evaluations: [], feedback: 'Consistent.',
+    literaryScores: { prose: 100, continuity: 100, plotProgress: 100 },
+    plotEvidence: { quote: 'I found the signed ledger', resolvedPromises: [] },
+    planEvidence: {
+      objectiveQuote: 'The missing transfer was confirmed',
+      beats: [
+        { beat: plan.beats[0], quote: 'I found the signed ledger' },
+        { beat: plan.beats[1], quote: 'I matched the entries against the bank copy' },
+      ],
+      requiredPayoffs: [{ payoff: plan.requiredPayoffs[0], quote: 'The missing transfer was confirmed' }],
+    },
+  }
+  assert.ok(validateEvalEvidence(result, content, plan).planEvidence)
+  const missing = structuredClone(result)
+  missing.planEvidence.beats.pop()
+  assert.throws(() => validateEvalEvidence(missing, content, plan), /Incomplete chapter plan evidence/)
+  const fabricated = structuredClone(result)
+  fabricated.planEvidence.requiredPayoffs[0].quote = 'The report was filed.'
+  assert.throws(() => validateEvalEvidence(fabricated, content, plan), /Incomplete chapter plan evidence/)
+  const legacyNonSerial = { ...result, planEvidence: undefined }
+  assert.equal(validateEvalEvidence(legacyNonSerial, content).final_score, 100)
+})
+
 test('evaluation route reports model failure as incomplete and requiring revision', async () => {
+  let released = 0
   const { POST } = loadTS('src/app/api/evaluate/route.ts', {
     ai: { generateText: async () => { throw new Error('timeout') } },
     '@/utils/supabase/server': { createClient: async () => ({ auth: { getUser: async () => ({ data: { user: { id: 'owner' } } }) } }) },
     '@/lib/ai-provider': { getAiModel: async () => ({ model: {} }) },
     '@/lib/supabase-admin': { getSupabaseAdmin: () => { throw new Error('must not write receipt') } },
+    '@/lib/ai-request-guard': { acquireAiRequestGuard: async () => ({ ok: true, release: async () => { released++ } }) },
   })
   const response = await POST(new Request('http://localhost/api/evaluate', { method: 'POST', body: JSON.stringify({ text: '足够长的合法章节正文，等待评审失败返回。' }) }))
   const result = await response.json()
   assert.equal(result.reviewStatus, 'incomplete')
   assert.equal(result.needsRevision, true)
   assert.ok(result.continuityIssues.some(issue => issue.code === 'REVIEW_FAILED'))
+  assert.equal(released, 1)
 })
 
 test('punctuation-only quote drift resolves to an exact unique source span', () => {
@@ -202,6 +252,10 @@ test('explicit tomorrow obligations are retained even when a model omits them', 
   assert.equal(result.state.promises[0].dueChapter, 2)
   assert.ok(result.state.promises[0].evidence.quote.includes('放在我桌上'))
   assert.equal(reconcileExplicitCommitments(result.state, 1, text).promises.length, 1)
+  const english = mergeSerialState(state(), state(), 1, '“I’ll submit the corrected report tomorrow.” she said. I promise to deliver the signed copy.')
+  assert.equal(english.state.promises.length, 2)
+  assert.ok(english.state.promises.some(item => item.evidence.quote.includes('tomorrow')))
+  assert.ok(english.state.promises.some(item => item.evidence.quote.includes('promise')))
 })
 
 test('future chapter plans extend the book without rewriting approved plans', () => {

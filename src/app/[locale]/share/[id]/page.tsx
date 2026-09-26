@@ -30,10 +30,10 @@ export default async function PublicSharePage({ params }: { params: Promise<{ lo
   }
 
   const admin = getSupabaseAdmin()
-  const { data: segments, error } = await admin.from('story_segments').select('id, sequence, title, content').eq('story_id', id).order('sequence')
-  if (error) return <div role="alert" className="mx-auto max-w-3xl px-4 py-12 text-center text-sm text-stone-600">{t('loadError')}</div>
   const { data: story } = await admin.from('stories').select('id, title, public_summary, updated_at, settings, last_memory_sequence').eq('id', id).eq('is_public', true).single()
   if (!story) notFound()
+  const { data: segments, error } = await admin.from('story_segments').select('id, sequence, title, content').eq('story_id', id).order('sequence')
+  if (error) return <div role="alert" className="mx-auto max-w-3xl px-4 py-12 text-center text-sm text-stone-600">{t('loadError')}</div>
   const lastChapter = segments?.at(-1)?.sequence || 0
   if (!isReviewedShareReady((story.settings as Record<string, unknown>)?.serialState, story.last_memory_sequence, lastChapter)) notFound()
   return <div className="mx-auto max-w-3xl pt-6"><div className="mb-8 flex items-center gap-2 border-b pb-6 text-sm text-stone-600"><BookOpen className="h-4 w-4"/>{t('header')}</div><div className="mb-10 space-y-3 text-center"><h1 className="text-3xl font-bold">{story.title}</h1><p className="text-sm text-stone-500">{story.public_summary}</p></div><PublicReaderClient storyId={story.id} title={story.title} premise={story.public_summary || ''} segments={segments || []}/></div>

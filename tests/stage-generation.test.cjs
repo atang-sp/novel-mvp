@@ -24,6 +24,13 @@ function makeRoute(parts, authenticated = true, loreCards = [], serialState = de
   const route = loadTS('src/app/api/generate/stage/route.ts', {
     '@/utils/supabase/server': { createClient: async () => userClient },
     '@/lib/supabase-admin': { getSupabaseAdmin: () => admin },
+    '@/lib/chapter-planning': { ensureChapterPlan: async input => {
+      calls.push({ name: 'ensureChapterPlan', args: input })
+      if (!input.settings.serialState) return { ok: false, error: 'CHAPTER_PLAN_UNAVAILABLE' }
+      const state = structuredClone(input.settings.serialState)
+      if (!state.chapterPlans.some(plan => plan.chapter === input.sequence)) state.chapterPlans.push({ chapter: input.sequence, objective: '补齐当前章节的目标', beats: ['查明关键事实', '形成可核对的结果'], requiredPayoffs: [] })
+      return { ok: true, state }
+    } },
     '@/lib/ai-provider': { getAiModel: async () => ({ model: {} }) },
     '@/lib/prompts': { getPromptProvider: () => ({ getSystemPrompt: () => 'system',
       formatLoreCard: name => `LORE:${name}`, buildMultiStagePrompt: ({ stage, loreText }) => `stage ${stage} ${loreText}` }) },
@@ -46,11 +53,23 @@ test('stage route checks ownership before charging', async () => {
   assert.equal(calls.length, 0)
 })
 
-test('missing continuity plan is rejected before reserving a credit', async () => {
+test('unavailable continuity state returns a retryable service error before reserving a credit', async () => {
   const { route, calls } = makeRoute([], true, [], null)
   const response = await route.POST(request())
-  assert.equal(response.status, 409)
+  assert.equal(response.status, 503)
   assert.equal(calls.some(call => call.name === 'reserve_generation'), false)
+})
+
+test('a missing current chapter plan is created before chapter credit reservation', async () => {
+  const serialState = defaultSerialState('我在这里', '设定')
+  serialState.chapterPlans = serialState.chapterPlans.filter(plan => plan.chapter !== 1)
+  const { route, calls } = makeRoute([{ type: 'text-delta', text: '第一段' }, { type: 'finish', finishReason: 'stop' }], true, [], serialState)
+  const response = await route.POST(request())
+  assert.equal(response.status, 200)
+  const planIndex = calls.findIndex(call => call.name === 'ensureChapterPlan')
+  const reserveIndex = calls.findIndex(call => call.name === 'reserve_generation')
+  assert.ok(planIndex >= 0 && planIndex < reserveIndex)
+  assert.equal(calls.filter(call => call.name === 'reserve_generation').length, 1)
 })
 
 test('each stage streams text and signals success only after a normal finish', async () => {
