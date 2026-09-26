@@ -13,15 +13,17 @@ export async function getAiModel(options: { modelName?: string } = {}) {
     return { model: createGoogleGenerativeAI({ apiKey })('gemini-3.1-pro'), provider, modelName: 'gemini-3.1-pro' }
   }
   if (provider !== 'opencode') throw new Error('Unsupported AI provider')
+  if (options.modelName && options.modelName !== aiModel) throw new Error(`OpenCode Go model is restricted to ${aiModel}`)
   const apiKey = process.env.OPENCODE_GO_API_KEY?.trim()
   if (!apiKey) throw new Error('OPENCODE_GO_API_KEY is not configured')
   const client = createOpenAICompatible({
     name: 'opencode', apiKey, baseURL: aiBaseURL,
-    headers: { 'User-Agent': 'novel-mvp/0.1.0', 'x-opencode-session': crypto.randomUUID() }, includeUsage: true,
-    transformRequestBody: body => typeof body.model === 'string' && body.model.startsWith('deepseek-')
-      ? { ...body, thinking: { type: 'disabled' }, reasoning_effort: 'none' }
-      : body.model === 'kimi-k3' ? { ...body, reasoning_effort: 'none' } : body,
+    headers: { 'User-Agent': 'novel-mvp/0.1.0', 'x-opencode-session': `novel-mvp-${crypto.randomUUID()}` }, includeUsage: true,
+    transformRequestBody: body => {
+      if (body.model !== aiModel) throw new Error(`OpenCode Go model is restricted to ${aiModel}`)
+      return { ...body, thinking: { type: 'disabled' }, reasoning_effort: 'none' }
+    },
   })
-  const modelName = options.modelName || aiModel
+  const modelName = aiModel
   return { model: client(modelName), provider, modelName }
 }

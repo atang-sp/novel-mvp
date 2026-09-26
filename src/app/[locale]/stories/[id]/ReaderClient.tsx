@@ -4,7 +4,7 @@ import { useCompletion } from '@ai-sdk/react'
 import { useState, useEffect, useRef, useCallback } from 'react'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
-import { saveSegment, submitFeedback, saveDraftToCloud, deleteCloudDraft, replaceSavedSegment, retryMemoryUpdate, getCommittedChapter, getStoryShareStatus } from './actions'
+import { saveSegment, submitFeedback, saveDraftToCloud, replaceConflictedDraft, deleteCloudDraft, replaceSavedSegment, retryMemoryUpdate, getCommittedChapter, getStoryShareStatus } from './actions'
 import ReactMarkdown from 'react-markdown'
 import { BookOpen, ChevronLeft, ChevronRight, Loader2, Square, RotateCcw, Check, Copy, Share2, Download, Dices, Sparkles, MessageSquare, ThumbsUp, ThumbsDown, Flame } from 'lucide-react'
 import ProgressStatus from '@/components/ProgressStatus'
@@ -257,17 +257,23 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     window.history.replaceState(null, '', url)
   }, [])
 
-  const fetchSuggestions = useCallback(async (segmentId: string) => {
+  const fetchSuggestions = useCallback(async (segmentId: string, retryFailed = false) => {
     setFetchingSuggestions(true)
     try {
-      const res = await fetch('/api/suggest-plot', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ storyId, segmentId })
-      })
-      if (res.ok) {
+      for (let attempt = 0; attempt < 70; attempt++) {
+        const res = await fetch('/api/suggest-plot', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ storyId, segmentId, retryFailed: attempt === 0 && retryFailed }),
+        })
+        if (!res.ok && res.status !== 202) break
         const data = await res.json()
-        if (Array.isArray(data) && data.length > 0) setPlotSuggestions(data)
+        if (data.status === 'complete') {
+          if (Array.isArray(data.suggestions)) setPlotSuggestions(data.suggestions)
+          break
+        }
+        if (data.status !== 'generating') break
+        await new Promise(resolve => window.setTimeout(resolve, 1500))
       }
     } catch (err) {
       console.error('Failed to fetch plot suggestions', err)
@@ -590,7 +596,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
 
   const handleFetchSuggestions = useCallback(() => {
     if (fetchingSuggestions || segments.length === 0) return
-    void fetchSuggestions(segments.at(-1)!.id)
+    void fetchSuggestions(segments.at(-1)!.id, true)
   }, [segments, fetchSuggestions, fetchingSuggestions])
 
   // "保留本地" handler: do explicit CAS save using server revision so we overwrite cloud with local
@@ -600,7 +606,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     try {
       const latest = liveDraft.current
       const draftToSave = { ...(latest?.id === conflictDialog.pendingLocal.id ? latest : conflictDialog.pendingLocal), cloudRevision: conflictDialog.server.revision }
-      const result = await saveDraftToCloud(storyId, draftToSave)
+      const result = await replaceConflictedDraft(storyId, conflictDialog.server.id, conflictDialog.server.revision, draftToSave)
       if (result.success) {
         setDraft(current => applyCloudSave(current, draftToSave, result.revision, liveDraft.current))
         setConflictDialog(null)

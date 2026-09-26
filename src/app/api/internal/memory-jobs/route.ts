@@ -22,10 +22,14 @@ export async function POST(request: Request) {
   const admin = getSupabaseAdmin()
   const [{ data: pendingRefunds }, { data: staleReservations }, { data: staleRunning }] = await Promise.all([
     admin.from('generation_requests').select('id').eq('status', 'refund_pending').limit(20),
-    admin.from('generation_requests').select('id').eq('status', 'reserved').lt('reserved_at', new Date(Date.now() - 10 * 60 * 1000).toISOString()).limit(20),
+    admin.from('generation_requests').select('id, user_id, batch_id').eq('status', 'reserved').lt('reserved_at', new Date(Date.now() - 10 * 60 * 1000).toISOString()).limit(20),
     admin.from('generation_requests').select('id, output_started').eq('status', 'running').lt('started_at', new Date(Date.now() - 10 * 60 * 1000).toISOString()).limit(20),
   ])
-  const refunds = [...(pendingRefunds || []), ...(staleReservations || [])]
+  const refunds = pendingRefunds || []
+  for (const refund of staleReservations || []) {
+    const { data, error } = await admin.rpc('refund_reserved_generation', { p_request_id: refund.id, p_user_id: refund.user_id, p_batch_id: refund.batch_id, p_error_code: 'stale_reservation_reconciled' })
+    if (error || data === 'refund_pending') console.error('[credits.reservation-reconciliation.failed]', { requestId: refund.id, error: error?.message || 'refund_pending' })
+  }
   for (const refund of refunds) {
     const { data, error } = await admin.rpc('settle_generation', { p_request_id: refund.id, p_had_output: false, p_error_code: 'compensation_retry' })
     if (error || data === 'refund_pending') console.error('[credits.compensation.failed]', { requestId: refund.id, error: error?.message || 'refund_pending' })
@@ -37,7 +41,7 @@ export async function POST(request: Request) {
   const { data: jobs, error: claimError } = await admin.rpc('claim_memory_job')
   if (claimError) return Response.json({ error: 'CLAIM_FAILED' }, { status: 500 })
   const job = jobs?.[0]
-  if (!job) return Response.json({ processed: 0, compensationAttempts: refunds.length + (staleRunning?.length || 0) })
+  if (!job) return Response.json({ processed: 0, compensationAttempts: refunds.length + (staleReservations?.length || 0) + (staleRunning?.length || 0) })
 
   try {
     const [{ data: story, error: storyError }, { data: segment, error: segmentError }, { data: lore, error: loreError }] = await Promise.all([
@@ -56,7 +60,7 @@ export async function POST(request: Request) {
     const preflight = inspectChapter(segment.content, priorState, segment.sequence, (earlier || []).map(item => item.content))
     if (preflight.some(item => item.blocking)) throw new Error(`Continuity blocked: ${JSON.stringify(preflight)}`)
     
-    const provider = await getAiModel({ modelName: process.env.MEMORY_AI_MODEL?.trim() || 'kimi-k3' })
+    const provider = await getAiModel()
     const { text: rawDelta } = await generateText({
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       model: provider.model as any,

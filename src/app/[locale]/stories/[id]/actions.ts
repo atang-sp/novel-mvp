@@ -347,6 +347,25 @@ export async function saveDraftToCloud(storyId: string, draft: { id: string; seq
   return { success: true as const, conflict: false as const, revision: Number(result?.revision || draft.cloudRevision + 1) }
 }
 
+export async function replaceConflictedDraft(storyId: string, expectedCloudId: string, expectedRevision: number, draft: { id: string; sequence: number; prompt: string; content: string; deviceId: string }) {
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) return { success: false as const, conflict: false as const }
+  const parsed = z.object({ storyId: z.string().uuid(), expectedCloudId: z.string().uuid(), expectedRevision: z.number().int().positive(), id: z.string().uuid(), sequence: z.number().int().positive(), prompt: z.string().max(4000), content: z.string().max(50000), deviceId: z.string().min(1).max(200) }).safeParse({ storyId, expectedCloudId, expectedRevision, ...draft })
+  if (!parsed.success) return { success: false as const, conflict: false as const }
+  const { data, error } = await supabase.rpc('replace_conflicted_story_draft', {
+    p_story_id: storyId, p_expected_cloud_id: expectedCloudId, p_expected_revision: expectedRevision,
+    p_id: draft.id, p_sequence: draft.sequence, p_prompt: draft.prompt, p_content: draft.content, p_device_id: draft.deviceId,
+  }).single()
+  if (error) {
+    console.error('Failed to replace conflicted draft', error.message)
+    return { success: false as const, conflict: false as const }
+  }
+  const result = data as unknown as (CloudDraft & { conflict: boolean }) | null
+  if (result?.conflict) return { success: false as const, conflict: true as const, serverDraft: result }
+  return { success: true as const, conflict: false as const, revision: Number(result?.revision || expectedRevision + 1) }
+}
+
 export async function getCloudDraft(storyId: string) {
   const supabase = await createClient()
   const { data, error } = await supabase

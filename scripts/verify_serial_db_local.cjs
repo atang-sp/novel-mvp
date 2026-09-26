@@ -4,6 +4,7 @@ const { pgtap } = require('@electric-sql/pglite-pgtap')
 const fs = require('node:fs')
 const assert = require('node:assert/strict')
 const path = require('node:path')
+const crypto = require('node:crypto')
 const root = path.resolve(__dirname, '..')
 const trialArtifact = process.argv.includes('--trial-artifact')
 const migrations = [
@@ -20,6 +21,11 @@ const migrations = [
   '20260925095100_hide_share_on_segment_write.sql',
   '20260925095200_guard_serial_writes.sql',
   '20260926100000_ai_controls_and_chapter_plans.sql',
+  '20260926110000_atomic_generation_refund.sql',
+  '20260926111000_memory_claim_timeout.sql',
+  '20260926112000_replace_conflicted_draft.sql',
+  '20260926113000_restore_prior_lore.sql',
+  '20260926114000_plot_suggestion_leases.sql',
 ]
 ;(async () => {
   const pg = await PGlite.create({ extensions: { pgcrypto, pgtap } })
@@ -207,6 +213,25 @@ const migrations = [
     assert.equal(Number(retainedSnapshots.total), 1)
     console.log('RUNTIME reviewed saved edit stores exact reviewed bytes, hides sharing, and queues five memory rebuilds')
     await pg.query("select set_config('request.jwt.claims', '{\"role\":\"service_role\"}', false)")
+    const loreSnapshots = structuredClone(snapshots)
+    loreSnapshots[1].characters = [{ id: 'prior-character', name: '前章角色', aliases: ['旧名'], role: '调查员', evidence: { chapter: 1, quote: '前章角色找到了证据' } }]
+    loreSnapshots[1].facts = [{ key: '前章证据', value: '证据已封存', evidence: { chapter: 1, quote: '证据已封存' } }]
+    const loreStory = (await pg.query('select public.import_private_serial_trial($1,$2,$3,$4::jsonb,$5::jsonb,$6::jsonb) as id', [user, '设定卡回溯测试', '测试', JSON.stringify(trialState), JSON.stringify(chapters), JSON.stringify(loreSnapshots)])).rows[0].id
+    await pg.query("insert into public.lore_cards(story_id,name,category,content,entity_state) values($1,'后章旧卡','rule','过期','{\"source\":\"memory-worker\"}'::jsonb),($1,'用户手工卡','rule','保留','{}'::jsonb)", [loreStory])
+    const loreSegment = (await pg.query('select id,content from public.story_segments where story_id=$1 and sequence=2', [loreStory])).rows[0]
+    const loreRevised = `${loreSegment.content} 这一段被重新核实。`
+    await pg.query("insert into public.story_review_receipts(story_id,user_id,sequence,content_hash,reviewed_memory_sequence) values($1,$2,2,encode(sha256(convert_to($3,'UTF8')),'hex'),1)", [loreStory, user, loreRevised])
+    await pg.query("select set_config('request.jwt.claims', '{\"role\":\"authenticated\"}', false)")
+    await pg.exec('set role authenticated')
+    await pg.query('select * from public.replace_story_segment($1,$2,$3,$4)', [loreStory, loreSegment.id, loreSegment.content, loreRevised])
+    await pg.exec('reset role')
+    const retainedLore = await pg.query('select name,content from public.lore_cards where story_id=$1 order by name', [loreStory])
+    assert.deepEqual(retainedLore.rows.map(row => row.name), ['事实:前章证据', '前章角色', '用户手工卡'])
+    assert.equal(retainedLore.rows.find(row => row.name === '前章角色').content, '调查员')
+    assert.equal((await pg.query('select last_memory_sequence from public.stories where id=$1', [loreStory])).rows[0].last_memory_sequence, 1)
+    assert.equal(Number((await pg.query('select count(*) as count from public.memory_jobs where story_id=$1', [loreStory])).rows[0].count), 4)
+    console.log('RUNTIME editing a later chapter restores prior character/fact cards, keeps manual cards, and queues later chapters')
+    await pg.query("select set_config('request.jwt.claims', '{\"role\":\"service_role\"}', false)")
     const legacy = await pg.query("insert into public.stories(user_id,title,settings,last_memory_sequence,is_public,public_summary,adults_confirmed,consent_confirmed) values($1,'旧故事','{}'::jsonb,2,true,'旧故事简介',true,true) returning id", [user])
     const legacyId = legacy.rows[0].id
     await pg.query("insert into public.story_segments(story_id,sequence,content,model) values($1,1,$2,'legacy'),($1,2,$3,'legacy')", [legacyId, content1, content2])
@@ -221,5 +246,69 @@ const migrations = [
     assert.equal(legacyState.reviewed, '0')
     await rejects('select public.queue_legacy_serial_rebuild($1,$2::jsonb)', [legacyId, JSON.stringify(initial)], /already has serial state/)
     console.log('RUNTIME legacy rebuild queues once and leaves sharing disabled')
+    await pg.exec('reset role')
+    await pg.query("select set_config('request.jwt.claims', '{\"role\":\"authenticated\"}', false)")
+    await pg.exec('set role authenticated')
+    const batchId = crypto.randomUUID()
+    const childIds = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()]
+    await pg.query('select * from public.reserve_generation_batch($1,$2,$3,$4,$5)', [batchId, story, ...childIds])
+    await pg.exec('reset role')
+    await pg.query("select set_config('request.jwt.claims', '{\"role\":\"service_role\"}', false)")
+    await pg.query('select public.mark_generation_running($1)', [childIds[0]])
+    const raced = await pg.query('select public.refund_reserved_generation($1,$2,$3,$4) as status', [childIds[0], user, batchId, 'cancel'])
+    assert.equal(raced.rows[0].status, 'running')
+    await pg.query('select public.mark_generation_output($1)', [childIds[0]])
+    assert.equal((await pg.query('select public.settle_generation($1,false,$2) as status', [childIds[0], 'stale_read'])).rows[0].status, 'succeeded')
+    assert.equal((await pg.query('select public.refund_reserved_generation($1,$2,$3,$4) as status', [childIds[1], user, batchId, 'cancel'])).rows[0].status, 'refunded')
+    assert.equal((await pg.query('select public.refund_reserved_generation($1,$2,$3,$4) as status', [childIds[1], user, batchId, 'repeat'])).rows[0].status, 'already_refunded')
+    const ledger = await pg.query("select count(*)::integer as count from public.credit_transactions where request_id=$1 and source='generation_refund'", [childIds[1]])
+    assert.equal(ledger.rows[0].count, 1)
+    console.log('RUNTIME cancellation after generation claim cannot refund; output beats stale settlement and refunds are idempotent')
+
+    const timedOutJob = (await pg.query('select id from public.memory_jobs where story_id=$1 and sequence=1', [importedId])).rows[0].id
+    await pg.query("update public.memory_jobs set status='running',attempts=5,locked_at=now()-interval '11 minutes' where id=$1", [timedOutJob])
+    await pg.query('select * from public.claim_memory_job()')
+    assert.equal((await pg.query('select status from public.memory_jobs where id=$1', [timedOutJob])).rows[0].status, 'failed')
+    await pg.query("update public.memory_jobs set status='retry',attempts=0,locked_at=null,last_error=null,next_attempt_at=now() where id=$1 and status='failed'", [timedOutJob])
+    await pg.query("update public.memory_jobs set next_attempt_at=now()+interval '1 hour' where id<>$1 and status in ('queued','retry')", [timedOutJob])
+    const manualRetry = await pg.query('select * from public.claim_memory_job()')
+    assert.equal(manualRetry.rows[0].id, timedOutJob)
+    assert.equal(manualRetry.rows[0].attempts, 1)
+    console.log('RUNTIME fifth memory timeout fails and manual retry becomes runnable')
+
+    await pg.query("select set_config('request.jwt.claims', '{\"role\":\"authenticated\"}', false)")
+    await pg.exec('set role authenticated')
+    const draftA = crypto.randomUUID(), draftB = crypto.randomUUID(), draftC = crypto.randomUUID()
+    const firstDraft = await pg.query('select * from public.save_story_draft($1,$2,3,$3,$4,$5,0)', [story, draftA, 'prompt', 'cloud A', 'device-a'])
+    assert.equal(firstDraft.rows[0].saved, true)
+    const changed = await pg.query('select * from public.save_story_draft($1,$2,3,$3,$4,$5,1)', [story, draftA, 'prompt', 'cloud A updated', 'device-a'])
+    assert.equal(changed.rows[0].revision, 2)
+    const conflict1 = await pg.query('select * from public.replace_conflicted_story_draft($1,$2,1,$3,3,$4,$5,$6)', [story, draftA, draftB, 'prompt', 'local B', 'device-b'])
+    assert.equal(conflict1.rows[0].conflict, true)
+    assert.equal(conflict1.rows[0].revision, 2)
+    const explicit = await pg.query('select * from public.replace_conflicted_story_draft($1,$2,2,$3,3,$4,$5,$6)', [story, draftA, draftB, 'prompt', 'local B', 'device-b'])
+    assert.equal(explicit.rows[0].saved, true)
+    assert.equal(explicit.rows[0].id, draftB)
+    const conflict2 = await pg.query('select * from public.replace_conflicted_story_draft($1,$2,2,$3,3,$4,$5,$6)', [story, draftA, draftC, 'prompt', 'local C', 'device-c'])
+    assert.equal(conflict2.rows[0].conflict, true)
+    assert.equal(conflict2.rows[0].id, draftB)
+    console.log('RUNTIME two cloud identity/revision conflicts return latest data; explicit cross-ID replacement succeeds')
+    await pg.exec('reset role')
+    await pg.query("select set_config('request.jwt.claims', '{\"role\":\"service_role\"}', false)")
+    const suggestSegment = (await pg.query('select id from public.story_segments where story_id=$1 and sequence=1', [story])).rows[0].id
+    const firstClaim = await pg.query('select * from public.claim_plot_suggestion($1,$2,false)', [suggestSegment, user])
+    const pendingClaim = await pg.query('select * from public.claim_plot_suggestion($1,$2,false)', [suggestSegment, user])
+    assert.equal(firstClaim.rows[0].state, 'claimed')
+    assert.equal(pendingClaim.rows[0].state, 'generating')
+    await pg.query("update public.plot_suggestions set claimed_at=now()-interval '2 minutes' where segment_id=$1", [suggestSegment])
+    const reclaimed = await pg.query('select * from public.claim_plot_suggestion($1,$2,false)', [suggestSegment, user])
+    assert.equal(reclaimed.rows[0].state, 'claimed')
+    assert.notEqual(reclaimed.rows[0].token, firstClaim.rows[0].token)
+    assert.equal((await pg.query('select public.finish_plot_suggestion($1,$2,$3,$4::jsonb,true) as saved', [suggestSegment, user, firstClaim.rows[0].token, JSON.stringify(['旧一','旧二','旧三'])])).rows[0].saved, false)
+    assert.equal((await pg.query('select public.finish_plot_suggestion($1,$2,$3,$4::jsonb,true) as saved', [suggestSegment, user, reclaimed.rows[0].token, JSON.stringify(['新一','新二','新三'])])).rows[0].saved, true)
+    const completed = await pg.query('select * from public.claim_plot_suggestion($1,$2,false)', [suggestSegment, user])
+    assert.equal(completed.rows[0].state, 'complete')
+    assert.deepEqual(completed.rows[0].suggestions, ['新一','新二','新三'])
+    console.log('RUNTIME interrupted suggestion generation is reclaimed; stale worker cannot overwrite new result')
   } finally { await pg.close() }
 })().catch(e => { console.error(e); process.exitCode = 1 })

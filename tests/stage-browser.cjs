@@ -40,6 +40,13 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
         localStorage.setItem('cloudDraft',JSON.stringify(saved));
         return {success:true,conflict:false,revision:saved.revision};
       }
+      export async function replaceConflictedDraft(story, expectedCloudId, expectedRevision, draft) {
+        const cloud=JSON.parse(localStorage.getItem('cloudDraft') || 'null');
+        if(!cloud || cloud.id!==expectedCloudId || cloud.revision!==expectedRevision) return {success:false,conflict:true,serverDraft:cloud};
+        const saved={id:draft.id,content:draft.content,prompt:draft.prompt,sequence:draft.sequence,revision:cloud.revision+1,device_id:draft.deviceId};
+        localStorage.setItem('cloudDraft',JSON.stringify(saved));
+        return {success:true,conflict:false,revision:saved.revision};
+      }
       export async function deleteCloudDraft() { localStorage.removeItem('cloudDraft'); }
       export async function retryMemoryUpdate() { return { status: 'complete' }; }
       export async function getCommittedChapter(story,id,content,sequence) {
@@ -54,6 +61,8 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
   const requests = []
   const rewriteModes = []
   let stageTwoAttempts = 0
+  let suggestionCalls = 0
+  let suggestionMode = 'normal'
   const server = http.createServer(async (req, res) => {
     if (req.url === '/bundle.js') { res.setHeader('Content-Type', 'text/javascript'); res.end(bundle.outputFiles[0].text); return }
     if (req.url === '/api/generate/stage') {
@@ -76,7 +85,7 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
       res.setHeader('Content-Type', 'application/json')
       res.end(JSON.stringify({ replacement: `${input.mode}${rewriteModes.length}改写后的动作。` })); return
     }
-    if (req.url === '/api/suggest-plot') { res.setHeader('Content-Type', 'application/json'); res.end('[]'); return }
+    if (req.url === '/api/suggest-plot') { suggestionCalls++; res.setHeader('Content-Type', 'application/json'); if (suggestionMode === 'failed') { res.writeHead(503); res.end('{\"status\":\"failed\"}'); } else if (suggestionCalls === 1) { res.writeHead(202); res.end('{\"status\":\"generating\"}'); } else res.end('{\"status\":\"complete\",\"suggestions\":[\"下一步核对证据\",\"询问负责人\",\"追查回执\"]}'); return }
     if (req.url.startsWith('/api/memory?')) { res.setHeader('Content-Type', 'application/json'); res.end('{"status":"complete"}'); return }
     if (req.url === '/api/evaluate') { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify({ final_score: 90, base_score: 100, evaluations: [], feedback: '通过', reviewStatus: 'complete', needsRevision: false })); return }
     res.setHeader('Content-Type', 'text/html'); res.end('<html lang="zh-CN"><meta charset="utf-8"><style>[role="toolbar"]{position:fixed;background:white;z-index:40}</style><div id="root"></div><script src="/bundle.js"></script></html>')
@@ -126,6 +135,14 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
     assert.equal(await page.getByRole('heading', { name: '草稿版本冲突' }).count(), 0)
     await page.getByRole('button', { name: '质检并保存章节' }).click()
     await page.getByText('本章已保存，可以继续创作。', { exact: true }).waitFor({ timeout: 10000 })
+    await page.getByRole('button', { name: '下一步核对证据' }).waitFor({ timeout: 10000 })
+    assert.ok(suggestionCalls >= 2)
+    suggestionMode = 'failed'
+    const callsBeforeFailure = suggestionCalls
+    await page.getByRole('button', { name: '剧情走向' }).click()
+    await page.getByRole('button', { name: '剧情走向' }).waitFor({ timeout: 5000 })
+    await page.waitForTimeout(1800)
+    assert.equal(suggestionCalls, callsBeforeFailure + 1, 'an explicit failure must stop suggestion polling')
     assert.equal(await page.evaluate(() => localStorage.getItem('cloudDraft')), null)
     assert.deepEqual(requests.map(item => item.stage), [1, 2, 2, 3])
     assert.equal(requests[2].partial, 'sensory1改写后的动作。')
@@ -156,7 +173,32 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
     await libraryPage.getByRole('button', { name: '质检并保存章节' }).waitFor({ timeout: 12000 })
     assert.deepEqual(requests.slice(beforeLibrary).map(item => item.stage), [1, 2, 3])
     await libraryContext.close()
+    const conflictContext = await browser.newContext()
+    await conflictContext.addInitScript(() => {
+      const localId='00000000-0000-4000-8000-0000000000b1'
+      localStorage.setItem('cloudDraft', JSON.stringify({id:'00000000-0000-4000-8000-0000000000a1',content:'云端初版',prompt:'',sequence:1,revision:1,device_id:'other'}))
+      localStorage.setItem('novel-draft:00000000-0000-4000-8000-000000000001', JSON.stringify({id:localId,content:'本地保留的章节',prompt:'',sequence:1,cloudRevision:0,deviceId:'current',localDirty:true}))
+    })
+    const conflictPage = await conflictContext.newPage()
+    await conflictPage.goto(`http://127.0.0.1:${server.address().port}`)
+    await conflictPage.getByRole('heading', { name: '草稿版本冲突' }).waitFor()
+    await conflictPage.evaluate(() => {
+      const cloud=JSON.parse(localStorage.getItem('cloudDraft'))
+      cloud.revision=2; cloud.content='云端第二版'; localStorage.setItem('cloudDraft',JSON.stringify(cloud))
+    })
+    await conflictPage.getByRole('button', { name: '保留当前版本' }).click()
+    await conflictPage.getByText('云端第二版').waitFor()
+    await conflictPage.evaluate(() => {
+      const cloud=JSON.parse(localStorage.getItem('cloudDraft'))
+      cloud.id='00000000-0000-4000-8000-0000000000c1'; cloud.revision=1; cloud.content='另一设备的新草稿'; localStorage.setItem('cloudDraft',JSON.stringify(cloud))
+    })
+    await conflictPage.getByRole('button', { name: '保留当前版本' }).click()
+    await conflictPage.getByText('另一设备的新草稿').waitFor()
+    await conflictPage.getByRole('button', { name: '保留当前版本' }).click()
+    await conflictPage.waitForFunction(() => JSON.parse(localStorage.getItem('cloudDraft') || 'null')?.id === '00000000-0000-4000-8000-0000000000b1')
+    assert.equal(await conflictPage.getByRole('heading', { name: '草稿版本冲突' }).count(), 0)
+    await conflictContext.close()
     assert.deepEqual(errors, [])
-    console.log('PASS: staged recovery, all three selection actions, draft and saved chapter replacement')
+    console.log('PASS: staged recovery, selection actions, saved chapter replacement, and repeated cross-ID draft conflicts')
   } finally { if (browser) await browser.close(); server.closeAllConnections(); server.close() }
 })().catch(error => { console.error(error); process.exitCode = 1 })

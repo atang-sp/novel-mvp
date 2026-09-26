@@ -1,2 +1,4 @@
-export const aiModel = process.env.OPENCODE_GO_MODEL || 'deepseek-v4-flash'
-export const aiBaseURL = process.env.OPENCODE_GO_BASE_URL || 'https://opencode.ai/zen/go/v1'
+// OpenCode Go traffic for this application is pinned to one reviewed model.
+// Environment model overrides must not silently change production billing.
+export const aiModel = 'deepseek-v4.1-flash' as const
+export const aiBaseURL = 'https://opencode.ai/zen/go/v1' as const
