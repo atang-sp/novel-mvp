@@ -5,7 +5,7 @@ import { createOpenAICompatible } from '@ai-sdk/openai-compatible'
 import { getSystemConfig } from '@/lib/config-db'
 import { aiBaseURL, aiModel } from '@/lib/ai-config'
 
-export async function getAiModel() {
+export async function getAiModel(options: { modelName?: string } = {}) {
   const provider = (await getSystemConfig('ACTIVE_AI_PROVIDER')) || process.env.ACTIVE_AI_PROVIDER || 'opencode'
   if (provider === 'google') {
     const apiKey = process.env.GOOGLE_AI_API_KEY?.trim()
@@ -19,7 +19,9 @@ export async function getAiModel() {
     name: 'opencode', apiKey, baseURL: aiBaseURL,
     headers: { 'User-Agent': 'novel-mvp/0.1.0', 'x-opencode-session': crypto.randomUUID() }, includeUsage: true,
     transformRequestBody: body => typeof body.model === 'string' && body.model.startsWith('deepseek-')
-      ? { ...body, thinking: { type: 'disabled' } } : body,
+      ? { ...body, thinking: { type: 'disabled' }, reasoning_effort: 'none' }
+      : body.model === 'kimi-k3' ? { ...body, reasoning_effort: 'none' } : body,
   })
-  return { model: client(aiModel), provider, modelName: aiModel }
+  const modelName = options.modelName || aiModel
+  return { model: client(modelName), provider, modelName }
 }

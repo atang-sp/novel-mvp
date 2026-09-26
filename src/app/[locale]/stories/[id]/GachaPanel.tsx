@@ -1,10 +1,11 @@
 'use client'
 
 import { useCompletion } from '@ai-sdk/react'
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { Button } from '@/components/ui/button'
 import ReactMarkdown from 'react-markdown'
 import { Loader2, Check } from 'lucide-react'
+import { notifyCredits } from '@/lib/credits-client'
 
 type VariantType = 'psychology' | 'action' | 'plot'
 const VARIANTS: { type: VariantType, label: string, color: string }[] = [
@@ -75,6 +76,11 @@ export default function GachaPanel({ storyId, length, sequence, requestPrompt, b
   onSelect: (content: string) => void
   onCancel: () => void
 }) {
+  const settledCount = useRef(0)
+  const completed = () => {
+    settledCount.current += 1
+    if (settledCount.current === VARIANTS.length) notifyCredits('settled')
+  }
 
   return (
     <div className="fixed inset-0 z-50 flex flex-col bg-white/80 backdrop-blur-sm p-4 sm:p-8">
@@ -99,7 +105,7 @@ export default function GachaPanel({ storyId, length, sequence, requestPrompt, b
             variant={variant}
             isActive={true}
             onSelect={onSelect}
-            onGenerateComplete={() => {}}
+            onGenerateComplete={completed}
           />
         ))}
       </div>

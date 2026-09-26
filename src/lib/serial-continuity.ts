@@ -88,6 +88,24 @@ export function canonicalizeSerialDelta(delta: SerialDelta, chapter: number, con
   return result
 }
 
+// A model can propose optional facts with quotes that do not occur in the chapter.
+// Drop those proposals; the merge still blocks conflicts supported by real quotes.
+export function discardUnsupportedDelta(delta: SerialDelta, previous: SerialState, chapter: number, content: string): SerialDelta {
+  const supported = (source?: Evidence) => !!source && source.chapter === chapter && content.includes(source.quote)
+  const oldPromises = new Set(previous.promises.map(item => item.id))
+  return {
+    ...delta,
+    characters: delta.characters.filter(item => supported(item.evidence)),
+    facts: delta.facts.filter(item => supported(item.evidence)),
+    timeline: delta.timeline.filter(item => supported(item.evidence)),
+    unresolved: delta.unresolved.filter(item => supported(item.evidence)),
+    promises: delta.promises.filter(item =>
+      (oldPromises.has(item.id) || supported(item.evidence)) && (!item.resolvedBy || supported(item.resolvedBy))),
+    resolvedThreads: delta.resolvedThreads.filter(item => supported(item.resolvedBy)),
+    localArcResolvedBy: delta.localArcResolvedBy && !supported(delta.localArcResolvedBy) ? null : delta.localArcResolvedBy,
+  }
+}
+
 export function applySerialDelta(previous: SerialState, delta: SerialDelta): SerialState {
   const resolvedThreads = delta.resolvedThreads.map(item => {
     const old = previous.unresolved.find(point => point.key === item.key)
@@ -102,7 +120,9 @@ export function applySerialDelta(previous: SerialState, delta: SerialDelta): Ser
     promises: delta.promises,
     unresolved: delta.unresolved,
     resolvedThreads: [...previous.resolvedThreads, ...resolvedThreads],
-    chapterPlans: [...previous.chapterPlans, ...delta.futurePlans],
+    // A delta may propose new plans, but existing chapter plans are immutable.
+    chapterPlans: [...previous.chapterPlans, ...delta.futurePlans.filter(plan =>
+      !previous.chapterPlans.some(existing => existing.chapter === plan.chapter))],
     localArc: { ...previous.localArc, ...(delta.localArcResolvedBy ? { resolvedBy: delta.localArcResolvedBy } : {}) },
   }
 }
@@ -148,6 +168,17 @@ export function reconcileExplicitCommitments(state: SerialState, chapter: number
 export function parseJsonObject(raw: string): unknown {
   const text = raw.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '')
   return JSON.parse(text)
+}
+
+export function normalizeSerialDeltaShape(raw: unknown): unknown {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw
+  const result = { ...raw } as Record<string, unknown>
+  for (const key of ['characters', 'facts', 'timeline', 'promises', 'unresolved', 'resolvedThreads', 'futurePlans']) {
+    const value = result[key]
+    if (value == null || (typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length === 0)) result[key] = []
+    else if (!Array.isArray(value)) result[key] = [value]
+  }
+  return result
 }
 
 export function initialSerialState(pov: 'first' | 'third', protagonist: string, localGoal: string, plans: z.infer<typeof plan>[]): SerialState {

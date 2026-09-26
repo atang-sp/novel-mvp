@@ -210,11 +210,41 @@ const localizedScenarios: Record<string, ScenarioPreset[]> = {
   ]
 }
 
+const extraStyles: Record<'zh' | 'en', StylePreset[]> = {
+  zh: [
+    { id: 'dialogue', label: '对话推进', prompt: '用有潜台词的对话推进冲突。每次回应都改变双方的理解，避免重复解释。人物均为成年人，明确遵守同意边界。' },
+    { id: 'mystery', label: '悬念与线索', prompt: '以可回收的细节制造悬念。先埋下误解与证据，再让人物逐步辨认真相。人物均为成年人，明确遵守同意边界。' },
+    { id: 'healing', label: '温柔修复', prompt: '侧重冲突后的道歉、照料和关系修复。用具体行动表现信任变化，不用空泛独白。人物均为成年人，明确遵守同意边界。' },
+  ],
+  en: [
+    { id: 'dialogue', label: 'Dialogue Driven', prompt: 'Move the conflict through dialogue with subtext. Each exchange changes what the adults understand. Respect explicit consent.' },
+    { id: 'mystery', label: 'Mystery and Clues', prompt: 'Plant details that can pay off later. Let the adult characters uncover a misunderstanding through evidence. Respect explicit consent.' },
+    { id: 'healing', label: 'Repair and Care', prompt: 'Focus on apology, care, and rebuilding trust through concrete actions. All characters are adults and respect explicit consent.' },
+  ],
+}
+
+const extraScenarios: Record<'zh' | 'en', ScenarioPreset[]> = {
+  zh: [
+    { id: 'missed-promise', title: '失约之后', label: '失约 · 重新建立信任', hook: '一次失约让旧矛盾浮出水面。', setting: '两位成年角色曾约定共同面对难题，其中一人却独自承担风险。此刻他们必须弄清隐瞒的原因和后果。', opening: '雨停后，桌上的两杯茶都凉了。先到的人将未发出的消息推到对方面前：“你说过会告诉我。”' },
+    { id: 'locked-letter', title: '封存的信', label: '旧信 · 隐秘真相', hook: '一封旧信改变了两人对往事的理解。', setting: '两位成年角色共同整理旧居，在抽屉里发现一封从未寄出的信。信中的承诺与他们记得的故事并不相同。', opening: '信封边缘已经泛黄。她念出第一行便停住，抬头看向对面的人：“这件事，你早就知道？”' },
+    { id: 'last-train', title: '末班车前', label: '车站 · 最后一次坦白', hook: '离开之前，双方终于有机会把话说清。', setting: '两位成年角色在车站相遇。末班车即将发车，他们需要决定是继续回避，还是对关系作出清楚的选择。', opening: '站台广播响起，她握着车票，却没有走向车门：“如果现在说，你会听完吗？”' },
+    { id: 'shared-project', title: '共同的期限', label: '合作 · 压力测试', hook: '一个紧迫项目逼两人重新分工。', setting: '两位成年角色共同负责一项即将到期的工作。一次未经商量的决定让合作陷入僵局。', opening: '屏幕上的倒计时只剩三小时。她合上电脑：“先别改文件。我们把刚才的决定说清楚。”' },
+  ],
+  en: [
+    { id: 'missed-promise', title: 'After the Broken Promise', label: 'Promise and Trust', hook: 'A broken promise brings an old conflict to light.', setting: 'Two adults agreed to face a problem together, but one took the risk alone. They must understand why.', opening: 'The tea had gone cold. One of them slid an unsent message across the table. "You promised you would tell me."' },
+    { id: 'locked-letter', title: 'The Unsent Letter', label: 'A Hidden Truth', hook: 'An old letter changes how they remember the past.', setting: 'Two adults sort through an old home and find a letter that was never sent.', opening: 'The envelope had yellowed. She read one line, then looked up. "You knew about this?"' },
+    { id: 'last-train', title: 'Before the Last Train', label: 'Station Confession', hook: 'They have one chance to speak before departure.', setting: 'Two adults meet at a station and must choose whether to keep avoiding the truth.', opening: 'The platform announcement sounded. She held her ticket but stayed. "If I speak now, will you listen?"' },
+    { id: 'shared-project', title: 'The Deadline', label: 'Working Together', hook: 'A deadline forces them to divide the work again.', setting: 'Two adults share responsibility for a project. A decision made without discussion has stalled them.', opening: 'The screen showed three hours left. She closed the laptop. "Before we edit anything, we need to talk."' },
+  ],
+}
+
 export function getQuickStoryPresets(locale: string = 'zh') {
+  const baseLocale = locale === 'zh-TW' ? 'zh' : locale
+  const extraLocale = baseLocale === 'zh' ? 'zh' : 'en'
   return {
     pairings: localizedPairings[locale] || localizedPairings['en'],
-    styles: localizedWritingStyles[locale] || localizedWritingStyles['en'],
-    scenarios: localizedScenarios[locale] || localizedScenarios['en'],
+    styles: [...(localizedWritingStyles[baseLocale] || localizedWritingStyles['en']), ...extraStyles[extraLocale]],
+    scenarios: [...(localizedScenarios[locale] || localizedScenarios['en']), ...extraScenarios[extraLocale]],
   }
 }
 
@@ -225,7 +255,7 @@ export function buildQuickStory(pairingId: string, styleId: string, scenarioId: 
   const scenario = scenarios.find(item => item.id === scenarioId)
   if (!pairing || !style || !scenario) return null
 
-  const isZh = locale === 'zh'
+  const isZh = locale.startsWith('zh')
 
   return {
     title: scenario.title,

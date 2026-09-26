@@ -1,44 +1,71 @@
 'use client'
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Share2, Globe, Lock, Copy, Check, X, ExternalLink, Loader2 } from 'lucide-react'
-import { toggleStoryPublic } from '@/app/[locale]/stories/[id]/actions'
+import { getStoryShareStatus, toggleStoryPublic } from '@/app/[locale]/stories/[id]/actions'
 
 export default function StoryShareModal({
   isOpen,
   onClose,
   storyId,
-  initialIsPublic,
+  isPublic,
   onStatusChange,
 }: {
   isOpen: boolean
   onClose: () => void
   storyId: string
-  initialIsPublic: boolean
+  isPublic: boolean
   onStatusChange?: (isPublic: boolean) => void
 }) {
-  const [isPublic, setIsPublic] = useState(initialIsPublic)
   const [isUpdating, setIsUpdating] = useState(false)
+  const [checking, setChecking] = useState(false)
+  const [verified, setVerified] = useState(false)
+  const [reason, setReason] = useState('')
+  const [error, setError] = useState('')
   const [copied, setCopied] = useState(false)
   const [summary, setSummary] = useState('')
   const [adultsConfirmed, setAdultsConfirmed] = useState(false)
   const [consentConfirmed, setConsentConfirmed] = useState(false)
 
+  useEffect(() => {
+    if (!isOpen || isUpdating) return
+    let active = true
+    setChecking(true)
+    setVerified(false)
+    setError('')
+    const refresh = () => getStoryShareStatus(storyId).then(status => {
+      if (!active) return
+      setReason(status.reason)
+      onStatusChange?.(status.isPublic)
+      setVerified(true)
+      setError('')
+    }).catch(cause => {
+      if (!active) return
+      setVerified(false)
+      setError(cause instanceof Error ? cause.message : '无法读取当前分享状态。')
+    }).finally(() => { if (active) setChecking(false) })
+    void refresh()
+    const timer = window.setInterval(() => { void refresh() }, 5000)
+    return () => { active = false; window.clearInterval(timer) }
+  }, [isOpen, isUpdating, storyId, onStatusChange])
+
   if (!isOpen) return null
+  const publicNow = verified && isPublic
 
   const origin = typeof window !== 'undefined' ? window.location.origin : ''
   const shareUrl = `${origin}/share/${storyId}`
 
   const handleToggle = async () => {
     setIsUpdating(true)
-    const targetState = !isPublic
+    setError('')
+    const targetState = !publicNow
     try {
       await toggleStoryPublic(storyId, targetState ? { isPublic: true, publicSummary: summary, adultsConfirmed, consentConfirmed } : { isPublic: false })
-      setIsPublic(targetState)
       onStatusChange?.(targetState)
-    } catch {
-      alert('更新分享状态失败，请重试')
+      setReason('')
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : '更新分享状态失败，请重试。')
     } finally {
       setIsUpdating(false)
     }
@@ -50,7 +77,7 @@ export default function StoryShareModal({
       setCopied(true)
       setTimeout(() => setCopied(false), 2000)
     } catch {
-      alert('复制失败，请手动复制链接')
+      setError('复制失败，请选中链接手动复制。')
     }
   }
 
@@ -64,43 +91,47 @@ export default function StoryShareModal({
           </div>
           <button
             onClick={onClose}
+            aria-label="关闭分享"
             className="rounded-lg p-1 text-stone-400 hover:bg-stone-100 hover:text-stone-700"
           >
             <X className="h-5 w-5" />
           </button>
         </div>
 
+        {error && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p>}
+        {!verified && <p role="status" className="text-sm text-stone-600">正在核对当前分享状态…</p>}
+        {verified && !publicNow && reason && <p role="status" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">{reason}</p>}
         {/* 公开状态切换卡片 */}
-        {!isPublic && <div className="space-y-3 rounded-xl border border-amber-200 bg-amber-50 p-4"><label className="block text-xs font-semibold">公开简介（不会公开原始设定或提示词）</label><textarea value={summary} maxLength={1000} onChange={event => setSummary(event.target.value)} className="h-24 w-full rounded-lg border bg-white p-2 text-sm"/><label className="flex gap-2 text-xs"><input type="checkbox" checked={adultsConfirmed} onChange={event => setAdultsConfirmed(event.target.checked)}/>我确认作品中的所有人物均明确年满 18 周岁。</label><label className="flex gap-2 text-xs"><input type="checkbox" checked={consentConfirmed} onChange={event => setConsentConfirmed(event.target.checked)}/>我确认作品为虚构并遵守明确同意边界。</label></div>}
+        {verified && !publicNow && <div className="space-y-3 rounded-xl border border-amber-200 bg-amber-50 p-4"><label className="block text-xs font-semibold">公开简介（不会公开原始设定或提示词）</label><textarea value={summary} maxLength={1000} onChange={event => setSummary(event.target.value)} className="h-24 w-full rounded-lg border bg-white p-2 text-sm"/><label className="flex gap-2 text-xs"><input type="checkbox" checked={adultsConfirmed} onChange={event => setAdultsConfirmed(event.target.checked)}/>我确认作品中的所有人物均明确年满 18 周岁。</label><label className="flex gap-2 text-xs"><input type="checkbox" checked={consentConfirmed} onChange={event => setConsentConfirmed(event.target.checked)}/>我确认作品为虚构并遵守明确同意边界。</label></div>}
         <div className="flex items-center justify-between rounded-xl border border-stone-200 bg-stone-50/70 p-4">
           <div className="flex items-center gap-3">
-            <div className={`flex h-10 w-10 items-center justify-center rounded-lg ${isPublic ? 'bg-emerald-100 text-emerald-700' : 'bg-stone-200 text-stone-600'}`}>
-              {isPublic ? <Globe className="h-5 w-5" /> : <Lock className="h-5 w-5" />}
+            <div className={`flex h-10 w-10 items-center justify-center rounded-lg ${publicNow ? 'bg-emerald-100 text-emerald-700' : 'bg-stone-200 text-stone-600'}`}>
+              {publicNow ? <Globe className="h-5 w-5" /> : <Lock className="h-5 w-5" />}
             </div>
             <div>
               <p className="text-sm font-semibold text-stone-900">
-                {isPublic ? '已开启公开访问' : '当前处于私密状态'}
+                {verified ? publicNow ? '已开启公开访问' : '当前处于私密状态' : '正在核对状态'}
               </p>
               <p className="text-xs text-stone-500">
-                {isPublic ? '持有链接的任何人均可沉浸阅读' : '仅你本人登录后可查看'}
+                {verified ? publicNow ? '持有链接的任何人均可沉浸阅读' : '仅你本人登录后可查看' : '请稍候'}
               </p>
             </div>
           </div>
 
           <Button
-            variant={isPublic ? 'outline' : 'default'}
+            variant={publicNow ? 'outline' : 'default'}
             size="sm"
             onClick={handleToggle}
-            disabled={isUpdating || (!isPublic && (!summary.trim() || !adultsConfirmed || !consentConfirmed))}
-            aria-disabled={!isPublic && (!summary.trim() || !adultsConfirmed || !consentConfirmed)}
+            disabled={isUpdating || checking || !verified || (!publicNow && (!!reason || !summary.trim() || !adultsConfirmed || !consentConfirmed))}
+            aria-disabled={!publicNow && (!!reason || !summary.trim() || !adultsConfirmed || !consentConfirmed)}
             className="shrink-0"
           >
             {isUpdating && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />}
-            {isPublic ? '转为私密' : '开启分享'}
+            {publicNow ? '转为私密' : '开启分享'}
           </Button>
         </div>
 
-        {isPublic ? (
+        {publicNow ? (
           <div className="space-y-3 pt-1">
             <label className="block text-xs font-medium text-stone-600">专属分享链接</label>
             <div className="flex items-center gap-2">

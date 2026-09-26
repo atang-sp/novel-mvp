@@ -206,6 +206,13 @@ test('explicit tomorrow obligations are retained even when a model omits them', 
 
 test('future chapter plans extend the book without rewriting approved plans', () => {
   const previous = state()
+  const extracted = applySerialDelta(previous, SerialDeltaSchema.parse({ futurePlans: [
+    { chapter: 2, objective: '模型试图改写既定计划', beats: ['改写'], requiredPayoffs: [] },
+    { chapter: 6, objective: '处理新线索', beats: ['核对线索'], requiredPayoffs: [] },
+  ] }))
+  assert.deepEqual(extracted.chapterPlans.find(plan => plan.chapter === 2), previous.chapterPlans.find(plan => plan.chapter === 2))
+  assert.equal(extracted.chapterPlans.length, 6)
+  assert.equal(mergeSerialState(previous, extracted, 1, '我核对了第一章的文件。').issues.length, 0)
   const proposed = structuredClone(previous)
   proposed.chapterPlans.push({ chapter: 6, objective: '处理新线索', beats: ['核对线索'], requiredPayoffs: [] })
   const accepted = mergeSerialState(previous, proposed, 1, '我核对了第一章的文件。')

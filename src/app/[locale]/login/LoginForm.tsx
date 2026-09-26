@@ -101,7 +101,7 @@ export default function LoginForm({
                 <KeyRound className="h-3.5 w-3.5 text-amber-600" /> 内测邀请码
               </Label>
               <span className="text-[10px] text-amber-800 bg-amber-100/80 px-2 py-0.5 rounded-full font-medium">
-                送 20 次创作额度
+                额度由邀请码决定
               </span>
             </div>
             <Input
@@ -149,7 +149,7 @@ export default function LoginForm({
               className="w-full h-11 inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-amber-700 to-amber-900 text-white text-sm font-semibold shadow-sm hover:from-amber-800 hover:to-amber-950 transition-colors"
             >
               <Sparkles className="h-4 w-4 text-amber-300" />
-              注册并领取 20 次创作额度
+              注册并领取邀请码额度
             </button>
           )}
         </div>

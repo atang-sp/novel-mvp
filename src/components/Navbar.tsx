@@ -1,6 +1,7 @@
 import { createClient } from '@/utils/supabase/server'
 import { Link } from '@/i18n/routing'
 import { BookOpen, Feather, LogOut, Plus, Sparkles } from 'lucide-react'
+import BalanceBadge from './BalanceBadge'
 import { getTranslations } from 'next-intl/server'
 import LanguageSwitcher from './LanguageSwitcher'
 
@@ -53,14 +54,7 @@ export default async function Navbar() {
               </Link>
 
               {/* 额度胶囊 */}
-              <Link
-                href="/stories"
-                title={t('creditsRemainingTooltip')}
-                className="flex items-center gap-1.5 rounded-full border border-amber-200/80 bg-amber-50/80 px-3 py-1 text-xs font-medium text-amber-900 hover:bg-amber-100/70 transition-colors shadow-xs"
-              >
-                <Sparkles className="h-3 w-3 text-amber-600 animate-pulse" />
-                <span>{credits !== null ? t('credits', { count: credits }) : '...'}</span>
-              </Link>
+              <BalanceBadge initialCredits={credits ?? 0} />
 
               {/* 新建小说快捷入口 */}
               <Link

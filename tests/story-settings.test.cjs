@@ -6,18 +6,20 @@ const { composeStoryPremise } = loadTS('src/lib/story-starters.ts');
 const { defaultSerialState } = loadTS('src/lib/serial-continuity.ts');
 
 test('all 144 quick SP presets contain the selected adult characters, style and opening', () => {
-  let count = 0;
-  const { pairings, styles, scenarios } = getQuickStoryPresets('zh');
-  for (const pair of pairings) for (const style of styles) for (const scene of scenarios) {
-    const preset = buildQuickStory(pair.id, style.id, scene.id, 'zh');
-    assert.ok(preset.background.includes(pair.first));
-    assert.ok(preset.background.includes(pair.second));
-    assert.ok(preset.background.includes(style.prompt));
-    assert.equal(preset.opening, scene.opening);
-    assert.ok(preset.title);
-    count++;
+  for (const locale of ['zh', 'zh-TW', 'en']) {
+    let count = 0;
+    const { pairings, styles, scenarios } = getQuickStoryPresets(locale);
+    for (const pair of pairings) for (const style of styles) for (const scene of scenarios) {
+      const preset = buildQuickStory(pair.id, style.id, scene.id, locale);
+      assert.ok(preset.background.includes(pair.first));
+      assert.ok(preset.background.includes(pair.second));
+      assert.ok(preset.background.includes(style.prompt));
+      assert.equal(preset.opening, scene.opening);
+      assert.ok(preset.title);
+      count++;
+    }
+    assert.equal(count, 144, locale);
   }
-  assert.equal(count, 24);
   assert.equal(buildQuickStory('invalid', 'shame', 'office-door', 'zh'), null);
 });
 

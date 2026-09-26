@@ -203,13 +203,13 @@ export default async function StoriesPage() {
 
                   <div className="flex items-center gap-2.5">
                     <Link
-                      href={`/stories/${story.id}${story.story_segments.length === 0 ? '?init=true' : ''}`}
+                      href={`/stories/${story.id}${story.story_segments.length === 0 ? '?init=multi' : ''}`}
                       className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl bg-stone-900 px-4 py-2 text-xs font-semibold text-white hover:bg-stone-800 transition-colors"
                     >
                       {story.story_segments.length > 0 ? (
                         <>继续创作 <ArrowRight className="h-3.5 w-3.5" /></>
                       ) : (
-                        <><Sparkles className="h-3.5 w-3.5 text-amber-400" /> 开始第一章</>
+                        <><Sparkles className="h-3.5 w-3.5 text-amber-400" /> 开始第一章（三阶段，最多预留 3 点）</>
                       )}
                     </Link>
 

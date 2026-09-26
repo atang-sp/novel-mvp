@@ -1,10 +1,10 @@
 import { generateText } from 'ai'
 import { getSupabaseAdmin } from '@/lib/supabase-admin'
 import { getAiModel } from '@/lib/ai-provider'
-import { applySerialDelta, auditSerialBook, canonicalizeSerialDelta, defaultSerialState, inspectChapter, mergeSerialState, parseJsonObject, serialExtractionPrompt, SerialDeltaSchema, SerialStateSchema } from '@/lib/serial-continuity'
+import { applySerialDelta, auditSerialBook, canonicalizeSerialDelta, defaultSerialState, discardUnsupportedDelta, inspectChapter, mergeSerialState, normalizeSerialDeltaShape, parseJsonObject, serialExtractionPrompt, SerialDeltaSchema, SerialStateSchema } from '@/lib/serial-continuity'
 
 export const runtime = 'nodejs'
-export const maxDuration = 60
+export const maxDuration = 120
 
 export async function POST(request: Request) {
   const expected = process.env.CRON_SECRET
@@ -47,16 +47,19 @@ export async function POST(request: Request) {
     const preflight = inspectChapter(segment.content, priorState, segment.sequence, (earlier || []).map(item => item.content))
     if (preflight.some(item => item.blocking)) throw new Error(`Continuity blocked: ${JSON.stringify(preflight)}`)
     
-    const provider = await getAiModel()
+    const provider = await getAiModel({ modelName: process.env.MEMORY_AI_MODEL?.trim() || 'kimi-k3' })
     const { text: rawDelta } = await generateText({
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       model: provider.model as any,
       system: '你是小说事实编辑。仅输出与指定字段一致的 JSON 对象，不要解释或 Markdown。先阅读既有大纲、记忆和全书档案；旧事实在没有正文证据推翻时保留。',
       prompt: `[既有大纲]\n${story.long_term_outline || '无'}\n[既有记忆卡]\n${JSON.stringify(lore || [])}\n${serialExtractionPrompt(priorState, segment.sequence, segment.content)}${job.last_error ? `\n[上次提取失败，必须修正]\n${String(job.last_error).slice(0, 500)}` : ''}`,
-      abortSignal: AbortSignal.timeout(50000),
+      abortSignal: AbortSignal.timeout(110000),
+      maxOutputTokens: 4500,
       maxRetries: 0,
     })
-    const delta = canonicalizeSerialDelta(SerialDeltaSchema.parse(parseJsonObject(rawDelta)), segment.sequence, segment.content)
+    const delta = discardUnsupportedDelta(
+      canonicalizeSerialDelta(SerialDeltaSchema.parse(normalizeSerialDeltaShape(parseJsonObject(rawDelta))), segment.sequence, segment.content),
+      priorState, segment.sequence, segment.content)
     const merged = mergeSerialState(priorState, applySerialDelta(priorState, delta), segment.sequence, segment.content)
     if (merged.issues.some(item => item.blocking)) throw new Error(`Memory conflict: ${JSON.stringify(merged.issues)}`)
     if (segment.sequence >= 5) {
@@ -77,7 +80,7 @@ export async function POST(request: Request) {
       p_job_id: job.id,
       p_story_id: job.story_id,
       p_segment_id: job.segment_id,
-      p_lore_cards: JSON.stringify(loreCards),
+      p_lore_cards: loreCards,
       p_chapter_title: chapterTitle,
       p_updated_outline: updatedOutline,
       p_expected_sequence: segment.sequence,

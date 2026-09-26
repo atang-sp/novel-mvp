@@ -7,7 +7,7 @@ import { getAiModel } from '@/lib/ai-provider'
 import { EVAL_JUDGE_PROMPT, checkNeedsRevision, validateEvalEvidence } from '@/lib/eval-judge'
 import { inspectChapter, planContext, SerialStateSchema, type ContinuityIssue, type SerialState } from '@/lib/serial-continuity'
 
-export const maxDuration = 60
+export const maxDuration = 120
 export const runtime = 'nodejs'
 
 const requestSchema = z.object({
@@ -76,7 +76,7 @@ export async function POST(request: Request) {
       system: EVAL_JUDGE_PROMPT,
       prompt: `请对以下小说文本进行严格质检打分，并给出剧情推进及承诺兑现的正文原句证据。不得把未发生的情节算作已完成。\n\n[全书约束及本章计划]\n${serialState ? planContext(serialState, parsed.data.sequence!) : '无'}\n\n[本章正文]\n${rawText}\n\n必须填写 literaryScores 和 plotEvidence。plotEvidence.quote 直接复制正文中唯一的剧情推进原句；resolvedPromises 对每个已兑现的到期承诺填写原 ID 和兑现原句。不得用概述代替引文。`,
       temperature: 0.1,
-      abortSignal: AbortSignal.timeout(52000),
+      abortSignal: AbortSignal.timeout(110000),
       maxRetries: 0,
     })
 

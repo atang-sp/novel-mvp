@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { Label } from '@/components/ui/label'
-import { X, Plus, Trash2, BookOpen, Pin } from 'lucide-react'
+import { X, Plus, Trash2, BookOpen, Pin, Pencil } from 'lucide-react'
 
 export type LoreCard = {
   id: string
@@ -22,6 +22,7 @@ export default function LorebookPanel({ storyId, onClose }: { storyId: string, o
   const [cards, setCards] = useState<LoreCard[]>([])
   const [loading, setLoading] = useState(true)
   const [isAdding, setIsAdding] = useState(false)
+  const [editingId, setEditingId] = useState<string | null>(null)
   const [errorMessage, setErrorMessage] = useState('')
   const supabase = createClient()
 
@@ -56,15 +57,35 @@ export default function LorebookPanel({ storyId, onClose }: { storyId: string, o
       content,
       pinned: category === 'character' && pinned,
     }
-    const { data, error } = await supabase.from('lore_cards').insert([newCard]).select().single()
+    const { data, error } = editingId
+      ? await supabase.from('lore_cards').update({ name: newCard.name, aliases: newCard.aliases, category: newCard.category, content: newCard.content, pinned: newCard.pinned, updated_at: new Date().toISOString() }).eq('id', editingId).eq('story_id', storyId).select().single()
+      : await supabase.from('lore_cards').insert([newCard]).select().single()
     if (data) {
-      setCards([data, ...cards])
+      setCards(editingId ? cards.map(card => card.id === editingId ? data as LoreCard : card) : [data as LoreCard, ...cards])
       setIsAdding(false)
+      setEditingId(null)
       setName(''); setAliases(''); setContent(''); setCategory('character'); setPinned(false)
     } else {
       console.error(error)
       setErrorMessage(error?.code === '23505' ? '同名设定已存在。' : '保存失败，未修改当前列表。')
     }
+  }
+
+  const startEditing = (card: LoreCard) => {
+    setEditingId(card.id)
+    setName(card.name)
+    setAliases(card.aliases.join(', '))
+    setCategory(card.category)
+    setContent(card.content)
+    setPinned(card.pinned)
+    setIsAdding(true)
+    setErrorMessage('')
+  }
+
+  const cancelEditing = () => {
+    setIsAdding(false)
+    setEditingId(null)
+    setName(''); setAliases(''); setContent(''); setCategory('character'); setPinned(false)
   }
 
   const handleTogglePin = async (card: LoreCard) => {
@@ -110,7 +131,7 @@ export default function LorebookPanel({ storyId, onClose }: { storyId: string, o
 
         {isAdding && (
           <div className="bg-white p-4 rounded-lg border shadow-sm space-y-4">
-            <h3 className="font-semibold text-sm">新增卡片</h3>
+            <h3 className="font-semibold text-sm">{editingId ? '修改设定卡片' : '新增卡片'}</h3>
             <div className="space-y-2">
               <Label>名称</Label>
               <Input placeholder="如：张三" value={name} onChange={e => setName(e.target.value)} />
@@ -137,7 +158,7 @@ export default function LorebookPanel({ storyId, onClose }: { storyId: string, o
               全局常驻：每次生成章节都注入此角色设定
             </label>}
             <div className="flex gap-2 justify-end">
-              <Button variant="ghost" size="sm" onClick={() => setIsAdding(false)}>取消</Button>
+              <Button variant="ghost" size="sm" onClick={cancelEditing}>取消</Button>
               <Button size="sm" onClick={handleSave} disabled={!name || !content}>保存</Button>
             </div>
           </div>
@@ -170,9 +191,10 @@ export default function LorebookPanel({ storyId, onClose }: { storyId: string, o
                       <Pin className="h-3 w-3" />{card.pinned ? '已全局常驻' : '全局常驻'}
                     </button>}
                   </div>
-                  <Button variant="ghost" size="icon" className="h-6 w-6 text-red-500 opacity-0 group-hover:opacity-100 transition-opacity" onClick={() => handleDelete(card.id)}>
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </Button>
+                  <div className="flex shrink-0 gap-1">
+                    <Button variant="ghost" size="icon" aria-label={`编辑设定卡：${card.name}`} className="h-9 w-9 text-stone-700" onClick={() => startEditing(card)}><Pencil className="w-3.5 h-3.5" /></Button>
+                    <Button variant="ghost" size="icon" aria-label={`删除设定卡：${card.name}`} className="h-9 w-9 text-red-600" onClick={() => handleDelete(card.id)}><Trash2 className="w-3.5 h-3.5" /></Button>
+                  </div>
                 </div>
                 <p className="text-sm text-stone-600 whitespace-pre-wrap">{card.content}</p>
                 

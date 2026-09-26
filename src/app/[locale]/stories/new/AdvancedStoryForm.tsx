@@ -6,6 +6,7 @@ import { createStoryForGeneration } from './actions'
 import CreateStorySubmit from './CreateStorySubmit'
 import { getCharacterPresets, getOpeningPresets } from '@/lib/presets'
 import { Input } from '@/components/ui/input'
+import { Textarea } from '@/components/ui/textarea'
 import { Label } from '@/components/ui/label'
 import { Check, ChevronRight, User, BookOpen, AlertCircle } from 'lucide-react'
 import { useLocale } from 'next-intl'
@@ -38,11 +39,16 @@ export default function AdvancedStoryForm() {
   const [characterId, setCharacterId] = useState<string>(characterPresets[0].id)
   const [openingId, setOpeningId] = useState<string>(openingPresets[0].id)
   const [title, setTitle] = useState('')
+  const [background, setBackground] = useState('')
+  const [customCharacter, setCustomCharacter] = useState<string | null>(null)
+  const [customOpening, setCustomOpening] = useState<string | null>(null)
 
   const selectedCharacter = characterPresets.find(c => c.id === characterId)!
   const selectedOpening = openingPresets.find(o => o.id === openingId)!
 
-  const generatedPremise = `${selectedCharacter.prompt}\n\n${selectedOpening.prompt}`
+  const characterText = customCharacter ?? selectedCharacter.prompt
+  const openingText = customOpening ?? selectedOpening.prompt
+  const generatedPremise = `${background}\n\n${characterText}\n\n${openingText}`.trim()
   const displayTitle = title || `《与${selectedCharacter.name}的${selectedOpening.label}》`
 
   return (
@@ -51,9 +57,9 @@ export default function AdvancedStoryForm() {
       <input type="hidden" name="language" value={locale} />
       
       {/* 隐藏字段提交完整的 premise，由于使用原版 action，我们拆分为两个字段发送 */}
-      <input type="hidden" name="characterCards" value={selectedCharacter.prompt} />
-      <input type="hidden" name="opening" value={selectedOpening.prompt} />
-      <input type="hidden" name="premise" value="" />
+      <input type="hidden" name="characterCards" value={characterText} />
+      <input type="hidden" name="opening" value={openingText} />
+      <input type="hidden" name="premise" value={background} />
       {/* 如果没有手写标题，就用默认生成的标题 */}
       <input type="hidden" name="title" value={displayTitle} />
 
@@ -88,7 +94,7 @@ export default function AdvancedStoryForm() {
                   name="characterId"
                   value={char.id}
                   checked={isSelected}
-                  onChange={() => setCharacterId(char.id)}
+                  onChange={() => { setCharacterId(char.id); setCustomCharacter(null) }}
                 />
 
                 <div className="space-y-4">
@@ -149,7 +155,7 @@ export default function AdvancedStoryForm() {
                   name="openingId"
                   value={opening.id}
                   checked={isSelected}
-                  onChange={() => setOpeningId(opening.id)}
+                  onChange={() => { setOpeningId(opening.id); setCustomOpening(null) }}
                 />
                 <span className={`text-sm font-bold ${isSelected ? 'text-amber-900' : 'text-stone-700'}`}>{opening.label}</span>
                 {isSelected && <Check className="h-4 w-4 text-amber-600" />}
@@ -160,6 +166,18 @@ export default function AdvancedStoryForm() {
       </section>
 
       <section className="space-y-4 rounded-2xl border border-stone-200/90 bg-[#fffdf9] p-6 sm:p-8 shadow-sm">
+        <div className="space-y-2">
+          <Label htmlFor="story-background">世界观与剧情设定（可选）</Label>
+          <Textarea id="story-background" value={background} onChange={event => setBackground(event.target.value)} maxLength={20000} placeholder="地点、人物关系、故事边界与想要发生的事" />
+        </div>
+        <div className="space-y-2">
+          <Label htmlFor="character-cards">角色卡（可直接修改预设）</Label>
+          <Textarea id="character-cards" value={characterText} onChange={event => setCustomCharacter(event.target.value)} maxLength={12000} rows={5} />
+        </div>
+        <div className="space-y-2">
+          <Label htmlFor="story-opening">开场要求（可直接修改预设）</Label>
+          <Textarea id="story-opening" value={openingText} onChange={event => setCustomOpening(event.target.value)} maxLength={8000} rows={4} />
+        </div>
         <div className="space-y-2">
           <Label htmlFor="advanced-title" className="text-sm font-bold text-stone-900">自定义你的专属书名 (可选)</Label>
           <Input
@@ -206,7 +224,7 @@ export default function AdvancedStoryForm() {
       <div className="space-y-2 pt-2">
         <CreateStorySubmit />
         <p className="text-xs text-stone-400 text-center">
-          第一章分三阶段生成，每阶段消耗 1 点额度；中断时已生成正文会保存在草稿中。
+          第一章分三阶段生成，每阶段先预留 1 点额度，最多预留 3 点；有输出后结算消耗，零输出退回预留。中断时正文会保存在草稿中。
         </p>
       </div>
       )}

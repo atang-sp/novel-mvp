@@ -71,7 +71,7 @@ export default async function StoryReaderPage({
         premise={story.premise || ''}
         initialChapter={Number(query.chapter) || undefined}
         initAutoStart={query.init === 'true'}
-        initMultiStage={query.init === 'multi'}
+        initMultiStage={query.init === 'multi' || query.init === 'true'}
         initialIsPublic={!!story.is_public}
         initialMemoryUpdate={memoryPending ? { sequence: latestSequence, status: failedMemory ? 'failed' : 'pending', failedSequence: failedMemory?.sequence } : null}
       />

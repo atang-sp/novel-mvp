@@ -20,7 +20,7 @@ if (fs.existsSync(localLib)) {
     import Reader from './src/app/[locale]/stories/[id]/ReaderClient';
     const initial=JSON.parse(localStorage.getItem('chapters') || '[{"id":"one","sequence":1,"content":"第一章正文。"},{"id":"two","sequence":2,"content":"第二章正文。"}]');
     localStorage.setItem('chapters',JSON.stringify(initial));
-    createRoot(document.getElementById('root')).render(<Reader storyId="00000000-0000-4000-8000-000000000001" title="测试小说" initialSegments={initial} premise="两位成年朋友在雨夜重逢。" initAutoStart={false} initialChapter={Number(new URL(location.href).searchParams.get('chapter')) || undefined}/>);
+    createRoot(document.getElementById('root')).render(<Reader storyId="00000000-0000-4000-8000-000000000001" title="测试小说" initialSegments={initial} premise="两位成年朋友在雨夜重逢。" initAutoStart={false} initialIsPublic={localStorage.getItem('public') === 'true'} initialChapter={Number(new URL(location.href).searchParams.get('chapter')) || undefined}/>);
   `, loader: 'tsx', resolveDir: root }, bundle: true, write: false, format: 'iife', jsx: 'automatic', alias: { '@': root + '/src' }, define: { 'process.env.NEXT_PUBLIC_SUPABASE_URL': '"http://127.0.0.1:54321"', 'process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY': '"test-key"' }, plugins: [{ name: 'mock-save', setup(build) {
     build.onResolve({ filter: /actions$/ }, args => (args.importer.endsWith('ReaderClient.tsx') || args.importer.endsWith('StoryShareModal.tsx')) ? { path: 'save', namespace: 'fixture' } : undefined);
     build.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({ loader: 'js', contents: `
@@ -30,7 +30,7 @@ if (fs.existsSync(localLib)) {
         if(window.failDatabaseSave){window.failDatabaseSave=false;throw new Error('SAVE_WRITE_FAILED')}
         const all=JSON.parse(localStorage.getItem('chapters'));
         const existing=all.find(item=>item.id===id);if(existing)return existing;
-        const saved={id,content,sequence};all.push(saved);localStorage.setItem('chapters',JSON.stringify(all));
+        const saved={id,content,sequence};all.push(saved);localStorage.setItem('chapters',JSON.stringify(all));localStorage.setItem('public','false');
         if(window.failAfterSave){window.failAfterSave=false;throw new Error('lost save acknowledgement')}
         return saved;
       }
@@ -47,7 +47,8 @@ if (fs.existsSync(localLib)) {
         return JSON.parse(localStorage.getItem('chapters')).find(item=>item.id===id && item.content===content.trim() && item.sequence===sequence) || null;
       }
       export async function submitFeedback(){return {success:true}}
-      export async function toggleStoryPublic(story,input){return {success:true,isPublic:typeof input==='boolean'?input:input.isPublic}}
+      export async function toggleStoryPublic(story,input){const isPublic=typeof input==='boolean'?input:input.isPublic;localStorage.setItem('public',String(isPublic));return {success:true,isPublic}}
+      export async function getStoryShareStatus(){const isPublic=localStorage.getItem('public')==='true';return {isPublic,reason:isPublic?'':'章节记忆更新或连续性复核尚未完成。'}}
     ` }));
   } }] });
   let mode = 'success', reviewMode = 'complete', requests = 0, reviews = 0, lastRequest = {};
@@ -164,6 +165,29 @@ if (fs.existsSync(localLib)) {
     assert.equal(await count(), 9);
     await page.getByRole('button', { name: '重试保存', exact: true }).first().click();
     await saved(); assert.equal(await count(), 10);
+    mode = 'success'; await page.getByRole('button', { name: '创作第 11 章' }).click();
+    await page.getByRole('button', { name: '直接编辑草稿' }).waitFor();
+    const beforeEditReviews = reviews;
+    await page.getByRole('button', { name: '直接编辑草稿' }).click();
+    const draftEditor = page.getByRole('textbox', { name: '编辑未提交章节草稿' });
+    await draftEditor.fill((await draftEditor.inputValue()) + '\n手工补充的转折。');
+    await page.getByRole('button', { name: '质检并保存章节' }).click();
+    await saved(); assert.equal(await count(), 11);
+    assert.ok(reviews > beforeEditReviews);
+    assert.match(await page.evaluate(() => JSON.parse(localStorage.getItem('chapters')).at(-1).content), /手工补充的转折/);
+    await page.evaluate(() => localStorage.setItem('public', 'true'));
+    await page.reload();
+    await page.evaluate(() => { localStorage.setItem('public', 'false'); window.dispatchEvent(new Event('focus')); });
+    await page.getByRole('button', { name: '分享', exact: true }).waitFor();
+    await page.evaluate(() => { localStorage.setItem('public', 'true'); window.dispatchEvent(new Event('focus')); });
+    await page.getByRole('button', { name: '已公开分享' }).click();
+    await page.getByText('专属分享链接').waitFor();
+    await page.getByRole('button', { name: '关闭分享' }).click();
+    await page.getByRole('button', { name: '创作第 12 章' }).click();
+    await saveCurrentDraft(); assert.equal(await count(), 12);
+    await page.getByRole('button', { name: '分享', exact: true }).click();
+    await page.getByText('章节记忆更新或连续性复核尚未完成。').waitFor();
+    assert.equal(await page.getByText('专属分享链接').count(), 0);
     assert.deepEqual(errors, []);
     console.log('PASS: chapter navigation, streaming, partial save, idempotent retry, incomplete review blocking, stale receipt re-review, mobile layout. Fixture AI and persistence.');
   } finally { if (browser) await browser.close(); server.closeAllConnections(); server.close(); }

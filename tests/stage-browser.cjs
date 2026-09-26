@@ -13,7 +13,8 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
     import React from 'react'; import { createRoot } from 'react-dom/client';
     import Reader from './src/app/[locale]/stories/[id]/ReaderClient';
     const cloud=JSON.parse(localStorage.getItem('cloudDraft') || 'null');
-    createRoot(document.getElementById('root')).render(<Reader storyId="00000000-0000-4000-8000-000000000001" title="三阶段测试" initialSegments={[]} initialCloudDraft={cloud} premise="成年人在办公室对峙。" initMultiStage />);
+    const library=new URL(location.href).searchParams.has('library');
+    createRoot(document.getElementById('root')).render(<Reader storyId="00000000-0000-4000-8000-000000000001" title="三阶段测试" initialSegments={[]} initialCloudDraft={cloud} premise="成年人在办公室对峙。" initMultiStage={!library} initAutoStart={library} />);
   `, loader: 'tsx', resolveDir: root }, bundle: true, write: false, format: 'iife', jsx: 'automatic',
   alias: { '@': root + '/src' },
   define: { 'process.env.NEXT_PUBLIC_SUPABASE_URL': '"http://127.0.0.1:54321"', 'process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY': '"test-key"' },
@@ -46,6 +47,7 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
       }
       export async function submitFeedback() { return { success: true }; }
       export async function toggleStoryPublic() { return { success: true, isPublic: false }; }
+      export async function getStoryShareStatus() { return { isPublic: false, reason: '章节记忆更新尚未完成。' }; }
     ` }))
   } }] })
   const requests = []
@@ -123,6 +125,7 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
     assert.equal(await page.getByRole('heading', { name: '草稿版本冲突' }).count(), 0)
     await page.getByRole('button', { name: '质检并保存章节' }).click()
     await page.getByText('本章已保存，可以继续创作。', { exact: true }).waitFor({ timeout: 10000 })
+    assert.equal(await page.evaluate(() => localStorage.getItem('cloudDraft')), null)
     assert.deepEqual(requests.map(item => item.stage), [1, 2, 2, 3])
     assert.equal(requests[2].partial, 'sensory1改写后的动作。')
     assert.match(requests[3].context, /对峙后半/)
@@ -145,6 +148,13 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
       assert.match(await page.evaluate(() => JSON.parse(localStorage.getItem('savedChapter')).content), new RegExp(`${mode}${rewriteModes.length}改写后的动作`))
     }
     assert.deepEqual(rewriteModes, ['sensory', 'pressure', 'sensory', 'show'])
+    const libraryContext = await browser.newContext()
+    const libraryPage = await libraryContext.newPage()
+    const beforeLibrary = requests.length
+    await libraryPage.goto(`http://127.0.0.1:${server.address().port}/?library`)
+    await libraryPage.getByRole('button', { name: '质检并保存章节' }).waitFor({ timeout: 12000 })
+    assert.deepEqual(requests.slice(beforeLibrary).map(item => item.stage), [1, 2, 3])
+    await libraryContext.close()
     assert.deepEqual(errors, [])
     console.log('PASS: staged recovery, all three selection actions, draft and saved chapter replacement')
   } finally { if (browser) await browser.close(); server.closeAllConnections(); server.close() }

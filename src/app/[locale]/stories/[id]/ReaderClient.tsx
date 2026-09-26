@@ -4,7 +4,7 @@ import { useCompletion } from '@ai-sdk/react'
 import { useState, useEffect, useRef, useCallback } from 'react'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
-import { saveSegment, submitFeedback, saveDraftToCloud, deleteCloudDraft, replaceSavedSegment, retryMemoryUpdate, getCommittedChapter } from './actions'
+import { saveSegment, submitFeedback, saveDraftToCloud, deleteCloudDraft, replaceSavedSegment, retryMemoryUpdate, getCommittedChapter, getStoryShareStatus } from './actions'
 import ReactMarkdown from 'react-markdown'
 import { BookOpen, ChevronLeft, ChevronRight, Loader2, Square, RotateCcw, Check, Copy, Share2, Download, Dices, Sparkles, MessageSquare, ThumbsUp, ThumbsDown, Flame } from 'lucide-react'
 import ProgressStatus from '@/components/ProgressStatus'
@@ -20,6 +20,7 @@ import type { CloudDraft } from './actions'
 import { filterProse } from '@/lib/prose-filter'
 import { findUniqueSelectedSpan, replaceSourceSpan, type SourceSpan } from '@/lib/selection-rewrite'
 import { applyCloudSave, canFastForwardDraft, cloudAsDraft, reconcileStoredDraft, sameDraftContent } from '@/lib/draft-sync'
+import { notifyCredits, watchBatchCredits } from '@/lib/credits-client'
 
 interface Segment {
   id: string
@@ -54,6 +55,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const [length, setLength] = useState<ChapterLength>(initialSegments.length === 0 ? 'initial' : 'short')
   const [draft, setDraft] = useState<Draft | null>(null)
   const [draftReady, setDraftReady] = useState(false)
+  const [editingDraft, setEditingDraft] = useState(false)
   const [isGenerating, setIsGenerating] = useState(false)
   const [currentStage, setCurrentStage] = useState<1 | 2 | 3 | null>(null)
   const [editSelection, setEditSelection] = useState<EditSelection | null>(null)
@@ -121,6 +123,20 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const draftText = draft ? draft.content + completion : ''
   const liveDraft = useRef<Draft | null>(null)
   liveDraft.current = draft ? { ...draft, content: draftText, localDirty: draft.localDirty || draftText !== draft.content } : null
+  useEffect(() => {
+    let active = true
+    const refresh = async () => {
+      if (document.hidden) return
+      try {
+        const status = await getStoryShareStatus(storyId)
+        if (active) setIsPublic(status.isPublic)
+      } catch { /* Keep the last confirmed state; the modal shows a read error before offering a link. */ }
+    }
+    void refresh()
+    const timer = window.setInterval(() => void refresh(), 15000)
+    window.addEventListener('focus', refresh)
+    return () => { active = false; window.clearInterval(timer); window.removeEventListener('focus', refresh) }
+  }, [storyId])
   useEffect(() => {
     if (restored.current) return
     restored.current = true
@@ -303,10 +319,19 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       setIsSaving(false)
       return false
     }
-    setIsSaving(false)
+    discardingDraft.current = true
+    try {
+      if (cloudSyncInFlight.current) await cloudSyncInFlight.current
+      await deleteCloudDraft(storyId)
+    } catch (error) {
+      console.error('[chapter.save.draft-cleanup]', error)
+    } finally {
+      discardingDraft.current = false
+    }
     setSegments(previous => previous.some(segment => segment.id === saved.id) ? previous : [...previous, saved])
     selectChapter(saved)
     setDraft(null)
+    setEditingDraft(false)
     liveDraft.current = null
     setSaveRequiresReview(false)
     setCompletion('')
@@ -316,10 +341,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     setPlotSuggestions([])
     setMemoryUpdate({ sequence: saved.sequence, status: 'pending' })
     try { localStorage.removeItem(storageKey) } catch { /* Chapter is already committed. */ }
-    void (async () => {
-      if (cloudSyncInFlight.current) await cloudSyncInFlight.current
-      await deleteCloudDraft(storyId)
-    })().catch(error => console.error('[chapter.save.draft-cleanup]', error))
+    setIsSaving(false)
     void fetchSuggestions(saved.id)
     return true
   }, [storyId, storageKey, selectChapter, setCompletion, fetchSuggestions, isPublic])
@@ -412,6 +434,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     const requestDraft: Draft = { id: draft?.id || crypto.randomUUID(), sequence, prompt, content: resume ? draftText : '', cloudRevision: draft?.cloudRevision || 0, deviceId: deviceId.current || crypto.randomUUID(), localDirty: true }
     setDraft(requestDraft)
     setCompletion('')
+    notifyCredits('reserved')
     try {
       const result = await complete('', { body: { requestId: crypto.randomUUID(), storyId, instruction: prompt, length, sequence, continuation: resume ? draftText : undefined } })
       if (typeof result === 'string' && result.trim()) {
@@ -426,6 +449,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
           : '本次生成未完成。已有内容已保留，可以接着写或重试本章。')
       }
     } finally {
+      notifyCredits('settled')
       generating.current = false
       setIsGenerating(false)
     }
@@ -450,6 +474,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     let stage = (marker ? Number(marker[1]) : 1) as 1 | 2 | 3
     let offset = marker ? Number(marker[2]) : 0
     if (offset > workingDraft.content.length) { setNotice('阶段草稿状态无效，请先保存或放弃草稿。'); generating.current = false; setIsGenerating(false); return }
+    notifyCredits('reserved')
     try {
       for (; stage <= 3; stage = (stage + 1) as 1 | 2 | 3) {
         if (paused.current) throw new Error('已停止')
@@ -462,6 +487,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
             context: workingDraft.content.slice(0, offset), partial: workingDraft.content.slice(offset) }),
         })
         if (!response.ok) throw new Error(response.status === 402 ? `额度不足，第 ${stage} 阶段尚未生成；已收到的正文仍在草稿中。` : '阶段请求失败，已收到的正文仍在草稿中。')
+        notifyCredits('reserved')
         const reader = response.body?.getReader()
         if (!reader) throw new Error('未能连接创作服务，草稿已保留。')
         const decoder = new TextDecoder()
@@ -502,6 +528,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       setNotice(paused.current ? '已停止。正文保留在草稿中，可继续当前阶段。'
         : cause instanceof Error ? cause.message : '生成中断，正文已保留在草稿中。')
     } finally {
+      notifyCredits('settled')
       stageAbort.current = null
       setCurrentStage(null)
       generating.current = false
@@ -562,12 +589,14 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       const response = await fetch('/api/gacha/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ storyId }) })
       if (!response.ok) { setNotice(response.status === 402 ? '额度不足，抽卡需要 3 点额度。' : '抽卡预留失败，请稍后重试。'); return }
       const reservation = await response.json() as GachaReservation
+      notifyCredits('reserved')
       setGachaPrompt(requestPrompt); setGachaReservation(reservation); setGachaMode(true)
     } catch { setNotice('抽卡预留失败，请稍后重试。') }
   }, [draft, instruction, isSaving, memoryUpdate?.status, saveError, storyId])
 
   const acceptGachaResult = useCallback(async (content: string) => {
     if (!content.trim()) return
+    if (gachaReservation) watchBatchCredits(gachaReservation.batchId)
     setGachaMode(false)
     setGachaReservation(null)
     const sequence = segments.length ? Math.max(...segments.map(segment => segment.sequence)) + 1 : 1
@@ -576,7 +605,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     setCompletion('')
     setDraft(newDraft)
     await runEvaluation(newDraft.content)
-  }, [gachaPrompt, runEvaluation, segments, setCompletion])
+  }, [gachaPrompt, gachaReservation, runEvaluation, segments, setCompletion])
 
   const handleFeedbackSubmit = async () => {
     if (!feedbackContent.trim() && feedbackType === 'text') return
@@ -599,8 +628,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   useEffect(() => {
     if (draftReady && !draft && (initAutoStart || initMultiStage) && segments.length === 0 && !autoStarted.current) {
       autoStarted.current = true
-      if (initMultiStage) void handleMultiStage()
-      else void handleGenerate(false, '请根据设定开始第一章，先写一个具体场景，让人物自然出场。')
+      void handleMultiStage()
     }
   }, [draftReady, draft, initAutoStart, initMultiStage, segments.length, handleGenerate, handleMultiStage])
 
@@ -965,8 +993,22 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
               ? 'prose-p:text-xl prose-p:leading-loose'
               : 'prose-p:text-lg prose-p:leading-loose'
           }`}>
-            <ReactMarkdown>{visibleText}</ReactMarkdown>
+            {!selectedChapter && draft && editingDraft ? <Textarea
+              aria-label="编辑未提交章节草稿"
+              value={draftText}
+              onChange={event => {
+                const content = event.target.value
+                setCompletion('')
+                setDraft(previous => previous ? { ...previous, content, prompt: multiStageMarker.test(previous.prompt) ? '手工编辑草稿' : previous.prompt, localDirty: true } : null)
+                setEvalResult(null)
+                setEvaluatedContent(null)
+                setSaveRequiresReview(true)
+                setNotice('草稿已手工修改；保存前必须重新质检。若继续生成，将从修改后的正文续写。')
+              }}
+              rows={18} maxLength={50000} className="min-h-96 w-full bg-white text-base leading-relaxed text-stone-900"
+            /> : <ReactMarkdown>{visibleText}</ReactMarkdown>}
           </div>
+          {!selectedChapter && draft && !busy && <Button type="button" variant="outline" size="sm" className="mt-4" onClick={() => setEditingDraft(value => !value)}>{editingDraft ? '完成编辑 · 请重新质检' : '直接编辑草稿'}</Button>}
           {editSelection && !rewritePreview && !busy && <div role="toolbar" aria-label="划线微操"
             onMouseDown={event => event.preventDefault()}
             className="fixed z-40 flex max-w-[calc(100vw-16px)] items-center gap-1 rounded-xl border border-amber-200 bg-white p-1.5 shadow-xl"
@@ -1119,14 +1161,14 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
                 : (
                   <div className="flex flex-col gap-2">
                     <Button
-                      onClick={() => draft ? (saveError ? saveRequiresReview ? void handleAcceptAndSave() : void persistDraft({ ...draft, content: draftText }) : multiStageMarker.test(draft.prompt) ? void handleMultiStage(draft) : void handleGenerate(true)) : initMultiStage && !segments.length ? void handleMultiStage() : void handleGenerate()}
+                      onClick={() => draft ? (saveError ? saveRequiresReview ? void handleAcceptAndSave() : void persistDraft({ ...draft, content: draftText }) : multiStageMarker.test(draft.prompt) ? void handleMultiStage(draft) : void handleGenerate(true)) : !segments.length ? void handleMultiStage() : void handleGenerate()}
                       disabled={isSaving || !draftReady || (!draft && memoryUpdate?.status !== undefined && memoryUpdate.status !== 'complete')}
                       className={`mb-0.5 h-10 text-white shadow-xs ${
                         theme === 'night' ? 'bg-amber-600 hover:bg-amber-500' : 'bg-stone-900 hover:bg-stone-800'
                       }`}
                     >
                       {isSaving && <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" />}
-                      {isSaving ? '保存中…' : saveError ? saveRequiresReview ? '重新质检并保存' : '重试保存' : draft ? (multiStageMarker.test(draft.prompt) ? '继续当前阶段' : draftText.trim() ? '接着写本章' : '重试本章') : memoryUpdate?.status === 'pending' ? '记忆更新中…' : memoryUpdate?.status === 'failed' ? '记忆更新失败' : initMultiStage && !segments.length ? '重试三阶段生成' : `创作第 ${nextSequence} 章`}
+                      {isSaving ? '保存中…' : saveError ? saveRequiresReview ? '重新质检并保存' : '重试保存' : draft ? (multiStageMarker.test(draft.prompt) ? '继续当前阶段' : draftText.trim() ? '接着写本章' : '重试本章') : memoryUpdate?.status === 'pending' ? '记忆更新中…' : memoryUpdate?.status === 'failed' ? '记忆更新失败' : !segments.length ? '开始第一章（三阶段）' : `创作第 ${nextSequence} 章`}
                     </Button>
                     {draft && !!draftText.trim() && !saveError && (
                       <div className="flex flex-col gap-1.5">
@@ -1190,13 +1232,13 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         currentChapter={selectedChapter}
       />
 
-      <StoryShareModal
+      {isShareOpen && <StoryShareModal
         isOpen={isShareOpen}
         onClose={() => setIsShareOpen(false)}
         storyId={storyId}
-        initialIsPublic={isPublic}
+        isPublic={isPublic}
         onStatusChange={setIsPublic}
-      />
+      />}
 
       {isLorebookOpen && <LorebookPanel storyId={storyId} onClose={() => setIsLorebookOpen(false)} />}
 
@@ -1210,6 +1252,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
           requestIds={gachaReservation.requests}
           onSelect={acceptGachaResult}
           onCancel={() => {
+            watchBatchCredits(gachaReservation.batchId)
             void fetch(`/api/gacha/${gachaReservation.batchId}/cancel`, { method: 'POST' }).then(response => {
               if (!response.ok) setNotice('部分抽卡退款正在后台补偿，请稍后查看余额。')
             }).catch(() => setNotice('抽卡取消请求未确认；未结算请求会由后台补偿。'))

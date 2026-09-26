@@ -249,13 +249,40 @@ export async function toggleStoryPublic(storyId: string, input: boolean | { isPu
 
   if (error) {
     console.error('Failed to toggle public state', error.message)
-    throw new Error('更新公开分享状态失败')
+    const detail = error.message.toLowerCase()
+    if (detail.includes('local arc')) throw new Error('本地情节尚未完成连续性收束，暂不能公开。')
+    if (detail.includes('memory') || detail.includes('continuity') || detail.includes('serial')) throw new Error('记忆更新或连续性复核尚未完成，暂不能公开。')
+    throw new Error(`更新公开分享状态失败：${error.message}`)
   }
 
   revalidatePath(`/stories/${storyId}`)
   revalidatePath('/stories')
   revalidatePath(`/share/${storyId}`)
   return { success: true, isPublic: values.isPublic }
+}
+
+export async function getStoryShareStatus(storyId: string) {
+  if (!uuidSchema.safeParse(storyId).success) throw new Error('故事 ID 无效。')
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) throw new Error('请先登录。')
+  const [{ data: story, error }, { data: latest }] = await Promise.all([
+    supabase.from('stories').select('is_public, settings, last_memory_sequence').eq('id', storyId).eq('user_id', user.id).single(),
+    supabase.from('story_segments').select('sequence').eq('story_id', storyId).order('sequence', { ascending: false }).limit(1).maybeSingle(),
+  ])
+  if (error || !story) throw new Error('无法读取当前分享状态，请稍后重试。')
+  const sequence = latest?.sequence || 0
+  const state = SerialStateSchema.safeParse((story.settings as Record<string, unknown>)?.serialState)
+  let reason = ''
+  if (!sequence) reason = '请先质检并保存第一章，才能公开分享。'
+  else if (story.last_memory_sequence !== sequence) {
+    const { data: failed } = await supabase.from('memory_jobs').select('sequence').eq('story_id', storyId)
+      .lte('sequence', sequence).eq('status', 'failed').order('sequence').limit(1).maybeSingle()
+    reason = failed ? `第 ${failed.sequence} 章记忆更新失败，请先在阅读器重试；完成前不能重新公开。` : '章节已保存，记忆更新尚未完成，暂不能重新公开。'
+  }
+  else if (!state.success || state.data.lastReviewedChapter !== sequence ||
+    (sequence >= state.data.localArc.dueChapter && !state.data.localArc.resolvedBy)) reason = '连续性复核尚未完成，暂不能重新公开。'
+  return { isPublic: !!story.is_public, reason }
 }
 
 export async function submitFeedback(storyId: string, type: 'thumbs_up' | 'thumbs_down' | 'text', content: string) {

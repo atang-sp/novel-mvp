@@ -2,7 +2,7 @@ const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const loadTS = require('./load-ts.cjs')
-const { initialSerialState, isReviewedShareReady } = loadTS('src/lib/serial-continuity.ts')
+const { initialSerialState, isReviewedShareReady, defaultSerialState } = loadTS('src/lib/serial-continuity.ts')
 
 test('public reader hides pending or corrupt serial state before loading chapters', () => {
   const plans = Array.from({ length: 5 }, (_, index) => ({ chapter: index + 1, objective: `目标${index + 1}`, beats: ['推进'], requiredPayoffs: [] }))
@@ -49,6 +49,35 @@ test('public toggle waits for verified book memory and never updates when state 
   })
   await assert.rejects(() => toggleStoryPublic(storyId, { isPublic: true, publicSummary: '简介', adultsConfirmed: true, consentConfirmed: true }), /复核未完成/)
   assert.equal(updates, 0)
+})
+
+test('share status explains pending and failed memory before permitting publication', async () => {
+  const storyId = '00000000-0000-4000-8000-000000000001'
+  let memorySequence = 0
+  let failedSequence = null
+  const state = defaultSerialState('开场', '设定')
+  const chain = result => {
+    const query = { select: () => query, eq: () => query, lte: () => query, order: () => query,
+      limit: () => query, single: async () => ({ data: result }), maybeSingle: async () => ({ data: result }) }
+    return query
+  }
+  const client = {
+    auth: { getUser: async () => ({ data: { user: { id: 'owner' } } }) },
+    from: table => table === 'stories' ? chain({ is_public: false, settings: { serialState: state }, last_memory_sequence: memorySequence })
+      : table === 'story_segments' ? chain({ sequence: 1 })
+        : chain(failedSequence === null ? null : { sequence: failedSequence }),
+  }
+  const { getStoryShareStatus } = loadTS('src/app/[locale]/stories/[id]/actions.ts', {
+    '@/utils/supabase/server': { createClient: async () => client },
+    '@/lib/supabase-admin': { getSupabaseAdmin: () => { throw new Error('unused') } },
+    'next/cache': { revalidatePath() {} },
+  })
+  assert.match((await getStoryShareStatus(storyId)).reason, /记忆更新尚未完成/)
+  failedSequence = 1
+  assert.match((await getStoryShareStatus(storyId)).reason, /第 1 章记忆更新失败/)
+  memorySequence = 1
+  state.lastReviewedChapter = 1
+  assert.equal((await getStoryShareStatus(storyId)).reason, '')
 })
 
 test('private trial import and saved edit migrations retain the sharing boundary', () => {

@@ -63,13 +63,47 @@ test('formal memory worker reads prior outline and lore, then retains old facts 
   assert.match(fixture.prompt, /旧大纲：原始数据已经封存/)
   assert.match(fixture.prompt, /谨慎的负责人/)
   assert.match(fixture.prompt, /sealed-source/)
-  const cards = JSON.parse(fixture.commit.p_lore_cards)
+  const cards = fixture.commit.p_lore_cards
+  assert.ok(Array.isArray(cards))
   const merged = cards.find(card => card.name === '全书连续性档案').entity_state
   assert.equal(merged.lastReviewedChapter, 2)
   assert.ok(merged.facts.some(item => item.key === 'sealed-source' && item.value === '原始数据已经封存'))
   assert.ok(merged.facts.some(item => item.key === 'new-voucher'))
   assert.match(fixture.commit.p_updated_outline, /旧大纲：原始数据已经封存/)
   assert.match(fixture.commit.p_updated_outline, /新凭证已由沈见微签收/)
+})
+
+test('memory worker ignores model attempts to rewrite an existing future chapter plan', async () => {
+  const fixture = workerFixture({ futurePlans: [
+    { chapter: 3, objective: '模型试图改写原计划', beats: ['改写'], requiredPayoffs: [] },
+  ] })
+  const response = await runWorker(fixture)
+  assert.equal(response.status, 200)
+  const state = fixture.commit.p_lore_cards.find(card => card.name === '全书连续性档案').entity_state
+  assert.deepEqual(state.chapterPlans.find(plan => plan.chapter === 3), fixture.state.chapterPlans.find(plan => plan.chapter === 3))
+})
+
+test('memory worker discards optional facts without a quote in the chapter', async () => {
+  const fixture = workerFixture({ facts: [
+    { key: 'invented-change-log', value: '不存在的记录', evidence: { chapter: 2, quote: '正文里没有这句话' } },
+    { key: 'signed-voucher', value: '新凭证已签收', evidence: { chapter: 2, quote: '新的原始凭证，沈见微当面签收' } },
+  ] })
+  const response = await runWorker(fixture)
+  assert.equal(response.status, 200)
+  const state = fixture.commit.p_lore_cards.find(card => card.name === '全书连续性档案').entity_state
+  assert.ok(state.facts.some(item => item.key === 'sealed-source'))
+  assert.ok(state.facts.some(item => item.key === 'signed-voucher'))
+  assert.ok(!state.facts.some(item => item.key === 'invented-change-log'))
+})
+
+test('memory worker accepts a single future plan encoded as an object', async () => {
+  const fixture = workerFixture({ futurePlans: {
+    chapter: 6, objective: '核对新凭证', beats: ['查验凭证'], requiredPayoffs: [],
+  } })
+  const response = await runWorker(fixture)
+  assert.equal(response.status, 200)
+  const state = fixture.commit.p_lore_cards.find(card => card.name === '全书连续性档案').entity_state
+  assert.ok(state.chapterPlans.some(plan => plan.chapter === 6))
 })
 
 test('formal memory worker rejects conflicting fact updates before database commit', async () => {

@@ -23,11 +23,15 @@ process.env.LD_LIBRARY_PATH = [path.join(process.env.HOME || '', '.local/lib'), 
         select: () => ({ eq: () => ({ order: async () => ({ data: [...cards], error: null }) }) }),
         update: values => ({ eq: (field, id) => ({ eq: () => ({ select: () => ({ single: async () => {
           const card = cards.find(item => item.id === id); Object.assign(card, values);
-          return { data: { id: card.id, pinned: card.pinned }, error: null };
+          return { data: { ...card }, error: null };
         } }) }) }) }),
         insert: rows => ({ select: () => ({ single: async () => {
           const card = { ...rows[0], id: 'two', entity_state: {} }; cards.unshift(card);
           return { data: card, error: null };
+        } }) }),
+        delete: () => ({ eq: (field, id) => ({ then: resolve => {
+          const index = cards.findIndex(card => card.id === id); if (index >= 0) cards.splice(index, 1);
+          return Promise.resolve({ error: null }).then(resolve);
         } }) }),
       } } };
       export function createClient() { return client; }
@@ -41,9 +45,16 @@ process.env.LD_LIBRARY_PATH = [path.join(process.env.HOME || '', '.local/lib'), 
   let browser
   try {
     browser = await chromium.launch({ headless: true, args: ['--no-sandbox'] })
-    const page = await browser.newPage()
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true })
     const errors = []; page.on('pageerror', error => errors.push(error.message))
     await page.goto(`http://127.0.0.1:${server.address().port}`)
+    const removeButton = page.getByRole('button', { name: '删除设定卡：沈见微' })
+    await removeButton.waitFor()
+    assert.equal(await removeButton.isVisible(), true)
+    await page.getByRole('button', { name: '编辑设定卡：沈见微' }).click()
+    await page.getByPlaceholder('描述具体设定，越具体越好...').fill('冷静，而且愿意解释规则。')
+    await page.getByRole('button', { name: '保存', exact: true }).click()
+    await page.getByText('冷静，而且愿意解释规则。').waitFor()
     await page.getByRole('button', { name: '全局常驻：沈见微' }).click()
     const pinned = page.getByRole('button', { name: '取消常驻：沈见微' })
     await pinned.waitFor()
@@ -55,6 +66,10 @@ process.env.LD_LIBRARY_PATH = [path.join(process.env.HOME || '', '.local/lib'), 
     await page.getByRole('button', { name: '保存', exact: true }).click()
     await page.getByRole('button', { name: '取消常驻：林澈' }).waitFor()
     assert.deepEqual(await page.evaluate(() => window.testCards.map(card => [card.name, card.pinned])), [['林澈', true], ['沈见微', true]])
+    page.on('dialog', dialog => dialog.accept())
+    await page.getByRole('button', { name: '删除设定卡：沈见微' }).click()
+    await page.getByRole('button', { name: '删除设定卡：沈见微' }).waitFor({ state: 'detached' })
+    assert.deepEqual(await page.evaluate(() => window.testCards.map(card => card.name)), ['林澈'])
     assert.deepEqual(errors, [])
     console.log('PASS: existing role pin toggles and new role can be pinned at creation')
   } finally { if (browser) await browser.close(); server.closeAllConnections(); server.close() }

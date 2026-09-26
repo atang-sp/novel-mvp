@@ -7,7 +7,7 @@ import { getPromptProvider } from '@/lib/prompts'
 import { isLoreCardActive } from '@/lib/lore-activation'
 import { SerialStateSchema, planContext } from '@/lib/serial-continuity'
 
-export const maxDuration = 60
+export const maxDuration = 120
 export const runtime = 'nodejs'
 
 const schema = z.object({
@@ -22,7 +22,7 @@ const schema = z.object({
 })
 
 export async function POST(request: Request) {
-  const deadline = AbortSignal.timeout(52000)
+  const deadline = AbortSignal.timeout(110000)
   const supabase = await createClient()
   const { data: { user }, error: authError } = await supabase.auth.getUser()
   if (authError || !user) return new Response('请先登录。', { status: 401 })
