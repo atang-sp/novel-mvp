@@ -1,6 +1,6 @@
 {
   "name": "novel-mvp",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "private": true,
   "scripts": {
     "dev": "next dev",
@@ -11,6 +11,7 @@
     "test:ui": "node tests/reader-browser.cjs",
     "test:p0-ui": "node tests/stage-browser.cjs && node tests/lorebook-browser.cjs",
     "test:db": "supabase test db",
+    "test:db:local": "node scripts/verify_serial_db_local.cjs",
     "bootstrap": "node scripts/bootstrap.mjs",
     "eval": "npx -y tsx scripts/eval.ts"
   },
@@ -38,6 +39,8 @@
     "zod": "^4.6.5"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "^0.5.8",
+    "@electric-sql/pglite-pgtap": "^0.0.9",
     "@types/node": "^20",
     "@types/react": "^18",
     "@types/react-dom": "^18",

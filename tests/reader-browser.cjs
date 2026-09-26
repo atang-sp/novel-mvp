@@ -26,6 +26,8 @@ if (fs.existsSync(localLib)) {
     build.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({ loader: 'js', contents: `
       export async function saveSegment(story,content,prompt,sequence,id){
         await new Promise(resolve=>setTimeout(resolve,200));
+        if(window.failReviewSave){window.failReviewSave=false;throw new Error('REVIEW_REQUIRED')}
+        if(window.failDatabaseSave){window.failDatabaseSave=false;throw new Error('SAVE_WRITE_FAILED')}
         const all=JSON.parse(localStorage.getItem('chapters'));
         const existing=all.find(item=>item.id===id);if(existing)return existing;
         const saved={id,content,sequence};all.push(saved);localStorage.setItem('chapters',JSON.stringify(all));
@@ -40,11 +42,15 @@ if (fs.existsSync(localLib)) {
       }
       export async function saveDraftToCloud(story,draft){return {success:true,conflict:false,revision:(draft.cloudRevision||0)+1}}
       export async function deleteCloudDraft(){}
+      export async function retryMemoryUpdate(){return {status:'complete'}}
+      export async function getCommittedChapter(story,id,content,sequence){
+        return JSON.parse(localStorage.getItem('chapters')).find(item=>item.id===id && item.content===content.trim() && item.sequence===sequence) || null;
+      }
       export async function submitFeedback(){return {success:true}}
       export async function toggleStoryPublic(story,input){return {success:true,isPublic:typeof input==='boolean'?input:input.isPublic}}
     ` }));
   } }] });
-  let mode = 'success', requests = 0, lastRequest = {};
+  let mode = 'success', reviewMode = 'complete', requests = 0, reviews = 0, lastRequest = {};
   const server = http.createServer(async (req, res) => {
     if (req.url === '/bundle.js') { res.setHeader('Content-Type', 'text/javascript'); res.end(bundle.outputFiles[0].text); return; }
     if (req.url === '/styles.css') { res.setHeader('Content-Type', 'text/css'); const css = path.join(root, '.next/static/css/app/layout.css'); res.end(fs.existsSync(css) ? fs.readFileSync(css) : ''); return; }
@@ -67,7 +73,10 @@ if (fs.existsSync(localLib)) {
       res.end(); return;
     }
     if (req.url === '/api/suggest-plot') { res.setHeader('Content-Type', 'application/json'); res.end('[]'); return; }
-    if (req.url === '/api/evaluate') { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify({ final_score: 90, base_score: 100, evaluations: [], feedback: '通过', needsRevision: false })); return; }
+    if (req.url.startsWith('/api/memory?')) { res.setHeader('Content-Type', 'application/json'); res.end('{"status":"complete"}'); return; }
+    if (req.url === '/api/evaluate') { reviews++; res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(reviewMode === 'complete'
+      ? { final_score: 90, base_score: 100, evaluations: [], feedback: '通过', reviewStatus: 'complete', needsRevision: false, literaryScores: { prose: 88, continuity: 90, plotProgress: 85 }, plotEvidence: { quote: '正文证据', resolvedPromises: [] } }
+      : { final_score: 0, base_score: 100, evaluations: [], feedback: '未完成评审，请重试。', reviewStatus: 'incomplete', needsRevision: true })); return; }
     res.setHeader('Content-Type', 'text/html'); res.end('<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/styles.css"><body class="bg-stone-50"><main class="max-w-3xl mx-auto px-4 py-8"><div id="root"></div></main><script src="/bundle.js"></script></body></html>');
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -85,7 +94,7 @@ if (fs.existsSync(localLib)) {
     const saved = () => page.getByText('本章已保存，可以继续创作。', { exact: true }).waitFor();
     const count = () => page.evaluate(() => JSON.parse(localStorage.getItem('chapters')).length);
     const saveCurrentDraft = async () => {
-      await page.getByRole('button', { name: '直接保存（跳过记忆提取）' }).click();
+      await page.getByRole('button', { name: '质检并保存章节' }).click();
       await saved();
     };
     await page.getByRole('button', { name: '上一章' }).click();
@@ -95,7 +104,8 @@ if (fs.existsSync(localLib)) {
     await page.getByText(/第1次请求的第一段/).waitFor();
     assert.equal(await page.getByRole('button', { name: '停止', exact: true }).isVisible(), true);
     assert.ok(!(await page.locator('article').innerText()).includes('第二段随后'));
-    await page.getByRole('button', { name: '直接保存（跳过记忆提取）' }).waitFor();
+    await page.getByRole('button', { name: '质检并保存章节' }).waitFor();
+    assert.equal(await page.getByRole('button', { name: /跳过记忆提取/ }).count(), 0);
     assert.equal(await count(), 2);
     await saveCurrentDraft(); assert.equal(await count(), 3);
     assert.equal(lastRequest.sequence, 3); assert.match(lastRequest.instruction, /继续推进剧情/);
@@ -128,10 +138,33 @@ if (fs.existsSync(localLib)) {
 
     mode = 'success'; await page.evaluate(() => { window.failAfterSave = true; });
     await page.getByRole('button', { name: '创作第 7 章' }).click();
-    await page.getByRole('button', { name: '直接保存（跳过记忆提取）' }).click();
-    await page.getByRole('alert').waitFor();
-    assert.equal(await count(), 7); await page.getByRole('button', { name: '重试保存', exact: true }).first().click(); await saved(); assert.equal(await count(), 7);
+    await page.getByRole('button', { name: '质检并保存章节' }).click();
+    await saved(); assert.equal(await count(), 7);
+    assert.ok(reviews > 0);
+    reviewMode = 'incomplete';
+    await page.getByRole('button', { name: '创作第 8 章' }).click();
+    await page.getByRole('button', { name: '未完成评审' }).waitFor();
+    await page.getByRole('button', { name: '质检并保存章节' }).click();
+    assert.equal(await count(), 7);
+    reviewMode = 'complete';
+    await saveCurrentDraft(); assert.equal(await count(), 8);
+    await page.getByRole('button', { name: '创作第 9 章' }).click();
+    await page.getByRole('button', { name: '质检并保存章节' }).waitFor();
+    await page.evaluate(() => { window.failReviewSave = true; });
+    await page.getByRole('button', { name: '质检并保存章节' }).click();
+    await page.getByRole('button', { name: '重新质检并保存' }).first().waitFor();
+    const beforeRetryReviews = reviews;
+    await page.getByRole('button', { name: '重新质检并保存' }).first().click();
+    await saved(); assert.equal(await count(), 9); assert.ok(reviews > beforeRetryReviews);
+    await page.getByRole('button', { name: '创作第 10 章' }).click();
+    await page.getByRole('button', { name: '质检并保存章节' }).waitFor();
+    await page.evaluate(() => { window.failDatabaseSave = true; });
+    await page.getByRole('button', { name: '质检并保存章节' }).click();
+    await page.getByText(/数据库拒绝了章节提交/).waitFor();
+    assert.equal(await count(), 9);
+    await page.getByRole('button', { name: '重试保存', exact: true }).first().click();
+    await saved(); assert.equal(await count(), 10);
     assert.deepEqual(errors, []);
-    console.log('PASS: chapter navigation, first paragraph before completion, truncation/empty handling, local recovery, continuation, stop, partial save, idempotent retry, mobile layout. Fixture AI and persistence.');
+    console.log('PASS: chapter navigation, streaming, partial save, idempotent retry, incomplete review blocking, stale receipt re-review, mobile layout. Fixture AI and persistence.');
   } finally { if (browser) await browser.close(); server.closeAllConnections(); server.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

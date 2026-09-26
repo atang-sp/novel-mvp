@@ -45,8 +45,8 @@ npm run bootstrap -- --admin-email owner@example.com --invite-count 10 --credits
 - `/api/generate` 只接收结构化指令；设定、最近章节和 Lorebook 由服务端读取。
 - 每次生成以 UUID `requestId` 原子预留额度；账本不可变，重复请求不重复扣费，零输出最多退款一次。
 - `/api/gacha/start` 在任何模型请求开始前一次性预留 3 点，并签发三个受限子请求。
-- 保存章节后由数据库触发器创建唯一 `memory_jobs`；Supabase Cron 每 5 分钟调用 `/api/internal/memory-jobs`，按章节顺序领取并最多重试 5 次；记忆落库通过 `commit_memory_job` RPC 一次性原子完成（Lorebook + 章节标题 + 长期大纲 + 任务状态），任一步失败整体回滚。
-- 云草稿使用 revision compare-and-swap；冲突时显示明确的冲突恢复界面（展示本地和云端版本详情），用户明确选择"保留本地"或"使用云端"后才覆盖；保留本地时以当前服务器 revision 做一次显式 CAS 保存；CAS 再冲突则重新显示选择界面。
+- 正式保存章节后由数据库触发器在同一事务中创建唯一 `memory_jobs`；保存操作会立即唤起记忆 worker，Supabase Cron 每 5 分钟补偿未处理任务。worker 按章节顺序领取并最多重试 5 次；记忆落库通过 `commit_memory_job` RPC 一次性原子完成（Lorebook + 章节标题 + 长期大纲 + 任务状态），任一步失败整体回滚。页面会区分章节已提交、记忆更新中和记忆更新完成。
+- 草稿暂存使用 revision compare-and-swap；只有同一草稿的正文发生分叉时才显示版本选择界面。界面称为“当前版本”和“另一版本”；用户选择前不覆盖任何版本。正式保存会把草稿提交为章节，并自动启动记忆更新。
 - 公开阅读由服务端安全字段查询提供。年龄确认前不读取正文；页面统一 `noindex,nofollow`，公开数据不含 premise、prompt、模型、长期大纲或 Lorebook。
 - 过期 SSO nonce 和 binding intent 每日 03:00 自动清理。
 

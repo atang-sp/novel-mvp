@@ -13,6 +13,9 @@ module.exports = function loadTS(relative, mocks = {}) {
   new Function('module', 'exports', 'require', source)(module, module.exports, name => {
     if (Object.hasOwn(mocks, name)) return mocks[name];
     if (name.startsWith('@/')) return loadTS('src/' + name.slice(2) + '.ts', mocks);
+    if (name.startsWith('.') && fs.existsSync(path.resolve(path.dirname(filename), name + '.ts'))) {
+      return loadTS(path.relative(root, path.resolve(path.dirname(filename), name + '.ts')), mocks);
+    }
     return requireFromFile(name);
   });
   return module.exports;

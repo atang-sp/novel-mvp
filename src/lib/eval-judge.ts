@@ -11,6 +11,10 @@ export interface EvalResult {
   final_score: number
   feedback: string
   needsRevision?: boolean
+  reviewStatus?: 'complete' | 'incomplete'
+  literaryScores?: { prose: number; continuity: number; plotProgress: number }
+  continuityIssues?: { code: string; detail: string; evidence?: string; blocking: boolean }[]
+  plotEvidence?: { quote: string; resolvedPromises: { id: string; quote: string }[]; localArcPayoffQuote?: string }
 }
 
 export const CRITICAL_RULES = [
@@ -43,16 +47,19 @@ export const EVAL_JUDGE_PROMPT = `你是一个极其严苛、拥有极其敏锐�
     { "rule": "规则名称", "violated": false, "detail": "合格/违规说明", "deduction": 0 }
   ],
   "final_score": 100,
+  "literaryScores": { "prose": 0, "continuity": 0, "plotProgress": 0 },
+  "plotEvidence": { "quote": "能证明本章剧情推进的正文原句", "resolvedPromises": [{ "id": "兑现的承诺ID", "quote": "兑现的正文原句" }], "localArcPayoffQuote": "若五章局部目标已兑现，填正文原句；否则省略" },
   "feedback": "总体评价与修改建议"
-}`
+}
+文学分数分别衡量文笔、跨章连续性和剧情推进，各为0到100。缺少前情证据时不得给连续性满分，应说明证据不足。`
 
-export const REVISION_PROMPT = `你是一个顶级的小说精修编辑。请根据质检员的打分与扣分反馈，对小说文本进行深度修改。
-必须严格解决所有的扣分项，尤其是逻辑硬伤、物理常识错误、或是描写不到位的地方。
-保持原本出色的铺垫与氛围，仅针对扣分项进行深度重写和润色。绝对不能破坏核心基调。
-请直接输出修改后的完整小说正文文本。`
+export const REVISION_PROMPT = `你是小说精修编辑。只修改评审指出问题的唯一片段；若问题贯穿整章，才修改当前章。保留其他正文、事实、日期、人物身份与承诺，并在修改后重新评审。`
 
 export function checkNeedsRevision(evalData: Partial<EvalResult>): boolean {
-  if (evalData.final_score == null) return false
+  if (evalData.reviewStatus === 'incomplete' || evalData.final_score == null || !Number.isFinite(evalData.final_score)) return true
+  if (!evalData.plotEvidence?.quote) return true
+  if (evalData.continuityIssues?.some(issue => issue.blocking)) return true
+  if (evalData.literaryScores && (evalData.literaryScores.continuity < 70 || evalData.literaryScores.plotProgress < 65)) return true
   if (evalData.final_score < 85) return true
   const violations = evalData.evaluations || []
   for (const v of violations) {
@@ -62,3 +69,30 @@ export function checkNeedsRevision(evalData: Partial<EvalResult>): boolean {
   }
   return false
 }
+
+export function validateEvalEvidence(value: unknown, content: string): EvalResult {
+  if (!value || typeof value !== 'object') throw new Error('Evaluation is not an object')
+  const result = value as EvalResult
+  if (result.plotEvidence) {
+    const evidence = result.plotEvidence
+    evidence.quote = exactSourceQuote(content, evidence.quote || '') || evidence.quote
+    if (Array.isArray(evidence.resolvedPromises)) for (const item of evidence.resolvedPromises) {
+      if (item?.quote) item.quote = exactSourceQuote(content, item.quote) || item.quote
+    }
+    if (evidence.localArcPayoffQuote) evidence.localArcPayoffQuote = exactSourceQuote(content, evidence.localArcPayoffQuote) || evidence.localArcPayoffQuote
+  }
+  if (!Number.isFinite(result.final_score) || result.final_score < 0 || result.final_score > 100 ||
+    !Array.isArray(result.evaluations) || typeof result.feedback !== 'string' || !result.feedback.trim() ||
+    !result.literaryScores || (['prose', 'continuity', 'plotProgress'] as const).some(key => {
+      const score = result.literaryScores?.[key]
+      return typeof score !== 'number' || !Number.isFinite(score) || score < 0 || score > 100
+    }) ||
+    !result.plotEvidence?.quote || !content.includes(result.plotEvidence.quote) ||
+    !Array.isArray(result.plotEvidence.resolvedPromises) ||
+    result.plotEvidence.resolvedPromises.some(item => !item?.id || !item.quote || !content.includes(item.quote)) ||
+    (result.plotEvidence.localArcPayoffQuote && !content.includes(result.plotEvidence.localArcPayoffQuote))) {
+    throw new Error('Incomplete evaluation evidence')
+  }
+  return result
+}
+import { exactSourceQuote } from './serial-continuity'

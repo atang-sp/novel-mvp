@@ -307,14 +307,12 @@ describe('draft conflict UI', () => {
     )
   })
 
-  test('DraftConflictDialog shows both local and server draft details', () => {
+  test('DraftConflictDialog shows both draft versions without storage jargon', () => {
     const dialog = read('src/app/[locale]/stories/[id]/DraftConflictDialog.tsx')
-    assert.match(dialog, /local\.sequence|local\.content|local\.deviceId/,
-      'dialog must show local draft details')
-    assert.match(dialog, /server\.sequence|server\.content|server\.device_id/,
-      'dialog must show server draft details')
-    assert.match(dialog, /保留本地|keepLocal/, 'dialog must have keep local button')
-    assert.match(dialog, /使用云端|useCloud/, 'dialog must have use cloud button')
+    assert.match(dialog, /local\.sequence|local\.content/, 'dialog must show current draft details')
+    assert.match(dialog, /server\.sequence|server\.content/, 'dialog must show other draft details')
+    assert.match(dialog, /保留当前版本/, 'dialog must have keep current button')
+    assert.match(dialog, /使用另一版本/, 'dialog must have use other button')
   })
 
   test('handleKeepLocal performs CAS save with server revision', () => {
@@ -331,8 +329,8 @@ describe('draft conflict UI', () => {
   test('local draft is preserved on cloud failure', () => {
     const client = read('src/app/[locale]/stories/[id]/ReaderClient.tsx')
     // On cloud sync failure, must keep local draft (show notice, not clear draft/storage)
-    assert.match(client, /云草稿同步失败；本地正文仍已保存/,
-      'must show "local draft preserved" notice on sync failure')
+    assert.match(client, /草稿自动暂存失败，请稍后重试；当前正文仍可编辑/,
+      'must explain that the visible draft remains editable after sync failure')
     // localStorage.removeItem only happens in persistDraft (after confirmed DB save) or checkpoint
     // It must NOT be called directly in catch/error handlers of cloud sync
     const cloudSyncBlock = client.match(/saveDraftToCloud[\s\S]{0,800}setNotice/)?.[0] || ''

@@ -4,6 +4,7 @@ import { notFound } from 'next/navigation'
 import { Link } from '@/i18n/routing'
 import { BookOpen, ShieldCheck } from 'lucide-react'
 import { getSupabaseAdmin } from '@/lib/supabase-admin'
+import { isReviewedShareReady } from '@/lib/serial-continuity'
 import PublicReaderClient from './PublicReaderClient'
 
 export const metadata: Metadata = {
@@ -21,9 +22,11 @@ export default async function PublicSharePage({ params }: { params: Promise<{ id
   }
 
   const admin = getSupabaseAdmin()
-  const { data: story } = await admin.from('stories').select('id, title, public_summary, updated_at').eq('id', id).eq('is_public', true).single()
-  if (!story) notFound()
   const { data: segments, error } = await admin.from('story_segments').select('id, sequence, title, content').eq('story_id', id).order('sequence')
   if (error) throw new Error('公开章节读取失败')
+  const { data: story } = await admin.from('stories').select('id, title, public_summary, updated_at, settings, last_memory_sequence').eq('id', id).eq('is_public', true).single()
+  if (!story) notFound()
+  const lastChapter = segments?.at(-1)?.sequence || 0
+  if (!isReviewedShareReady((story.settings as Record<string, unknown>)?.serialState, story.last_memory_sequence, lastChapter)) notFound()
   return <div className="mx-auto max-w-3xl pt-6"><div className="mb-8 flex items-center gap-2 border-b pb-6 text-sm text-stone-600"><BookOpen className="h-4 w-4"/>成人虚构作品</div><div className="mb-10 space-y-3 text-center"><h1 className="text-3xl font-bold">{story.title}</h1><p className="text-sm text-stone-500">{story.public_summary}</p></div><PublicReaderClient storyId={story.id} title={story.title} premise={story.public_summary || ''} segments={segments || []}/></div>
 }

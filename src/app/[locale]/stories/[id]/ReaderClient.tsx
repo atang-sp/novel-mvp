@@ -4,7 +4,7 @@ import { useCompletion } from '@ai-sdk/react'
 import { useState, useEffect, useRef, useCallback } from 'react'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
-import { saveSegment, submitFeedback, saveDraftToCloud, deleteCloudDraft, replaceSavedSegment } from './actions'
+import { saveSegment, submitFeedback, saveDraftToCloud, deleteCloudDraft, replaceSavedSegment, retryMemoryUpdate, getCommittedChapter } from './actions'
 import ReactMarkdown from 'react-markdown'
 import { BookOpen, ChevronLeft, ChevronRight, Loader2, Square, RotateCcw, Check, Copy, Share2, Download, Dices, Sparkles, MessageSquare, ThumbsUp, ThumbsDown, Flame } from 'lucide-react'
 import ProgressStatus from '@/components/ProgressStatus'
@@ -19,6 +19,7 @@ import type { EvalResult } from '@/lib/eval-judge'
 import type { CloudDraft } from './actions'
 import { filterProse } from '@/lib/prose-filter'
 import { findUniqueSelectedSpan, replaceSourceSpan, type SourceSpan } from '@/lib/selection-rewrite'
+import { applyCloudSave, canFastForwardDraft, cloudAsDraft, reconcileStoredDraft, sameDraftContent } from '@/lib/draft-sync'
 
 interface Segment {
   id: string
@@ -32,8 +33,9 @@ type RewriteMode = 'pressure' | 'sensory' | 'show'
 type EditSelection = { text: string; source: string; span: SourceSpan | null; segmentId: string | null; draftId: string | null; x: number; y: number }
 const multiStageMarker = /^MULTI_STAGE:([123]):(\d+)$/
 const stageLabels = ['正在生成第一阶段：日常铺垫', '正在生成第二阶段：心理对峙', '正在生成第三阶段：清算落地']
+const incompleteReview = (): EvalResult => ({ base_score: 100, evaluations: [], final_score: 0, feedback: '未完成评审，请重试。', needsRevision: true, reviewStatus: 'incomplete' })
 
-export default function ReaderClient({ storyId, title, initialSegments, initialCloudDraft, premise, initAutoStart, initMultiStage, initialChapter, initialIsPublic = false }: {
+export default function ReaderClient({ storyId, title, initialSegments, initialCloudDraft, premise, initAutoStart, initMultiStage, initialChapter, initialIsPublic = false, initialMemoryUpdate = null }: {
   storyId: string
   title: string
   initialSegments: Segment[]
@@ -43,6 +45,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   initMultiStage?: boolean
   initialChapter?: number
   initialIsPublic?: boolean
+  initialMemoryUpdate?: { sequence: number; status: 'pending' | 'failed'; failedSequence?: number } | null
 }) {
   const [segments, setSegments] = useState<Segment[]>(initialSegments)
   const [selectedId, setSelectedId] = useState<string | null>(() =>
@@ -51,7 +54,6 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const [length, setLength] = useState<ChapterLength>(initialSegments.length === 0 ? 'initial' : 'short')
   const [draft, setDraft] = useState<Draft | null>(null)
   const [draftReady, setDraftReady] = useState(false)
-  const [localSaved, setLocalSaved] = useState(false)
   const [isGenerating, setIsGenerating] = useState(false)
   const [currentStage, setCurrentStage] = useState<1 | 2 | 3 | null>(null)
   const [editSelection, setEditSelection] = useState<EditSelection | null>(null)
@@ -61,8 +63,9 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const [rewriteStatus, setRewriteStatus] = useState('')
   const [isSaving, setIsSaving] = useState(false)
   const [saveError, setSaveError] = useState('')
+  const [saveRequiresReview, setSaveRequiresReview] = useState(false)
   const [notice, setNotice] = useState('')
-  const [justSaved, setJustSaved] = useState(false)
+  const [memoryUpdate, setMemoryUpdate] = useState<{ sequence: number; status: 'pending' | 'complete' | 'failed'; failedSequence?: number } | null>(initialMemoryUpdate)
   const [copied, setCopied] = useState(false)
   const [isShareOpen, setIsShareOpen] = useState(false)
   const [isExportOpen, setIsExportOpen] = useState(false)
@@ -93,15 +96,17 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const [confirmDiscard, setConfirmDiscard] = useState(false)
   const [showStudioForPast, setShowStudioForPast] = useState(false)
   const [evalResult, setEvalResult] = useState<EvalResult | null>(null)
+  const [evaluatedContent, setEvaluatedContent] = useState<string | null>(null)
   const [isEvaluating, setIsEvaluating] = useState(false)
   const [isRefining, setIsRefining] = useState(false)
-  const [isExtractingMemory, setIsExtractingMemory] = useState(false)
   const [isCriticOpen, setIsCriticOpen] = useState(false)
   const generating = useRef(false)
   const paused = useRef(false)
   const stageAbort = useRef<AbortController | null>(null)
   const autoStarted = useRef(false)
   const restored = useRef(false)
+  const cloudSyncInFlight = useRef<Promise<void> | null>(null)
+  const discardingDraft = useRef(false)
   const storageKey = `novel-draft:${storyId}`
   const deviceKey = 'novel-device-id'
   const deviceId = useRef('')
@@ -115,7 +120,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   })
   const draftText = draft ? draft.content + completion : ''
   const liveDraft = useRef<Draft | null>(null)
-  liveDraft.current = draft ? { ...draft, content: draftText } : null
+  liveDraft.current = draft ? { ...draft, content: draftText, localDirty: draft.localDirty || draftText !== draft.content } : null
   useEffect(() => {
     if (restored.current) return
     restored.current = true
@@ -127,26 +132,21 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       const local = raw ? JSON.parse(raw) as Partial<Draft> : null
       const validLocal = local && typeof local.id === 'string' && /^[0-9a-f-]{36}$/i.test(local.id)
         && typeof local.content === 'string' && typeof local.prompt === 'string' && Number.isInteger(local.sequence) && Number(local.sequence) > 0
-      const cloud = initialCloudDraft ? {
-        id: initialCloudDraft.id, content: initialCloudDraft.content, prompt: initialCloudDraft.prompt,
-        sequence: initialCloudDraft.sequence, cloudRevision: initialCloudDraft.revision,
-        deviceId: initialCloudDraft.device_id, localDirty: false,
-      } : null
+      const cloud = initialCloudDraft || null
       if (validLocal && !initialSegments.some(segment => segment.id === local.id)) {
         const normalizedLocal: Draft = { id: local.id!, content: local.content!, prompt: local.prompt!, sequence: Number(local.sequence), cloudRevision: Number(local.cloudRevision || 0), deviceId: String(local.deviceId || deviceId.current), localDirty: local.localDirty !== false }
-        if (cloud && (cloud.id !== normalizedLocal.id || cloud.cloudRevision !== normalizedLocal.cloudRevision) && normalizedLocal.localDirty) {
-          // Don't auto-choose — show the conflict dialog instead of window.confirm
+        const restoredDraft = reconcileStoredDraft(normalizedLocal, cloud)
+        if (cloud && restoredDraft.conflict) {
           setConflictDialog({
             local: { content: normalizedLocal.content, sequence: normalizedLocal.sequence, deviceId: normalizedLocal.deviceId },
-            server: { id: cloud.id, content: cloud.content, prompt: cloud.prompt, sequence: cloud.sequence, revision: cloud.cloudRevision, device_id: cloud.deviceId, updated_at: undefined },
-            pendingLocal: { ...normalizedLocal, cloudRevision: cloud.cloudRevision },
+            server: cloud,
+            pendingLocal: { ...normalizedLocal, cloudRevision: cloud.revision },
           })
-          // Set local draft as active but keep local storage untouched; dialog will finalize
-          setDraft(normalizedLocal)
-        } else setDraft(normalizedLocal.localDirty ? normalizedLocal : (cloud || normalizedLocal))
+        }
+        setDraft(restoredDraft.draft)
         setSelectedId(null)
       } else if (cloud && !initialSegments.some(segment => segment.id === cloud.id)) {
-        setDraft(cloud); setSelectedId(null)
+        setDraft(cloudAsDraft(cloud)); setSelectedId(null)
       }
     } catch { /* Keep server state when local storage is unavailable. */ }
     setDraftReady(true)
@@ -158,26 +158,35 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       try {
         if (liveDraft.current) localStorage.setItem(storageKey, JSON.stringify(liveDraft.current))
         else localStorage.removeItem(storageKey)
-        setLocalSaved(!!liveDraft.current)
-      } catch { setLocalSaved(false) }
+      } catch { /* Keep the draft in memory when browser storage is unavailable. */ }
     }
     const timer = window.setTimeout(checkpoint, 200)
 
     // Cloud sync debounce (3000ms)
     const cloudTimer = window.setTimeout(() => {
-      if (liveDraft.current?.localDirty) {
+      if (liveDraft.current?.localDirty && !conflictDialog && !discardingDraft.current && !cloudSyncInFlight.current) {
         const pending = liveDraft.current
-        saveDraftToCloud(storyId, pending).then(result => {
-          if (result.success) setDraft(current => current?.id === pending.id ? { ...current, cloudRevision: result.revision, localDirty: false } : current)
-          else if (result.conflict && result.serverDraft) {
-            // Show proper conflict dialog so user makes an explicit choice
-            setConflictDialog({
-              local: { content: pending.content, sequence: pending.sequence, deviceId: pending.deviceId },
-              server: result.serverDraft as CloudDraft,
-              pendingLocal: { ...pending, cloudRevision: result.serverDraft.revision },
-            })
-          } else setNotice('云草稿同步失败；本地正文仍已保存。')
-        }).catch(() => setNotice('云草稿同步失败；本地正文仍已保存。'))
+        cloudSyncInFlight.current = saveDraftToCloud(storyId, pending).then(result => {
+          const latest = liveDraft.current
+          if (!latest || latest.id !== pending.id) return
+          if (result.success) {
+            setDraft(current => applyCloudSave(current, pending, result.revision, liveDraft.current))
+          } else if (result.conflict && result.serverDraft) {
+            const server = result.serverDraft as CloudDraft
+            if (sameDraftContent(latest, server)) {
+              setDraft(current => applyCloudSave(current, latest, server.revision, liveDraft.current))
+            } else if (canFastForwardDraft(latest, server)) {
+              setDraft(current => current?.id === latest.id ? { ...current, cloudRevision: server.revision, localDirty: true } : current)
+            } else {
+              setConflictDialog({
+                local: { content: latest.content, sequence: latest.sequence, deviceId: latest.deviceId },
+                server,
+                pendingLocal: { ...latest, cloudRevision: server.revision },
+              })
+            }
+          } else setNotice('草稿自动暂存失败，请稍后重试；当前正文仍可编辑。')
+        }).catch(() => setNotice('草稿自动暂存失败，请稍后重试；当前正文仍可编辑。'))
+          .finally(() => { cloudSyncInFlight.current = null })
       }
     }, 3000)
 
@@ -187,7 +196,29 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       window.clearTimeout(cloudTimer)
       window.removeEventListener('pagehide', checkpoint)
     }
-  }, [storageKey, draftReady, draft, draftText, storyId])
+  }, [storageKey, draftReady, draft, draftText, storyId, conflictDialog])
+
+  useEffect(() => {
+    if (memoryUpdate?.status !== 'pending') return
+    const sequence = memoryUpdate.sequence
+    let stopped = false
+    const check = async () => {
+      try {
+        const url = new URL('/api/memory', window.location.origin)
+        url.searchParams.set('storyId', storyId)
+        url.searchParams.set('sequence', String(sequence))
+        const response = await fetch(url)
+        if (!response.ok) return
+        const result = await response.json() as { status?: 'pending' | 'complete' | 'failed'; failedSequence?: number }
+        if (!stopped && (result.status === 'complete' || result.status === 'failed')) {
+          setMemoryUpdate(current => current?.sequence === sequence ? { sequence, status: result.status as 'complete' | 'failed', failedSequence: result.failedSequence } : current)
+        }
+      } catch { /* Keep showing pending status until the next check. */ }
+    }
+    void check()
+    const timer = window.setInterval(() => void check(), 5000)
+    return () => { stopped = true; window.clearInterval(timer) }
+  }, [memoryUpdate?.sequence, memoryUpdate?.status, storyId])
 
   const selectChapter = useCallback((chapter: Segment) => {
     setSelectedId(chapter.id)
@@ -217,83 +248,136 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     }
   }, [storyId])
 
-  const persistDraft = useCallback(async (finished: Draft) => {
-    if (!finished.content.trim()) return
+  const persistDraft = useCallback(async (finished: Draft): Promise<boolean> => {
+    if (!finished.content.trim()) return false
     setIsSaving(true)
     setSaveError('')
+    let saved: Segment | null = null
+    let saveFailure: unknown
     try {
-      const saved = await saveSegment(storyId, finished.content, finished.prompt, finished.sequence, finished.id)
-      setSegments(previous => previous.some(segment => segment.id === saved.id) ? previous : [...previous, saved])
-      selectChapter(saved)
-      setDraft(null)
-      setCompletion('')
-      setInstruction('')
-      setNotice('')
-      setPlotSuggestions([])
-      setJustSaved(true)
-      try { localStorage.removeItem(storageKey) } catch { /* Already saved remotely. */ }
-      deleteCloudDraft(storyId).catch(() => {})
-      
-      // Fetch suggestions asynchronously
-      void fetchSuggestions(saved.id)
+      saved = await saveSegment(storyId, finished.content, finished.prompt, finished.sequence, finished.id)
     } catch (error) {
+      saveFailure = error
       const message = error instanceof Error ? error.message : ''
+      const knownFailure = [
+        'REVIEW_REQUIRED', 'CONTINUITY_CONTEXT_PENDING', 'SAVE_SERVICE_UNAVAILABLE',
+        'SAVE_PERMISSION_DENIED', 'STORY_NOT_FOUND', 'Invalid segment', 'SAVE_WRITE_FAILED',
+      ].includes(message) || message.startsWith('CONTINUITY_BLOCKED:') || message.startsWith('CHAPTER_SEQUENCE_CONFLICT:')
+      if (!knownFailure) {
+        try { saved = await getCommittedChapter(storyId, finished.id, finished.content, finished.sequence) }
+        catch { /* The original save error is still shown below. */ }
+      }
+    }
+    if (!saved) {
+      const message = saveFailure instanceof Error ? saveFailure.message : ''
       if (message.startsWith('CHAPTER_SEQUENCE_CONFLICT:')) {
+        setSaveRequiresReview(false)
         const latest = Number(message.split(':')[1] || 0)
         // Show sequence conflict dialog instead of window.confirm — local draft preserved
         setSeqConflict({ latest, draft: finished })
-      } else setSaveError('保存未确认，正文已保留。请重试保存，不会重复创建本章。')
-    } finally { setIsSaving(false) }
-  }, [storyId, storageKey, selectChapter, setCompletion, fetchSuggestions])
+      } else if (message === 'REVIEW_REQUIRED' || message === 'CONTINUITY_CONTEXT_PENDING' || message.startsWith('CONTINUITY_BLOCKED:')) {
+        setSaveRequiresReview(true)
+        setSaveError(message === 'CONTINUITY_CONTEXT_PENDING' ? '上一章记忆仍在更新，请稍后重试。' : '章节尚未通过连续性评审，请查看主编质检。')
+      } else if (message === 'SAVE_SERVICE_UNAVAILABLE') {
+        setSaveRequiresReview(false)
+        setSaveError('保存服务尚未就绪，章节未提交。请联系管理员检查数据库迁移和服务配置。')
+      } else if (message === 'STORY_NOT_FOUND') {
+        setSaveRequiresReview(false)
+        setSaveError('小说不存在或当前账号无权保存，章节未提交。')
+      } else if (message === 'SAVE_PERMISSION_DENIED' || message === 'Not logged in') {
+        setSaveRequiresReview(false)
+        setSaveError('登录状态已失效或无权保存，章节未提交。请重新登录后再试。')
+      } else if (message === 'Invalid segment') {
+        setSaveRequiresReview(false)
+        setSaveError('章节内容或长度不符合保存要求，章节未提交。')
+      } else if (message === 'SAVE_WRITE_FAILED') {
+        setSaveRequiresReview(false)
+        setSaveError('数据库拒绝了章节提交，草稿仍在。请刷新后重试；若持续出现，请联系管理员查看保存日志。')
+      } else if (message === 'SAVE_UNCONFIRMED') {
+        setSaveRequiresReview(false)
+        setSaveError('保存请求的结果尚未确认，草稿仍在。请检查网络后重试；重复提交不会创建两章。')
+      } else {
+        setSaveRequiresReview(false)
+        setSaveError('保存未确认，正文已保留。请重试保存，不会重复创建本章。')
+      }
+      setIsSaving(false)
+      return false
+    }
+    setIsSaving(false)
+    setSegments(previous => previous.some(segment => segment.id === saved.id) ? previous : [...previous, saved])
+    selectChapter(saved)
+    setDraft(null)
+    liveDraft.current = null
+    setSaveRequiresReview(false)
+    setCompletion('')
+    setInstruction('')
+    setIsPublic(false)
+    setNotice(isPublic ? '新章节保存后分享已暂停，连续性复核完成后可重新开启。' : '')
+    setPlotSuggestions([])
+    setMemoryUpdate({ sequence: saved.sequence, status: 'pending' })
+    try { localStorage.removeItem(storageKey) } catch { /* Chapter is already committed. */ }
+    void (async () => {
+      if (cloudSyncInFlight.current) await cloudSyncInFlight.current
+      await deleteCloudDraft(storyId)
+    })().catch(error => console.error('[chapter.save.draft-cleanup]', error))
+    void fetchSuggestions(saved.id)
+    return true
+  }, [storyId, storageKey, selectChapter, setCompletion, fetchSuggestions, isPublic])
 
-  const runEvaluation = useCallback(async (text: string) => {
-    if (!text.trim() || text.length < 20) return
+  const runEvaluation = useCallback(async (text: string, saved?: { id: string; sequence: number }): Promise<EvalResult | null> => {
+    if (text.trim().length < 10) {
+      setEvalResult(incompleteReview())
+      setEvaluatedContent(text.trim())
+      setIsCriticOpen(true)
+      return null
+    }
     setIsEvaluating(true)
     setEvalResult(null)
+    setEvaluatedContent(null)
     setIsCriticOpen(true)
     try {
       const res = await fetch('/api/evaluate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text }),
+        body: JSON.stringify({ text, storyId, sequence: saved?.sequence || draft?.sequence || segments.length + 1, ...(saved ? { replacementSegmentId: saved.id } : {}) }),
       })
       if (res.ok) {
-        const data = await res.json()
+        const data = await res.json() as EvalResult
         setEvalResult(data)
+        setEvaluatedContent(text.trim())
+        return data
       }
+      throw new Error('Evaluation request failed')
     } catch (e) {
       console.error('Failed to evaluate chapter', e)
+      setEvalResult(incompleteReview())
+      setEvaluatedContent(text.trim())
+      return null
     } finally {
       setIsEvaluating(false)
     }
-  }, [])
+  }, [storyId, draft?.sequence, segments.length])
 
   const handleRefine = useCallback(async () => {
-    if (!draft || isRefining) return
+    if (!draft || isRefining || evalResult?.reviewStatus !== 'complete' || evaluatedContent !== draftText.trim()) return
     const feedback = evalResult
       ? evalResult.feedback + '\n' + evalResult.evaluations.filter(e => e.violated).map(e => `[${e.rule}] ${e.detail}`).join('\n')
       : '请修复逻辑与动作硬伤，提升心理描写细腻度。'
+    const firstIssue = evalResult?.continuityIssues?.find(issue => issue.blocking)
     setIsRefining(true)
     try {
       const res = await fetch('/api/refine', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ originalText: draft.content, feedback }),
+        body: JSON.stringify({ originalText: draft.content, feedback, issueCode: firstIssue?.code, evidence: firstIssue?.evidence }),
       })
       if (!res.ok) throw new Error('Refine request failed')
-      const reader = res.body?.getReader()
-      if (!reader) throw new Error('No reader')
-      const decoder = new TextDecoder()
-      let refined = ''
-      while (true) {
-        const { done, value } = await reader.read()
-        if (done) break
-        refined += decoder.decode(value, { stream: true })
-        setDraft(prev => prev ? { ...prev, content: refined } : null)
-      }
+      const fix = await res.json() as { old: string; replacement: string }
+      if (draft.content.split(fix.old).length !== 2) throw new Error('Refine target is no longer unique')
+      const refined = draft.content.replace(fix.old, fix.replacement)
       if (refined.trim()) {
-        const filteredContent = filterProse(refined, 'zh').filtered;
-        setDraft(prev => prev ? { ...prev, content: filteredContent } : null)
+        const filteredContent = filterProse(refined, 'zh').filtered
+        setDraft(prev => prev ? { ...prev, content: filteredContent, localDirty: true } : null)
         void runEvaluation(filteredContent)
       }
     } catch (e) {
@@ -301,36 +385,25 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     } finally {
       setIsRefining(false)
     }
-  }, [draft, evalResult, isRefining, runEvaluation])
+  }, [draft, draftText, evalResult, evaluatedContent, isRefining, runEvaluation])
 
   const handleAcceptAndSave = useCallback(async () => {
-    if (!draft) return
-    setIsExtractingMemory(true)
-    try {
-      await fetch('/api/memory', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          storyId,
-          sequence: draft.sequence,
-          content: draft.content,
-        }),
-      })
-    } catch (e) {
-      console.error('Failed to update memory', e)
-    } finally {
-      setIsExtractingMemory(false)
+    if (!draft || isEvaluating || isSaving) return
+    const current = { ...draft, content: draftText }
+    const review = !saveRequiresReview && evaluatedContent === draftText.trim() && evalResult?.reviewStatus === 'complete' ? evalResult : await runEvaluation(draftText)
+    if (review?.reviewStatus !== 'complete' || review.needsRevision) return
+    if (await persistDraft(current)) {
+      setEvalResult(null)
+      setEvaluatedContent(null)
     }
-    await persistDraft(draft)
-    setEvalResult(null)
-  }, [draft, persistDraft, storyId])
+  }, [draft, draftText, evalResult, evaluatedContent, isEvaluating, isSaving, persistDraft, runEvaluation, saveRequiresReview])
 
   const handleGenerate = useCallback(async (resume = false, customInstruction?: string) => {
-    if (generating.current || isSaving || saveError || (draft && !resume)) return
+    if (generating.current || isSaving || saveError || memoryUpdate?.status === 'pending' || memoryUpdate?.status === 'failed' || (draft && !resume)) return
     generating.current = true
     paused.current = false
     setIsGenerating(true)
-    setJustSaved(false)
+    setMemoryUpdate(null)
     setNotice('')
     setSelectedId(null)
     setCopied(false)
@@ -345,7 +418,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         const rawContent = requestDraft.content + result;
         const filteredContent = filterProse(rawContent, 'zh').filtered;
         const finished = { ...requestDraft, content: filteredContent }
-        setDraft(finished)
+        setDraft(previous => ({ ...finished, cloudRevision: previous?.id === finished.id ? previous.cloudRevision : finished.cloudRevision }))
         setCompletion('')
         void runEvaluation(finished.content)
       } else {
@@ -356,7 +429,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       generating.current = false
       setIsGenerating(false)
     }
-  }, [complete, draft, draftText, instruction, isSaving, length, runEvaluation, saveError, segments, setCompletion, storyId])
+  }, [complete, draft, draftText, instruction, isSaving, length, memoryUpdate?.status, runEvaluation, saveError, segments, setCompletion, storyId])
 
   const handleMultiStage = useCallback(async (resume?: Draft) => {
     if (generating.current || isSaving || saveError) return
@@ -399,7 +472,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
           const event = JSON.parse(line) as { type: 'delta' | 'finish' | 'error'; text?: string; message?: string }
           if (event.type === 'delta' && event.text) {
             workingDraft = { ...workingDraft, content: workingDraft.content + event.text, localDirty: true }
-            setDraft(previous => ({ ...workingDraft, cloudRevision: previous?.cloudRevision || workingDraft.cloudRevision }))
+            setDraft(previous => ({ ...workingDraft, cloudRevision: previous?.id === workingDraft.id ? previous.cloudRevision : workingDraft.cloudRevision }))
           } else if (event.type === 'finish') finished = true
           else if (event.type === 'error') throw new Error(event.message || '本阶段生成失败，草稿已保留。')
         }
@@ -418,13 +491,12 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         if (stage < 3) {
           workingDraft = { ...workingDraft, content: workingDraft.content + '\n\n', prompt: `MULTI_STAGE:${stage + 1}:${workingDraft.content.length + 2}`, localDirty: true }
           offset = workingDraft.content.length
-          setDraft(previous => ({ ...workingDraft, cloudRevision: previous?.cloudRevision || workingDraft.cloudRevision }))
-          try { localStorage.setItem(storageKey, JSON.stringify(workingDraft)) } catch { /* Cloud sync also keeps the draft. */ }
+          setDraft(previous => ({ ...workingDraft, cloudRevision: previous?.id === workingDraft.id ? previous.cloudRevision : workingDraft.cloudRevision }))
         }
       }
       const finishedDraft = { ...workingDraft, content: filterProse(workingDraft.content, 'zh').filtered, prompt: '[Multi-stage auto generation]' }
-      setDraft(finishedDraft)
-      await persistDraft(finishedDraft)
+      setDraft(previous => ({ ...finishedDraft, cloudRevision: previous?.id === finishedDraft.id ? previous.cloudRevision : finishedDraft.cloudRevision, localDirty: true }))
+      await runEvaluation(finishedDraft.content)
     } catch (cause) {
       stageAbort.current?.abort()
       setNotice(paused.current ? '已停止。正文保留在草稿中，可继续当前阶段。'
@@ -435,7 +507,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       generating.current = false
       setIsGenerating(false)
     }
-  }, [isSaving, persistDraft, saveError, segments.length, setCompletion, storageKey, storyId])
+  }, [isSaving, runEvaluation, saveError, segments.length, setCompletion, storyId])
 
   const handleFetchSuggestions = useCallback(() => {
     if (fetchingSuggestions || segments.length === 0) return
@@ -447,10 +519,11 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     if (!conflictDialog) return
     setConflictSaving(true)
     try {
-      const draftToSave = conflictDialog.pendingLocal
+      const latest = liveDraft.current
+      const draftToSave = { ...(latest?.id === conflictDialog.pendingLocal.id ? latest : conflictDialog.pendingLocal), cloudRevision: conflictDialog.server.revision }
       const result = await saveDraftToCloud(storyId, draftToSave)
       if (result.success) {
-        setDraft({ ...draftToSave, cloudRevision: result.revision, localDirty: false })
+        setDraft(current => applyCloudSave(current, draftToSave, result.revision, liveDraft.current))
         setConflictDialog(null)
       } else if (result.conflict && result.serverDraft) {
         // CAS failed again — refresh dialog with latest server state
@@ -463,12 +536,12 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         // Network/server error — keep local draft, dismiss dialog, show notice
         setDraft(conflictDialog.pendingLocal)
         setConflictDialog(null)
-        setNotice('云草稿同步失败；本地正文仍已保存。')
+        setNotice('草稿自动暂存失败，请稍后重试；当前正文仍可编辑。')
       }
     } catch {
       setDraft(conflictDialog.pendingLocal)
       setConflictDialog(null)
-      setNotice('云草稿同步失败；本地正文仍已保存。')
+      setNotice('草稿自动暂存失败，请稍后重试；当前正文仍可编辑。')
     } finally {
       setConflictSaving(false)
     }
@@ -478,17 +551,12 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const handleUseCloud = useCallback(() => {
     if (!conflictDialog) return
     const cloud = conflictDialog.server
-    const cloudDraft: Draft = {
-      id: cloud.id, content: cloud.content, prompt: cloud.prompt,
-      sequence: cloud.sequence, cloudRevision: cloud.revision,
-      deviceId: cloud.device_id, localDirty: false,
-    }
-    setDraft(cloudDraft)
+    setDraft(cloudAsDraft(cloud))
     setConflictDialog(null)
   }, [conflictDialog])
 
   const handleGachaMode = useCallback(async () => {
-    if (generating.current || isSaving || saveError || draft) return
+    if (generating.current || isSaving || saveError || draft || memoryUpdate?.status === 'pending' || memoryUpdate?.status === 'failed') return
     const requestPrompt = instruction || '继续推进剧情，刻画人物的动作、对话和心理。'
     try {
       const response = await fetch('/api/gacha/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ storyId }) })
@@ -496,7 +564,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       const reservation = await response.json() as GachaReservation
       setGachaPrompt(requestPrompt); setGachaReservation(reservation); setGachaMode(true)
     } catch { setNotice('抽卡预留失败，请稍后重试。') }
-  }, [draft, instruction, isSaving, saveError, storyId])
+  }, [draft, instruction, isSaving, memoryUpdate?.status, saveError, storyId])
 
   const acceptGachaResult = useCallback(async (content: string) => {
     if (!content.trim()) return
@@ -506,8 +574,9 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     const filteredContent = filterProse(content, 'zh').filtered;
     const newDraft: Draft = { id: crypto.randomUUID(), sequence, prompt: gachaPrompt, content: filteredContent, cloudRevision: 0, deviceId: deviceId.current || crypto.randomUUID(), localDirty: true }
     setCompletion('')
-    await persistDraft(newDraft)
-  }, [gachaPrompt, persistDraft, segments, setCompletion])
+    setDraft(newDraft)
+    await runEvaluation(newDraft.content)
+  }, [gachaPrompt, runEvaluation, segments, setCompletion])
 
   const handleFeedbackSubmit = async () => {
     if (!feedbackContent.trim() && feedbackType === 'text') return
@@ -541,6 +610,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const selectedChapter = segments[selectedIndex]
   const isLatestChapter = !selectedChapter || selectedIndex === segments.length - 1
   const visibleText = selectedChapter?.content || draftText
+  const currentEvalResult = evaluatedContent === visibleText.trim() ? evalResult : null
   const statusLabel = isSaving ? '正在保存本章…' : currentStage ? `${stageLabels[currentStage - 1]}（${currentStage}/3）` : draftText ? '正文正在逐段送达' : '正在等待第一段正文…'
 
   useEffect(() => {
@@ -619,11 +689,25 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     setRewriteError('')
     try {
       if (selection.segmentId) {
+        const reviewResponse = await fetch('/api/evaluate', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ storyId, sequence: selectedChapter?.sequence, replacementSegmentId: selection.segmentId, text: updated }),
+        })
+        if (!reviewResponse.ok) throw new Error('改写后的章节未完成评审，请重试。')
+        const review = await reviewResponse.json() as EvalResult
+        setEvalResult(review)
+        setIsCriticOpen(true)
+        if (review.reviewStatus !== 'complete' || review.needsRevision) throw new Error('改写后的章节未通过连续性评审，请查看主编质检。')
         const saved = await replaceSavedSegment(storyId, selection.segmentId, selection.source, updated)
         setSegments(previous => previous.map(segment => segment.id === saved.id ? { ...segment, content: saved.content } : segment))
+        setEvaluatedContent(saved.content.trim())
+        setIsPublic(false)
+        setNotice('局部改写已保存；本章及后续章节的记忆正在重新抽取。若故事曾公开，复核完成后需由作者重新开启分享。')
       } else {
         setDraft(previous => previous?.id === selection.draftId ? { ...previous, content: updated, localDirty: true } : previous)
         setCompletion('')
+        setEvalResult(null)
+        setEvaluatedContent(null)
       }
       setRewritePreview(null)
       setEditSelection(null)
@@ -635,16 +719,35 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const discardDraft = async () => {
     if (draftText && !confirmDiscard) { setConfirmDiscard(true); return }
     setConfirmDiscard(false)
-    try { await deleteCloudDraft(storyId) }
-    catch { setNotice('云草稿删除失败，正文仍保留；请稍后重试。'); return }
+    discardingDraft.current = true
+    try {
+      if (cloudSyncInFlight.current) await cloudSyncInFlight.current
+      await deleteCloudDraft(storyId)
+    } catch {
+      setNotice('草稿删除失败，正文仍保留；请稍后重试。')
+      discardingDraft.current = false
+      return
+    }
     autoStarted.current = true
-    setDraft(null); setCompletion(''); setNotice(''); setSaveError(''); setLocalSaved(false)
+    setDraft(null); setCompletion(''); setNotice(''); setSaveError('')
+    liveDraft.current = null
     setSelectedId(segments.at(-1)?.id || null)
     try { localStorage.removeItem(storageKey) } catch { /* No stored draft. */ }
+    discardingDraft.current = false
   }
   const copyDraft = async () => {
     try { await navigator.clipboard.writeText(draftText); setCopied(true) }
     catch { setNotice('复制失败，请在正文中手动选择并复制。') }
+  }
+
+  const retryMemory = async () => {
+    if (memoryUpdate?.status !== 'failed') return
+    try {
+      const result = await retryMemoryUpdate(storyId, memoryUpdate.failedSequence || memoryUpdate.sequence)
+      setMemoryUpdate({ sequence: memoryUpdate.sequence, status: result.status })
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : '记忆更新重试失败，请稍后再试。')
+    }
   }
 
   return (
@@ -654,7 +757,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         <div className="flex items-center gap-2">
           <span className="flex items-center gap-1.5"><BookOpen aria-hidden="true" className="h-4 w-4" /> 已保存 {segments.length} 章</span>
           <span className="text-stone-300">·</span>
-          <span>{visibleText.length.toLocaleString()} 字符 · {draft && !selectedChapter ? (localSaved ? '草稿已暂存至云端' : '正在输入...') : '已保存正文'}</span>
+          <span>{visibleText.length.toLocaleString()} 字符 · {draft && !selectedChapter ? '草稿，尚未正式保存' : '已保存正文'}</span>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -719,18 +822,18 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
             size="sm"
             onClick={() => {
               setIsCriticOpen(prev => !prev)
-              if (!evalResult && draftText.trim()) {
-                void runEvaluation(draftText)
+              if (!currentEvalResult && visibleText.trim()) {
+                void runEvaluation(visibleText, selectedChapter)
               }
             }}
             className={`h-8 gap-1.5 text-xs ${
-              evalResult && evalResult.final_score < 85
+              currentEvalResult && currentEvalResult.final_score < 85
                 ? 'border-rose-300 text-rose-600 bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40'
                 : 'text-stone-700'
             }`}
           >
             <Flame className="h-3.5 w-3.5 text-rose-500" />
-            {evalResult ? `主编打分: ${evalResult.final_score}分` : '主编质检'}
+            {currentEvalResult?.reviewStatus === 'incomplete' ? '未完成评审' : currentEvalResult ? `主编打分: ${currentEvalResult.final_score}分` : '主编质检'}
           </Button>
           <Button
             variant="outline"
@@ -769,7 +872,14 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         <span>已完成 {currentStage - 1}/3 阶段；当前为第 {currentStage} 阶段。</span>
         <div className="h-1.5 overflow-hidden rounded-full bg-amber-100"><div className="h-full bg-amber-600 transition-all" style={{ width: `${((currentStage - 1) / 3) * 100}%` }} /></div>
       </div>}
-      {!busy && justSaved && <p role="status" className="flex items-center gap-2 text-sm text-emerald-700"><Check aria-hidden="true" className="h-4 w-4" /> 本章已保存，可以继续创作。</p>}
+      {!busy && !draft && memoryUpdate && (
+        <div role="status" className={`flex flex-wrap items-center gap-2 text-sm ${memoryUpdate.status === 'complete' ? 'text-emerald-700' : 'text-amber-800'}`}>
+          {memoryUpdate.status === 'complete' ? <Check aria-hidden="true" className="h-4 w-4" /> : <Loader2 aria-hidden="true" className={`h-4 w-4 ${memoryUpdate.status === 'pending' ? 'animate-spin' : ''}`} />}
+          <span>{memoryUpdate.status === 'complete' ? '本章已保存，可以继续创作。' : memoryUpdate.status === 'failed' ? '本章已保存，但记忆更新失败；完成前暂不能创作下一章。' : '本章已正式保存，记忆库正在更新；完成前暂不能创作下一章。'}</span>
+          {memoryUpdate.status === 'failed' && <Button size="sm" variant="outline" onClick={() => void retryMemory()}>重试记忆更新</Button>}
+        </div>
+      )}
+      {!busy && !draft && notice && <p role="alert" className="text-sm text-amber-800">{notice}</p>}
 
       {!busy && draft && (saveError || notice || error) && (
         <section className="rounded-xl border border-amber-200 bg-amber-50 p-4 space-y-3">
@@ -797,7 +907,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
             })()}
           </p>
           <div className="flex flex-wrap gap-2">
-            {saveError ? <Button onClick={() => void persistDraft({ ...draft, content: draftText })}>重试保存</Button>
+            {saveError ? <Button onClick={() => void (saveRequiresReview ? handleAcceptAndSave() : persistDraft({ ...draft, content: draftText }))}>{saveRequiresReview ? '重新质检并保存' : '重试保存'}</Button>
               : <Button onClick={() => void (multiStageMarker.test(draft.prompt) ? handleMultiStage(draft) : handleGenerate(true))}><RotateCcw aria-hidden="true" className="h-4 w-4" />{multiStageMarker.test(draft.prompt) ? '继续当前阶段' : draftText.trim() ? '接着写本章' : '重试本章'}</Button>}
             {!!draftText && <Button variant="outline" onClick={() => void copyDraft()}><Copy aria-hidden="true" className="h-4 w-4" />{copied ? '已复制' : '复制正文'}</Button>}
             {!saveError && !confirmDiscard && <Button variant="ghost" onClick={() => void discardDraft()}>放弃草稿</Button>}
@@ -882,15 +992,15 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       )}
 
       <CriticPanel
-        evalReport={evalResult}
+        evalReport={currentEvalResult}
         isEvaluating={isEvaluating}
         isRefining={isRefining}
         isOpen={isCriticOpen}
         onClose={() => setIsCriticOpen(false)}
         onRefine={() => void handleRefine()}
-        onReEvaluate={() => void runEvaluation(draft?.content || '')}
-        onAcceptAndSave={() => void handleAcceptAndSave()}
-        isExtractingMemory={isExtractingMemory}
+        onReEvaluate={() => void runEvaluation(visibleText, selectedChapter)}
+        onAcceptAndSave={draft && !selectedChapter ? () => void handleAcceptAndSave() : undefined}
+        isSaving={isSaving}
         theme={theme}
       />
 
@@ -1009,14 +1119,14 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
                 : (
                   <div className="flex flex-col gap-2">
                     <Button
-                      onClick={() => draft ? (saveError ? void persistDraft({ ...draft, content: draftText }) : multiStageMarker.test(draft.prompt) ? void handleMultiStage(draft) : void handleGenerate(true)) : initMultiStage && !segments.length ? void handleMultiStage() : void handleGenerate()}
-                      disabled={isSaving || !draftReady}
+                      onClick={() => draft ? (saveError ? saveRequiresReview ? void handleAcceptAndSave() : void persistDraft({ ...draft, content: draftText }) : multiStageMarker.test(draft.prompt) ? void handleMultiStage(draft) : void handleGenerate(true)) : initMultiStage && !segments.length ? void handleMultiStage() : void handleGenerate()}
+                      disabled={isSaving || !draftReady || (!draft && memoryUpdate?.status !== undefined && memoryUpdate.status !== 'complete')}
                       className={`mb-0.5 h-10 text-white shadow-xs ${
                         theme === 'night' ? 'bg-amber-600 hover:bg-amber-500' : 'bg-stone-900 hover:bg-stone-800'
                       }`}
                     >
                       {isSaving && <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" />}
-                      {isSaving ? '保存中…' : saveError ? '重试保存' : draft ? (multiStageMarker.test(draft.prompt) ? '继续当前阶段' : draftText.trim() ? '接着写本章' : '重试本章') : initMultiStage && !segments.length ? '重试三阶段生成' : `创作第 ${nextSequence} 章`}
+                      {isSaving ? '保存中…' : saveError ? saveRequiresReview ? '重新质检并保存' : '重试保存' : draft ? (multiStageMarker.test(draft.prompt) ? '继续当前阶段' : draftText.trim() ? '接着写本章' : '重试本章') : memoryUpdate?.status === 'pending' ? '记忆更新中…' : memoryUpdate?.status === 'failed' ? '记忆更新失败' : initMultiStage && !segments.length ? '重试三阶段生成' : `创作第 ${nextSequence} 章`}
                     </Button>
                     {draft && !!draftText.trim() && !saveError && (
                       <div className="flex flex-col gap-1.5">
@@ -1028,27 +1138,24 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
                             className="flex-1 h-8 text-xs border-rose-200 bg-rose-50/50 hover:bg-rose-100/60 text-rose-700"
                           >
                             <Flame className="w-3.5 h-3.5 mr-1 text-rose-500" />
-                            主编质检 {evalResult ? `(${evalResult.final_score}分)` : ''}
+                            主编质检 {currentEvalResult ? `(${currentEvalResult.final_score}分)` : ''}
                           </Button>
                           <Button
                             size="sm"
                             onClick={() => void handleAcceptAndSave()}
-                            disabled={isExtractingMemory || isSaving}
+                            disabled={isEvaluating || isSaving}
                             className="flex-1 h-8 text-xs bg-emerald-700 hover:bg-emerald-800 text-white"
                           >
-                            {isExtractingMemory ? (
+                            {isEvaluating || isSaving ? (
                               <>
                                 <Loader2 className="w-3 h-3 mr-1 animate-spin" />
-                                提取记忆中...
+                                {isEvaluating ? '质检中…' : '保存中…'}
                               </>
                             ) : (
-                              '采纳并提取记忆'
+                              '质检并保存章节'
                             )}
                           </Button>
                         </div>
-                        <Button variant="ghost" size="sm" className="h-7 text-xs text-stone-500 hover:text-stone-700" onClick={() => void persistDraft({ ...draft, content: draftText })}>
-                          直接保存（跳过记忆提取）
-                        </Button>
                       </div>
                     )}
                     {!draft && !saveError && (
@@ -1179,7 +1286,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         <div className="bg-white rounded-2xl p-6 w-full max-w-sm shadow-2xl space-y-4 animate-in fade-in zoom-in-95 duration-200">
           <h2 className="text-lg font-bold text-stone-800">章节序号冲突</h2>
           <p className="text-sm text-stone-600">
-            另一设备已保存了第 {seqConflict.draft.sequence} 章。您的草稿正文已完整保留。
+            第 {seqConflict.draft.sequence} 章已经保存。当前草稿正文仍保留。
           </p>
           <p className="text-sm text-stone-500">
             请选择：把当前草稿改为第 {seqConflict.latest + 1} 章再保存，或先检查最新章节再决定。

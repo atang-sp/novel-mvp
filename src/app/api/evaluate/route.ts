@@ -1,14 +1,19 @@
 import { generateText } from 'ai'
 import { z } from 'zod'
+import { createHash } from 'node:crypto'
 import { createClient } from '@/utils/supabase/server'
+import { getSupabaseAdmin } from '@/lib/supabase-admin'
 import { getAiModel } from '@/lib/ai-provider'
-import { EVAL_JUDGE_PROMPT, checkNeedsRevision, type EvalResult } from '@/lib/eval-judge'
+import { EVAL_JUDGE_PROMPT, checkNeedsRevision, validateEvalEvidence } from '@/lib/eval-judge'
+import { inspectChapter, planContext, SerialStateSchema, type ContinuityIssue, type SerialState } from '@/lib/serial-continuity'
 
 export const maxDuration = 60
 export const runtime = 'nodejs'
 
 const requestSchema = z.object({
   storyId: z.string().uuid().optional(),
+  sequence: z.number().int().positive().optional(),
+  replacementSegmentId: z.string().uuid().optional(),
   content: z.string().max(50000).optional(),
   text: z.string().max(50000).optional(),
 }).refine(data => !!(data.content?.trim() || data.text?.trim()), {
@@ -32,6 +37,30 @@ export async function POST(request: Request) {
     return Response.json({ error: 'TEXT_TOO_SHORT', message: '文字过短，无需质检。' }, { status: 400 })
   }
 
+  let continuityIssues: ContinuityIssue[] = []
+  let contextComplete = false
+  let serialState: SerialState | null = null
+  let reviewedMemorySequence = 0
+  if (parsed.data.storyId && parsed.data.sequence) {
+    const { data: story } = await supabase.from('stories').select('settings, last_memory_sequence').eq('id', parsed.data.storyId).eq('user_id', user.id).single()
+    if (!story) return Response.json({ error: 'STORY_NOT_FOUND' }, { status: 404 })
+    let rawState: unknown = (story.settings as Record<string, unknown>)?.serialState
+    if (parsed.data.replacementSegmentId) {
+      const { data: segment } = await supabase.from('story_segments').select('id').eq('id', parsed.data.replacementSegmentId).eq('story_id', parsed.data.storyId).eq('sequence', parsed.data.sequence).single()
+      if (!segment) return Response.json({ error: 'SEGMENT_NOT_FOUND' }, { status: 404 })
+      const { data: snapshot } = await getSupabaseAdmin().from('serial_state_snapshots').select('state').eq('story_id', parsed.data.storyId).eq('chapter', parsed.data.sequence - 1).single()
+      rawState = snapshot?.state
+    }
+    const stateResult = SerialStateSchema.safeParse(rawState)
+    const { data: prior, error: priorError } = await supabase.from('story_segments').select('content').eq('story_id', parsed.data.storyId).lt('sequence', parsed.data.sequence).order('sequence')
+    if (!priorError && stateResult.success) {
+      reviewedMemorySequence = parsed.data.replacementSegmentId ? parsed.data.sequence - 1 : story.last_memory_sequence
+      serialState = stateResult.data
+      continuityIssues = inspectChapter(rawText, stateResult.data, parsed.data.sequence, (prior || []).map(item => item.content))
+      contextComplete = parsed.data.replacementSegmentId ? true : story.last_memory_sequence === parsed.data.sequence - 1
+    }
+  }
+
   let ai
   try {
     ai = await getAiModel()
@@ -45,8 +74,10 @@ export async function POST(request: Request) {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       model: ai.model as any,
       system: EVAL_JUDGE_PROMPT,
-      prompt: `请对以下小说文本进行严格质检打分：\n\n${rawText}`,
+      prompt: `请对以下小说文本进行严格质检打分，并给出剧情推进及承诺兑现的正文原句证据。不得把未发生的情节算作已完成。\n\n[全书约束及本章计划]\n${serialState ? planContext(serialState, parsed.data.sequence!) : '无'}\n\n[本章正文]\n${rawText}\n\n必须填写 literaryScores 和 plotEvidence。plotEvidence.quote 直接复制正文中唯一的剧情推进原句；resolvedPromises 对每个已兑现的到期承诺填写原 ID 和兑现原句。不得用概述代替引文。`,
       temperature: 0.1,
+      abortSignal: AbortSignal.timeout(52000),
+      maxRetries: 0,
     })
 
     let clean = response.text.trim()
@@ -54,8 +85,30 @@ export async function POST(request: Request) {
     if (clean.startsWith('```')) clean = clean.substring(3)
     if (clean.endsWith('```')) clean = clean.substring(0, clean.length - 3)
 
-    const evalResult = JSON.parse(clean.trim()) as EvalResult
+    const evalResult = validateEvalEvidence(JSON.parse(clean.trim()), rawText)
+    const evidence = evalResult.plotEvidence
+    if (!evidence) throw new Error('Missing plot evidence')
+    if (serialState && parsed.data.sequence) {
+      const due = serialState.promises.filter(item => !item.resolvedBy && item.dueChapter <= parsed.data.sequence!)
+      for (const item of due) if (!evidence.resolvedPromises.some(paid => paid.id === item.id && !!paid.quote && rawText.includes(paid.quote))) continuityIssues.push({ code: 'OVERDUE_PROMISE', detail: item.description, evidence: item.evidence.quote, blocking: true })
+      if (parsed.data.sequence >= serialState.localArc.dueChapter && !serialState.localArc.resolvedBy &&
+        (!evidence.localArcPayoffQuote || !rawText.includes(evidence.localArcPayoffQuote))) continuityIssues.push({ code: 'LOCAL_ARC_OPEN', detail: serialState.localArc.goal, blocking: true })
+    }
+    const reviewStatus = contextComplete ? 'complete' : 'incomplete'
+    if (!contextComplete) continuityIssues.push({ code: 'MISSING_CONTEXT', detail: '缺少全书计划或前情，未完成连续性评审', blocking: true })
+    evalResult.continuityIssues = continuityIssues
+    evalResult.reviewStatus = reviewStatus
     const needsRevision = checkNeedsRevision(evalResult)
+    if (!needsRevision && contextComplete && parsed.data.storyId && parsed.data.sequence) {
+      const admin = getSupabaseAdmin()
+      const { error: receiptError } = await admin.from('story_review_receipts').upsert({
+        story_id: parsed.data.storyId, user_id: user.id, sequence: parsed.data.sequence,
+        content_hash: createHash('sha256').update(rawText).digest('hex'),
+        reviewed_memory_sequence: reviewedMemorySequence,
+        created_at: new Date().toISOString(),
+      })
+      if (receiptError) throw new Error(`Review receipt failed: ${receiptError.message}`)
+    }
 
     return Response.json({
       ...evalResult,
@@ -64,11 +117,13 @@ export async function POST(request: Request) {
   } catch (error) {
     console.error('[eval.run]', error instanceof Error ? error.message : 'unknown error')
     return Response.json({
+      reviewStatus: 'incomplete',
       base_score: 100,
       evaluations: [],
-      final_score: 80,
-      feedback: '主编打分暂时超时，可直接保存或手动点击重新打分。',
-      needsRevision: false,
+      final_score: 0,
+      feedback: '未完成评审：评审超时、解析失败或证据不足，请重试。',
+      continuityIssues: [{ code: 'REVIEW_FAILED', detail: '未完成评审', blocking: true }],
+      needsRevision: true,
     }, { status: 200 })
   }
 }

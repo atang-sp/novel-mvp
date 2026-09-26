@@ -7,6 +7,7 @@ import { chapterStreamResponse } from '@/lib/chapter-stream'
 import { chapterLengths } from '@/lib/chapter-lengths'
 import { getPromptProvider } from '@/lib/prompts'
 import { isLoreCardActive } from '@/lib/lore-activation'
+import { SerialStateSchema, planContext } from '@/lib/serial-continuity'
 
 export const maxDuration = 60
 export const runtime = 'nodejs'
@@ -34,7 +35,7 @@ export async function POST(request: Request) {
   const input = parsed.data
 
   const [{ data: story, error: storyError }, { data: recentSegments, error: segmentsError }, { data: loreCards, error: loreError }] = await Promise.all([
-    supabase.from('stories').select('id, premise, long_term_outline, settings').eq('id', input.storyId).eq('user_id', user.id).single(),
+    supabase.from('stories').select('id, premise, long_term_outline, settings, last_memory_sequence').eq('id', input.storyId).eq('user_id', user.id).single(),
     supabase.from('story_segments').select('sequence, title, content').eq('story_id', input.storyId).order('sequence', { ascending: false }).limit(3),
     supabase.from('lore_cards').select('name, aliases, category, content, entity_state, pinned').eq('story_id', input.storyId),
   ])
@@ -43,6 +44,11 @@ export async function POST(request: Request) {
 
   const locale = (story.settings as Record<string, unknown>)?.language as string || 'zh'
   const prompts = getPromptProvider(locale)
+  const serialState = SerialStateSchema.safeParse((story.settings as Record<string, unknown>)?.serialState)
+  if (!serialState.success || !serialState.data.chapterPlans.some(plan => plan.chapter === input.sequence) || story.last_memory_sequence !== input.sequence - 1) {
+    return Response.json({ error: 'CONTINUITY_CONTEXT_PENDING' }, { status: 409 })
+  }
+  const serialContext = planContext(serialState.data, input.sequence)
 
   let provider
   let admin
@@ -76,7 +82,7 @@ export async function POST(request: Request) {
   
   const prompt = prompts.buildGenerationPrompt({
     premise: story.premise || '',
-    longTermOutline: story.long_term_outline || '',
+    longTermOutline: `${story.long_term_outline || ''}\n\n[全书约束及第${input.sequence}章专属计划]\n${serialContext}`,
     loreText,
     priorText,
     instruction: input.instruction,

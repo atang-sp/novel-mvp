@@ -97,7 +97,9 @@ ${instruction}
 
 ${context ? `[已生成的前序情节]\n${context}\n\n请在以上前序情节的基础上继续顺滑续写，不要重复已生成的内容。` : ''}
 
-${stageInstruction}`;
+${stageInstruction}
+
+严格遵守[全书世界观与状态记忆库]指定的叙述人称、角色身份和本章独有目标。上方示例只示范语气，不得沿用其人称或事件。`;
   },
 
   getSuggestPlotPrompt(content) {
@@ -121,7 +123,7 @@ ${stageInstruction}`;
 }`
   },
 
-  buildMemoryJobPrompt({ sequence, content }) {
-    return `当前连载进行到第 ${sequence} 章。请根据本章正文，输出并更新 Lorebook。不要扩写正文，仅返回 JSON。\n\n[第 ${sequence} 章正文]：\n${content}`
+  buildMemoryJobPrompt({ outline, lore, sequence, content }) {
+    return `当前连载进行到第 ${sequence} 章。先阅读既有大纲和记忆，再根据本章正文提取增量事实。旧事实未被正文明确推翻时必须保留；任何身份、日期、承诺变更须附正文原句，不得凭空补写。不要扩写正文，仅返回 JSON。\n\n[既有大纲]\n${outline || '无'}\n\n[既有记忆]\n${lore || '无'}\n\n[第 ${sequence} 章正文]：\n${content}`
   }
 }

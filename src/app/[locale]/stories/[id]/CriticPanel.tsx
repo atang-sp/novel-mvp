@@ -14,7 +14,7 @@ interface CriticPanelProps {
   onRefine: () => void
   onReEvaluate: () => void
   onAcceptAndSave?: () => void
-  isExtractingMemory?: boolean
+  isSaving?: boolean
   theme?: 'paper' | 'eye' | 'night'
 }
 
@@ -27,7 +27,7 @@ export default function CriticPanel({
   onRefine,
   onReEvaluate,
   onAcceptAndSave,
-  isExtractingMemory = false,
+  isSaving = false,
   theme = 'paper'
 }: CriticPanelProps) {
   const [showAllRules, setShowAllRules] = useState(false)
@@ -35,7 +35,7 @@ export default function CriticPanel({
   if (!isOpen) return null
 
   const finalScore = evalReport?.final_score ?? 0
-  const isPassing = finalScore >= 85 && !evalReport?.needsRevision
+  const isPassing = evalReport?.reviewStatus === 'complete' && finalScore >= 85 && !evalReport?.needsRevision
   const violations = (evalReport?.evaluations || []).filter(e => e.violated)
   const passings = (evalReport?.evaluations || []).filter(e => !e.violated)
 
@@ -122,19 +122,19 @@ export default function CriticPanel({
                 {isPassing ? (
                   <>
                     <CheckCircle2 className="w-4 h-4 text-emerald-500" />
-                    <span className="text-emerald-700 dark:text-emerald-400">已达出版级水准 ({finalScore}分)</span>
+                    <span className="text-emerald-700 dark:text-emerald-400">本章质检通过 ({finalScore}分)</span>
                   </>
                 ) : (
                   <>
                     <AlertTriangle className="w-4 h-4 text-rose-500" />
-                    <span className="text-rose-700 dark:text-rose-400">存在扣分红线 ({finalScore}分)</span>
+                    <span className="text-rose-700 dark:text-rose-400">{evalReport.reviewStatus === 'incomplete' ? '未完成评审' : `存在扣分红线 (${finalScore}分)`}</span>
                   </>
                 )}
               </div>
               <p className="text-xs text-stone-600 dark:text-stone-400">
                 {isPassing
                   ? '动作人体工学符合现实、克制冷感、因果逻辑严密。'
-                  : `共命中 ${violations.length} 项红线，建议使用【一键精修重写】快速修正。`}
+                  : evalReport.reviewStatus === 'incomplete' ? evalReport.feedback : `共命中 ${violations.length} 项红线，建议查看具体问题后修改。`}
               </p>
             </div>
 
@@ -153,7 +153,7 @@ export default function CriticPanel({
 
           {/* Action Row */}
           <div className="flex flex-col gap-2 pt-1">
-            {!isPassing && (
+            {!isPassing && evalReport.reviewStatus === 'complete' && (
               <Button
                 id="critic-auto-refine-btn"
                 onClick={onRefine}
@@ -161,7 +161,7 @@ export default function CriticPanel({
                 className="w-full h-10 bg-gradient-to-r from-rose-600 via-rose-500 to-amber-600 hover:from-rose-500 hover:to-amber-500 text-white font-medium text-xs sm:text-sm shadow-md shadow-rose-500/20 transition-all active:scale-[0.98] rounded-xl flex items-center justify-center gap-2"
               >
                 <Wand2 className={`w-4 h-4 ${isRefining ? 'animate-spin' : ''}`} />
-                {isRefining ? '主编正在流式精修中...' : '一键由毒舌主编重写精修'}
+                {isRefining ? '主编正在局部精修中...' : '修复当前问题片段'}
               </Button>
             )}
 
@@ -169,17 +169,31 @@ export default function CriticPanel({
               <Button
                 id="critic-accept-save-btn"
                 onClick={onAcceptAndSave}
-                disabled={isRefining || isExtractingMemory}
+                disabled={isRefining || isEvaluating || isSaving || !isPassing}
                 variant={isPassing ? 'default' : 'outline'}
                 className={`w-full h-10 text-xs sm:text-sm font-medium rounded-xl flex items-center justify-center gap-1.5 ${
                   isPassing ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-md shadow-emerald-600/20' : ''
                 }`}
               >
                 <Check className="w-4 h-4" />
-                {isExtractingMemory ? '正在提取事实并更新记忆库...' : '采纳并保存章节 (更新记忆库)'}
+                {isSaving ? '正在保存章节…' : '保存通过质检的章节'}
               </Button>
             )}
           </div>
+
+          {evalReport.literaryScores && (
+            <div className="grid grid-cols-3 gap-2 text-center text-xs">
+              {([['文笔', evalReport.literaryScores.prose], ['连续性', evalReport.literaryScores.continuity], ['剧情推进', evalReport.literaryScores.plotProgress]] as const).map(([label, score]) => (
+                <div key={label} className="rounded-lg border border-stone-200 p-2 dark:border-stone-700"><div>{label}</div><strong>{score}/100</strong></div>
+              ))}
+            </div>
+          )}
+          {!!evalReport.continuityIssues?.length && (
+            <div className="rounded-lg border border-rose-300 bg-rose-50 p-3 text-xs text-rose-900 dark:bg-rose-950/30 dark:text-rose-200">
+              <strong>连续性与情节门禁</strong>
+              <ul className="mt-2 space-y-1 list-disc pl-4">{evalReport.continuityIssues.map((issue, index) => <li key={`${issue.code}-${index}`}>{issue.detail}{issue.evidence ? `：${issue.evidence}` : ''}</li>)}</ul>
+            </div>
+          )}
 
           {/* Violations List */}
           {violations.length > 0 && (

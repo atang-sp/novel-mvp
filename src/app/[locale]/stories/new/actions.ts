@@ -4,6 +4,7 @@ import { createClient } from '@/utils/supabase/server'
 import { redirect } from 'next/navigation'
 import { getStoryStarters, composeStoryPremise } from '@/lib/story-starters'
 import { buildQuickStory } from '@/lib/quick-story-presets'
+import { defaultSerialState } from '@/lib/serial-continuity'
 
 import { getTranslations } from 'next-intl/server'
 
@@ -61,6 +62,7 @@ async function createStoryRecord(formData: FormData): Promise<{ id: string } | {
           background,
           starterId: mode === 'advanced' && starters.some(starter => starter.id === starterId) ? starterId : null,
           language,
+          serialState: defaultSerialState(opening, premise),
         },
       }
     ])

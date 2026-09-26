@@ -1,18 +1,19 @@
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const loadTS = require('./load-ts.cjs')
+const { defaultSerialState } = loadTS('src/lib/serial-continuity.ts')
 
 const storyId = '00000000-0000-4000-8000-000000000001'
 const requestId = '00000000-0000-4000-8000-000000000002'
 
-function makeRoute(parts, authenticated = true, loreCards = []) {
+function makeRoute(parts, authenticated = true, loreCards = [], serialState = defaultSerialState('我在这里', '设定')) {
   const calls = []
   const userClient = {
     auth: { getUser: async () => ({ data: { user: authenticated ? { id: 'owner' } : null }, error: null }) },
     from: table => ({
       select: () => ({
         eq: () => table === 'lore_cards' ? Promise.resolve({ data: loreCards, error: null }) : ({
-          eq: () => ({ single: async () => ({ data: { id: storyId, premise: '设定', settings: { language: 'zh' } }, error: null }),
+          eq: () => ({ single: async () => ({ data: { id: storyId, premise: '设定', settings: { language: 'zh', serialState }, last_memory_sequence: 0 }, error: null }),
             maybeSingle: async () => ({ data: null, error: null }) }),
         }),
       }),
@@ -43,6 +44,13 @@ test('stage route checks ownership before charging', async () => {
   const response = await route.POST(request())
   assert.equal(response.status, 401)
   assert.equal(calls.length, 0)
+})
+
+test('missing continuity plan is rejected before reserving a credit', async () => {
+  const { route, calls } = makeRoute([], true, [], null)
+  const response = await route.POST(request())
+  assert.equal(response.status, 409)
+  assert.equal(calls.some(call => call.name === 'reserve_generation'), false)
 })
 
 test('each stage streams text and signals success only after a normal finish', async () => {

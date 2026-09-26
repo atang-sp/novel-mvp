@@ -4,17 +4,91 @@ import { createClient } from '@/utils/supabase/server'
 import { revalidatePath } from 'next/cache'
 import { aiModel } from '@/lib/ai-config'
 import { z } from 'zod'
+import { createHash } from 'node:crypto'
+import { getSupabaseAdmin } from '@/lib/supabase-admin'
+import { inspectChapter, SerialStateSchema } from '@/lib/serial-continuity'
+import { defaultSerialState } from '@/lib/serial-continuity'
 
 const uuidSchema = z.string().uuid()
 
+async function wakeMemoryWorker() {
+  try {
+    const { error } = await getSupabaseAdmin().rpc('invoke_memory_worker').abortSignal(AbortSignal.timeout(3000))
+    if (error) console.error('[chapter.memory.wake]', error.code, error.message)
+  } catch (error) {
+    console.error('[chapter.memory.wake]', error instanceof Error ? error.message : error)
+  }
+}
+
+function refreshSavedStory(storyId: string) {
+  try {
+    revalidatePath(`/stories/${storyId}`)
+    revalidatePath('/stories')
+  } catch (error) {
+    // The chapter is already committed; cache refresh must not turn it into a failed save.
+    console.error('[chapter.save.revalidate]', error instanceof Error ? error.message : error)
+  }
+}
+
+export async function queueLegacyContinuityRebuild(storyId: string) {
+  if (!uuidSchema.safeParse(storyId).success) throw new Error('故事 ID 无效。')
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) throw new Error('请先登录。')
+  const { data: story } = await supabase.from('stories').select('id, premise, settings').eq('id', storyId).eq('user_id', user.id).single()
+  if (!story) throw new Error('小说不存在或无权访问。')
+  if (SerialStateSchema.safeParse((story.settings as Record<string, unknown>)?.serialState).success) return
+  const { data: first } = await supabase.from('story_segments').select('content').eq('story_id', storyId).order('sequence').limit(1).maybeSingle()
+  const settings = story.settings as Record<string, unknown>
+  const seed = defaultSerialState(first?.content || String(settings?.opening || ''), story.premise || '')
+  const { error } = await supabase.rpc('queue_legacy_serial_rebuild', { p_story_id: storyId, p_initial_state: seed })
+  if (error) throw new Error(`旧故事连续性重建失败：${error.message}`)
+  revalidatePath(`/stories/${storyId}`)
+  revalidatePath(`/share/${storyId}`)
+}
+
 export async function saveSegment(storyId: string, content: string, promptUsed: string, sequence: number, segmentId?: string, skipRevalidate?: boolean) {
   const supabase = await createClient()
+  const normalizedContent = content.trim()
 
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) throw new Error('Not logged in')
-  if (!content.trim() || content.length > 50000 || !Number.isInteger(sequence) || sequence < 1) throw new Error('Invalid segment')
+  if (!normalizedContent || normalizedContent.length > 50000 || !Number.isInteger(sequence) || sequence < 1) throw new Error('Invalid segment')
   if (promptUsed.length > 4000 || !uuidSchema.safeParse(storyId).success) throw new Error('Invalid segment')
   if (segmentId && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(segmentId)) throw new Error('Invalid segment ID')
+
+  if (segmentId) {
+    const { data: existing } = await supabase.from('story_segments').select('id, content, sequence')
+      .eq('id', segmentId).eq('story_id', storyId).maybeSingle()
+    if (existing?.content === normalizedContent && existing.sequence === sequence) {
+      if (!skipRevalidate) refreshSavedStory(storyId)
+      await wakeMemoryWorker()
+      return existing as { id: string; content: string; sequence: number }
+    }
+  }
+
+  const { data: story, error: storyError } = await supabase.from('stories').select('settings, last_memory_sequence').eq('id', storyId).eq('user_id', user.id).single()
+  if (storyError) console.error('[chapter.save.story]', storyError.code, storyError.message)
+  if (!story) throw new Error(storyError?.code === 'PGRST116' ? 'STORY_NOT_FOUND' : 'SAVE_SERVICE_UNAVAILABLE')
+  const state = SerialStateSchema.safeParse((story.settings as Record<string, unknown>)?.serialState)
+  if (!state.success || story.last_memory_sequence !== sequence - 1) throw new Error('CONTINUITY_CONTEXT_PENDING')
+  const { data: earlier, error: earlierError } = await supabase.from('story_segments').select('content').eq('story_id', storyId).lt('sequence', sequence).order('sequence')
+  if (earlierError) throw new Error('CONTINUITY_CONTEXT_PENDING')
+  const issues = inspectChapter(normalizedContent, state.data, sequence, (earlier || []).map(item => item.content))
+  if (issues.some(issue => issue.blocking)) throw new Error(`CONTINUITY_BLOCKED:${issues.map(issue => issue.code).join(',')}`)
+  let admin: ReturnType<typeof getSupabaseAdmin>
+  try { admin = getSupabaseAdmin() }
+  catch (error) {
+    console.error('[chapter.save.config]', error instanceof Error ? error.message : error)
+    throw new Error('SAVE_SERVICE_UNAVAILABLE')
+  }
+  const hash = createHash('sha256').update(normalizedContent).digest('hex')
+  const { data: receipt, error: receiptError } = await admin.from('story_review_receipts').select('created_at').eq('story_id', storyId).eq('user_id', user.id).eq('sequence', sequence).eq('content_hash', hash).eq('reviewed_memory_sequence', story.last_memory_sequence).gte('created_at', new Date(Date.now() - 60 * 60 * 1000).toISOString()).maybeSingle()
+  if (receiptError) {
+    console.error('[chapter.save.receipt]', receiptError.code, receiptError.message)
+    throw new Error('SAVE_SERVICE_UNAVAILABLE')
+  }
+  if (!receipt) throw new Error('REVIEW_REQUIRED')
 
   // RLS will ensure they can only insert into their own story
   const { data, error } = await supabase
@@ -25,7 +99,7 @@ export async function saveSegment(storyId: string, content: string, promptUsed: 
         story_id: storyId,
         sequence,
         prompt_used: promptUsed,
-        content,
+        content: normalizedContent,
         model: aiModel,
       }
     ])
@@ -35,11 +109,9 @@ export async function saveSegment(storyId: string, content: string, promptUsed: 
   if (error?.code === '23505' && segmentId) {
     const { data: existing } = await supabase.from('story_segments').select('id, content, sequence')
       .eq('id', segmentId).eq('story_id', storyId).single()
-    if (existing?.content === content && existing.sequence === sequence) {
-      if (!skipRevalidate) {
-        revalidatePath(`/stories/${storyId}`)
-        revalidatePath('/stories')
-      }
+    if (existing?.content === normalizedContent && existing.sequence === sequence) {
+      if (!skipRevalidate) refreshSavedStory(storyId)
+      await wakeMemoryWorker()
       return existing as { id: string; content: string; sequence: number }
     }
   }
@@ -48,8 +120,23 @@ export async function saveSegment(storyId: string, content: string, promptUsed: 
     throw new Error(`CHAPTER_SEQUENCE_CONFLICT:${latest?.sequence || 0}`)
   }
   if (error || !data) {
-    console.error('Failed to save segment', error)
-    throw new Error('Failed to save segment')
+    if (segmentId) {
+      const { data: confirmed } = await supabase.from('story_segments').select('id, content, sequence')
+        .eq('id', segmentId).eq('story_id', storyId).maybeSingle()
+      if (confirmed?.content === normalizedContent && confirmed.sequence === sequence) {
+        if (!skipRevalidate) refreshSavedStory(storyId)
+        await wakeMemoryWorker()
+        return confirmed as { id: string; content: string; sequence: number }
+      }
+    }
+    console.error('[chapter.save.insert]', { code: error?.code, message: error?.message })
+    const reason = error?.message?.toLowerCase() || ''
+    if (reason.includes('review receipt')) throw new Error('REVIEW_REQUIRED')
+    if (reason.includes('continuity context')) throw new Error('CONTINUITY_CONTEXT_PENDING')
+    if (error?.code === '42501') throw new Error('SAVE_PERMISSION_DENIED')
+    if (error?.code === '42P01' || error?.code === '42883') throw new Error('SAVE_SERVICE_UNAVAILABLE')
+    if (!error?.code) throw new Error('SAVE_UNCONFIRMED')
+    throw new Error('SAVE_WRITE_FAILED')
   }
 
   // Update story's updated_at timestamp
@@ -60,11 +147,42 @@ export async function saveSegment(storyId: string, content: string, promptUsed: 
 
   if (updateError) console.error('Failed to update story timestamp', updateError.message)
 
-  if (!skipRevalidate) {
-    revalidatePath(`/stories/${storyId}`)
-    revalidatePath('/stories')
-  }
+  if (!skipRevalidate) refreshSavedStory(storyId)
+  await wakeMemoryWorker()
   return data as { id: string; content: string; sequence: number; title?: string }
+}
+
+export async function retryMemoryUpdate(storyId: string, sequence: number) {
+  if (!uuidSchema.safeParse(storyId).success || !Number.isInteger(sequence) || sequence < 1) throw new Error('章节参数无效。')
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) throw new Error('请先登录。')
+  const { data: story } = await supabase.from('stories').select('last_memory_sequence').eq('id', storyId).eq('user_id', user.id).single()
+  if (!story) throw new Error('小说不存在或无权访问。')
+  if (story.last_memory_sequence >= sequence) return { status: 'complete' as const }
+  const { data: segment } = await supabase.from('story_segments').select('id').eq('story_id', storyId).eq('sequence', sequence).maybeSingle()
+  if (!segment) throw new Error('章节尚未正式保存。')
+  const admin = getSupabaseAdmin()
+  const { data: job, error } = await admin.from('memory_jobs').update({
+    status: 'retry', attempts: 0, locked_at: null, last_error: null,
+    next_attempt_at: new Date().toISOString(), updated_at: new Date().toISOString(),
+  }).eq('segment_id', segment.id).eq('status', 'failed').select('id').maybeSingle()
+  if (error || !job) throw new Error('记忆任务暂时无法重试，请刷新后查看状态。')
+  await wakeMemoryWorker()
+  return { status: 'pending' as const }
+}
+
+export async function getCommittedChapter(storyId: string, segmentId: string, expectedContent: string, sequence: number) {
+  if (!uuidSchema.safeParse(storyId).success || !uuidSchema.safeParse(segmentId).success ||
+      !Number.isInteger(sequence) || sequence < 1 || !expectedContent.trim() || expectedContent.trim().length > 50000) return null
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) return null
+  const { data: story } = await supabase.from('stories').select('id').eq('id', storyId).eq('user_id', user.id).maybeSingle()
+  if (!story) return null
+  const { data } = await supabase.from('story_segments').select('id, content, sequence, title')
+    .eq('id', segmentId).eq('story_id', storyId).maybeSingle()
+  return data?.content === expectedContent.trim() && data.sequence === sequence ? data : null
 }
 
 export async function replaceSavedSegment(storyId: string, segmentId: string, expectedContent: string, newContent: string) {
@@ -86,6 +204,7 @@ export async function replaceSavedSegment(storyId: string, segmentId: string, ex
   }
   revalidatePath(`/stories/${storyId}`)
   revalidatePath('/stories')
+  revalidatePath(`/share/${storyId}`)
   const saved = data as { segment_id: string; updated_content: string; segment_sequence: number }
   return { id: saved.segment_id, content: saved.updated_content, sequence: saved.segment_sequence }
 }
@@ -99,6 +218,18 @@ export async function toggleStoryPublic(storyId: string, input: boolean | { isPu
   const summary = values.publicSummary?.trim()
   if (values.isPublic && (!summary || summary.length > 1000 || !values.adultsConfirmed || !values.consentConfirmed)) {
     throw new Error('公开前必须填写简介并确认成年人与同意边界。')
+  }
+  if (values.isPublic) {
+    const [{ data: story }, { data: latest }] = await Promise.all([
+      supabase.from('stories').select('settings, last_memory_sequence').eq('id', storyId).eq('user_id', user.id).single(),
+      supabase.from('story_segments').select('sequence').eq('story_id', storyId).order('sequence', { ascending: false }).limit(1).maybeSingle(),
+    ])
+    const state = SerialStateSchema.safeParse((story?.settings as Record<string, unknown> | undefined)?.serialState)
+    const lastChapter = latest?.sequence || 0
+    if (!story || !state.success || !lastChapter || story.last_memory_sequence !== lastChapter || state.data.lastReviewedChapter !== lastChapter ||
+      (lastChapter >= state.data.localArc.dueChapter && !state.data.localArc.resolvedBy)) {
+      throw new Error('全书记忆与连续性复核未完成，暂不能公开。')
+    }
   }
 
   const { error } = await supabase

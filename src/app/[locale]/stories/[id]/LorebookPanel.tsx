@@ -14,7 +14,7 @@ export type LoreCard = {
   aliases: string[]
   category: string
   content: string
-  entity_state?: Record<string, string>
+  entity_state?: Record<string, unknown>
   pinned: boolean
 }
 
@@ -37,7 +37,7 @@ export default function LorebookPanel({ storyId, onClose }: { storyId: string, o
     const fetchCards = async () => {
       setLoading(true)
       const { data, error } = await supabase.from('lore_cards').select('*').eq('story_id', storyId).order('created_at', { ascending: false })
-      if (data) setCards(data)
+      if (data) setCards((data as LoreCard[]).filter(card => card.name !== '全书连续性档案'))
       if (error) setErrorMessage('设定集加载失败，请稍后重试。')
       setLoading(false)
     }
@@ -46,6 +46,7 @@ export default function LorebookPanel({ storyId, onClose }: { storyId: string, o
 
   const handleSave = async () => {
     if (!name.trim() || !content.trim()) return
+    if (name.trim() === '全书连续性档案') { setErrorMessage('该名称由全书连续性复核使用，请换一个名称。'); return }
     setErrorMessage('')
     const newCard = {
       story_id: storyId,
@@ -182,7 +183,7 @@ export default function LorebookPanel({ storyId, onClose }: { storyId: string, o
                       {Object.entries(card.entity_state).map(([key, value]) => (
                         <div key={key} className="flex flex-col bg-stone-50 rounded px-2 py-1.5">
                           <span className="text-[10px] text-stone-400 font-mono mb-0.5">{key}</span>
-                          <span className="text-xs text-stone-700">{value as string}</span>
+                          <span className="text-xs text-stone-700">{typeof value === 'string' ? value : JSON.stringify(value)}</span>
                         </div>
                       ))}
                     </div>

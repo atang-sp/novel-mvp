@@ -12,7 +12,8 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
   const bundle = await esbuild.build({ stdin: { contents: `
     import React from 'react'; import { createRoot } from 'react-dom/client';
     import Reader from './src/app/[locale]/stories/[id]/ReaderClient';
-    createRoot(document.getElementById('root')).render(<Reader storyId="00000000-0000-4000-8000-000000000001" title="三阶段测试" initialSegments={[]} premise="成年人在办公室对峙。" initMultiStage />);
+    const cloud=JSON.parse(localStorage.getItem('cloudDraft') || 'null');
+    createRoot(document.getElementById('root')).render(<Reader storyId="00000000-0000-4000-8000-000000000001" title="三阶段测试" initialSegments={[]} initialCloudDraft={cloud} premise="成年人在办公室对峙。" initMultiStage />);
   `, loader: 'tsx', resolveDir: root }, bundle: true, write: false, format: 'iife', jsx: 'automatic',
   alias: { '@': root + '/src' },
   define: { 'process.env.NEXT_PUBLIC_SUPABASE_URL': '"http://127.0.0.1:54321"', 'process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY': '"test-key"' },
@@ -29,8 +30,20 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
         saved.content = newContent; localStorage.setItem('savedChapter', JSON.stringify(saved));
         return { id, content: newContent, sequence: saved.sequence };
       }
-      export async function saveDraftToCloud(story, draft) { return { success: true, conflict: false, revision: (draft.cloudRevision || 0) + 1 }; }
-      export async function deleteCloudDraft() {}
+      export async function saveDraftToCloud(story, draft) {
+        const cloud=JSON.parse(localStorage.getItem('cloudDraft') || 'null');
+        if(cloud && (cloud.revision!==draft.cloudRevision || cloud.id!==draft.id)) return {success:false,conflict:true,serverDraft:cloud};
+        if(!cloud && draft.cloudRevision!==0) return {success:false,conflict:true};
+        const saved={id:draft.id,content:draft.content,prompt:draft.prompt,sequence:draft.sequence,revision:(cloud?.revision || 0)+1,device_id:draft.deviceId};
+        localStorage.setItem('cloudDraft',JSON.stringify(saved));
+        return {success:true,conflict:false,revision:saved.revision};
+      }
+      export async function deleteCloudDraft() { localStorage.removeItem('cloudDraft'); }
+      export async function retryMemoryUpdate() { return { status: 'complete' }; }
+      export async function getCommittedChapter(story,id,content,sequence) {
+        const saved=JSON.parse(localStorage.getItem('savedChapter') || 'null');
+        return saved && saved.id===id && saved.content===content.trim() && saved.sequence===sequence ? saved : null;
+      }
       export async function submitFeedback() { return { success: true }; }
       export async function toggleStoryPublic() { return { success: true, isPublic: false }; }
     ` }))
@@ -51,7 +64,7 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
         if (stageTwoAttempts === 1) { event({ type: 'delta', text: '对峙前半。' }); await new Promise(resolve => setTimeout(resolve, 250)); event({ type: 'error', message: '阶段连接中断' }) }
         else { event({ type: 'delta', text: '对峙后半。' }); event({ type: 'finish' }) }
       }
-      if (input.stage === 3) { event({ type: 'delta', text: '清算。' }); event({ type: 'finish' }) }
+      if (input.stage === 3) { await new Promise(resolve => setTimeout(resolve, 3800)); event({ type: 'delta', text: '清算。' }); event({ type: 'finish' }) }
       res.end(); return
     }
     if (req.url === '/api/rewrite-selection') {
@@ -61,6 +74,8 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
       res.end(JSON.stringify({ replacement: `${input.mode}${rewriteModes.length}改写后的动作。` })); return
     }
     if (req.url === '/api/suggest-plot') { res.setHeader('Content-Type', 'application/json'); res.end('[]'); return }
+    if (req.url.startsWith('/api/memory?')) { res.setHeader('Content-Type', 'application/json'); res.end('{"status":"complete"}'); return }
+    if (req.url === '/api/evaluate') { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify({ final_score: 90, base_score: 100, evaluations: [], feedback: '通过', reviewStatus: 'complete', needsRevision: false })); return }
     res.setHeader('Content-Type', 'text/html'); res.end('<html lang="zh-CN"><meta charset="utf-8"><style>[role="toolbar"]{position:fixed;background:white;z-index:40}</style><div id="root"></div><script src="/bundle.js"></script></html>')
   })
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
@@ -87,6 +102,26 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
     await page.waitForFunction(() => (localStorage.getItem('novel-draft:00000000-0000-4000-8000-000000000001') || '').includes('sensory1改写后的动作。'))
     await page.reload()
     await page.getByRole('button', { name: '继续当前阶段' }).first().click()
+    await page.waitForFunction(() => JSON.parse(localStorage.getItem('cloudDraft') || 'null')?.revision >= 1, null, { timeout: 10000 })
+    await page.getByRole('button', { name: '质检并保存章节' }).waitFor({ timeout: 10000 })
+    await page.waitForFunction(() => JSON.parse(localStorage.getItem('cloudDraft') || 'null')?.content.includes('清算。'), null, { timeout: 10000 })
+    await page.waitForFunction(() => {
+      const local=JSON.parse(localStorage.getItem('novel-draft:00000000-0000-4000-8000-000000000001') || 'null');
+      const cloud=JSON.parse(localStorage.getItem('cloudDraft') || 'null');
+      return local && cloud && local.cloudRevision===cloud.revision && !local.localDirty;
+    }, null, { timeout: 10000 })
+    await page.addInitScript(() => {
+      const key='novel-draft:00000000-0000-4000-8000-000000000001';
+      const local=JSON.parse(localStorage.getItem(key));
+      local.content += '补充。'; local.cloudRevision=0; local.localDirty=true;
+      localStorage.setItem(key,JSON.stringify(local));
+    })
+    await page.reload()
+    await page.getByRole('button', { name: '质检并保存章节' }).waitFor({ timeout: 10000 })
+    assert.equal(await page.getByRole('heading', { name: '草稿版本冲突' }).count(), 0)
+    await page.waitForFunction(() => JSON.parse(localStorage.getItem('cloudDraft') || 'null')?.content.includes('清算。补充。'), null, { timeout: 10000 })
+    assert.equal(await page.getByRole('heading', { name: '草稿版本冲突' }).count(), 0)
+    await page.getByRole('button', { name: '质检并保存章节' }).click()
     await page.getByText('本章已保存，可以继续创作。', { exact: true }).waitFor({ timeout: 10000 })
     assert.deepEqual(requests.map(item => item.stage), [1, 2, 2, 3])
     assert.equal(requests[2].partial, 'sensory1改写后的动作。')

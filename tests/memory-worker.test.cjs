@@ -1,0 +1,83 @@
+const { test } = require('node:test')
+const assert = require('node:assert/strict')
+const loadTS = require('./load-ts.cjs')
+const { initialSerialState } = loadTS('src/lib/serial-continuity.ts')
+
+function workerFixture(delta) {
+  const plans = Array.from({ length: 5 }, (_, index) => ({ chapter: index + 1, objective: `目标${index + 1}`, beats: ['核对凭证'], requiredPayoffs: [] }))
+  const state = initialSerialState('first', '林晚', '完成书面更正', plans)
+  state.lastReviewedChapter = 1
+  state.facts.push({ key: 'sealed-source', value: '原始数据已经封存', evidence: { chapter: 1, quote: '原始数据已经封存' } })
+  const story = { premise: '数据事故', long_term_outline: '旧大纲：原始数据已经封存', last_memory_sequence: 1, settings: { serialState: state } }
+  const segment = { id: 'segment-2', sequence: 2, content: '我找到了新的原始凭证，沈见微当面签收。' }
+  const lore = [{ name: '沈见微', aliases: [], category: 'character', content: '谨慎的负责人', entity_state: {} }]
+  const job = { id: 'job-2', story_id: 'story-1', segment_id: segment.id, sequence: 2, attempts: 1, last_error: null }
+  let prompt = ''
+  let commit = null
+  let retry = null
+  const admin = {
+    rpc: async (name, args) => {
+      if (name === 'claim_memory_job') return { data: [job], error: null }
+      if (name === 'commit_memory_job') { commit = args; return { data: null, error: null } }
+      throw new Error(`Unexpected RPC ${name}`)
+    },
+    from: table => {
+      const filters = {}
+      const query = {
+        select() { return this }, eq(key, value) { filters[key] = value; return this },
+        lt() { return this }, order() { return this }, limit() { return this },
+        single: async () => ({ data: table === 'stories' ? story : table === 'story_segments' ? segment : null, error: null }),
+        then(resolve, reject) {
+          const data = table === 'generation_requests' ? [] : table === 'lore_cards' ? lore : table === 'story_segments' ? [{ content: '原始数据已经封存。' }] : null
+          return Promise.resolve({ data, error: null }).then(resolve, reject)
+        },
+        update(values) { retry = values; return this },
+      }
+      return query
+    },
+  }
+  const { POST } = loadTS('src/app/api/internal/memory-jobs/route.ts', {
+    ai: { generateText: async ({ prompt: text }) => { prompt = text; return { text: JSON.stringify(delta) } } },
+    '@/lib/supabase-admin': { getSupabaseAdmin: () => admin },
+    '@/lib/ai-provider': { getAiModel: async () => ({ model: {} }) },
+  })
+  return { POST, state, get prompt() { return prompt }, get commit() { return commit }, get retry() { return retry } }
+}
+
+async function runWorker(fixture) {
+  const oldSecret = process.env.CRON_SECRET
+  process.env.CRON_SECRET = 'local-worker-test'
+  try {
+    return await fixture.POST(new Request('http://localhost/api/internal/memory-jobs', { method: 'POST', headers: { authorization: 'Bearer local-worker-test' } }))
+  } finally {
+    if (oldSecret === undefined) delete process.env.CRON_SECRET
+    else process.env.CRON_SECRET = oldSecret
+  }
+}
+
+test('formal memory worker reads prior outline and lore, then retains old facts in the commit', async () => {
+  const fixture = workerFixture({ facts: [{ key: 'new-voucher', value: '新凭证已由沈见微签收', evidence: { chapter: 2, quote: '新的原始凭证，沈见微当面签收' } }] })
+  const response = await runWorker(fixture)
+  assert.equal(response.status, 200)
+  assert.equal((await response.json()).processed, 1)
+  assert.match(fixture.prompt, /旧大纲：原始数据已经封存/)
+  assert.match(fixture.prompt, /谨慎的负责人/)
+  assert.match(fixture.prompt, /sealed-source/)
+  const cards = JSON.parse(fixture.commit.p_lore_cards)
+  const merged = cards.find(card => card.name === '全书连续性档案').entity_state
+  assert.equal(merged.lastReviewedChapter, 2)
+  assert.ok(merged.facts.some(item => item.key === 'sealed-source' && item.value === '原始数据已经封存'))
+  assert.ok(merged.facts.some(item => item.key === 'new-voucher'))
+  assert.match(fixture.commit.p_updated_outline, /旧大纲：原始数据已经封存/)
+  assert.match(fixture.commit.p_updated_outline, /新凭证已由沈见微签收/)
+})
+
+test('formal memory worker rejects conflicting fact updates before database commit', async () => {
+  const fixture = workerFixture({ facts: [{ key: 'sealed-source', value: '原始数据没有封存', evidence: { chapter: 2, quote: '新的原始凭证，沈见微当面签收' } }] })
+  const response = await runWorker(fixture)
+  assert.equal(response.status, 500)
+  assert.equal((await response.json()).failed, true)
+  assert.equal(fixture.commit, null)
+  assert.equal(fixture.retry.status, 'retry')
+  assert.match(fixture.retry.last_error, /FACT_CONFLICT/)
+})

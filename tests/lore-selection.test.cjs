@@ -2,6 +2,7 @@ const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const loadTS = require('./load-ts.cjs')
+const { defaultSerialState } = loadTS('src/lib/serial-continuity.ts')
 
 const { isLoreCardActive } = loadTS('src/lib/lore-activation.ts')
 const { findUniqueSelectedSpan, replaceSourceSpan } = loadTS('src/lib/selection-rewrite.ts')
@@ -31,10 +32,12 @@ test('pin and saved edit migrations retain owner controls', () => {
 
 test('ordinary chapter generation injects pinned lore with only pronouns in the request', async () => {
   const prompts = []
+  const serialState = defaultSerialState('我在这里', '设定')
+  serialState.lastReviewedChapter = 1
   const supabase = {
     auth: { getUser: async () => ({ data: { user: { id: 'owner' } }, error: null }) },
     from: table => table === 'stories'
-      ? { select: () => ({ eq: () => ({ eq: () => ({ single: async () => ({ data: { id: 'story', premise: '设定', settings: {} }, error: null }) }) }) }) }
+      ? { select: () => ({ eq: () => ({ eq: () => ({ single: async () => ({ data: { id: 'story', premise: '设定', settings: { serialState }, last_memory_sequence: 1 }, error: null }) }) }) }) }
       : table === 'story_segments'
         ? { select: () => ({ eq: () => ({ order: () => ({ limit: async () => ({ data: [], error: null }) }) }) }) }
         : { select: () => ({ eq: async () => ({ data: [{ name: '沈见微', aliases: [], category: 'character', content: '冷静', entity_state: {}, pinned: true }], error: null }) }) },

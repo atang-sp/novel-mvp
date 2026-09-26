@@ -1,21 +1,10 @@
-import { generateObject } from 'ai'
-import { z } from 'zod'
+import { generateText } from 'ai'
 import { getSupabaseAdmin } from '@/lib/supabase-admin'
 import { getAiModel } from '@/lib/ai-provider'
-import { getPromptProvider } from '@/lib/prompts'
+import { applySerialDelta, auditSerialBook, canonicalizeSerialDelta, defaultSerialState, inspectChapter, mergeSerialState, parseJsonObject, serialExtractionPrompt, SerialDeltaSchema, SerialStateSchema } from '@/lib/serial-continuity'
 
 export const runtime = 'nodejs'
 export const maxDuration = 60
-
-const resultSchema = z.object({
-  chapterTitle: z.string().max(100).optional(),
-  updatedOutline: z.string().max(4000),
-  loreCards: z.array(z.object({
-    name: z.string().min(1).max(100), aliases: z.array(z.string().max(100)).max(20),
-    category: z.enum(['character', 'item', 'location', 'rule']), content: z.string().min(1).max(10000),
-    entity_state: z.record(z.string(), z.unknown()).optional(),
-  })).max(30),
-})
 
 export async function POST(request: Request) {
   const expected = process.env.CRON_SECRET
@@ -43,37 +32,54 @@ export async function POST(request: Request) {
 
   try {
     const [{ data: story, error: storyError }, { data: segment, error: segmentError }, { data: lore, error: loreError }] = await Promise.all([
-      admin.from('stories').select('long_term_outline, last_memory_sequence, settings').eq('id', job.story_id).single(),
+      admin.from('stories').select('premise, long_term_outline, last_memory_sequence, settings').eq('id', job.story_id).single(),
       admin.from('story_segments').select('id, content, sequence').eq('id', job.segment_id).eq('story_id', job.story_id).single(),
       admin.from('lore_cards').select('name, aliases, category, content, entity_state').eq('story_id', job.story_id),
     ])
     if (storyError || segmentError || loreError || !story || !segment) throw new Error('Memory source data is missing')
     if (segment.sequence !== story.last_memory_sequence + 1) throw new Error('Out-of-order memory job')
     
-    const locale = (story.settings as Record<string, unknown>)?.language as string || 'zh'
-    const prompts = getPromptProvider(locale)
+    const settings = story.settings as Record<string, unknown>
+    const parsedState = SerialStateSchema.safeParse(settings?.serialState)
+    const priorState = parsedState.success ? parsedState.data : defaultSerialState(String(settings?.opening || ''), story.premise || '')
+    const { data: earlier, error: earlierError } = await admin.from('story_segments').select('content').eq('story_id', job.story_id).lt('sequence', segment.sequence).order('sequence')
+    if (earlierError) throw new Error('Earlier chapters unavailable')
+    const preflight = inspectChapter(segment.content, priorState, segment.sequence, (earlier || []).map(item => item.content))
+    if (preflight.some(item => item.blocking)) throw new Error(`Continuity blocked: ${JSON.stringify(preflight)}`)
     
     const provider = await getAiModel()
-    const { object } = await generateObject({
+    const { text: rawDelta } = await generateText({
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      model: provider.model as any, schema: resultSchema,
-      system: prompts.getMemoryJobSystemPrompt(),
-      prompt: prompts.buildMemoryJobPrompt({
-        outline: story.long_term_outline || '',
-        lore: JSON.stringify(lore || []),
-        sequence: segment.sequence,
-        content: segment.content
-      }),
+      model: provider.model as any,
+      system: '你是小说事实编辑。仅输出与指定字段一致的 JSON 对象，不要解释或 Markdown。先阅读既有大纲、记忆和全书档案；旧事实在没有正文证据推翻时保留。',
+      prompt: `[既有大纲]\n${story.long_term_outline || '无'}\n[既有记忆卡]\n${JSON.stringify(lore || [])}\n${serialExtractionPrompt(priorState, segment.sequence, segment.content)}${job.last_error ? `\n[上次提取失败，必须修正]\n${String(job.last_error).slice(0, 500)}` : ''}`,
+      abortSignal: AbortSignal.timeout(50000),
+      maxRetries: 0,
     })
+    const delta = canonicalizeSerialDelta(SerialDeltaSchema.parse(parseJsonObject(rawDelta)), segment.sequence, segment.content)
+    const merged = mergeSerialState(priorState, applySerialDelta(priorState, delta), segment.sequence, segment.content)
+    if (merged.issues.some(item => item.blocking)) throw new Error(`Memory conflict: ${JSON.stringify(merged.issues)}`)
+    if (segment.sequence >= 5) {
+      const fullBookIssues = auditSerialBook(merged.state, [...(earlier || []).map(item => item.content), segment.content])
+      if (fullBookIssues.some(item => item.blocking)) throw new Error(`Book audit blocked: ${JSON.stringify(fullBookIssues)}`)
+    }
+    const loreCards = [
+      ...delta.characters.map(item => ({ name: item.name, aliases: item.aliases, category: 'character', content: item.role, entity_state: { source: 'memory-worker', identityId: item.id, physicalState: item.physicalState, mentalState: item.mentalState, evidence: item.evidence } })),
+      ...delta.facts.map(item => ({ name: `事实:${item.key}`.slice(0, 100), aliases: [], category: 'rule', content: item.value, entity_state: { source: 'memory-worker', evidence: item.evidence } })),
+      { name: '全书连续性档案', aliases: [], category: 'rule', content: '全书叙述人称、角色身份、时间线、承诺与逐章计划。', entity_state: merged.state },
+    ]
+    const outlineAddition = delta.facts.map(item => item.value).join('；')
+    const updatedOutline = `${story.long_term_outline || ''}\n第${segment.sequence}章：${outlineAddition}`.trim().slice(0, 4000)
+    const chapterTitle = priorState.chapterPlans.find(item => item.chapter === segment.sequence)?.objective || ''
 
     // Single atomic commit: lore cards + chapter title + outline + job status
     const { error: commitError } = await admin.rpc('commit_memory_job', {
       p_job_id: job.id,
       p_story_id: job.story_id,
       p_segment_id: job.segment_id,
-      p_lore_cards: JSON.stringify(object.loreCards),
-      p_chapter_title: object.chapterTitle || '',
-      p_updated_outline: object.updatedOutline,
+      p_lore_cards: JSON.stringify(loreCards),
+      p_chapter_title: chapterTitle,
+      p_updated_outline: updatedOutline,
       p_expected_sequence: segment.sequence,
     })
     if (commitError) throw new Error(`Atomic commit failed: ${commitError.message}`)

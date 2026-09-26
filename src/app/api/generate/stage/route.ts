@@ -5,6 +5,7 @@ import { getSupabaseAdmin } from '@/lib/supabase-admin'
 import { getAiModel } from '@/lib/ai-provider'
 import { getPromptProvider } from '@/lib/prompts'
 import { isLoreCardActive } from '@/lib/lore-activation'
+import { SerialStateSchema, planContext } from '@/lib/serial-continuity'
 
 export const maxDuration = 60
 export const runtime = 'nodejs'
@@ -30,7 +31,7 @@ export async function POST(request: Request) {
   if (!parsed.success) return Response.json({ error: 'INVALID_REQUEST' }, { status: 400 })
   const input = parsed.data
   const { data: story, error: storyError } = await supabase.from('stories')
-    .select('id, premise, settings').eq('id', input.storyId).eq('user_id', user.id).single()
+    .select('id, premise, settings, last_memory_sequence').eq('id', input.storyId).eq('user_id', user.id).single()
   if (storyError || !story) return new Response('小说不存在或无权访问。', { status: 404 })
   const { data: existing, error: segmentError } = await supabase.from('story_segments')
     .select('id').eq('story_id', input.storyId).eq('sequence', 1).maybeSingle()
@@ -39,6 +40,13 @@ export async function POST(request: Request) {
   const { data: loreCards, error: loreError } = await supabase.from('lore_cards')
     .select('name, aliases, category, content, entity_state, pinned').eq('story_id', input.storyId)
   if (loreError) return new Response('读取设定集失败。', { status: 500 })
+
+  const settings = (story.settings || {}) as Record<string, unknown>
+  const serialState = SerialStateSchema.safeParse(settings.serialState)
+  if (!serialState.success || story.last_memory_sequence !== 0 || !serialState.data.chapterPlans.some(plan => plan.chapter === 1)) {
+    return Response.json({ error: 'CONTINUITY_CONTEXT_PENDING' }, { status: 409 })
+  }
+  const serialContext = planContext(serialState.data, 1)
 
   let provider
   let admin
@@ -62,7 +70,6 @@ export async function POST(request: Request) {
   const { data: claim, error: claimError } = await admin.rpc('mark_generation_running', { p_request_id: input.requestId })
   if (claimError || claim !== 'claimed') return Response.json({ error: 'REQUEST_ALREADY_RUNNING' }, { status: 409 })
 
-  const settings = (story.settings || {}) as Record<string, unknown>
   const prompts = getPromptProvider(typeof settings.language === 'string' ? settings.language : 'zh')
   const searchText = `${settings.opening || ''}\n${input.context}\n${input.partial}`
   const loreText = (loreCards || []).filter(card => isLoreCardActive(card, searchText))
@@ -73,7 +80,7 @@ export async function POST(request: Request) {
     premise: story.premise || '',
     instruction: typeof settings.opening === 'string' ? settings.opening : '',
     context: input.context,
-    loreText,
+    loreText: `${loreText}\n\n[全书约束及本章专属计划]\n${serialContext}`,
   }) + (input.partial ? `\n\n[本阶段已生成的正文]\n${input.partial}\n\n请只从断点继续本阶段，不重复已有正文。` : '')
   const encoder = new TextEncoder()
   let hadOutput = false

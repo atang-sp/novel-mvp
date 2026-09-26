@@ -1,0 +1,187 @@
+const { PGlite } = require('@electric-sql/pglite')
+const { pgcrypto } = require('@electric-sql/pglite/contrib/pgcrypto')
+const { pgtap } = require('@electric-sql/pglite-pgtap')
+const fs = require('node:fs')
+const assert = require('node:assert/strict')
+const path = require('node:path')
+const root = path.resolve(__dirname, '..')
+const trialArtifact = process.argv.includes('--trial-artifact')
+const migrations = [
+  '20260920000000_security_baseline.sql',
+  '20260921010000_require_invite_for_admin_created_users.sql',
+  '20260921020000_add_single_use_sso_nonces.sql',
+  '20260921030000_atomic_memory_commit.sql',
+  '20260925093426_pin_lore_cards.sql',
+  '20260925094500_serial_state_memory_commit.sql',
+  '20260925094600_review_receipts.sql',
+  '20260925094800_serial_state_rebuild.sql',
+  '20260925094900_queue_legacy_serial_rebuild.sql',
+  '20260925095000_import_private_serial_trial.sql',
+  '20260925095100_hide_share_on_segment_write.sql',
+  '20260925095200_guard_serial_writes.sql',
+]
+;(async () => {
+  const pg = await PGlite.create({ extensions: { pgcrypto, pgtap } })
+  try {
+    await pg.exec('create extension pgcrypto; create extension pgtap;')
+    await pg.exec(`create role anon; create role authenticated; create role service_role;
+      create schema auth; create table auth.users(id uuid primary key, raw_user_meta_data jsonb not null default '{}'::jsonb);
+      create function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid $$;
+      create function auth.jwt() returns jsonb language sql stable as $$ select coalesce(nullif(current_setting('request.jwt.claims', true), '')::jsonb, '{}'::jsonb) $$;
+      grant usage on schema auth to authenticated, service_role;
+      grant execute on function auth.uid(), auth.jwt() to authenticated, service_role;
+      create schema cron;
+      create table cron.job(jobid bigint, jobname text);
+      create function cron.unschedule(bigint) returns boolean language sql as $$ select true $$;
+      create function cron.schedule(text, text, text) returns bigint language sql as $$ select 1::bigint $$;`)
+    // The local cron shim only lets the real migrations create their functions.
+    // Scheduling behavior requires the hosted Supabase database.
+    for (const name of migrations) await pg.exec(fs.readFileSync(path.join(root, 'supabase/migrations', name), 'utf8'))
+    console.log(`APPLIED ${migrations.length} migrations in ephemeral PostgreSQL`)
+    const result = await pg.exec(fs.readFileSync(path.join(root, 'supabase/tests/serial-quality.test.sql'), 'utf8'))
+    const tap = result.flatMap(item => item.rows || []).map(row => Object.values(row).join(' '))
+    assert.equal(tap.filter(line => line.startsWith('ok ')).length, 12)
+    assert.equal(tap.some(line => line.startsWith('not ok ')), false)
+    console.log('PGTAP 12/12 passed')
+    const user = '00000000-0000-4000-8000-000000000001'
+    const content1 = '第一章已经明确行动，人物终于拿到了纸质证据。'
+    const content2 = '第二章将纸质证据当面交给了负责人，并决定继续核查。'
+    const plans = Array.from({ length: 5 }, (_, index) => ({ chapter: index + 1, objective: `第${index + 1}章目标`, beats: ['行动'], requiredPayoffs: [] }))
+    const state = { version: 1, pov: 'third', protagonist: '林晚', characters: [], facts: [], timeline: [], promises: [], unresolved: [], resolvedThreads: [], chapterPlans: plans, localArc: { goal: '完成调查', dueChapter: 5 }, lastReviewedChapter: 0 }
+    await pg.query("insert into public.invitation_codes(code) values ('ABCDEFGHIJKLMNOPQRSTUVWXYZ')")
+    await pg.query('insert into auth.users(id, raw_user_meta_data) values ($1, $2::jsonb)', [user, JSON.stringify({ invite_code: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ' })])
+    await pg.query("select set_config('request.jwt.claim.sub', $1, false)", [user])
+    await pg.query("select set_config('request.jwt.claims', '{\"role\":\"authenticated\"}', false)")
+    await pg.exec('set role authenticated')
+    const created = await pg.query('insert into public.stories(user_id,title,premise,settings) values($1,$2,$3,$4::jsonb) returning id', [user, '测试小说', '主角：林晚', JSON.stringify({ serialState: state })])
+    const story = created.rows[0].id
+    async function rejects(sql, params, pattern) {
+      try { await pg.query(sql, params); throw new Error('unexpected success') }
+      catch (e) { if (e.message === 'unexpected success') throw e; assert.match(e.message, pattern) }
+    }
+    await rejects('insert into public.story_segments(story_id,sequence,content,model) values($1,1,$2,$3)', [story, content1, 'trial'], /review receipt required/)
+    console.log('RUNTIME unreviewed insert rejected')
+    await pg.exec('reset role')
+    await pg.query("insert into public.story_review_receipts(story_id,user_id,sequence,content_hash,reviewed_memory_sequence) values($1,$2,1,encode(sha256(convert_to($3,'UTF8')),'hex'),0)", [story, user, content1])
+    await pg.exec('set role authenticated')
+    await pg.query('insert into public.story_segments(story_id,sequence,content,model) values($1,1,$2,$3)', [story, content1, 'trial'])
+    console.log('RUNTIME reviewed insert accepted')
+    await pg.exec('reset role')
+    state.lastReviewedChapter = 1
+    await pg.query('update public.stories set last_memory_sequence=1, settings=$2::jsonb where id=$1', [story, JSON.stringify({ serialState: state })])
+    await pg.exec('set role authenticated')
+    await pg.query("update public.stories set is_public=true,public_summary='测试简介',adults_confirmed=true,consent_confirmed=true where id=$1", [story])
+    console.log('RUNTIME reviewed story published')
+    await rejects('insert into public.story_segments(story_id,sequence,content,model) values($1,2,$2,$3)', [story, content2, 'trial'], /review receipt required/)
+    await pg.exec('reset role')
+    await pg.query("insert into public.story_review_receipts(story_id,user_id,sequence,content_hash,reviewed_memory_sequence) values($1,$2,2,encode(sha256(convert_to($3,'UTF8')),'hex'),1)", [story, user, content2])
+    await pg.exec('set role authenticated')
+    await pg.query('insert into public.story_segments(story_id,sequence,content,model) values($1,2,$2,$3)', [story, content2, 'trial'])
+    const visibility = await pg.query('select is_public,last_memory_sequence from public.stories where id=$1', [story])
+    assert.equal(visibility.rows[0].is_public, false)
+    assert.equal(visibility.rows[0].last_memory_sequence, 1)
+    console.log('RUNTIME new reviewed chapter hides public sharing before memory commit')
+    await rejects("update public.stories set settings='{}'::jsonb where id=$1", [story], /permission denied/)
+    await rejects('update public.story_segments set content=$2 where story_id=$1 and sequence=2', [story, '伪造章节'], /permission denied/)
+    await rejects("insert into public.lore_cards(story_id,name,category,content) values($1,'全书连续性档案','rule','伪造记忆')", [story], /worker-managed/)
+    console.log('RUNTIME direct state, chapter edit, and continuity card writes rejected')
+    await pg.exec('reset role')
+    await pg.query("select set_config('request.jwt.claims', '{\"role\":\"service_role\"}', false)")
+    const jobResult = await pg.query("update public.memory_jobs set status='running',attempts=1 where story_id=$1 and sequence=2 returning id,segment_id", [story])
+    const job = jobResult.rows[0]
+    state.lastReviewedChapter = 2
+    const cards = [{ name: '全书连续性档案', aliases: [], category: 'rule', content: '全书档案', entity_state: state }]
+    await pg.query('select public.commit_memory_job($1,$2,$3,$4::jsonb,$5,$6,2)', [job.id, story, job.segment_id, JSON.stringify(cards), '核对证据', '第二章记忆'])
+    const committed = await pg.query("select s.last_memory_sequence,s.settings->'serialState'->>'lastReviewedChapter' as reviewed,j.status from public.stories s join public.memory_jobs j on j.story_id=s.id and j.sequence=2 where s.id=$1", [story])
+    assert.equal(committed.rows[0].last_memory_sequence, 2)
+    assert.equal(committed.rows[0].reviewed, '2')
+    assert.equal(committed.rows[0].status, 'succeeded')
+    const snapshot = await pg.query('select state from public.serial_state_snapshots where story_id=$1 and chapter=2', [story])
+    assert.equal(snapshot.rows[0].state.lastReviewedChapter, 2)
+    console.log('RUNTIME memory commit synchronized story state and snapshot atomically')
+    await pg.query("select set_config('request.jwt.claims', '{\"role\":\"authenticated\"}', false)")
+    await pg.exec('set role authenticated')
+    await rejects("delete from public.lore_cards where story_id=$1 and name='全书连续性档案'", [story], /worker-managed/)
+    await pg.exec('reset role')
+    await pg.query("select set_config('request.jwt.claims', '{\"role\":\"service_role\"}', false)")
+    const secondSegment = (await pg.query('select id,content from public.story_segments where story_id=$1 and sequence=2', [story])).rows[0]
+    const revisedSecond = `${secondSegment.content} 负责人补签了回执。`
+    const priorOutline = '初始计划\n第1章：拿到纸质证据'
+    await pg.query('update public.stories set long_term_outline=$2 where id=$1', [story, `${priorOutline}\n第2章：旧摘要`])
+    await pg.query("insert into public.story_review_receipts(story_id,user_id,sequence,content_hash,reviewed_memory_sequence) values($1,$2,2,encode(sha256(convert_to($3,'UTF8')),'hex'),1)", [story, user, revisedSecond])
+    await pg.query("select set_config('request.jwt.claims', '{\"role\":\"authenticated\"}', false)")
+    await pg.exec('set role authenticated')
+    await pg.query('select public.replace_story_segment($1,$2,$3,$4)', [story, secondSegment.id, secondSegment.content, revisedSecond])
+    const rewoundOutline = (await pg.query('select long_term_outline,last_memory_sequence from public.stories where id=$1', [story])).rows[0]
+    assert.equal(rewoundOutline.long_term_outline, priorOutline)
+    assert.equal(rewoundOutline.last_memory_sequence, 1)
+    console.log('RUNTIME saved edit keeps earlier outline and discards summaries from the edited chapter onward')
+    await pg.exec('reset role')
+    await pg.query("select set_config('request.jwt.claims', '{\"role\":\"service_role\"}', false)")
+    await pg.query("insert into public.adult_terms_acceptances(user_id,terms_version) values($1,'v1')", [user])
+    const beforeBalance = (await pg.query('select credits from public.user_balances where user_id=$1', [user])).rows[0].credits
+    let chapters, trialState, snapshots
+    if (trialArtifact) {
+      const output = fs.readFileSync(path.join(root, 'serial_quality_output.md'), 'utf8')
+      const headings = [...output.matchAll(/^## 第 (\d+) 章[^\n]*$/gm)]
+      chapters = headings.map((item, index) => output.slice(item.index + item[0].length, headings[index + 1]?.index || output.length).trim())
+      trialState = JSON.parse(fs.readFileSync(path.join(root, 'serial_quality_state.json'), 'utf8'))
+      snapshots = JSON.parse(fs.readFileSync(path.join(root, 'serial_quality_snapshots.json'), 'utf8'))
+    } else {
+      chapters = Array.from({ length: 5 }, (_, index) => `第${index + 1}章的事件逐步推进，所有人物都留下了可查的记录。`.repeat(8))
+      snapshots = Array.from({ length: 6 }, (_, index) => ({
+        ...structuredClone(state), lastReviewedChapter: index,
+        localArc: { goal: '完成调查', dueChapter: 5, ...(index === 5 ? { resolvedBy: { chapter: 5, quote: '所有人物都留下了可查的记录' } } : {}) },
+      }))
+      trialState = snapshots[5]
+    }
+    assert.equal(chapters.length, 5)
+    const imported = await pg.query('select public.import_private_serial_trial($1,$2,$3,$4::jsonb,$5::jsonb,$6::jsonb) as id', [user, '迟到的反省', '试跑作品', JSON.stringify(trialState), JSON.stringify(chapters), JSON.stringify(snapshots)])
+    const importedId = imported.rows[0].id
+    const importedRows = await pg.query('select s.is_public,s.last_memory_sequence,(select count(*) from public.story_segments where story_id=s.id) as chapters,(select count(*) from public.serial_state_snapshots where story_id=s.id) as snapshots,(select count(*) from public.memory_jobs where story_id=s.id) as jobs from public.stories s where s.id=$1', [importedId])
+    assert.equal(importedRows.rows[0].is_public, false)
+    assert.equal(importedRows.rows[0].last_memory_sequence, 5)
+    assert.equal(Number(importedRows.rows[0].chapters), 5)
+    assert.equal(Number(importedRows.rows[0].snapshots), 6)
+    assert.equal(Number(importedRows.rows[0].jobs), 0)
+    const afterBalance = (await pg.query('select credits from public.user_balances where user_id=$1', [user])).rows[0].credits
+    assert.equal(afterBalance, beforeBalance)
+    console.log(`RUNTIME ${trialArtifact ? 'trial artifact' : 'synthetic five-chapter fixture'} imported privately with six snapshots, no queued jobs, unchanged credits`)
+    await pg.query("select set_config('request.jwt.claims', '{\"role\":\"authenticated\"}', false)")
+    await pg.exec('set role authenticated')
+    await pg.query("update public.stories set is_public=true,public_summary='完整五章测试简介',adults_confirmed=true,consent_confirmed=true where id=$1", [importedId])
+    assert.equal((await pg.query('select is_public from public.stories where id=$1', [importedId])).rows[0].is_public, true)
+    console.log('RUNTIME owner can enable sharing after validated private import')
+    const segment = (await pg.query('select id,content from public.story_segments where story_id=$1 and sequence=1', [importedId])).rows[0]
+    const revised = `${segment.content} 这是一句局部修改。`
+    await pg.exec('reset role')
+    await pg.query("insert into public.story_review_receipts(story_id,user_id,sequence,content_hash,reviewed_memory_sequence) values($1,$2,1,encode(sha256(convert_to($3,'UTF8')),'hex'),0)", [importedId, user, revised])
+    await pg.exec('set role authenticated')
+    const replaced = await pg.query('select * from public.replace_story_segment($1,$2,$3,$4)', [importedId, segment.id, segment.content, `  ${revised}  `])
+    assert.equal(replaced.rows[0].updated_content, revised)
+    const edited = (await pg.query('select is_public,last_memory_sequence from public.stories where id=$1', [importedId])).rows[0]
+    assert.equal(edited.is_public, false)
+    assert.equal(edited.last_memory_sequence, 0)
+    await pg.exec('reset role')
+    const pending = (await pg.query('select count(*) as total from public.memory_jobs where story_id=$1', [importedId])).rows[0]
+    const retainedSnapshots = (await pg.query('select count(*) as total from public.serial_state_snapshots where story_id=$1', [importedId])).rows[0]
+    assert.equal(Number(pending.total), 5)
+    assert.equal(Number(retainedSnapshots.total), 1)
+    console.log('RUNTIME reviewed saved edit stores exact reviewed bytes, hides sharing, and queues five memory rebuilds')
+    await pg.query("select set_config('request.jwt.claims', '{\"role\":\"service_role\"}', false)")
+    const legacy = await pg.query("insert into public.stories(user_id,title,settings,last_memory_sequence,is_public,public_summary,adults_confirmed,consent_confirmed) values($1,'旧故事','{}'::jsonb,2,true,'旧故事简介',true,true) returning id", [user])
+    const legacyId = legacy.rows[0].id
+    await pg.query("insert into public.story_segments(story_id,sequence,content,model) values($1,1,$2,'legacy'),($1,2,$3,'legacy')", [legacyId, content1, content2])
+    await pg.query("select set_config('request.jwt.claims', '{\"role\":\"authenticated\"}', false)")
+    await pg.exec('set role authenticated')
+    const initial = { ...structuredClone(state), lastReviewedChapter: 0 }
+    const queued = await pg.query('select public.queue_legacy_serial_rebuild($1,$2::jsonb) as chapters', [legacyId, JSON.stringify(initial)])
+    assert.equal(queued.rows[0].chapters, 2)
+    const legacyState = (await pg.query("select is_public,last_memory_sequence,settings->'serialState'->>'lastReviewedChapter' as reviewed from public.stories where id=$1", [legacyId])).rows[0]
+    assert.equal(legacyState.is_public, false)
+    assert.equal(legacyState.last_memory_sequence, 0)
+    assert.equal(legacyState.reviewed, '0')
+    await rejects('select public.queue_legacy_serial_rebuild($1,$2::jsonb)', [legacyId, JSON.stringify(initial)], /already has serial state/)
+    console.log('RUNTIME legacy rebuild queues once and leaves sharing disabled')
+  } finally { await pg.close() }
+})().catch(e => { console.error(e); process.exitCode = 1 })
