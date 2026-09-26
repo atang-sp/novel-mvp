@@ -5,6 +5,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { login, signup } from './actions'
 import { Feather, KeyRound, Lock, Mail, Sparkles, UserPlus, LogIn, MessageCircle } from 'lucide-react'
+import { useLocale, useTranslations } from 'next-intl'
 
 export default function LoginForm({
   errorMessage,
@@ -17,6 +18,8 @@ export default function LoginForm({
   discourseEnabled?: boolean
   nextPath?: string
 }) {
+  const locale = useLocale()
+  const t = useTranslations('LoginForm')
   const [tab, setTab] = useState<'login' | 'signup'>('login')
 
   return (
@@ -27,10 +30,10 @@ export default function LoginForm({
           <Feather className="h-5 w-5" />
         </div>
         <h2 className="text-2xl font-bold tracking-tight text-stone-900">
-          {tab === 'login' ? '欢迎回到窈歌AI' : '开启你的长篇创作之旅'}
+          {tab === 'login' ? t('welcome') : t('signupTitle')}
         </h2>
         <p className="text-xs text-stone-500">
-          {tab === 'login' ? '登录你的账号，继续未完成的故事' : '输入内测邀请码，立即获赠专属创作额度'}
+          {tab === 'login' ? t('loginDescription') : t('signupDescription')}
         </p>
       </div>
 
@@ -45,7 +48,7 @@ export default function LoginForm({
               : 'hover:text-stone-900'
           }`}
         >
-          <LogIn className="h-3.5 w-3.5" /> 账号登录
+          <LogIn className="h-3.5 w-3.5" /> {t('loginTab')}
         </button>
         <button
           type="button"
@@ -56,17 +59,18 @@ export default function LoginForm({
               : 'hover:text-stone-900'
           }`}
         >
-          <UserPlus className="h-3.5 w-3.5" /> 邀请码注册
+          <UserPlus className="h-3.5 w-3.5" /> {t('signupTab')}
         </button>
       </div>
 
       {/* 表单区域 */}
       <form className="space-y-4">
         <input type="hidden" name="next" value={nextPath} />
+        <input type="hidden" name="locale" value={locale} />
         {/* 邮箱 */}
         <div className="space-y-1.5">
           <Label htmlFor="email" className="text-xs font-medium text-stone-700 flex items-center gap-1">
-            <Mail className="h-3 w-3 text-stone-400" /> 登录邮箱
+            <Mail className="h-3 w-3 text-stone-400" /> {t('email')}
           </Label>
           <Input
             id="email"
@@ -81,7 +85,7 @@ export default function LoginForm({
         {/* 密码 */}
         <div className="space-y-1.5">
           <Label htmlFor="password" className="text-xs font-medium text-stone-700 flex items-center gap-1">
-            <Lock className="h-3 w-3 text-stone-400" /> 账号密码
+            <Lock className="h-3 w-3 text-stone-400" /> {t('password')}
           </Label>
           <Input
             id="password"
@@ -98,23 +102,23 @@ export default function LoginForm({
           <div className="space-y-2 rounded-xl border border-amber-200 bg-amber-50/60 p-3.5 animate-in fade-in slide-in-from-top-2">
             <div className="flex items-center justify-between">
               <Label htmlFor="invite_code" className="text-xs font-bold text-amber-950 flex items-center gap-1">
-                <KeyRound className="h-3.5 w-3.5 text-amber-600" /> 内测邀请码
+                <KeyRound className="h-3.5 w-3.5 text-amber-600" /> {t('invite')}
               </Label>
               <span className="text-[10px] text-amber-800 bg-amber-100/80 px-2 py-0.5 rounded-full font-medium">
-                额度由邀请码决定
+                {t('quota')}
               </span>
             </div>
             <Input
               id="invite_code"
               name="invite_code"
               type="text"
-              placeholder="例如：NOVEL-2026-BETA"
+              placeholder={t('invitePlaceholder')}
               required={tab === 'signup'}
               className="h-10 font-mono uppercase tracking-wider bg-white border-amber-200 text-sm focus:border-amber-500"
               autoComplete="off"
             />
             <p className="text-[11px] text-amber-900/80 leading-tight">
-              当前处于限量内测阶段。通过专属邀请码注册，即可初始化个人作家钱包。
+              {t('inviteHelp')}
             </p>
           </div>
         )}
@@ -139,9 +143,9 @@ export default function LoginForm({
                 formAction={login}
                 className="w-full h-11 inline-flex items-center justify-center gap-2 rounded-xl bg-stone-900 text-white text-sm font-semibold shadow-sm hover:bg-stone-800 transition-colors"
               >
-                登录我的小说工坊
+                {t('login')}
               </button>
-              {discourseEnabled && <a href={`/api/auth/discourse-sso?next=${encodeURIComponent(nextPath)}`} className="mt-3 flex h-11 w-full items-center justify-center gap-2 rounded-xl border border-amber-200 bg-amber-50 text-sm font-bold text-amber-900"><MessageCircle className="h-4 w-4"/>使用窈歌论坛账号登录</a>}
+              {discourseEnabled && <a href={`/api/auth/discourse-sso?next=${encodeURIComponent(nextPath)}&locale=${encodeURIComponent(locale)}`} className="mt-3 flex h-11 w-full items-center justify-center gap-2 rounded-xl border border-amber-200 bg-amber-50 text-sm font-bold text-amber-900"><MessageCircle className="h-4 w-4"/>{t('forumLogin')}</a>}
             </>
           ) : (
             <button
@@ -149,7 +153,7 @@ export default function LoginForm({
               className="w-full h-11 inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-amber-700 to-amber-900 text-white text-sm font-semibold shadow-sm hover:from-amber-800 hover:to-amber-950 transition-colors"
             >
               <Sparkles className="h-4 w-4 text-amber-300" />
-              注册并领取邀请码额度
+              {t('signup')}
             </button>
           )}
         </div>
@@ -159,24 +163,24 @@ export default function LoginForm({
       <div className="text-center pt-1 border-t border-stone-100">
         {tab === 'login' ? (
           <p className="text-xs text-stone-500">
-            初次来访？{' '}
+            {t('firstVisit')}{' '}
             <button
               type="button"
               onClick={() => setTab('signup')}
               className="text-amber-800 font-semibold hover:underline"
             >
-              凭邀请码注册
+              {t('registerInvite')}
             </button>
           </p>
         ) : (
           <p className="text-xs text-stone-500">
-            已有账号？{' '}
+            {t('hasAccount')}{' '}
             <button
               type="button"
               onClick={() => setTab('login')}
               className="text-amber-800 font-semibold hover:underline"
             >
-              返回直接登录
+              {t('backToLogin')}
             </button>
           </p>
         )}

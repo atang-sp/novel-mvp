@@ -3,6 +3,7 @@ const { chromium } = require('playwright')
 const http = require('node:http')
 const path = require('node:path')
 const assert = require('node:assert/strict')
+const browserIntlFixture = require('./browser-intl-fixture.cjs')
 
 const root = path.resolve(__dirname, '..')
 process.env.LD_LIBRARY_PATH = [path.join(process.env.HOME || '', '.local/lib'), process.env.LD_LIBRARY_PATH].filter(Boolean).join(':')
@@ -14,9 +15,7 @@ process.env.LD_LIBRARY_PATH = [path.join(process.env.HOME || '', '.local/lib'), 
     createRoot(document.getElementById('root')).render(<StorySetupForm />);
   `, loader: 'tsx', resolveDir: root }, bundle: true, write: false, format: 'iife', jsx: 'automatic',
   alias: { '@': root + '/src' },
-  plugins: [{ name: 'creation-fixtures', setup(build) {
-    build.onResolve({ filter: /next-intl$/ }, () => ({ path: 'intl', namespace: 'fixture' }))
-    build.onLoad({ filter: /^intl$/, namespace: 'fixture' }, () => ({ loader: 'js', contents: `export const useLocale = () => 'zh';` }))
+  plugins: [browserIntlFixture(), { name: 'creation-fixtures', setup(build) {
     build.onResolve({ filter: /i18n\/routing$/ }, () => ({ path: 'routing', namespace: 'fixture' }))
     build.onLoad({ filter: /^routing$/, namespace: 'fixture' }, () => ({ loader: 'js', contents: `
       export const useRouter = () => ({ push: path => { window.pushedPath = path } });

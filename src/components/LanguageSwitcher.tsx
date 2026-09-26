@@ -3,9 +3,11 @@
 import { Globe } from 'lucide-react';
 import { usePathname, useRouter } from '@/i18n/routing';
 import { useLocale } from 'next-intl';
+import { useTranslations } from 'next-intl'
 
 export default function LanguageSwitcher() {
   const locale = useLocale();
+  const t = useTranslations('LanguageSwitcher')
   const pathname = usePathname();
   const router = useRouter();
 
@@ -21,7 +23,7 @@ export default function LanguageSwitcher() {
         value={locale}
         onChange={handleLocaleChange}
         className="appearance-none bg-transparent pl-7 pr-6 py-1.5 text-xs font-medium text-stone-600 hover:text-stone-950 transition-colors rounded-lg hover:bg-stone-100 cursor-pointer outline-none border-none ring-0 focus:ring-0"
-        title="Switch Language"
+        title={t('title')}
       >
         <option value="zh">简体中文</option>
         <option value="zh-TW">繁體中文</option>

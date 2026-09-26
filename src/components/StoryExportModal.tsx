@@ -4,6 +4,7 @@ import { useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Download, FileText, Check, Copy, X } from 'lucide-react'
 import { formatAsPlainText, formatAsMarkdown, downloadTextFile, type ExportSegment } from '@/lib/story-export'
+import { useTranslations } from 'next-intl'
 
 export default function StoryExportModal({
   isOpen,
@@ -20,6 +21,7 @@ export default function StoryExportModal({
   segments: ExportSegment[]
   currentChapter?: ExportSegment | null
 }) {
+  const t = useTranslations('StoryExportModal')
   const [copiedAll, setCopiedAll] = useState(false)
   const [copiedCurrent, setCopiedCurrent] = useState(false)
 
@@ -27,13 +29,13 @@ export default function StoryExportModal({
 
   const handleExportTxt = () => {
     const text = formatAsPlainText(title, premise, segments)
-    const filename = `${title || '小说'}.txt`
+    const filename = `${title || 'story'}.txt`
     downloadTextFile(filename, text, 'text/plain;charset=utf-8')
   }
 
   const handleExportMarkdown = () => {
     const md = formatAsMarkdown(title, premise, segments)
-    const filename = `${title || '小说'}.md`
+    const filename = `${title || 'story'}.md`
     downloadTextFile(filename, md, 'text/markdown;charset=utf-8')
   }
 
@@ -47,7 +49,7 @@ export default function StoryExportModal({
       setCopiedAll(true)
       setTimeout(() => setCopiedAll(false), 2000)
     } catch {
-      alert('复制失败，请重试')
+      alert(t('copyError'))
     }
   }
 
@@ -59,7 +61,7 @@ export default function StoryExportModal({
       setCopiedCurrent(true)
       setTimeout(() => setCopiedCurrent(false), 2000)
     } catch {
-      alert('复制失败，请重试')
+      alert(t('copyError'))
     }
   }
 
@@ -69,7 +71,7 @@ export default function StoryExportModal({
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Download className="h-5 w-5 text-stone-700" />
-            <h3 className="text-lg font-semibold text-stone-900">导出小说</h3>
+            <h3 className="text-lg font-semibold text-stone-900">{t('title')}</h3>
           </div>
           <button
             onClick={onClose}
@@ -80,7 +82,7 @@ export default function StoryExportModal({
         </div>
 
         <p className="text-sm text-stone-500">
-          已保存 <strong className="text-stone-800">{segments.length}</strong> 章节。你可以将整部作品导出为本地文件，或一键复制到剪贴板。
+          {t('saved', { count: segments.length.toLocaleString() })}
         </p>
 
         <div className="space-y-3 pt-1">
@@ -91,7 +93,7 @@ export default function StoryExportModal({
               className="h-16 flex-col gap-1 border-stone-200 hover:border-amber-400 hover:bg-amber-50/50"
             >
               <FileText className="h-5 w-5 text-stone-700" />
-              <span className="text-xs font-medium">下载 .TXT 格式</span>
+              <span className="text-xs font-medium">{t('txt')}</span>
             </Button>
 
             <Button
@@ -100,7 +102,7 @@ export default function StoryExportModal({
               className="h-16 flex-col gap-1 border-stone-200 hover:border-amber-400 hover:bg-amber-50/50"
             >
               <FileText className="h-5 w-5 text-stone-700" />
-              <span className="text-xs font-medium">下载 .MD 格式</span>
+              <span className="text-xs font-medium">{t('markdown')}</span>
             </Button>
           </div>
 
@@ -111,7 +113,7 @@ export default function StoryExportModal({
               className="w-full justify-center gap-2"
             >
               {copiedAll ? <Check className="h-4 w-4 text-emerald-600" /> : <Copy className="h-4 w-4" />}
-              {copiedAll ? '已复制全书内容' : '为论坛/Lofter优化复制 (清理多余换行)'}
+              {copiedAll ? t('copiedAll') : t('copyForum')}
             </Button>
 
             {currentChapter && (
@@ -121,7 +123,7 @@ export default function StoryExportModal({
                 className="w-full justify-center gap-2 text-stone-600 hover:text-stone-900 text-xs"
               >
                 {copiedCurrent ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
-                {copiedCurrent ? `第 ${currentChapter.sequence} 章已复制` : `仅复制当前第 ${currentChapter.sequence} 章`}
+                {copiedCurrent ? t('copiedChapter', { sequence: currentChapter.sequence }) : t('copyChapter', { sequence: currentChapter.sequence })}
               </Button>
             )}
           </div>

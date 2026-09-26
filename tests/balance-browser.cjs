@@ -3,6 +3,7 @@ const { chromium } = require('playwright')
 const http = require('node:http')
 const path = require('node:path')
 const assert = require('node:assert/strict')
+const browserIntlFixture = require('./browser-intl-fixture.cjs')
 
 const root = path.resolve(__dirname, '..')
 process.env.LD_LIBRARY_PATH = [path.join(process.env.HOME || '', '.local/lib'), process.env.LD_LIBRARY_PATH].filter(Boolean).join(':')
@@ -16,7 +17,7 @@ process.env.LD_LIBRARY_PATH = [path.join(process.env.HOME || '', '.local/lib'), 
     createRoot(document.getElementById('root')).render(<BalanceBadge initialCredits={10} />);
   `, loader: 'tsx', resolveDir: root }, bundle: true, write: false, format: 'iife', jsx: 'automatic',
   alias: { '@': root + '/src' },
-  plugins: [{ name: 'balance-fixture', setup(build) {
+  plugins: [browserIntlFixture(), { name: 'balance-fixture', setup(build) {
     build.onResolve({ filter: /utils\/supabase\/client$/ }, () => ({ path: 'client', namespace: 'fixture' }))
     build.onLoad({ filter: /^client$/, namespace: 'fixture' }, () => ({ loader: 'js', contents: `
       window.testCredits = 10;

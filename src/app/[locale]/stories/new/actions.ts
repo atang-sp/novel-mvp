@@ -14,7 +14,7 @@ async function createStoryRecord(formData: FormData): Promise<{ id: string } | {
 
   const t = await getTranslations('Actions.CreateStory')
 
-  if (!user) return { error: '请先登录。' }
+  if (!user) return { error: t('loginRequired') }
   if (String(formData.get('adult_terms')) !== '2026-09-21') return { error: t('acceptTerms') }
 
   const mode = String(formData.get('creationMode') || 'advanced')
@@ -35,7 +35,8 @@ async function createStoryRecord(formData: FormData): Promise<{ id: string } | {
     const preset = buildQuickStory(pairingId, styleId, scenarioId, language)
     if (!preset) return { error: t('invalidQuickOptions') }
     title = title || preset.title
-    background = preset.background + (notes ? `\n\n[用户补充偏好]\n${notes}` : '')
+    const notesLabel = language === 'zh-TW' ? '使用者補充偏好' : language === 'en' ? 'Additional user preferences' : '用户补充偏好'
+    background = preset.background + (notes ? `\n\n[${notesLabel}]\n${notes}` : '')
     characterCards = ''
     opening = preset.opening
   }

@@ -3,6 +3,7 @@ const { chromium } = require('playwright')
 const http = require('node:http')
 const path = require('node:path')
 const assert = require('node:assert/strict')
+const browserIntlFixture = require('./browser-intl-fixture.cjs')
 
 const root = path.resolve(__dirname, '..')
 const localLib = path.join(process.env.HOME || '', '.local/lib')
@@ -18,7 +19,7 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
   `, loader: 'tsx', resolveDir: root }, bundle: true, write: false, format: 'iife', jsx: 'automatic',
   alias: { '@': root + '/src' },
   define: { 'process.env.NEXT_PUBLIC_SUPABASE_URL': '"http://127.0.0.1:54321"', 'process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY': '"test-key"' },
-  plugins: [{ name: 'mock-actions', setup(build) {
+  plugins: [browserIntlFixture(), { name: 'mock-actions', setup(build) {
     build.onResolve({ filter: /actions$/ }, args => args.importer.endsWith('ReaderClient.tsx') || args.importer.endsWith('StoryShareModal.tsx') ? { path: 'actions', namespace: 'fixture' } : undefined)
     build.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({ loader: 'js', contents: `
       export async function saveSegment(story, content, prompt, sequence, id) {
@@ -99,7 +100,7 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
       const selection = window.getSelection(); selection.removeAllRanges(); selection.addRange(range)
       document.dispatchEvent(new Event('selectionchange'))
     })
-    await page.getByRole('button', { name: '补充感官', exact: true }).click()
+    await page.getByRole('button', { name: '补充感官细节', exact: true }).click()
     await page.getByRole('button', { name: '替换选中内容' }).click()
     await page.waitForFunction(() => (localStorage.getItem('novel-draft:00000000-0000-4000-8000-000000000001') || '').includes('sensory1改写后的动作。'))
     await page.reload()
@@ -132,7 +133,7 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
     const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('savedChapter')))
     assert.equal(saved.sequence, 1)
     assert.match(saved.content, /铺垫。.*sensory1改写后的动作。.*对峙后半。.*清算。/s)
-    for (const [mode, label] of [['pressure', '加重压迫'], ['sensory', '补充感官'], ['show', 'Show Not Tell']]) {
+    for (const [mode, label] of [['pressure', '加重压迫感'], ['sensory', '补充感官细节'], ['show', '用具体描写呈现情绪']]) {
       await page.locator('article .prose p').first().scrollIntoViewIfNeeded()
       await page.evaluate(() => {
         const node = document.querySelector('article .prose p').firstChild
@@ -140,7 +141,7 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
         const selection = window.getSelection(); selection.removeAllRanges(); selection.addRange(range)
         document.dispatchEvent(new Event('selectionchange'))
       })
-      await page.getByRole('toolbar', { name: '划线微操' }).waitFor()
+      await page.getByRole('toolbar', { name: '划线改写工具栏' }).waitFor()
       await page.getByRole('button', { name: label, exact: true }).click()
       await page.getByRole('region', { name: '局部改写预览' }).waitFor()
       await page.getByRole('button', { name: '替换选中内容' }).click()

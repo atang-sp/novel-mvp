@@ -57,28 +57,28 @@ const localizedPairings: Record<string, PairingPreset[]> = {
   'zh-TW': [
     {
       id: 'F/M',
-      label: '女性主管/學姐 · 犯錯隱瞞學弟 (F/M)',
+      label: '女性主管／學姊 · 犯錯後隱瞞的學弟 (F/M)',
       first: '沈見微，女性，28 岁。清冷干練的部門總監，外表瘦削却極有威嚴，管纪律出身。凶是嘴硬，心疼全藏在細節里，相信“規矩是护人的铠甲”。',
       second: '周迟，男性，27 岁。工作能力強但爱報喜不報忧，遇到难處總想自己瞞著扛。看似天不怕地不怕，唯独怕學姐沉下脸叫全名。',
       names: '沈見微與周迟',
     },
     {
       id: 'M/F',
-      label: '威嚴先生 · 倔強任性姑娘 (M/F)',
+      label: '威嚴先生 · 倔強任性的女孩 (M/F)',
       first: '周砚，男性，32 岁。沉稳克制、做事極有分寸與界限的年長者。眼神深邃，手稳心定，不怒自威，定下的規矩绝無转圜余地。',
       second: '苏念，女性，24 岁。聪慧敏锐却任性冲動，习惯逞強嘴硬，不撞南墙不回头。每次做錯事被抓現行，又怕又忍不住委屈。',
       names: '周砚與苏念',
     },
     {
       id: 'M/M',
-      label: '铁面师兄/長官 · 桀骜不驯师弟 (M/M)',
+      label: '鐵面師兄／長官 · 桀驁不馴的師弟 (M/M)',
       first: '陆沉，男性，30 岁。铁面無私的团队主心骨，赏罰分明，行事果决狠辣。立規矩不留情面，但任何危機都會挡在最前面。',
       second: '江言，男性，25 岁。锋芒毕露的刺头新秀，好胜心極強，易冲動冒险犯禁。唯有面對陆沉的戒尺與审视時，傲骨才會低头。',
       names: '陆沉與江言',
     },
     {
       id: 'F/F',
-      label: '冷厲主教練 · 隱忍倔強队長 (F/F)',
+      label: '冷厲主教練 · 隱忍倔強的隊長 (F/F)',
       first: '洛青，女性，31 岁。铁血無情的主教練，战术大师。私下極其护短，關起門來拿皮带教規矩绝不手軟，懲後溫热毛巾伺候。',
       second: '林逾静，女性，23 岁。極富天赋的队長，責任心極重，哪怕伤病加剧也咬牙硬撑。不怕千军万马，只怕教練更衣室里那句“去脱裤子”。',
       names: '洛青與林逾静',
@@ -153,6 +153,13 @@ const localizedWritingStyles: Record<string, StylePreset[]> = {
   ]
 }
 
+const traditionalStyleLabels: Record<string, string> = {
+  realistic: '寫實正劇（推薦）',
+  psychological: '強烈心理張力',
+  action: '強烈體感描寫',
+}
+localizedWritingStyles['zh-TW'] = localizedWritingStyles.zh.map(style => ({ ...style, label: traditionalStyleLabels[style.id] || style.label }))
+
 const localizedScenarios: Record<string, ScenarioPreset[]> = {
   zh: [
     {
@@ -175,16 +182,16 @@ const localizedScenarios: Record<string, ScenarioPreset[]> = {
   'zh-TW': [
     {
       id: 'hide-mistake',
-      title: '隱瞞危機的代价',
-      label: '职場失誤 · 剥底线清算',
+      title: '隱瞞危機的代價',
+      label: '職場失誤 · 隱瞞清算',
       hook: '偷偷隱瞞重大危機差點酿成大祸，被第一位角色關在辦公室，扒掉裤子用戒尺/皮带重重清算。',
       setting: '深夜静谧的辦公室/書房，百叶窗已拉下。第二位角色侥幸心理破灭，因害怕牵连對方而选择隱瞞，却不知第一位角色已兜底摆平一切，正等著算這笔“撒謊與不信任”的私賬。',
       opening: '百叶窗哗啦一声拉下，将窗外夜色彻底隔绝。第一位角色抽出抽屉里沉甸甸的红木戒尺，指了指桌沿：“自己把長裤底裤褪了，光著屁股趴上去。敢瞞我這麼大的事，今晚不把你皮扒了，你不長记性。”',
     },
     {
       id: 'rebellion-clash',
-      title: '叛逆刺头挨巴掌',
-      label: '冲動顶撞 · 暴力镇压',
+      title: '叛逆刺頭挨巴掌',
+      label: '衝動頂撞 · 當面管教',
       hook: '赌气在外喝酒断联至深夜，被拽回玄關反锁大門，直接按在玄關長凳上褪裤立規矩。',
       setting: '暴雨倾盆的玄關門厅。第二位角色為了试探對方在不在乎自己，故意犯险晚归失联。第一位角色冒雨找回後，怒气與後怕交织。',
       opening: '玄關大門重重甩上，湿透的大衣被扯落。第一位角色冷著脸单手将第二位角色按趴在長凳上，長裤底裤一把扯到膝弯：“長本事了，深夜失联？今天不用戒尺，就在這儿光著屁股好好挨一顿巴掌，打到你長记性為止！”第一记清脆結實的巴掌带著破风声重重落在光裸臀肉上，痛得第二位角色一口气倒抽在胸口。',
@@ -210,7 +217,7 @@ const localizedScenarios: Record<string, ScenarioPreset[]> = {
   ]
 }
 
-const extraStyles: Record<'zh' | 'en', StylePreset[]> = {
+const extraStyles: Record<string, StylePreset[]> = {
   zh: [
     { id: 'dialogue', label: '对话推进', prompt: '用有潜台词的对话推进冲突。每次回应都改变双方的理解，避免重复解释。人物均为成年人，明确遵守同意边界。' },
     { id: 'mystery', label: '悬念与线索', prompt: '以可回收的细节制造悬念。先埋下误解与证据，再让人物逐步辨认真相。人物均为成年人，明确遵守同意边界。' },
@@ -221,9 +228,14 @@ const extraStyles: Record<'zh' | 'en', StylePreset[]> = {
     { id: 'mystery', label: 'Mystery and Clues', prompt: 'Plant details that can pay off later. Let the adult characters uncover a misunderstanding through evidence. Respect explicit consent.' },
     { id: 'healing', label: 'Repair and Care', prompt: 'Focus on apology, care, and rebuilding trust through concrete actions. All characters are adults and respect explicit consent.' },
   ],
+  'zh-TW': [
+    { id: 'dialogue', label: '對話推進', prompt: '透過帶有言外之意的對話推進衝突。每次交流都改變雙方的理解，避免重複解釋。角色均為成年人，並明確遵守同意界線。' },
+    { id: 'mystery', label: '懸念與線索', prompt: '運用能在後文呼應的細節營造懸念。先埋下誤解與證據，再讓人物逐步辨明真相。角色均為成年人，並明確遵守同意界線。' },
+    { id: 'healing', label: '溫柔修復', prompt: '著重描寫衝突後的道歉、照料與關係修復。用具體行動呈現信任的變化，避免空泛獨白。角色均為成年人，並明確遵守同意界線。' },
+  ],
 }
 
-const extraScenarios: Record<'zh' | 'en', ScenarioPreset[]> = {
+const extraScenarios: Record<string, ScenarioPreset[]> = {
   zh: [
     { id: 'missed-promise', title: '失约之后', label: '失约 · 重新建立信任', hook: '一次失约让旧矛盾浮出水面。', setting: '两位成年角色曾约定共同面对难题，其中一人却独自承担风险。此刻他们必须弄清隐瞒的原因和后果。', opening: '雨停后，桌上的两杯茶都凉了。先到的人将未发出的消息推到对方面前：“你说过会告诉我。”' },
     { id: 'locked-letter', title: '封存的信', label: '旧信 · 隐秘真相', hook: '一封旧信改变了两人对往事的理解。', setting: '两位成年角色共同整理旧居，在抽屉里发现一封从未寄出的信。信中的承诺与他们记得的故事并不相同。', opening: '信封边缘已经泛黄。她念出第一行便停住，抬头看向对面的人：“这件事，你早就知道？”' },
@@ -236,11 +248,17 @@ const extraScenarios: Record<'zh' | 'en', ScenarioPreset[]> = {
     { id: 'last-train', title: 'Before the Last Train', label: 'Station Confession', hook: 'They have one chance to speak before departure.', setting: 'Two adults meet at a station and must choose whether to keep avoiding the truth.', opening: 'The platform announcement sounded. She held her ticket but stayed. "If I speak now, will you listen?"' },
     { id: 'shared-project', title: 'The Deadline', label: 'Working Together', hook: 'A deadline forces them to divide the work again.', setting: 'Two adults share responsibility for a project. A decision made without discussion has stalled them.', opening: 'The screen showed three hours left. She closed the laptop. "Before we edit anything, we need to talk."' },
   ],
+  'zh-TW': [
+    { id: 'missed-promise', title: '失約之後', label: '失約 · 重建信任', hook: '一次失約讓舊有矛盾浮上檯面。', setting: '兩位成年角色曾約定共同面對難題，其中一人卻獨自承擔風險。此刻他們必須釐清隱瞞的原因與後果。', opening: '雨停後，桌上的兩杯茶都涼了。先到的人將未送出的訊息推到對方面前：「你說過會告訴我。」' },
+    { id: 'locked-letter', title: '封存的信', label: '舊信 · 隱藏真相', hook: '一封舊信改變了兩人對往事的理解。', setting: '兩位成年角色一起整理舊居，在抽屜裡發現一封從未寄出的信。信中的承諾與他們記憶中的故事並不相同。', opening: '信封邊緣已泛黃。她讀完第一行便停住，抬頭看向對面的人：「這件事，你早就知道了？」' },
+    { id: 'last-train', title: '末班車之前', label: '車站 · 最後一次坦白', hook: '離開之前，兩人終於有機會把話說清楚。', setting: '兩位成年角色在車站相遇。末班車即將發車，他們必須決定要繼續迴避，還是清楚面對彼此的關係。', opening: '月台廣播響起，她握著車票，卻沒有走向車門：「如果現在說，你願意聽完嗎？」' },
+    { id: 'shared-project', title: '共同期限', label: '合作 · 壓力測試', hook: '緊迫的專案期限迫使兩人重新分工。', setting: '兩位成年角色共同負責一項即將到期的工作。一次未經商量的決定讓合作陷入僵局。', opening: '螢幕上的倒數只剩三小時。她闔上筆電：「先別改檔案。我們得把剛才的決定說清楚。」' },
+  ],
 }
 
 export function getQuickStoryPresets(locale: string = 'zh') {
-  const baseLocale = locale === 'zh-TW' ? 'zh' : locale
-  const extraLocale = baseLocale === 'zh' ? 'zh' : 'en'
+  const baseLocale = locale
+  const extraLocale = locale === 'zh-TW' ? 'zh-TW' : locale === 'zh' ? 'zh' : 'en'
   return {
     pairings: localizedPairings[locale] || localizedPairings['en'],
     styles: [...(localizedWritingStyles[baseLocale] || localizedWritingStyles['en']), ...extraStyles[extraLocale]],
@@ -256,11 +274,14 @@ export function buildQuickStory(pairingId: string, styleId: string, scenarioId: 
   if (!pairing || !style || !scenario) return null
 
   const isZh = locale.startsWith('zh')
+  const isTraditional = locale === 'zh-TW'
 
   return {
     title: scenario.title,
     background: isZh 
-      ? `[角色组合：${pairing.id} · ${pairing.names}]\n第一位角色：${pairing.first}\n第二位角色：${pairing.second}\n关系模式：第一位掌握规矩与主导权，第二位虽有独立骄傲但愿受约束管教。\n\n[核心设定与冲突]\n${scenario.setting}\n\n[写作风格要求：${style.label}]\n${style.prompt}`
+      ? isTraditional
+        ? `[角色組合：${pairing.id} · ${pairing.names}]\n第一位角色：${pairing.first}\n第二位角色：${pairing.second}\n關係模式：第一位掌握規矩與主導權，第二位雖有自己的驕傲，仍願意接受雙方約定的管教。\n\n[核心設定與衝突]\n${scenario.setting}\n\n[寫作風格要求：${style.label}]\n${style.prompt}`
+        : `[角色组合：${pairing.id} · ${pairing.names}]\n第一位角色：${pairing.first}\n第二位角色：${pairing.second}\n关系模式：第一位掌握规矩与主导权，第二位虽有独立骄傲但愿受约束管教。\n\n[核心设定与冲突]\n${scenario.setting}\n\n[写作风格要求：${style.label}]\n${style.prompt}`
       : `[Pairing: ${pairing.id} - ${pairing.names}]\nFirst Character: ${pairing.first}\nSecond Character: ${pairing.second}\nDynamic: The first holds absolute authority; the second, while proud, is bound by these rules.\n\n[Core Setting & Conflict]\n${scenario.setting}\n\n[Writing Style: ${style.label}]\n${style.prompt}`,
     opening: scenario.opening,
     names: pairing.names,

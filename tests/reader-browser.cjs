@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const assert = require('node:assert/strict');
 const { chapterStreamResponse } = require('./load-ts.cjs')('src/lib/chapter-stream.ts');
+const browserIntlFixture = require('./browser-intl-fixture.cjs')
 const root = path.resolve(__dirname, '..');
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -21,7 +22,7 @@ if (fs.existsSync(localLib)) {
     const initial=JSON.parse(localStorage.getItem('chapters') || '[{"id":"one","sequence":1,"content":"第一章正文。"},{"id":"two","sequence":2,"content":"第二章正文。"}]');
     localStorage.setItem('chapters',JSON.stringify(initial));
     createRoot(document.getElementById('root')).render(<Reader storyId="00000000-0000-4000-8000-000000000001" title="测试小说" initialSegments={initial} premise="两位成年朋友在雨夜重逢。" initAutoStart={false} initialIsPublic={localStorage.getItem('public') === 'true'} initialChapter={Number(new URL(location.href).searchParams.get('chapter')) || undefined}/>);
-  `, loader: 'tsx', resolveDir: root }, bundle: true, write: false, format: 'iife', jsx: 'automatic', alias: { '@': root + '/src' }, define: { 'process.env.NEXT_PUBLIC_SUPABASE_URL': '"http://127.0.0.1:54321"', 'process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY': '"test-key"' }, plugins: [{ name: 'mock-save', setup(build) {
+  `, loader: 'tsx', resolveDir: root }, bundle: true, write: false, format: 'iife', jsx: 'automatic', alias: { '@': root + '/src' }, define: { 'process.env.NEXT_PUBLIC_SUPABASE_URL': '"http://127.0.0.1:54321"', 'process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY': '"test-key"' }, plugins: [browserIntlFixture(), { name: 'mock-save', setup(build) {
     build.onResolve({ filter: /actions$/ }, args => (args.importer.endsWith('ReaderClient.tsx') || args.importer.endsWith('StoryShareModal.tsx')) ? { path: 'save', namespace: 'fixture' } : undefined);
     build.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({ loader: 'js', contents: `
       export async function saveSegment(story,content,prompt,sequence,id){

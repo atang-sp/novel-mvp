@@ -2,6 +2,7 @@
 
 import { Button } from '@/components/ui/button'
 import type { CloudDraft } from './actions'
+import { useLocale, useTranslations } from 'next-intl'
 
 interface LocalDraftInfo {
   content: string
@@ -23,44 +24,46 @@ function preview(text: string, maxLen = 120) {
   return clean.length > maxLen ? clean.slice(0, maxLen) + '…' : clean
 }
 
-function formatDate(iso?: string) {
-  if (!iso) return '未知时间'
+function formatDate(iso: string | undefined, locale: string, unknown: string) {
+  if (!iso) return unknown
   try {
-    return new Date(iso).toLocaleString('zh-CN', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+    return new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }).format(new Date(iso))
   } catch { return iso }
 }
 
 export default function DraftConflictDialog({ local, server, onKeepLocal, onUseCloud, isSaving }: DraftConflictDialogProps) {
+  const locale = useLocale()
+  const t = useTranslations('DraftConflictDialog')
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-900/50 backdrop-blur-sm p-4">
       <div className="bg-white rounded-2xl p-6 w-full max-w-lg shadow-2xl space-y-5 animate-in fade-in zoom-in-95 duration-200">
         <div>
-          <h2 className="text-lg font-bold text-stone-800">草稿版本冲突</h2>
-          <p className="text-sm text-stone-500 mt-1">发现两份尚未正式保存的草稿。请选择继续编辑哪一份；选择前不会覆盖任何版本。</p>
+          <h2 className="text-lg font-bold text-stone-800">{t('title')}</h2>
+          <p className="text-sm text-stone-500 mt-1">{t('description')}</p>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           {/* Current browser draft */}
           <div className="border border-amber-200 bg-amber-50 rounded-xl p-4 space-y-2">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-amber-700 uppercase tracking-wide">当前版本</span>
-              <span className="text-xs text-amber-600">第 {local.sequence} 章</span>
+              <span className="text-xs font-semibold text-amber-700 uppercase tracking-wide">{t('current')}</span>
+              <span className="text-xs text-amber-600">{t('chapter', { sequence: local.sequence.toLocaleString(locale) })}</span>
             </div>
-            {local.updatedAt && <p className="text-xs text-stone-400">{formatDate(local.updatedAt)}</p>}
+            {local.updatedAt && <p className="text-xs text-stone-400">{formatDate(local.updatedAt, locale, t('unknownTime'))}</p>}
             <p className="text-sm text-stone-700 leading-relaxed border-t border-amber-100 pt-2">
-              {preview(local.content) || <span className="text-stone-400 italic">（无内容）</span>}
+              {preview(local.content) || <span className="text-stone-400 italic">{t('empty')}</span>}
             </p>
           </div>
 
           {/* Other draft version */}
           <div className="border border-sky-200 bg-sky-50 rounded-xl p-4 space-y-2">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-sky-700 uppercase tracking-wide">另一版本</span>
-              <span className="text-xs text-sky-600">第 {server.sequence} 章</span>
+              <span className="text-xs font-semibold text-sky-700 uppercase tracking-wide">{t('other')}</span>
+              <span className="text-xs text-sky-600">{t('chapter', { sequence: server.sequence.toLocaleString(locale) })}</span>
             </div>
-            {server.updated_at && <p className="text-xs text-stone-400">{formatDate(server.updated_at)}</p>}
+            {server.updated_at && <p className="text-xs text-stone-400">{formatDate(server.updated_at, locale, t('unknownTime'))}</p>}
             <p className="text-sm text-stone-700 leading-relaxed border-t border-sky-100 pt-2">
-              {preview(server.content) || <span className="text-stone-400 italic">（无内容）</span>}
+              {preview(server.content) || <span className="text-stone-400 italic">{t('empty')}</span>}
             </p>
           </div>
         </div>
@@ -72,17 +75,17 @@ export default function DraftConflictDialog({ local, server, onKeepLocal, onUseC
             onClick={onKeepLocal}
             disabled={isSaving}
           >
-            {isSaving ? '暂存中…' : '保留当前版本'}
+            {isSaving ? t('saving') : t('keep')}
           </Button>
           <Button
             className="flex-1 bg-sky-700 hover:bg-sky-800 text-white"
             onClick={onUseCloud}
             disabled={isSaving}
           >
-            使用另一版本
+            {t('useOther')}
           </Button>
         </div>
-        <p className="text-[11px] text-center text-stone-400">选择后会以选中的草稿继续编辑；正式保存章节前仍可修改。</p>
+        <p className="text-[11px] text-center text-stone-400">{t('footnote')}</p>
       </div>
     </div>
   )

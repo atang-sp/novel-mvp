@@ -29,11 +29,11 @@ export default async function Home() {
         {/* 主标语 */}
         <div className="space-y-4 max-w-3xl mx-auto">
           <h1 className="text-4xl sm:text-6xl font-extrabold tracking-tight text-stone-900 leading-[1.15]">
-            深谙题材审美，<br className="hidden sm:inline" />
-            让灵感化为惊艳长文
+            {t('heroTitle')}<br className="hidden sm:inline" />
+            {t('heroSubtitle')}
           </h1>
           <p className="text-base sm:text-xl text-stone-600 leading-relaxed max-w-2xl mx-auto">
-            拒绝无脑和谐与套路化“AI 味”。深谙小众题材的权力张力与情感拉扯，从严厉的规矩管教到隐秘的特殊羁绊。在你的私域空间里，随心推演那些只可意会的故事，掌控真正高质量的剧情脉络。
+            {t('heroDescription')}
           </p>
         </div>
 
@@ -44,19 +44,19 @@ export default async function Home() {
             className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-xl bg-stone-900 px-7 py-3.5 text-sm font-semibold text-white shadow-md shadow-stone-900/10 hover:bg-stone-800 transition-all hover:scale-[1.02]"
           >
             <Sparkles className="h-4 w-4 text-amber-400" />
-            免费开始创作
+            {t('startCreating')}
             <ArrowRight className="h-4 w-4" />
           </Link>
           <a
             href="#features"
             className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-xl border border-stone-200 bg-white/80 px-6 py-3.5 text-sm font-medium text-stone-700 hover:bg-stone-100 transition-colors backdrop-blur-xs"
           >
-            探索核心特性
+            {t('learnFeatures')}
           </a>
         </div>
 
         <p className="text-xs text-stone-400">
-          内测阶段注册即送创作额度 · 懂你的题材痛点
+          {t('homeBadge')}
         </p>
 
       </section>

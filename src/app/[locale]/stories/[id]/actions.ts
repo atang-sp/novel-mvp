@@ -8,6 +8,10 @@ import { createHash } from 'node:crypto'
 import { getSupabaseAdmin } from '@/lib/supabase-admin'
 import { inspectChapter, SerialStateSchema } from '@/lib/serial-continuity'
 import { defaultSerialState } from '@/lib/serial-continuity'
+import { getLocalizedMessage } from '@/lib/localized-message'
+
+const supportedLocales = new Set(['zh', 'zh-TW', 'en'])
+const localized = (locale: string) => supportedLocales.has(locale) ? locale : 'zh'
 
 const uuidSchema = z.string().uuid()
 
@@ -30,19 +34,20 @@ function refreshSavedStory(storyId: string) {
   }
 }
 
-export async function queueLegacyContinuityRebuild(storyId: string) {
-  if (!uuidSchema.safeParse(storyId).success) throw new Error('故事 ID 无效。')
+export async function queueLegacyContinuityRebuild(storyId: string, locale: string) {
+  const t = (key: string) => getLocalizedMessage(localized(locale), 'StoryActions', key)
+  if (!uuidSchema.safeParse(storyId).success) throw new Error(t('invalidStoryId'))
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
-  if (!user) throw new Error('请先登录。')
+  if (!user) throw new Error(t('loginRequired'))
   const { data: story } = await supabase.from('stories').select('id, premise, settings').eq('id', storyId).eq('user_id', user.id).single()
-  if (!story) throw new Error('小说不存在或无权访问。')
+  if (!story) throw new Error(t('storyNotFound'))
   if (SerialStateSchema.safeParse((story.settings as Record<string, unknown>)?.serialState).success) return
   const { data: first } = await supabase.from('story_segments').select('content').eq('story_id', storyId).order('sequence').limit(1).maybeSingle()
   const settings = story.settings as Record<string, unknown>
   const seed = defaultSerialState(first?.content || String(settings?.opening || ''), story.premise || '')
   const { error } = await supabase.rpc('queue_legacy_serial_rebuild', { p_story_id: storyId, p_initial_state: seed })
-  if (error) throw new Error(`旧故事连续性重建失败：${error.message}`)
+  if (error) throw new Error(t('legacyRebuildFailed'))
   revalidatePath(`/stories/${storyId}`)
   revalidatePath(`/share/${storyId}`)
 }
@@ -209,15 +214,16 @@ export async function replaceSavedSegment(storyId: string, segmentId: string, ex
   return { id: saved.segment_id, content: saved.updated_content, sequence: saved.segment_sequence }
 }
 
-export async function toggleStoryPublic(storyId: string, input: boolean | { isPublic: boolean; publicSummary?: string; adultsConfirmed?: boolean; consentConfirmed?: boolean }) {
+export async function toggleStoryPublic(storyId: string, input: boolean | { isPublic: boolean; publicSummary?: string; adultsConfirmed?: boolean; consentConfirmed?: boolean }, locale = 'zh') {
+  const t = (key: string, values?: Record<string, string | number>) => getLocalizedMessage(localized(locale), 'StoryActions', key, values)
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
-  if (!user) throw new Error('请先登录')
+  if (!user) throw new Error(t('loginRequired'))
 
   const values = typeof input === 'boolean' ? { isPublic: input } : input
   const summary = values.publicSummary?.trim()
   if (values.isPublic && (!summary || summary.length > 1000 || !values.adultsConfirmed || !values.consentConfirmed)) {
-    throw new Error('公开前必须填写简介并确认成年人与同意边界。')
+    throw new Error(t('summaryAndTermsRequired'))
   }
   if (values.isPublic) {
     const [{ data: story }, { data: latest }] = await Promise.all([
@@ -228,7 +234,7 @@ export async function toggleStoryPublic(storyId: string, input: boolean | { isPu
     const lastChapter = latest?.sequence || 0
     if (!story || !state.success || !lastChapter || story.last_memory_sequence !== lastChapter || state.data.lastReviewedChapter !== lastChapter ||
       (lastChapter >= state.data.localArc.dueChapter && !state.data.localArc.resolvedBy)) {
-      throw new Error('全书记忆与连续性复核未完成，暂不能公开。')
+      throw new Error(t('reviewPending'))
     }
   }
 
@@ -250,9 +256,9 @@ export async function toggleStoryPublic(storyId: string, input: boolean | { isPu
   if (error) {
     console.error('Failed to toggle public state', error.message)
     const detail = error.message.toLowerCase()
-    if (detail.includes('local arc')) throw new Error('本地情节尚未完成连续性收束，暂不能公开。')
-    if (detail.includes('memory') || detail.includes('continuity') || detail.includes('serial')) throw new Error('记忆更新或连续性复核尚未完成，暂不能公开。')
-    throw new Error(`更新公开分享状态失败：${error.message}`)
+    if (detail.includes('local arc')) throw new Error(t('localArcPending'))
+    if (detail.includes('memory') || detail.includes('continuity') || detail.includes('serial')) throw new Error(t('reviewPending'))
+    throw new Error(t('updateFailed'))
   }
 
   revalidatePath(`/stories/${storyId}`)
@@ -261,27 +267,28 @@ export async function toggleStoryPublic(storyId: string, input: boolean | { isPu
   return { success: true, isPublic: values.isPublic }
 }
 
-export async function getStoryShareStatus(storyId: string) {
-  if (!uuidSchema.safeParse(storyId).success) throw new Error('故事 ID 无效。')
+export async function getStoryShareStatus(storyId: string, locale = 'zh') {
+  const t = (key: string, values?: Record<string, string | number>) => getLocalizedMessage(localized(locale), 'StoryActions', key, values)
+  if (!uuidSchema.safeParse(storyId).success) throw new Error(t('invalidStoryId'))
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
-  if (!user) throw new Error('请先登录。')
+  if (!user) throw new Error(t('loginRequired'))
   const [{ data: story, error }, { data: latest }] = await Promise.all([
     supabase.from('stories').select('is_public, settings, last_memory_sequence').eq('id', storyId).eq('user_id', user.id).single(),
     supabase.from('story_segments').select('sequence').eq('story_id', storyId).order('sequence', { ascending: false }).limit(1).maybeSingle(),
   ])
-  if (error || !story) throw new Error('无法读取当前分享状态，请稍后重试。')
+  if (error || !story) throw new Error(t('readStatusFailed'))
   const sequence = latest?.sequence || 0
   const state = SerialStateSchema.safeParse((story.settings as Record<string, unknown>)?.serialState)
   let reason = ''
-  if (!sequence) reason = '请先质检并保存第一章，才能公开分享。'
+  if (!sequence) reason = t('saveFirstChapter')
   else if (story.last_memory_sequence !== sequence) {
     const { data: failed } = await supabase.from('memory_jobs').select('sequence').eq('story_id', storyId)
       .lte('sequence', sequence).eq('status', 'failed').order('sequence').limit(1).maybeSingle()
-    reason = failed ? `第 ${failed.sequence} 章记忆更新失败，请先在阅读器重试；完成前不能重新公开。` : '章节已保存，记忆更新尚未完成，暂不能重新公开。'
+    reason = failed ? t('memoryChapterFailed', { sequence: failed.sequence }) : t('memoryPending')
   }
   else if (!state.success || state.data.lastReviewedChapter !== sequence ||
-    (sequence >= state.data.localArc.dueChapter && !state.data.localArc.resolvedBy)) reason = '连续性复核尚未完成，暂不能重新公开。'
+    (sequence >= state.data.localArc.dueChapter && !state.data.localArc.resolvedBy)) reason = t('continuityPending')
   return { isPublic: !!story.is_public, reason }
 }
 

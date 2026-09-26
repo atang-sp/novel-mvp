@@ -5,8 +5,11 @@ import { Sparkles } from 'lucide-react'
 import { Link } from '@/i18n/routing'
 import { createClient } from '@/utils/supabase/client'
 import type { CreditPhase } from '@/lib/credits-client'
+import { useLocale, useTranslations } from 'next-intl'
 
 export default function BalanceBadge({ initialCredits }: { initialCredits: number }) {
+  const locale = useLocale()
+  const t = useTranslations('BalanceBadge')
   const [credits, setCredits] = useState(initialCredits)
   const [phase, setPhase] = useState<CreditPhase | null>(null)
   const refresh = useCallback(async () => {
@@ -39,10 +42,10 @@ export default function BalanceBadge({ initialCredits }: { initialCredits: numbe
     return () => window.clearTimeout(timer)
   }, [phase])
 
-  return <Link href="/stories" title="当前可用额度；生成与抽卡会先预留，零输出可退回" className="flex items-center gap-1.5 rounded-full border border-amber-200/80 bg-amber-50/80 px-3 py-1 text-xs font-medium text-amber-900 hover:bg-amber-100/70 transition-colors shadow-xs">
+  return <Link href="/stories" title={t('title')} className="flex items-center gap-1.5 rounded-full border border-amber-200/80 bg-amber-50/80 px-3 py-1 text-xs font-medium text-amber-900 hover:bg-amber-100/70 transition-colors shadow-xs">
     <Sparkles className="h-3 w-3 text-amber-600" />
-    <span>可用 {credits} 点</span>
-    {phase === 'reserved' && <span className="text-amber-700">· 已预留，结算中</span>}
-    {phase === 'settled' && <span className="text-amber-700">· 结算后余额</span>}
+    <span>{t('available', { count: credits.toLocaleString(locale) })}</span>
+    {phase === 'reserved' && <span className="text-amber-700">· {t('reserved')}</span>}
+    {phase === 'settled' && <span className="text-amber-700">· {t('settled')}</span>}
   </Link>
 }

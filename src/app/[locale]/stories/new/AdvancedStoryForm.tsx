@@ -9,10 +9,11 @@ import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { Label } from '@/components/ui/label'
 import { Check, ChevronRight, User, BookOpen, AlertCircle } from 'lucide-react'
-import { useLocale } from 'next-intl'
+import { useLocale, useTranslations } from 'next-intl'
 
 export default function AdvancedStoryForm() {
   const locale = useLocale()
+  const t = useTranslations('AdvancedStoryForm')
   const characterPresets = getCharacterPresets(locale)
   const openingPresets = getOpeningPresets(locale)
 
@@ -31,7 +32,7 @@ export default function AdvancedStoryForm() {
       if ('error' in result) throw new Error(result.error)
       router.push(`/stories/${result.id}?init=multi`)
     } catch (error) {
-      setErrorMsg(error instanceof Error ? error.message : '创建小说失败，请稍后重试。')
+      setErrorMsg(error instanceof Error ? error.message : t('createError'))
       setGenerating(false)
     }
   }
@@ -49,7 +50,7 @@ export default function AdvancedStoryForm() {
   const characterText = customCharacter ?? selectedCharacter.prompt
   const openingText = customOpening ?? selectedOpening.prompt
   const generatedPremise = `${background}\n\n${characterText}\n\n${openingText}`.trim()
-  const displayTitle = title || `《与${selectedCharacter.name}的${selectedOpening.label}》`
+  const displayTitle = title || t('defaultTitle', { character: selectedCharacter.name, opening: selectedOpening.label })
 
   return (
     <form onSubmit={onSubmit} className="space-y-10 animate-in fade-in slide-in-from-bottom-4 duration-500">
@@ -68,10 +69,10 @@ export default function AdvancedStoryForm() {
         
         <div>
           <h2 className="text-base sm:text-lg font-bold text-stone-900 flex items-center gap-2">
-            <User className="h-4 w-4 text-amber-700" /> 第一步：抽取专属互动角色
+            <User className="h-4 w-4 text-amber-700" /> {t('stepCharacter')}
           </h2>
           <p className="text-xs sm:text-sm text-stone-500 mt-0.5">
-            滑动选择你要互动的预设角色。AI 将深度贯彻她的性格与软肋。
+            {t('characterHelp')}
           </p>
         </div>
 
@@ -133,7 +134,7 @@ export default function AdvancedStoryForm() {
       <section className="space-y-4 rounded-2xl border border-stone-200/90 bg-white p-6 sm:p-8 shadow-xs">
         <div>
           <h2 className="text-base sm:text-lg font-bold text-stone-900 flex items-center gap-2">
-            <BookOpen className="h-4 w-4 text-amber-700" /> 第二步：挑选开局事件
+            <BookOpen className="h-4 w-4 text-amber-700" /> {t('stepOpening')}
           </h2>
         </div>
 
@@ -167,31 +168,31 @@ export default function AdvancedStoryForm() {
 
       <section className="space-y-4 rounded-2xl border border-stone-200/90 bg-[#fffdf9] p-6 sm:p-8 shadow-sm">
         <div className="space-y-2">
-          <Label htmlFor="story-background">世界观与剧情设定（可选）</Label>
-          <Textarea id="story-background" value={background} onChange={event => setBackground(event.target.value)} maxLength={20000} placeholder="地点、人物关系、故事边界与想要发生的事" />
+          <Label htmlFor="story-background">{t('background')}</Label>
+          <Textarea id="story-background" value={background} onChange={event => setBackground(event.target.value)} maxLength={20000} placeholder={t('backgroundPlaceholder')} />
         </div>
         <div className="space-y-2">
-          <Label htmlFor="character-cards">角色卡（可直接修改预设）</Label>
+          <Label htmlFor="character-cards">{t('characterCard')}</Label>
           <Textarea id="character-cards" value={characterText} onChange={event => setCustomCharacter(event.target.value)} maxLength={12000} rows={5} />
         </div>
         <div className="space-y-2">
-          <Label htmlFor="story-opening">开场要求（可直接修改预设）</Label>
+          <Label htmlFor="story-opening">{t('opening')}</Label>
           <Textarea id="story-opening" value={openingText} onChange={event => setCustomOpening(event.target.value)} maxLength={8000} rows={4} />
         </div>
         <div className="space-y-2">
-          <Label htmlFor="advanced-title" className="text-sm font-bold text-stone-900">自定义你的专属书名 (可选)</Label>
+          <Label htmlFor="advanced-title" className="text-sm font-bold text-stone-900">{t('title')}</Label>
           <Input
             id="advanced-title"
             value={title}
             onChange={e => setTitle(e.target.value)}
-            placeholder={`如果不填，默认为: 《与${selectedCharacter.name}的${selectedOpening.label}》`}
+            placeholder={t('titlePlaceholder', { character: selectedCharacter.name, opening: selectedOpening.label })}
             className="h-12 text-sm sm:text-base bg-white font-medium shadow-2xs"
           />
         </div>
 
         <details className="text-xs sm:text-sm text-stone-500 group pt-4">
           <summary className="cursor-pointer font-medium text-stone-700 hover:text-stone-950 inline-flex items-center gap-1 py-1">
-            <span>展开查看传递给 AI 的完整隐秘指令</span>
+            <span>{t('showPrompt')}</span>
             <ChevronRight className="h-4 w-4 transition-transform group-open:rotate-90" />
           </summary>
           <div className="mt-3 rounded-xl border border-stone-200/70 bg-white p-4 font-mono text-xs text-stone-700 whitespace-pre-wrap leading-relaxed shadow-inner">
@@ -213,7 +214,7 @@ export default function AdvancedStoryForm() {
           <div className="flex flex-col space-y-2">
             <h3 className="text-lg font-bold text-amber-900 flex items-center gap-2">
               <span className="animate-spin text-amber-600">🌀</span>
-              正在创建小说，完成后将进入三阶段生成…
+              {t('creating')}
             </h3>
           </div>
         </section>
@@ -224,7 +225,7 @@ export default function AdvancedStoryForm() {
       <div className="space-y-2 pt-2">
         <CreateStorySubmit />
         <p className="text-xs text-stone-400 text-center">
-          第一章分三阶段生成，每阶段先预留 1 点额度，最多预留 3 点；有输出后结算消耗，零输出退回预留。中断时正文会保存在草稿中。
+          {t('costHint')}
         </p>
       </div>
       )}

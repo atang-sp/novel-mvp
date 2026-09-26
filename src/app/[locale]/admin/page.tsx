@@ -6,10 +6,13 @@ import { InviteCodeManager } from './InviteCodeManager'
 import { isAdminUser } from '@/lib/admin-auth'
 import { getSupabaseAdmin } from '@/lib/supabase-admin'
 import { unpublishReportedStory } from './actions'
+import { getLocale, getTranslations } from 'next-intl/server'
 
 export const dynamic = 'force-dynamic'
 
 export default async function AdminDashboard() {
+  const locale = await getLocale()
+  const t = await getTranslations('AdminDashboard')
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
 
@@ -66,15 +69,15 @@ export default async function AdminDashboard() {
       <div className="max-w-5xl mx-auto space-y-8">
         <div className="flex justify-between items-center">
           <div>
-            <h1 className="text-3xl font-bold text-stone-900 tracking-tight">Admin Dashboard</h1>
-            <p className="mt-2 text-stone-500">内测反馈与消耗监控面板</p>
+            <h1 className="text-3xl font-bold text-stone-900 tracking-tight">{t('title')}</h1>
+            <p className="mt-2 text-stone-500">{t('subtitle')}</p>
           </div>
           <Link 
             href="/admin/settings" 
             className="flex items-center gap-2 px-4 py-2 bg-white border border-stone-200 rounded-lg text-sm font-medium text-stone-700 hover:bg-stone-50 shadow-sm"
           >
             <Settings className="w-4 h-4" />
-            配置模型
+            {t('configureModel')}
           </Link>
         </div>
 
@@ -83,14 +86,14 @@ export default async function AdminDashboard() {
           <Link
             href="/admin/users"
             className="group bg-white rounded-2xl border border-stone-200 p-6 shadow-sm flex items-center gap-4 hover:border-blue-300 hover:shadow-md transition-all"
-            aria-label={`查看 ${totalUsers} 位注册用户的详细信息`}
+            aria-label={t('usersAria', { count: totalUsers.toLocaleString(locale) })}
           >
             <div className="p-3 bg-blue-50 text-blue-600 rounded-xl">
               <Users className="w-6 h-6" />
             </div>
             <div className="min-w-0 flex-1">
-              <p className="text-sm font-medium text-stone-500">总注册用户</p>
-              <p className="text-2xl font-bold text-stone-900">{totalUsers}</p>
+              <p className="text-sm font-medium text-stone-500">{t('totalUsers')}</p>
+              <p className="text-2xl font-bold text-stone-900">{totalUsers.toLocaleString(locale)}</p>
             </div>
             <ArrowRight className="w-5 h-5 text-stone-300 group-hover:text-blue-600 group-hover:translate-x-0.5 transition-all" />
           </Link>
@@ -99,8 +102,8 @@ export default async function AdminDashboard() {
               <Zap className="w-6 h-6" />
             </div>
             <div>
-              <p className="text-sm font-medium text-stone-500">总计 API 消耗/生成</p>
-              <p className="text-2xl font-bold text-stone-900">{totalConsumed} 次</p>
+              <p className="text-sm font-medium text-stone-500">{t('totalApiUsage')}</p>
+              <p className="text-2xl font-bold text-stone-900">{t('usageCount', { count: totalConsumed.toLocaleString(locale) })}</p>
             </div>
           </div>
         </div>
@@ -108,19 +111,19 @@ export default async function AdminDashboard() {
         {/* Invite Codes */}
         <InviteCodeManager />
 
-        <section className="rounded-2xl border border-stone-200 bg-white p-6 shadow-sm"><h2 className="mb-4 text-lg font-medium">公开故事举报</h2>{!reports?.length ? <p className="text-sm text-stone-500">暂无待处理举报</p> : <div className="space-y-3">{reports.map(report => <div key={report.id} className="flex items-start justify-between gap-4 rounded-lg border p-3 text-sm"><div><p className="font-medium">{report.reason}</p><p className="text-stone-600">{report.details || '未填写详情'}</p><p className="text-xs text-stone-400">Story {report.story_id}</p></div><form action={unpublishReportedStory.bind(null, report.story_id, report.id)}><button className="rounded bg-red-700 px-3 py-1.5 text-white">立即取消公开</button></form></div>)}</div>}</section>
-        <section className="rounded-2xl border border-stone-200 bg-white p-6 shadow-sm"><h2 className="mb-4 text-lg font-medium">失败的长期记忆任务</h2>{!failedMemoryJobs?.length ? <p className="text-sm text-stone-500">暂无失败任务</p> : <div className="space-y-2">{failedMemoryJobs.map(job => <div key={job.id} className="rounded-lg border p-3 text-xs"><p>Story {job.story_id} · Segment {job.segment_id} · {job.attempts} 次</p><p className="mt-1 text-red-700">{job.last_error}</p></div>)}</div>}</section>
+        <section className="rounded-2xl border border-stone-200 bg-white p-6 shadow-sm"><h2 className="mb-4 text-lg font-medium">{t('reports')}</h2>{!reports?.length ? <p className="text-sm text-stone-500">{t('noReports')}</p> : <div className="space-y-3">{reports.map(report => <div key={report.id} className="flex items-start justify-between gap-4 rounded-lg border p-3 text-sm"><div><p className="font-medium">{report.reason}</p><p className="text-stone-600">{report.details || t('reportDetailsMissing')}</p><p className="text-xs text-stone-400">{t('storyLabel')} {report.story_id}</p></div><form action={unpublishReportedStory.bind(null, report.story_id, report.id, locale)}><button className="rounded bg-red-700 px-3 py-1.5 text-white">{t('unpublish')}</button></form></div>)}</div>}</section>
+        <section className="rounded-2xl border border-stone-200 bg-white p-6 shadow-sm"><h2 className="mb-4 text-lg font-medium">{t('failedMemoryJobs')}</h2>{!failedMemoryJobs?.length ? <p className="text-sm text-stone-500">{t('noFailedMemoryJobs')}</p> : <div className="space-y-2">{failedMemoryJobs.map(job => <div key={job.id} className="rounded-lg border p-3 text-xs"><p>{t('storyLabel')} {job.story_id} · {t('segmentLabel')} {job.segment_id} · {t('attemptCount', { count: job.attempts.toLocaleString(locale) })}</p><p className="mt-1 text-red-700">{job.last_error}</p></div>)}</div>}</section>
 
         {/* Feedbacks */}
         <div className="bg-white rounded-2xl border border-stone-200 shadow-sm overflow-hidden">
           <div className="px-6 py-5 border-b border-stone-200 flex items-center gap-2">
             <MessageSquare className="w-5 h-5 text-stone-400" />
-            <h2 className="text-lg font-medium text-stone-900">最新反馈 (Top 10)</h2>
+            <h2 className="text-lg font-medium text-stone-900">{t('latestFeedback')}</h2>
           </div>
           
           <div className="divide-y divide-stone-200">
             {feedbacks.length === 0 ? (
-              <div className="px-6 py-8 text-center text-stone-500 text-sm">暂无反馈数据</div>
+              <div className="px-6 py-8 text-center text-stone-500 text-sm">{t('noFeedback')}</div>
             ) : (
               feedbacks.map((fb) => (
                 <div key={fb.id} className="px-6 py-4 hover:bg-stone-50 transition-colors">
@@ -131,14 +134,14 @@ export default async function AdminDashboard() {
                         fb.feedback_type === 'thumbs_down' ? 'bg-rose-100 text-rose-800' :
                         'bg-stone-100 text-stone-800'
                       }`}>
-                        {fb.feedback_type === 'thumbs_up' ? '很好' :
-                         fb.feedback_type === 'thumbs_down' ? '较差' : '意见'}
+                        {fb.feedback_type === 'thumbs_up' ? t('positive') :
+                         fb.feedback_type === 'thumbs_down' ? t('negative') : t('suggestion')}
                       </span>
                       <span className="text-sm text-stone-500 text-xs">
-                        {new Date(fb.created_at).toLocaleString('zh-CN')}
+                        {new Date(fb.created_at).toLocaleString(locale)}
                       </span>
                     </div>
-                    <span className="text-xs text-stone-400 font-mono" title="User ID">
+                    <span className="text-xs text-stone-400 font-mono" title={t('userId')}>
                       {fb.user_id.slice(0, 8)}...
                     </span>
                   </div>
@@ -148,7 +151,7 @@ export default async function AdminDashboard() {
                     </p>
                   )}
                   <div className="mt-2 text-xs text-stone-400">
-                    Story ID: {fb.story_id}
+                    {t('storyId')}: {fb.story_id}
                   </div>
                 </div>
               ))

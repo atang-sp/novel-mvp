@@ -5,25 +5,27 @@ import { getSupabaseAdmin } from '@/lib/supabase-admin'
 import { isAdminUser } from '@/lib/admin-auth'
 import { revalidatePath } from 'next/cache'
 import crypto from 'crypto'
+import { getLocalizedMessage } from '@/lib/localized-message'
 
 function generateRandomCode() {
   return crypto.randomBytes(16).toString('hex').toUpperCase()
 }
 
-export async function generateInviteCodes(count: number, initialCredits: number) {
+export async function generateInviteCodes(count: number, initialCredits: number, locale: string) {
+  const t = (key: string) => getLocalizedMessage(locale, 'AdminActions', key)
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
 
   if (!isAdminUser(user)) {
-    throw new Error('无权执行此操作，请重新登录管理员账号。')
+    throw new Error(t('permissionDenied'))
   }
 
   if (!Number.isInteger(count) || count < 1 || count > 100) {
-    throw new Error('生成数量必须是 1 到 100 之间的整数。')
+    throw new Error(t('invalidCount'))
   }
 
   if (!Number.isInteger(initialCredits) || initialCredits < 0 || initialCredits > 100000) {
-    throw new Error('附赠额度必须是 0 到 100000 之间的整数。')
+    throw new Error(t('invalidCredits'))
   }
 
   const adminSupabase = getSupabaseAdmin()
@@ -44,19 +46,20 @@ export async function generateInviteCodes(count: number, initialCredits: number)
 
   if (error) {
     console.error('Failed to generate invite codes', error)
-    throw new Error(`邀请码生成失败：${error.message}`)
+    throw new Error(t('generateFailed'))
   }
 
   revalidatePath('/admin')
   return codes.map(c => c.code)
 }
 
-export async function getRecentInviteCodes() {
+export async function getRecentInviteCodes(locale: string) {
+  const t = (key: string) => getLocalizedMessage(locale, 'AdminActions', key)
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
 
   if (!isAdminUser(user)) {
-    throw new Error('无权读取邀请码，请重新登录管理员账号。')
+    throw new Error(t('permissionDenied'))
   }
 
   const adminSupabase = getSupabaseAdmin()
@@ -69,20 +72,21 @@ export async function getRecentInviteCodes() {
 
   if (error) {
     console.error('Failed to get invite codes', error)
-    throw new Error(`邀请码读取失败：${error.message}`)
+    throw new Error(t('readFailed'))
   }
 
   return data
 }
 
-export async function unpublishReportedStory(storyId: string, reportId: string) {
+export async function unpublishReportedStory(storyId: string, reportId: string, locale: string) {
+  const t = (key: string) => getLocalizedMessage(locale, 'AdminActions', key)
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
-  if (!isAdminUser(user)) throw new Error('无权执行此操作')
+  if (!isAdminUser(user)) throw new Error(t('permissionDenied'))
   const admin = getSupabaseAdmin()
   const { error: storyError } = await admin.from('stories').update({ is_public: false, updated_at: new Date().toISOString() }).eq('id', storyId)
-  if (storyError) throw new Error('取消公开失败')
+  if (storyError) throw new Error(t('unpublishFailed'))
   const { error: reportError } = await admin.from('public_story_reports').update({ status: 'reviewed' }).eq('id', reportId)
-  if (reportError) throw new Error('举报状态更新失败')
+  if (reportError) throw new Error(t('reportUpdateFailed'))
   revalidatePath('/admin')
 }

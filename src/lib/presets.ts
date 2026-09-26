@@ -100,6 +100,16 @@ const localizedCharacterPresets: Record<string, CharacterPreset[]> = {
   ]
 }
 
+const traditionalCharacterMetadata: Record<string, Pick<CharacterPreset, 'name' | 'tags' | 'shortDesc'>> = {
+  senior_rules: { name: '沈見微', tags: ['清冷學姊', '部門總監', '職場規訓', '護短嘴硬'], shortDesc: '清冷俐落的部門副總監，出身紀律管理。嘴上嚴厲，關心都藏在細節裡，相信「好的習慣需要有人帶領」。' },
+  gym_rules: { name: '沈知秋', tags: ['拳館教練', '寫實規訓', '誠實底線', '溫水留燈'], shortDesc: '全國業餘錦標賽冠軍退役後開設拳館。話不多，只說「重來」；關心藏在溫水與毛巾裡。鐵律：「拳台可以輸，人不能說謊。」' },
+  esports_rules: { name: '沈亦瀾', tags: ['電競主帥', '雙軌制度', '瞞傷清算', '嚴厲護短'], shortDesc: '前 KPL 傳奇中路選手轉任教練。表面冷靜毒舌，內心極為縱容護短。公事公開處理，私事關門算清。' },
+  family_rules: { name: '蘇清雅', tags: ['長姊如母', '家規嚴明', '嚴謹照料', '溫柔複盤'], shortDesc: '29 歲的家族長姊，十分重視家規。最厭惡在外惹事後隱瞞，也不接受拿身體與前途開玩笑；懲戒嚴厲，事後會溫柔照料。' },
+  brother_rules: { name: '陸沉', tags: ['鐵面兄長', '戒尺立威', '賞罰分明', '風雨在前'], shortDesc: '32 歲的團隊主心骨，賞罰分明、行事果決。訂下規矩時不留情面，但危機來臨時總會擋在最前面。' },
+}
+
+localizedCharacterPresets['zh-TW'] = localizedCharacterPresets.zh.map(preset => ({ ...preset, ...traditionalCharacterMetadata[preset.id] }))
+
 const localizedOpeningPresets: Record<string, OpeningPreset[]> = {
   zh: [
     {
@@ -167,11 +177,24 @@ const localizedOpeningPresets: Record<string, OpeningPreset[]> = {
   ]
 }
 
+const traditionalOpeningLabels: Record<string, string> = {
+  door_creak: '門縫留燈 · 職場清算',
+  weigh_in_reflection: '體重檢查 · 延後清算',
+  esports_review: '戰術複盤室 · 雙軌清算',
+  desk_confession: '桌邊請罰 · 錯愕認錯',
+  curfew_reckoning: '深夜家規 · 舊帳清算',
+  aftercare_warmth: '懲後照料 · 溫柔收尾',
+}
+
+localizedOpeningPresets['zh-TW'] = localizedOpeningPresets.zh.map(preset => ({ ...preset, label: traditionalOpeningLabels[preset.id] || preset.label }))
+
 export const getCharacterPresets = (locale: string = 'zh'): CharacterPreset[] => {
   const presets = localizedCharacterPresets[locale] || localizedCharacterPresets['en']
   const langPrompt = locale === 'zh'
     ? '【纯训诫声明】全员成年；纯训诫、非性化，无性行为与性暗示；互动以明确双方规矩共识为前提。'
-    : '[Strictly Non-Sexual Discipline] All characters are adults. Strict discipline only, no sexual acts or innuendos. Interactions are based on clear consent to the rules.'
+    : locale === 'zh-TW'
+      ? '【純訓誡聲明】全員成年；純訓誡、非性化，無性行為與性暗示；互動以雙方明確同意規則為前提。'
+      : '[Strictly Non-Sexual Discipline] All characters are adults. Strict discipline only, no sexual acts or innuendos. Interactions are based on clear consent to the rules.'
   
   return presets.map(preset => ({
     ...preset,

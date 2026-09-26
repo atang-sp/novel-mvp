@@ -70,13 +70,14 @@ export function getStoryStarters(locale: string = 'zh'): StoryStarter[] {
 
 export function composeStoryPremise(background: string, characterCards: string, opening: string, locale: string = 'zh') {
   const isZh = locale === 'zh' || locale === 'zh-TW'
+  const isTraditional = locale === 'zh-TW'
   return [
-    isZh ? '[基本设定]' : '[Basic Setting]',
+    isTraditional ? '[基本設定]' : isZh ? '[基本设定]' : '[Basic Setting]',
     background.trim(),
     '',
-    characterCards.trim() && (isZh ? `[角色卡原文]\n${characterCards}` : `[Character Cards]\n${characterCards}`),
+    characterCards.trim() && (isTraditional ? `[角色卡原文]\n${characterCards}` : isZh ? `[角色卡原文]\n${characterCards}` : `[Character Cards]\n${characterCards}`),
     characterCards.trim() && '',
-    isZh ? '[开场要求]' : '[Opening Instruction]',
+    isTraditional ? '[開場要求]' : isZh ? '[开场要求]' : '[Opening Instruction]',
     opening.trim(),
   ].filter(line => Boolean(line)).join('\n')
 }

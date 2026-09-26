@@ -311,8 +311,13 @@ describe('draft conflict UI', () => {
     const dialog = read('src/app/[locale]/stories/[id]/DraftConflictDialog.tsx')
     assert.match(dialog, /local\.sequence|local\.content/, 'dialog must show current draft details')
     assert.match(dialog, /server\.sequence|server\.content/, 'dialog must show other draft details')
-    assert.match(dialog, /保留当前版本/, 'dialog must have keep current button')
-    assert.match(dialog, /使用另一版本/, 'dialog must have use other button')
+    assert.match(dialog, /t\('keep'\)/, 'dialog must translate the keep current button')
+    assert.match(dialog, /t\('useOther'\)/, 'dialog must translate the use other button')
+    for (const locale of ['zh', 'en', 'zh-TW']) {
+      const catalog = JSON.parse(read(`messages/${locale}.json`))
+      assert.ok(catalog.DraftConflictDialog.keep, `${locale} must define the keep current label`)
+      assert.ok(catalog.DraftConflictDialog.useOther, `${locale} must define the use other label`)
+    }
   })
 
   test('handleKeepLocal performs CAS save with server revision', () => {
@@ -329,8 +334,12 @@ describe('draft conflict UI', () => {
   test('local draft is preserved on cloud failure', () => {
     const client = read('src/app/[locale]/stories/[id]/ReaderClient.tsx')
     // On cloud sync failure, must keep local draft (show notice, not clear draft/storage)
-    assert.match(client, /草稿自动暂存失败，请稍后重试；当前正文仍可编辑/,
-      'must explain that the visible draft remains editable after sync failure')
+    assert.match(client, /setNotice\(t\('autoSaveFailed'\)\)/,
+      'must explain in the active language that the visible draft remains editable after sync failure')
+    for (const locale of ['zh', 'en', 'zh-TW']) {
+      const catalog = JSON.parse(read(`messages/${locale}.json`))
+      assert.ok(catalog.Reader.autoSaveFailed, `${locale} must define the cloud sync failure notice`)
+    }
     // localStorage.removeItem only happens in persistDraft (after confirmed DB save) or checkpoint
     // It must NOT be called directly in catch/error handlers of cloud sync
     const cloudSyncBlock = client.match(/saveDraftToCloud[\s\S]{0,800}setNotice/)?.[0] || ''

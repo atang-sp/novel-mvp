@@ -4,6 +4,7 @@ import React, { useState } from 'react'
 import { AlertTriangle, CheckCircle2, XCircle, RotateCcw, ChevronDown, ChevronUp, Wand2, ShieldAlert, BookOpen, Flame, Check } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import type { EvalResult } from '@/lib/eval-judge'
+import { useTranslations } from 'next-intl'
 
 interface CriticPanelProps {
   evalReport: EvalResult | null
@@ -30,6 +31,7 @@ export default function CriticPanel({
   isSaving = false,
   theme = 'paper'
 }: CriticPanelProps) {
+  const t = useTranslations('CriticPanel')
   const [showAllRules, setShowAllRules] = useState(false)
 
   if (!isOpen) return null
@@ -40,11 +42,25 @@ export default function CriticPanel({
   const passings = (evalReport?.evaluations || []).filter(e => !e.violated)
 
   const isNight = theme === 'night'
+  const translateRule = (rule: string) => {
+    switch (rule) {
+      case '缺乏铺垫与设定': return t('ruleSetup')
+      case '逻辑与人体工学硬伤': return t('ruleErgonomics')
+      case '回避光裸': return t('ruleExposure')
+      case '脱裤太痛快/缺乏极致羞耻': return t('ruleShame')
+      case '心理描写单薄/行为降智': return t('rulePsychology')
+      case '流水账报数与注水': return t('rulePacing')
+      case '文风油腻与霸总感': return t('ruleStyle')
+      case '低俗与媚俗': return t('ruleTaste')
+      case '自我重复与复制粘贴': return t('ruleRepetition')
+      default: return rule
+    }
+  }
 
   return (
     <aside
       id="critic-panel"
-      aria-label="毒舌主编面板"
+      aria-label={t('aria')}
       className={`fixed bottom-0 right-0 sm:bottom-6 sm:right-6 z-50 w-full sm:max-w-md rounded-t-2xl sm:rounded-2xl border shadow-2xl backdrop-blur-xl transition-all duration-300 animate-in fade-in slide-in-from-bottom-5 ${
         isNight
           ? 'bg-stone-900/95 border-stone-700/80 text-stone-100 shadow-black/60'
@@ -59,9 +75,9 @@ export default function CriticPanel({
           </div>
           <div>
             <h3 className="text-sm font-bold tracking-tight text-stone-900 dark:text-stone-100 flex items-center gap-2">
-              <span>毒舌主编质检台</span>
+              <span>{t('title')}</span>
               <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-stone-100 dark:bg-stone-800 text-stone-600 dark:text-stone-400 border border-stone-200 dark:border-stone-700">
-                严格 9 条红线
+                {t('redLines')}
               </span>
             </h3>
           </div>
@@ -75,16 +91,16 @@ export default function CriticPanel({
             onClick={onReEvaluate}
             disabled={isEvaluating || isRefining}
             className="h-7 px-2 text-xs text-stone-500 hover:text-stone-900 dark:hover:text-stone-100"
-            title="重新阅卷"
+            title={t('reEvaluateTitle')}
           >
             <RotateCcw className={`w-3.5 h-3.5 mr-1 ${isEvaluating ? 'animate-spin' : ''}`} />
-            {isEvaluating ? '阅卷中...' : '复核'}
+            {isEvaluating ? t('evaluatingShort') : t('review')}
           </Button>
           <button
             id="critic-close-btn"
             onClick={onClose}
             className="p-1.5 text-stone-400 hover:text-stone-700 dark:hover:text-stone-200 rounded-lg hover:bg-stone-100 dark:hover:bg-stone-800 transition-colors"
-            aria-label="关闭主编面板"
+            aria-label={t('close')}
           >
             ✕
           </button>
@@ -98,7 +114,7 @@ export default function CriticPanel({
             <RotateCcw className="w-6 h-6" />
           </div>
           <p className="text-sm font-medium text-stone-700 dark:text-stone-300">
-            主编正在逐字逐句审阅，核查人体工学与物理动作常识...
+            {t('loading')}
           </p>
           <div className="w-48 mx-auto bg-stone-100 dark:bg-stone-800 rounded-full h-1.5 overflow-hidden">
             <div className="bg-gradient-to-r from-amber-500 to-rose-500 h-full w-2/3 animate-pulse rounded-full" />
@@ -122,19 +138,19 @@ export default function CriticPanel({
                 {isPassing ? (
                   <>
                     <CheckCircle2 className="w-4 h-4 text-emerald-500" />
-                    <span className="text-emerald-700 dark:text-emerald-400">本章质检通过 ({finalScore}分)</span>
+                    <span className="text-emerald-700 dark:text-emerald-400">{t('passed', { score: finalScore })}</span>
                   </>
                 ) : (
                   <>
                     <AlertTriangle className="w-4 h-4 text-rose-500" />
-                    <span className="text-rose-700 dark:text-rose-400">{evalReport.reviewStatus === 'incomplete' ? '未完成评审' : `存在扣分红线 (${finalScore}分)`}</span>
+                    <span className="text-rose-700 dark:text-rose-400">{evalReport.reviewStatus === 'incomplete' ? t('incomplete') : t('violations', { score: finalScore })}</span>
                   </>
                 )}
               </div>
               <p className="text-xs text-stone-600 dark:text-stone-400">
                 {isPassing
-                  ? '动作人体工学符合现实、克制冷感、因果逻辑严密。'
-                  : evalReport.reviewStatus === 'incomplete' ? evalReport.feedback : `共命中 ${violations.length} 项红线，建议查看具体问题后修改。`}
+                  ? t('passedDescription')
+                  : evalReport.reviewStatus === 'incomplete' ? evalReport.feedback : t('violationDescription', { count: violations.length })}
               </p>
             </div>
 
@@ -161,7 +177,7 @@ export default function CriticPanel({
                 className="w-full h-10 bg-gradient-to-r from-rose-600 via-rose-500 to-amber-600 hover:from-rose-500 hover:to-amber-500 text-white font-medium text-xs sm:text-sm shadow-md shadow-rose-500/20 transition-all active:scale-[0.98] rounded-xl flex items-center justify-center gap-2"
               >
                 <Wand2 className={`w-4 h-4 ${isRefining ? 'animate-spin' : ''}`} />
-                {isRefining ? '主编正在局部精修中...' : '修复当前问题片段'}
+                {isRefining ? t('refining') : t('refine')}
               </Button>
             )}
 
@@ -176,22 +192,22 @@ export default function CriticPanel({
                 }`}
               >
                 <Check className="w-4 h-4" />
-                {isSaving ? '正在保存章节…' : '保存通过质检的章节'}
+                {isSaving ? t('saving') : t('save')}
               </Button>
             )}
           </div>
 
           {evalReport.literaryScores && (
             <div className="grid grid-cols-3 gap-2 text-center text-xs">
-              {([['文笔', evalReport.literaryScores.prose], ['连续性', evalReport.literaryScores.continuity], ['剧情推进', evalReport.literaryScores.plotProgress]] as const).map(([label, score]) => (
+              {([[t('scoreProse'), evalReport.literaryScores.prose], [t('scoreContinuity'), evalReport.literaryScores.continuity], [t('scorePlot'), evalReport.literaryScores.plotProgress]] as const).map(([label, score]) => (
                 <div key={label} className="rounded-lg border border-stone-200 p-2 dark:border-stone-700"><div>{label}</div><strong>{score}/100</strong></div>
               ))}
             </div>
           )}
           {!!evalReport.continuityIssues?.length && (
             <div className="rounded-lg border border-rose-300 bg-rose-50 p-3 text-xs text-rose-900 dark:bg-rose-950/30 dark:text-rose-200">
-              <strong>连续性与情节门禁</strong>
-              <ul className="mt-2 space-y-1 list-disc pl-4">{evalReport.continuityIssues.map((issue, index) => <li key={`${issue.code}-${index}`}>{issue.detail}{issue.evidence ? `：${issue.evidence}` : ''}</li>)}</ul>
+              <strong>{t('continuityGate')}</strong>
+              <ul className="mt-2 space-y-1 list-disc pl-4">{evalReport.continuityIssues.map((issue, index) => <li key={`${issue.code}-${index}`}>{issue.code === 'MISSING_CONTEXT' ? t('missingContext') : issue.detail}{issue.evidence ? `: ${issue.evidence}` : ''}</li>)}</ul>
             </div>
           )}
 
@@ -200,7 +216,7 @@ export default function CriticPanel({
             <div className="space-y-2">
               <div className="text-xs font-semibold text-rose-500 dark:text-rose-400 flex items-center gap-1">
                 <XCircle className="w-3.5 h-3.5" />
-                <span>扣分明细与原因</span>
+                <span>{t('deductions')}</span>
               </div>
               <div className="space-y-2">
                 {violations.map((item, idx) => (
@@ -211,10 +227,10 @@ export default function CriticPanel({
                     <div className="flex items-center justify-between font-semibold">
                       <span className="text-rose-700 dark:text-rose-300 flex items-center gap-1.5">
                         <ShieldAlert className="w-3.5 h-3.5 text-rose-500" />
-                        {item.rule}
+                        {translateRule(item.rule)}
                       </span>
                       <span className="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-600 dark:text-rose-400 font-bold tabular-nums">
-                        -{item.deduction} 分
+                        -{item.deduction} {t('points')}
                       </span>
                     </div>
                     <p className="text-stone-600 dark:text-stone-300 leading-relaxed pl-5">
@@ -230,7 +246,7 @@ export default function CriticPanel({
           {evalReport.feedback && (
             <div className="p-3.5 rounded-xl bg-stone-100/70 dark:bg-stone-800/60 border border-stone-200/50 dark:border-stone-700/50 text-xs">
               <span className="font-semibold text-stone-800 dark:text-stone-200 block mb-1">
-                💬 主编辛辣寄语：
+                💬 {t('feedback')}
               </span>
               <p className="italic text-stone-600 dark:text-stone-400 leading-relaxed">
                 “{evalReport.feedback}”
@@ -248,7 +264,7 @@ export default function CriticPanel({
               >
                 <span className="flex items-center gap-1.5">
                   <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
-                  <span>已过审规则 ({passings.length} 项)</span>
+                  <span>{t('passingRules', { count: passings.length })}</span>
                 </span>
                 {showAllRules ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
               </button>
@@ -262,7 +278,7 @@ export default function CriticPanel({
                       title={item.detail}
                     >
                       <span className="text-emerald-500 font-bold">✓</span>
-                      <span className="truncate">{item.rule}</span>
+                      <span className="truncate">{translateRule(item.rule)}</span>
                     </div>
                   ))}
                 </div>
@@ -273,7 +289,7 @@ export default function CriticPanel({
           {/* Footer Note */}
           <div className="pt-2 border-t border-stone-200/40 dark:border-stone-800/50 flex items-center gap-1.5 text-[11px] text-stone-400">
             <BookOpen className="w-3.5 h-3.5 text-stone-400 shrink-0" />
-            <span>定稿保存后将自动提取伤情与新规矩至 Lorebook 记忆库。</span>
+            <span>{t('memoryNote')}</span>
           </div>
         </div>
       )}

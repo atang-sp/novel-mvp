@@ -3,6 +3,7 @@ const { chromium } = require('playwright')
 const http = require('node:http')
 const path = require('node:path')
 const assert = require('node:assert/strict')
+const browserIntlFixture = require('./browser-intl-fixture.cjs')
 
 const root = path.resolve(__dirname, '..')
 process.env.LD_LIBRARY_PATH = [path.join(process.env.HOME || '', '.local/lib'), process.env.LD_LIBRARY_PATH].filter(Boolean).join(':')
@@ -14,7 +15,7 @@ process.env.LD_LIBRARY_PATH = [path.join(process.env.HOME || '', '.local/lib'), 
     createRoot(document.getElementById('root')).render(<LorebookPanel storyId="00000000-0000-4000-8000-000000000001" onClose={() => {}} />);
   `, loader: 'tsx', resolveDir: root }, bundle: true, write: false, format: 'iife', jsx: 'automatic',
   alias: { '@': root + '/src' },
-  plugins: [{ name: 'mock-supabase', setup(build) {
+  plugins: [browserIntlFixture(), { name: 'mock-supabase', setup(build) {
     build.onResolve({ filter: /utils\/supabase\/client$/ }, () => ({ path: 'client', namespace: 'fixture' }))
     build.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({ loader: 'js', contents: `
       const cards = [{ id: 'one', name: '沈见微', aliases: [], category: 'character', content: '冷静，守规矩。', pinned: false, entity_state: {} }];
@@ -52,7 +53,7 @@ process.env.LD_LIBRARY_PATH = [path.join(process.env.HOME || '', '.local/lib'), 
     await removeButton.waitFor()
     assert.equal(await removeButton.isVisible(), true)
     await page.getByRole('button', { name: '编辑设定卡：沈见微' }).click()
-    await page.getByPlaceholder('描述具体设定，越具体越好...').fill('冷静，而且愿意解释规则。')
+    await page.getByPlaceholder('描述具体设定，越具体越好…').fill('冷静，而且愿意解释规则。')
     await page.getByRole('button', { name: '保存', exact: true }).click()
     await page.getByText('冷静，而且愿意解释规则。').waitFor()
     await page.getByRole('button', { name: '全局常驻：沈见微' }).click()
@@ -61,7 +62,7 @@ process.env.LD_LIBRARY_PATH = [path.join(process.env.HOME || '', '.local/lib'), 
     assert.equal(await pinned.getAttribute('aria-pressed'), 'true')
     await page.getByRole('button', { name: '新增设定卡片' }).click()
     await page.getByPlaceholder('如：张三').fill('林澈')
-    await page.getByPlaceholder('描述具体设定，越具体越好...').fill('第一人称主角。')
+    await page.getByPlaceholder('描述具体设定，越具体越好…').fill('第一人称主角。')
     await page.getByRole('checkbox').check()
     await page.getByRole('button', { name: '保存', exact: true }).click()
     await page.getByRole('button', { name: '取消常驻：林澈' }).waitFor()

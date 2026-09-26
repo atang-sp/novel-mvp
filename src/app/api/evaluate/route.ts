@@ -14,6 +14,7 @@ const requestSchema = z.object({
   storyId: z.string().uuid().optional(),
   sequence: z.number().int().positive().optional(),
   replacementSegmentId: z.string().uuid().optional(),
+  locale: z.enum(['zh', 'zh-TW', 'en']).optional(),
   content: z.string().max(50000).optional(),
   text: z.string().max(50000).optional(),
 }).refine(data => !!(data.content?.trim() || data.text?.trim()), {
@@ -41,9 +42,14 @@ export async function POST(request: Request) {
   let contextComplete = false
   let serialState: SerialState | null = null
   let reviewedMemorySequence = 0
+  let outputLocale: 'zh' | 'zh-TW' | 'en' = parsed.data.locale || 'zh'
   if (parsed.data.storyId && parsed.data.sequence) {
     const { data: story } = await supabase.from('stories').select('settings, last_memory_sequence').eq('id', parsed.data.storyId).eq('user_id', user.id).single()
     if (!story) return Response.json({ error: 'STORY_NOT_FOUND' }, { status: 404 })
+    if (!parsed.data.locale) {
+      const savedLocale = (story.settings as Record<string, unknown>)?.language
+      if (savedLocale === 'zh' || savedLocale === 'zh-TW' || savedLocale === 'en') outputLocale = savedLocale
+    }
     let rawState: unknown = (story.settings as Record<string, unknown>)?.serialState
     if (parsed.data.replacementSegmentId) {
       const { data: segment } = await supabase.from('story_segments').select('id').eq('id', parsed.data.replacementSegmentId).eq('story_id', parsed.data.storyId).eq('sequence', parsed.data.sequence).single()
@@ -70,10 +76,15 @@ export async function POST(request: Request) {
   }
 
   try {
+    const languageInstruction = outputLocale === 'en'
+      ? 'Write every user-facing explanation, feedback field, and rule detail in English. Keep each rule field exactly equal to its canonical Chinese rule name from the prompt. Copy evidence quotes exactly from the story text and keep them in the original language.'
+      : outputLocale === 'zh-TW'
+        ? '所有面向使用者的說明、評語與規則細節都請使用繁體中文。rule 欄位必須保留提示中指定的標準中文規則名稱。證據引文須逐字引用正文，並保留原文語言。'
+        : '所有面向使用者的说明、评语与规则细节都请使用简体中文。rule 字段必须保留提示中指定的标准中文规则名称。证据引文须逐字引用正文，并保留原文语言。'
     const response = await generateText({
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       model: ai.model as any,
-      system: EVAL_JUDGE_PROMPT,
+      system: `${EVAL_JUDGE_PROMPT}\n\n${languageInstruction}`,
       prompt: `请对以下小说文本进行严格质检打分，并给出剧情推进及承诺兑现的正文原句证据。不得把未发生的情节算作已完成。\n\n[全书约束及本章计划]\n${serialState ? planContext(serialState, parsed.data.sequence!) : '无'}\n\n[本章正文]\n${rawText}\n\n必须填写 literaryScores 和 plotEvidence。plotEvidence.quote 直接复制正文中唯一的剧情推进原句；resolvedPromises 对每个已兑现的到期承诺填写原 ID 和兑现原句。不得用概述代替引文。`,
       temperature: 0.1,
       abortSignal: AbortSignal.timeout(110000),
@@ -116,13 +127,18 @@ export async function POST(request: Request) {
     })
   } catch (error) {
     console.error('[eval.run]', error instanceof Error ? error.message : 'unknown error')
+    const incompleteMessage = outputLocale === 'en'
+      ? 'Review did not finish. The review timed out, could not be parsed, or lacked evidence. Please try again.'
+      : outputLocale === 'zh-TW'
+        ? '複核未完成：可能逾時、解析失敗或證據不足，請重試。'
+        : '评审未完成：可能超时、解析失败或证据不足，请重试。'
     return Response.json({
       reviewStatus: 'incomplete',
       base_score: 100,
       evaluations: [],
       final_score: 0,
-      feedback: '未完成评审：评审超时、解析失败或证据不足，请重试。',
-      continuityIssues: [{ code: 'REVIEW_FAILED', detail: '未完成评审', blocking: true }],
+      feedback: incompleteMessage,
+      continuityIssues: [{ code: 'REVIEW_FAILED', detail: incompleteMessage, blocking: true }],
       needsRevision: true,
     }, { status: 200 })
   }

@@ -1,8 +1,9 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useCallback } from 'react'
 import { Key, Copy, Plus, Loader2, Check } from 'lucide-react'
 import { generateInviteCodes, getRecentInviteCodes } from './actions'
+import { useLocale, useTranslations } from 'next-intl'
 
 type InviteCode = {
   code: string
@@ -13,6 +14,8 @@ type InviteCode = {
 }
 
 export function InviteCodeManager() {
+  const locale = useLocale()
+  const t = useTranslations('InviteCodeManager')
   const [codes, setCodes] = useState<InviteCode[]>([])
   const [isLoading, setIsLoading] = useState(true)
   const [isGenerating, setIsGenerating] = useState(false)
@@ -26,47 +29,47 @@ export function InviteCodeManager() {
   const [batchCopied, setBatchCopied] = useState(false)
   const [notice, setNotice] = useState<{ type: 'success' | 'error', message: string } | null>(null)
   
-  const fetchCodes = async () => {
+  const fetchCodes = useCallback(async () => {
     setIsLoading(true)
     try {
-      const data = await getRecentInviteCodes()
+      const data = await getRecentInviteCodes(locale)
       setCodes(data)
     } catch (e) {
       console.error(e)
       setNotice({
         type: 'error',
-        message: e instanceof Error ? e.message : '邀请码读取失败，请稍后重试。',
+        message: e instanceof Error ? e.message : t('readFailed'),
       })
     } finally {
       setIsLoading(false)
     }
-  }
+  }, [locale, t])
 
   useEffect(() => {
-    fetchCodes()
-  }, [])
+    void fetchCodes()
+  }, [fetchCodes])
 
   const handleGenerate = async () => {
     if (!Number.isInteger(count) || count <= 0 || count > 100) {
-      setNotice({ type: 'error', message: '生成数量必须是 1 到 100 之间的整数。' })
+      setNotice({ type: 'error', message: t('invalidCount') })
       return
     }
     if (!Number.isInteger(credits) || credits < 0 || credits > 100000) {
-      setNotice({ type: 'error', message: '附赠额度必须是 0 到 100000 之间的整数。' })
+      setNotice({ type: 'error', message: t('invalidCredits') })
       return
     }
 
     setNotice(null)
     setIsGenerating(true)
     try {
-      const generatedCodes = await generateInviteCodes(count, credits)
+      const generatedCodes = await generateInviteCodes(count, credits, locale)
       await fetchCodes()
-      setNotice({ type: 'success', message: `已成功生成 ${generatedCodes.length} 个邀请码。` })
+      setNotice({ type: 'success', message: t('generated', { count: generatedCodes.length.toLocaleString(locale) }) })
     } catch (e) {
       console.error(e)
       setNotice({
         type: 'error',
-        message: e instanceof Error ? e.message : '邀请码生成失败，请稍后重试。',
+        message: e instanceof Error ? e.message : t('generateFailed'),
       })
     } finally {
       setIsGenerating(false)
@@ -92,7 +95,7 @@ export function InviteCodeManager() {
       <div className="px-6 py-5 border-b border-stone-200 flex items-center justify-between">
         <div className="flex items-center gap-2">
           <Key className="w-5 h-5 text-amber-500" />
-          <h2 className="text-lg font-medium text-stone-900">邀请码管理 (Beta 内测)</h2>
+          <h2 className="text-lg font-medium text-stone-900">{t('title')}</h2>
         </div>
         <button
           onClick={copyUnused}
@@ -100,14 +103,14 @@ export function InviteCodeManager() {
           className="text-xs text-stone-500 hover:text-stone-900 flex items-center gap-1 bg-stone-100 px-3 py-1.5 rounded-lg transition-colors disabled:opacity-40"
         >
           {batchCopied ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-          {batchCopied ? '已复制到剪贴板' : '一键复制未使用的邀请码'}
+          {batchCopied ? t('copied') : t('copyUnused')}
         </button>
       </div>
 
       <div className="p-6 border-b border-stone-100 bg-stone-50/50">
         <div className="flex flex-wrap items-end gap-4">
           <div className="space-y-1.5">
-            <label className="text-xs font-medium text-stone-500">生成数量</label>
+            <label className="text-xs font-medium text-stone-500">{t('countLabel')}</label>
             <input 
               type="number" 
               min={1}
@@ -119,7 +122,7 @@ export function InviteCodeManager() {
             />
           </div>
           <div className="space-y-1.5">
-            <label className="text-xs font-medium text-stone-500">附赠额度 (生成次数)</label>
+            <label className="text-xs font-medium text-stone-500">{t('creditsLabel')}</label>
             <input 
               type="number" 
               min={0}
@@ -136,7 +139,7 @@ export function InviteCodeManager() {
             className="h-[38px] px-5 bg-stone-900 text-white rounded-lg text-sm font-medium hover:bg-stone-800 transition-colors flex items-center gap-2 disabled:opacity-50"
           >
             {isGenerating ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
-            批量生成
+            {isGenerating ? t('generating') : t('generate')}
           </button>
         </div>
         {notice && (
@@ -158,16 +161,16 @@ export function InviteCodeManager() {
         {isLoading ? (
           <div className="p-8 text-center text-stone-400"><Loader2 className="w-5 h-5 animate-spin mx-auto" /></div>
         ) : codes.length === 0 ? (
-          <div className="p-8 text-center text-stone-500 text-sm">暂无邀请码，请生成。</div>
+          <div className="p-8 text-center text-stone-500 text-sm">{t('empty')}</div>
         ) : (
           <table className="w-full text-left border-collapse">
             <thead className="sticky top-0 bg-white/95 backdrop-blur text-xs font-medium text-stone-500 border-b border-stone-200">
               <tr>
-                <th className="px-6 py-3">邀请码</th>
-                <th className="px-6 py-3">状态</th>
-                <th className="px-6 py-3">附赠额度</th>
-                <th className="px-6 py-3">创建时间</th>
-                <th className="px-6 py-3">操作</th>
+                <th className="px-6 py-3">{t('code')}</th>
+                <th className="px-6 py-3">{t('status')}</th>
+                <th className="px-6 py-3">{t('credits')}</th>
+                <th className="px-6 py-3">{t('createdAt')}</th>
+                <th className="px-6 py-3">{t('actions')}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-stone-100 text-sm">
@@ -180,16 +183,16 @@ export function InviteCodeManager() {
                       <span className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium ${
                         isUsed ? 'bg-stone-100 text-stone-500' : 'bg-emerald-100 text-emerald-700'
                       }`}>
-                        {isUsed ? '已使用' : '未使用'}
+                        {isUsed ? t('used') : t('unused')}
                       </span>
                     </td>
-                    <td className="px-6 py-3 text-stone-600">{c.initial_credits}</td>
-                    <td className="px-6 py-3 text-stone-500 text-xs">{new Date(c.created_at).toLocaleString('zh-CN')}</td>
+                    <td className="px-6 py-3 text-stone-600">{c.initial_credits.toLocaleString(locale)}</td>
+                    <td className="px-6 py-3 text-stone-500 text-xs">{new Date(c.created_at).toLocaleString(locale)}</td>
                     <td className="px-6 py-3">
                       <button 
                         onClick={() => copyToClipboard(c.code)}
                         className="text-stone-400 hover:text-stone-900 transition-colors"
-                        title="复制"
+                        title={t('copy')}
                       >
                         {copiedCode === c.code ? <Check className="w-4 h-4 text-emerald-600" /> : <Copy className="w-4 h-4" />}
                       </button>

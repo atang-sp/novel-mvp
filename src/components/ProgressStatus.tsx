@@ -2,8 +2,11 @@
 
 import { useEffect, useState } from 'react'
 import { BookOpen, PenLine } from 'lucide-react'
+import { useLocale, useTranslations } from 'next-intl'
 
 export default function ProgressStatus({ label, hint, compact = false, activeText = false }: { label: string; hint: string; compact?: boolean; activeText?: boolean }) {
+  const locale = useLocale()
+  const t = useTranslations('ProgressStatus')
   const [seconds, setSeconds] = useState(0)
 
   useEffect(() => {
@@ -27,13 +30,13 @@ export default function ProgressStatus({ label, hint, compact = false, activeTex
         </span>
       </div>
       <p className="mt-2">{hint}</p>
-      <p className="mt-1 text-xs text-stone-500" aria-live="off">{activeText ? '已生成' : '已等待'} {seconds} 秒</p>
+      <p className="mt-1 text-xs text-stone-500" aria-live="off">{activeText ? t('generated') : t('waiting')} {seconds.toLocaleString(locale)} {t('seconds')}</p>
       <div aria-hidden="true" className="mt-4 h-1 overflow-hidden rounded-full bg-amber-100">
         <div className="writing-sweep h-full w-1/3 rounded-full bg-amber-400" />
       </div>
       {seconds >= 30 && !activeText && (
         <p role="status" className="mt-2 text-amber-700">
-          等待时间较长，尚未收到完成确认。请勿重复提交；如有错误会在页面显示。
+          {t('longWait')}
         </p>
       )}
     </div>
