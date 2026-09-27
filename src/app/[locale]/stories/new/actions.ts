@@ -30,6 +30,7 @@ async function createStoryRecord(formData: FormData): Promise<{ id: string } | {
   const styleId = String(formData.get('styleId') || '')
   const elementIds = formData.getAll('elementIds').map(String)
   const notes = String(formData.get('notes') || '').trim()
+  const storyLength = String(formData.get('storyLength') || 'long')
   
   if (mode === 'quick') {
     const preset = buildQuickStory(pairingId, styleId, elementIds, language)
@@ -57,6 +58,7 @@ async function createStoryRecord(formData: FormData): Promise<{ id: string } | {
         user_id: user.id,
         settings: {
           creationMode: mode,
+          storyLength,
           ...(mode === 'quick' ? { pairingId, styleId, elementIds, notes } : {}),
           characterCards,
           opening,

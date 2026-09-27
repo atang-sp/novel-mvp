@@ -170,6 +170,24 @@ export default function AdvancedStoryForm() {
         </div>
       </section>
 
+      <section className="space-y-4 rounded-2xl border border-stone-200/90 bg-white p-6 sm:p-8 shadow-xs">
+        <div>
+          <h2 className="text-base sm:text-lg font-bold text-stone-900 flex items-center gap-2">
+            <BookOpen className="h-4 w-4 text-amber-700" /> {t('storyLength') || '篇幅'}
+          </h2>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 pt-2">
+          <label className="flex items-center space-x-3 p-4 border border-stone-200 rounded-xl cursor-pointer hover:bg-stone-50 has-[:checked]:border-amber-600 has-[:checked]:bg-amber-50/50">
+            <input type="radio" name="storyLength" value="long" defaultChecked className="text-amber-600 focus:ring-amber-500 w-4 h-4" />
+            <span className="text-sm font-medium text-stone-700">{t('lengthLong') || '长篇小说 (注重世界观和细致铺垫)'}</span>
+          </label>
+          <label className="flex items-center space-x-3 p-4 border border-stone-200 rounded-xl cursor-pointer hover:bg-stone-50 has-[:checked]:border-amber-600 has-[:checked]:bg-amber-50/50">
+            <input type="radio" name="storyLength" value="short" className="text-amber-600 focus:ring-amber-500 w-4 h-4" />
+            <span className="text-sm font-medium text-stone-700">{t('lengthShort') || '短篇小说 (精简设定，直奔主题)'}</span>
+          </label>
+        </div>
+      </section>
+
       <section className="space-y-4 rounded-2xl border border-stone-200/90 bg-[#fffdf9] p-6 sm:p-8 shadow-sm">
         <div className="space-y-2">
           <Label htmlFor="story-background">{t('background')}</Label>

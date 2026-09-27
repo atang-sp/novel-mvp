@@ -41,7 +41,17 @@ Please strictly adhere to the following core creation guidelines:
     return `[${name}] (${category}): ${content}\nState: ${JSON.stringify(state || {})}`
   },
 
-  buildGenerationPrompt({ premise, longTermOutline, loreText, priorText, instruction, continuation, variantInstruction, sequence, lengthRange }) {
+  buildGenerationPrompt({ premise, longTermOutline, loreText, priorText, instruction, continuation, variantInstruction, sequence, lengthRange, storyLength }) {
+    let finalLengthRange = lengthRange;
+    let lengthNote = '';
+    
+    if (storyLength === 'short') {
+      lengthNote = 'This is a short story, please get straight to the point and streamline the world-building.';
+      finalLengthRange = 'approx. 2000 words';
+    } else {
+      lengthNote = 'This is a long novel, please focus on detailed world-building and setup.';
+      finalLengthRange = 'approx. 5000-8000 words';
+    }
     return `[Worldview & Initial Premise]\n${premise || 'None'}
 
 [Long-term Outline]\n${longTermOutline || 'None'}
@@ -55,18 +65,31 @@ Please strictly adhere to the following core creation guidelines:
 ${continuation ? `[Already Generated Text for this Chapter]\n${continuation}\nContinue writing from the breakpoint without repeating the existing text.` : ''}
 
 ${variantInstruction}
-Write only Chapter ${sequence}. Length should be approximately ${lengthRange}. Focus on advancing one main scene. Strictly implement the creation guidelines: maintain realistic anchors, strict causal logic, the 3-stage psychological shift, and restrained cold, short sentences. Stick to the non-sexual disciplinary theme.`
+${lengthNote}
+Write only Chapter ${sequence}. Length should be: ${finalLengthRange}. Focus on advancing one main scene. Strictly implement the creation guidelines: maintain realistic anchors, strict causal logic, the 3-stage psychological shift, and restrained cold, short sentences. Stick to the non-sexual disciplinary theme.`
   },
 
 
-  buildMultiStagePrompt({ stage, premise, instruction, context }) {
+  buildMultiStagePrompt({ stage, premise, instruction, context, storyLength }) {
     let stageInstruction = '';
-    if (stage === 1) {
-      stageInstruction = '[Stage 1: Setup and hidden tension]\nBuild a realistic setting. Show the dominator\'s authority and the protagonist\'s hidden guilt/fear without any actual punishment. STRICT RULE: Stop immediately. No hitting or stripping allowed.';
-    } else if (stage === 2) {
-      stageInstruction = '[Stage 2: Confrontation and breakdown]\nLies are exposed. The protagonist tries to resist but breaks down. STRICT RULE: Still no hitting, but high pressure physical contact (e.g. holding shoulder) is allowed. Stop immediately.';
-    } else if (stage === 3) {
-      stageInstruction = '[Stage 3: Punishment]\nExecute the punishment strictly with logical physical details, cold tone, and extreme shame. Release the built-up tension.';
+    const isShort = storyLength === 'short';
+
+    if (isShort) {
+      if (stage === 1) {
+        stageInstruction = '[Stage 1: Setup and hidden tension]\nStreamline the world-building, jump straight to the point. Show authority and hidden guilt/fear without actual punishment. STRICT RULE: Stop immediately. No hitting or stripping allowed.';
+      } else if (stage === 2) {
+        stageInstruction = '[Stage 2: Confrontation and breakdown]\nLies are exposed. The protagonist tries to resist but breaks down. STRICT RULE: Still no hitting, but high pressure physical contact (e.g. holding shoulder) is allowed. Stop immediately.';
+      } else if (stage === 3) {
+        stageInstruction = '[Stage 3: Punishment]\nExecute the punishment strictly with logical physical details, cold tone, and extreme shame. Release the built-up tension.';
+      }
+    } else {
+      if (stage === 1) {
+        stageInstruction = '[Stage 1: World-building and daily life]\nBuild a realistic setting and show the protagonist\'s daily life. As the first chapter of a long novel, STRICT RULE: No hitting or stripping allowed. Just set up the background and characters.';
+      } else if (stage === 2) {
+        stageInstruction = '[Stage 2: Authority and tension]\nIntroduce the dominator naturally, showing absolute authority. The protagonist may feel fear or harbor illusions. STRICT RULE: No hitting. Focus on psychological pressure in daily interactions.';
+      } else if (stage === 3) {
+        stageInstruction = '[Stage 3: Rules and foreshadowing]\nEstablish the rules through a small incident; lay the groundwork for a future mistake. Leave suspense. STRICT RULE: No stripping or physical punishment here. End with a sense of impending storm.';
+      }
     }
     return `[World & Characters]\n${premise}\n\n[Author Request]\n${instruction}\n\n${context ? `[Previous context]\n${context}\n\nContinue smoothly.` : ''}\n\n${stageInstruction}`;
   },

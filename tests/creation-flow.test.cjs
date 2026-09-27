@@ -31,16 +31,19 @@ function form(fields) {
   return data
 }
 
-test('quick creation preserves the chosen relationship, style, scene and custom notes', async () => {
-  const { pairings, styles, scenarios } = getQuickStoryPresets('zh')
+test('quick creation preserves the chosen relationship, style, elements and custom notes', async () => {
+  const { pairings, styles, elements } = getQuickStoryPresets('zh')
   const { createStoryForGeneration, saved } = creator()
-  const result = await createStoryForGeneration(form({ creationMode: 'quick', pairingId: pairings[0].id,
-    styleId: styles[5].id, scenarioId: scenarios[5].id, notes: '加入一场真诚的道歉。' }))
+  const f = form({ creationMode: 'quick', pairingId: pairings[0].id,
+    styleId: styles[5].id, notes: '加入一场真诚的道歉。' })
+  f.append('elementIds', elements[0].id)
+  const result = await createStoryForGeneration(f)
   assert.deepEqual(result, { id: 'story-1' })
   assert.equal(saved().settings.creationMode, 'quick')
   assert.match(saved().premise, /加入一场真诚的道歉/)
   assert.match(saved().premise, /温柔修复/)
-  assert.equal(saved().title, '共同的期限')
+  assert.match(saved().premise, new RegExp(elements[0].prompt))
+  assert.equal(saved().title, `${pairings[0].names} 的故事`)
 })
 
 test('advanced creation persists edited character, opening and world setting', async () => {

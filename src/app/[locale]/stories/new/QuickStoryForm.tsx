@@ -42,6 +42,12 @@ export default function QuickStoryForm() {
     <label className="block space-y-2 text-sm font-medium">{t('style')}
       <select name="styleId" className="w-full rounded-lg border border-stone-300 p-3" required>{styles.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}</select>
     </label>
+    <label className="block space-y-2 text-sm font-medium">{t('storyLength') || '篇幅'}
+      <select name="storyLength" className="w-full rounded-lg border border-stone-300 p-3" required>
+        <option value="long">{t('lengthLong') || '长篇小说 (细致铺垫，节奏缓慢)'}</option>
+        <option value="short">{t('lengthShort') || '短篇小说 (直入主题，节奏紧凑)'}</option>
+      </select>
+    </label>
     <fieldset className="block space-y-2 text-sm font-medium">
       <legend>{t('elements') || '涉及到的元素'}</legend>
       <div className="grid grid-cols-2 gap-2 mt-2">

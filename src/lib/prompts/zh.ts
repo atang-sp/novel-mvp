@@ -46,7 +46,18 @@ export const zhPromptProvider: PromptProvider = {
     return `【${name}】(${category})：${content}\n状态：${JSON.stringify(state || {})}`
   },
 
-  buildGenerationPrompt({ premise, longTermOutline, loreText, priorText, instruction, continuation, variantInstruction, sequence, lengthRange }) {
+  buildGenerationPrompt({ premise, longTermOutline, loreText, priorText, instruction, continuation, variantInstruction, sequence, lengthRange, storyLength }) {
+    let finalLengthRange = lengthRange;
+    let lengthNote = '';
+    
+    if (storyLength === 'short') {
+      lengthNote = '这是一篇短篇小说，请直奔主题，精简世界观和背景设定的描写。';
+      finalLengthRange = '约 2000 字';
+    } else {
+      lengthNote = '这是一篇长篇小说，请注重世界观的细致铺垫和背景设定。';
+      finalLengthRange = '约 5000-8000 字';
+    }
+    
     return `[世界观与初始背景]\n${premise || '无'}
 
 [长期大纲]\n${longTermOutline || '无'}
@@ -60,34 +71,49 @@ export const zhPromptProvider: PromptProvider = {
 ${continuation ? `[本章已生成正文]\n${continuation}\n从断点续写，不重复已有文字。` : ''}
 
 ${variantInstruction}
-只创作第 ${sequence} 章，篇幅约 ${lengthRange}，围绕一个主要场景推进。严格落实创作宝典铁律：保持现实锚点、严密因果逻辑、心理三阶与克制冷感短句，坚持纯训诫非性化。`
+${lengthNote}
+只创作第 ${sequence} 章，篇幅要求：${finalLengthRange}，围绕一个主要场景推进。严格落实创作宝典铁律：保持现实锚点、严密因果逻辑、心理三阶与克制冷感短句，坚持纯训诫非性化。`
   },
 
-  buildMultiStagePrompt({ stage, premise, instruction, context, loreText, priorChapterSummary }) {
+  buildMultiStagePrompt({ stage, premise, instruction, context, loreText, priorChapterSummary, storyLength }) {
     let stageInstruction = '';
-    if (stage === 1) {
-      stageInstruction = `【阶段一核心要求：日常铺垫与心虚隐瞒】
-- 目标：建立极具现实感的世界观和职场/生活日常；展示支配者的威严；细致刻画主角犯错后的侥幸、隐瞒，以及蛛丝马迹暴露时的心虚和战战兢兢。
-- 篇幅：约 2000 字。
-- 【严格红线】：本次输出必须在此刻戛然而止，严禁出现任何实质性的体罚、脱衣动作。仅可进行高压铺垫，违规将导致输出失败。`;
-    } else if (stage === 2) {
-      stageInstruction = `【阶段二核心要求：错愕、对峙与心理防线崩溃】
+    const isShort = storyLength === 'short';
+
+    if (isShort) {
+      if (stage === 1) {
+        stageInstruction = `【阶段一核心要求：铺垫与心虚隐瞒】
+- 目标：精简世界观与日常铺垫，快速切入正题；展示支配者的威严；细致刻画主角犯错后的侥幸、隐瞒，以及蛛丝马迹暴露时的心虚和战战兢兢。
+- 篇幅：约 1000 字。
+- 【严格红线】：本次输出必须在此刻戛然而止，严禁出现任何实质性的体罚、脱衣动作。仅可进行高压铺垫。`;
+      } else if (stage === 2) {
+        stageInstruction = `【阶段二核心要求：错愕、对峙与心理防线崩溃】
 - 目标：谎言被无情拆穿；铁证如山时的错愕；主角下意识的嘴硬辩解与抗拒；支配者用沉默或冰冷的规矩彻底击溃主角的心理防线。
+- 篇幅：约 1000 字。
+- 【严格红线】：本次输出必须在此刻戛然而止，依然严禁正式开打，但允许有极度压迫感的肢体接触。`;
+      } else if (stage === 3) {
+        stageInstruction = `【阶段三核心要求：极致羞耻与清算落地】
+- 目标：极度难堪的请罚过程；彻底剥夺底线后的屈辱；以及冷感、克制、物理逻辑严密的惩罚过程。
+- 篇幅：约 1500 字。
+- 【要求】：释放前两段积累的张力，开始实质惩罚。`;
+      }
+    } else {
+      // 长篇小说第一章（不打，主写设计和设定）
+      if (stage === 1) {
+        stageInstruction = `【阶段一核心要求：世界观与日常展现】
+- 目标：细致铺陈极具现实感的世界观和背景设定；带出主角的日常生活与工作状态；通过细节建立场景的真实质感。
 - 篇幅：约 2000 字。
-- 【严格红线】：本次输出必须在此刻戛然而止，依然严禁正式开打，但允许有极度压迫感的肢体接触（如按住肩膀、戒尺挑起下巴等）。
-- 【业界神作标杆参考】请体会并模仿这种令人窒息的压迫感与心理战：
-  “『数据事故，侥幸瞒报。』她一字一字地说，手指在桌面上轻叩了两下，『两条。你自己说，哪条更重。』我张了张嘴。空调出风口就在头顶，冷风灌进衬衫，后背却全是汗。下午四点我发现数据对不上，第一反应是偷偷改回去……那三秒比现在这间屋子还让人窒息。『瞒报。』我听见自己的声音干涩得像砂纸。”`;
-    } else if (stage === 3) {
-      stageInstruction = `【阶段三核心要求：极致羞耻与清算落地】
-- 目标：极度难堪的请罚过程；死死攥着裤腰不放的被动与战栗；彻底剥夺底线后的屈辱；以及冷感、克制、物理逻辑严密的惩罚过程（短句、留白、悬账比落尺更折磨）。
+- 【严格红线】：本章作为长篇第一章，切忌操之过急。严禁出现任何体罚、脱衣动作，只需写好背景与人物出场。`;
+      } else if (stage === 2) {
+        stageInstruction = `【阶段二核心要求：支配者的威严与两人张力】
+- 目标：自然引入支配者角色，通过简单的互动、指令或气场，展现其绝对的权威与不留情面的作风；主角对其敬畏但又可能带有小聪明或侥幸心理。
+- 篇幅：约 2000 字。
+- 【严格红线】：同样严禁正式开打或严厉审问，着重写日常互动中的心理压迫感与阶级感。`;
+      } else if (stage === 3) {
+        stageInstruction = `【阶段三核心要求：规则的确立与危机伏笔】
+- 目标：通过某件小事明确两人之间的“规矩”；主角可能在无意中触碰了红线或埋下了即将犯错的伏笔；用压迫感结束本章。
 - 篇幅：约 2500 字。
-- 【要求】：释放前两段积累的张力，必须严格执行脱下内裤、暴露光裸肌肤并执行实质惩罚的设定。
-- 【极其严格的逻辑红线】：惩罚过程中的计数与规则必须如同机器般严密。如果是“报错从头来”，一旦主角报错、吞音或受不住打断，必须描写主角带着绝望、泣音重新从“一”开始报数，严禁数字逻辑断层。严禁“攥拳打手心”等违背常理的动作描写。
-- 【反注水与节奏把控】：严禁出现机械式的连续报数凑字数（如“一、二、三...二十”每一两下开一行）。对于漫长的受罚过程，必须采用留白、蒙太奇或时间流逝感的描写（如“打到第十二下时…”、“后半程的痛感已经连成了一片…”），重点写痛感的累积和心理防线的崩溃。
-- 【业界神作标杆参考】请体会并模仿以下文字的质感和节奏：
-  “『继续。』她的声音没有任何起伏。我把裤子褪到膝盖。空调冷风直接扑上大腿，激起一层细密的鸡皮疙瘩。感觉到她的目光落在我后腰上，像一根针。『内裤也脱。』手指勾住内裤边缘，布料贴着皮肤往下卷，空气贴上来的凉意让我整个人绷紧了。光裸的皮肤彻底暴露在视线里。我弯下腰，双手撑住桌面，指尖死死抠着红木边缘。”
-  “第一下落下。啪。清脆，短促，像鞭子抽在空气里。疼痛延迟了半秒才炸开。我攥紧桌沿，指甲盖发白。『一。』”
-  “『刚才那个三，尾音吞了。从头来。』她戒尺压住那块红透的皮肉。我脑子嗡的一声，绝望地咽下带血气的唾沫，『一。』”`;
+- 【要求】：作为首章结尾，留下悬念。严禁在此刻开始脱衣或实质性的暴力惩罚，只需让读者感受到风暴降至的紧张感。`;
+      }
     }
 
     return `${loreText ? `[全书世界观与状态记忆库]\n${loreText}\n\n` : ''}${priorChapterSummary ? `[上一章前情提要]\n${priorChapterSummary}\n\n` : ''}[世界观与角色设定]

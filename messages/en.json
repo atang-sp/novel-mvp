@@ -70,7 +70,7 @@
   "NewStoryPage": {
     "backToLibrary": "Back to Library",
     "wizardBadge": "Novel Setup Wizard",
-    "title": "Start a New Long-form Novel",
+    "title": "Start a New Novel",
     "description": "Set up your character roster and story opening, and AI will generate a complete and immersive first chapter for you in milliseconds."
   },
   "Footer": {
@@ -97,7 +97,7 @@
     "reload": "Reload",
     "title": "My Story Library",
     "description": "Your private space for long-form writing. Revisit a story, continue writing, or share it with readers.",
-    "newStory": "New Long-form Story",
+    "newStory": "New Story",
     "projects": "Stories started",
     "books": "stories",
     "chapters": "Chapters completed",
@@ -133,7 +133,10 @@
     "createError": "Could not create the story. Please try again.",
     "costHint": "Chapter 1 is generated in three stages. One credit is reserved per stage, up to three; credits are charged after output and refunded if there is none. Interrupted text stays in your draft.",
     "creating": "Creating your story and starting the three-stage generation…",
-    "elements": "Involved Elements (Multi-select)"
+    "elements": "Involved Elements (Multi-select)",
+    "storyLength": "Length",
+    "lengthLong": "Long-form Novel (Detailed world-building and slow pace)",
+    "lengthShort": "Short Story (Straight to the point, fast pace)"
   },
   "AdvancedStoryForm": {
     "stepCharacter": "Step 1: Choose your characters",
@@ -148,6 +151,9 @@
     "showPrompt": "Show the full instructions sent to the AI",
     "createError": "Could not create the story. Please try again.",
     "creating": "Creating your story. Three-stage generation will begin when it is ready…",
+    "storyLength": "Length",
+    "lengthLong": "Long-form Novel (Detailed world-building and slow pace)",
+    "lengthShort": "Short Story (Straight to the point, fast pace)",
     "costHint": "Chapter 1 is generated in three stages. One credit is reserved per stage, up to three; credits are charged after output and refunded if there is none. Interrupted text stays in your draft.",
     "defaultTitle": "{character}: {opening}"
   },
@@ -253,7 +259,7 @@
     "previous": "Previous chapter",
     "next": "Next chapter",
     "report": "Report this story",
-    "ctaTitle": "Enjoyed this story? Create your own long-form novel with AI",
+    "ctaTitle": "Enjoyed this story? Create your own story with AI",
     "ctaDescription": "Build a world, tailor your characters, and guide each chapter. No writing experience needed. Start your novel in one click.",
     "ctaButton": "Start creating for free →",
     "chapterLabel": "CHAPTER {sequence}",

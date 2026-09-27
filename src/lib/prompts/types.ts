@@ -15,6 +15,7 @@ export interface PromptProvider {
     variantInstruction: string;
     sequence: number;
     lengthRange: string;
+    storyLength?: 'long' | 'short';
   }): string;
   
   buildMultiStagePrompt(params: {
@@ -24,6 +25,7 @@ export interface PromptProvider {
     context?: string;
     loreText?: string;
     priorChapterSummary?: string;
+    storyLength?: 'long' | 'short';
   }): string;
   
   getSuggestPlotPrompt(content: string): string;

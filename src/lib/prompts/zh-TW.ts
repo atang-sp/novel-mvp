@@ -45,7 +45,17 @@ export const zhTWPromptProvider: PromptProvider = {
     return `【${name}】(${category})：${content}\n狀態：${JSON.stringify(state || {})}`
   },
 
-  buildGenerationPrompt({ premise, longTermOutline, loreText, priorText, instruction, continuation, variantInstruction, sequence, lengthRange }) {
+  buildGenerationPrompt({ premise, longTermOutline, loreText, priorText, instruction, continuation, variantInstruction, sequence, lengthRange, storyLength }) {
+    let finalLengthRange = lengthRange;
+    let lengthNote = '';
+    
+    if (storyLength === 'short') {
+      lengthNote = '這是一篇短篇小說，請直奔主題，精簡世界觀和背景設定的描寫。';
+      finalLengthRange = '約 2000 字';
+    } else {
+      lengthNote = '這是一篇長篇小說，請注重世界觀的細緻鋪墊和背景設定。';
+      finalLengthRange = '約 5000-8000 字';
+    }
     return `[世界觀與初始背景]\n${premise || '無'}
 
 [長期大綱]\n${longTermOutline || '無'}
@@ -59,19 +69,33 @@ export const zhTWPromptProvider: PromptProvider = {
 ${continuation ? `[本章已生成正文]\n${continuation}\n從斷點續寫，不重複已有文字。` : ''}
 
 ${variantInstruction}
-請務必使用繁體中文。只創作第 ${sequence} 章，篇幅約 ${lengthRange}，圍繞一個主要場景推進。嚴格落實創作寶典鐵律：保持現實錨點、嚴密因果邏輯、心理三階與克制冷感短句，堅持純訓誡非性化。`
+${lengthNote}
+請務必使用繁體中文。只創作第 ${sequence} 章，篇幅要求：${finalLengthRange}，圍繞一個主要場景推進。嚴格落實創作寶典鐵律：保持現實錨點、嚴密因果邏輯、心理三階與克制冷感短句，堅持純訓誡非性化。`
   },
 
 
-  buildMultiStagePrompt({ stage, premise, instruction, context }) {
+  buildMultiStagePrompt({ stage, premise, instruction, context, storyLength }) {
     let stageInstruction = '';
-    if (stage === 1) {
-      stageInstruction = '【階段一核心要求：日常鋪墊與心虛隱瞞】\n建立極具現實感的世界觀和日常；展示支配者的威嚴；細緻刻畫主角犯錯後的僥倖與心虛。嚴禁任何實質體罰。';
-    } else if (stage === 2) {
-      stageInstruction = '【階段二核心要求：錯愕、對峙與心理防線崩潰】\n謊言被拆穿，主角下意識嘴硬與抗拒，隨後心理防線崩潰。嚴禁開打，允許高壓肢體接觸。';
-    } else if (stage === 3) {
-      stageInstruction = '【階段三核心要求：極致羞恥與清算落地】\n釋放前兩段積累的張力，嚴格執行脫下內褲、暴露光裸肌膚並執行實質懲罰的設定。';
+    const isShort = storyLength === 'short';
+
+    if (isShort) {
+      if (stage === 1) {
+        stageInstruction = '【階段一核心要求：鋪墊與心虛隱瞞】\n精簡世界觀與日常鋪墊，快速切入正題；展示支配者的威嚴；細緻刻畫主角犯錯後的僥倖與心虛。嚴禁任何實質體罰。';
+      } else if (stage === 2) {
+        stageInstruction = '【階段二核心要求：錯愕、對峙與心理防線崩潰】\n謊言被拆穿，主角下意識嘴硬與抗拒，隨後心理防線崩潰。嚴禁開打，允許高壓肢體接觸。';
+      } else if (stage === 3) {
+        stageInstruction = '【階段三核心要求：極致羞恥與清算落地】\n釋放前兩段積累的張力，開始實質懲罰。';
+      }
+    } else {
+      if (stage === 1) {
+        stageInstruction = '【階段一核心要求：世界觀與日常展現】\n細緻鋪陳極具現實感的世界觀和背景設定；帶出主角的日常生活與工作狀態。作為長篇第一章，嚴禁任何體罰或脫衣動作，只需寫好背景與人物出場。';
+      } else if (stage === 2) {
+        stageInstruction = '【階段二核心要求：支配者的威嚴與兩人張力】\n自然引入支配者角色，展現其絕對的權威；主角對其敬畏或抱有僥倖。嚴禁正式開打，著重寫日常互動中的心理壓迫感。';
+      } else if (stage === 3) {
+        stageInstruction = '【階段三核心要求：規則的確立與危機伏筆】\n通過小事明確兩人之間的“規矩”；埋下主角即將犯錯的伏筆。作為首章結尾，留下懸念。嚴禁在此刻開始脫衣或實質性的暴力懲罰。';
+      }
     }
+    
     return `[世界觀與角色設定]\n${premise}\n\n[作者特定要求]\n${instruction}\n\n${context ? `[已生成的前序情節]\n${context}\n\n請順滑續寫，不要重複。` : ''}\n\n${stageInstruction}`;
   },
 

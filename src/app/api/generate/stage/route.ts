@@ -119,6 +119,7 @@ export async function POST(request: Request) {
     instruction: opening,
     context: input.context,
     loreText: `${loreText}\n\n[全书约束及本章专属计划]\n${serialContext}`,
+    storyLength: (settings.storyLength as 'long' | 'short') || 'long',
   }) + (input.partial ? `\n\n[本阶段已生成的正文]\n${input.partial}\n\n请只从断点继续本阶段，不重复已有正文。` : '')
   const encoder = new TextEncoder()
   let hadOutput = false
@@ -145,7 +146,7 @@ export async function POST(request: Request) {
         const result = streamText({
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           model: provider.model as any, system: prompts.getSystemPrompt(), prompt,
-          temperature: 0.7, maxOutputTokens: input.stage === 3 ? 5000 : 4000,
+          temperature: 0.7, maxOutputTokens: 8192,
           maxRetries: 0,
           abortSignal: AbortSignal.any([request.signal, deadline]),
         })

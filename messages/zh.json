@@ -70,7 +70,7 @@
   "NewStoryPage": {
     "backToLibrary": "返回我的书库",
     "wizardBadge": "小说立项向导",
-    "title": "立项一部新的长篇小说",
+    "title": "立项一部新的小说",
     "description": "设定角色阵容与故事开局，AI 将为你毫秒级生成结构完整、文笔沉浸的第一章。"
   },
   "Footer": {
@@ -96,9 +96,9 @@
     "errorCode": "错误代码：{code}",
     "reload": "重新加载",
     "title": "我的小说书库",
-    "description": "你的私人长篇创作空间。随时回看、接着写，或一键分享给读者。",
-    "newStory": "新建长篇小说",
-    "projects": "已立项长篇",
+    "description": "你的私人创作空间。随时回看、接着写，或一键分享给读者。",
+    "newStory": "新建小说",
+    "projects": "已立项",
     "books": "部",
     "chapters": "已完稿章节",
     "chapterUnit": "章",
@@ -133,7 +133,10 @@
     "createError": "创建小说失败，请重试。",
     "costHint": "第一章分三阶段生成，每阶段预留 1 点；有输出后结算消耗，零输出退回预留。中断时正文保存在草稿中。",
     "creating": "正在创建小说并进入三阶段生成…",
-    "elements": "涉及到的元素 (可多选)"
+    "elements": "涉及到的元素 (可多选)",
+    "storyLength": "篇幅",
+    "lengthLong": "长篇小说 (细致铺垫，节奏缓慢)",
+    "lengthShort": "短篇小说 (直入主题，节奏紧凑)"
   },
   "AdvancedStoryForm": {
     "stepCharacter": "第一步：抽取专属互动角色",
@@ -148,6 +151,9 @@
     "showPrompt": "展开查看传递给 AI 的完整隐秘指令",
     "createError": "创建小说失败，请稍后重试。",
     "creating": "正在创建小说，完成后将进入三阶段生成…",
+    "storyLength": "篇幅",
+    "lengthLong": "长篇小说 (注重世界观和细致铺垫)",
+    "lengthShort": "短篇小说 (精简设定，直奔主题)",
     "costHint": "第一章分三阶段生成，每阶段先预留 1 点额度，最多预留 3 点；有输出后结算消耗，零输出退回预留。中断时正文会保存在草稿中。",
     "defaultTitle": "《与{character}的{opening}》"
   },
@@ -253,7 +259,7 @@
     "previous": "上一章",
     "next": "下一章",
     "report": "举报此故事",
-    "ctaTitle": "喜欢这部小说？用 AI 创作属于你的长篇故事",
+    "ctaTitle": "喜欢这部小说？用 AI 创作属于你的故事",
     "ctaDescription": "零门槛设定世界观、定制人物性格与章节走向。无需写作经验，一键开启你的网文作家之旅。",
     "ctaButton": "免费开始创作 →",
     "chapterLabel": "CHAPTER {sequence}",

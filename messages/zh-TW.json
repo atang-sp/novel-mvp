@@ -70,7 +70,7 @@
   "NewStoryPage": {
     "backToLibrary": "返回我的書庫",
     "wizardBadge": "小說立項向導",
-    "title": "立項一部新的長篇小說",
+    "title": "立項一部新的小說",
     "description": "設定角色陣容與故事開局，AI 將為你毫秒級生成結構完整、文筆沉浸的第一章。"
   },
   "Footer": {
@@ -96,9 +96,9 @@
     "errorCode": "錯誤代碼：{code}",
     "reload": "重新載入",
     "title": "我的小說書庫",
-    "description": "你的私人長篇創作空間。隨時回看、接著寫，或一鍵分享給讀者。",
-    "newStory": "新增長篇小說",
-    "projects": "已立項長篇",
+    "description": "你的私人創作空間。隨時回看、接著寫，或一鍵分享給讀者。",
+    "newStory": "新增小說",
+    "projects": "已立項",
     "books": "部",
     "chapters": "已完成章節",
     "chapterUnit": "章",
@@ -133,7 +133,10 @@
     "createError": "建立小說失敗，請重試。",
     "costHint": "第一章分三階段生成，每階段預留 1 點，最多預留 3 點；有輸出後結算消耗，沒有輸出則退還。中斷時正文會保存在草稿中。",
     "creating": "正在建立小說並進入三階段生成…",
-    "elements": "涉及到的元素 (可多選)"
+    "elements": "涉及到的元素 (可多選)",
+    "storyLength": "篇幅",
+    "lengthLong": "長篇小說 (細緻鋪墊，節奏緩慢)",
+    "lengthShort": "短篇小說 (直入主題，節奏緊湊)"
   },
   "AdvancedStoryForm": {
     "stepCharacter": "第一步：抽取專屬互動角色",
@@ -148,6 +151,9 @@
     "showPrompt": "展開查看傳送給 AI 的完整指令",
     "createError": "建立小說失敗，請稍後重試。",
     "creating": "正在建立小說，完成後將進入三階段生成…",
+    "storyLength": "篇幅",
+    "lengthLong": "長篇小說 (注重世界觀和細緻鋪墊)",
+    "lengthShort": "短篇小說 (精簡設定，直奔主題)",
     "costHint": "第一章分三階段生成，每階段先預留 1 點額度，最多預留 3 點；有輸出後結算消耗，沒有輸出則退還。中斷時正文會保存在草稿中。",
     "defaultTitle": "《與{character}的{opening}》"
   },
