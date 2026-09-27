@@ -29,6 +29,8 @@ test('editorial review uses actual deductions instead of the model total', async
     base_score: 100, final_score: 100, evaluations: rules, feedback: '请补足铺垫。',
     literaryScores: { prose: 90, continuity: 90, plotProgress: 90 },
     plotEvidence: { quote: '我核对了原始凭证', resolvedPromises: [] },
+    paragraphComments: [{ paragraph: 1, quote: '我核对了原始凭证', issue: '缺少必要铺垫', suggestion: '补充核对前的具体原因', severity: 'major' }],
+    requestAdherence: { followed: true, detail: '已按设定核对凭证。' },
   })
   assert.equal(result.final_score, 80)
   assert.equal(result.needsRevision, true)
@@ -40,6 +42,8 @@ test('editorial review rejects a missing or malformed rule instead of reporting 
       base_score: 100, final_score: 100, evaluations: rules, feedback: '已经通过。',
       literaryScores: { prose: 90, continuity: 90, plotProgress: 90 },
       plotEvidence: { quote: '我核对了原始凭证', resolvedPromises: [] },
+      paragraphComments: [],
+      requestAdherence: { followed: true, detail: '没有遗漏要求。' },
     })
     assert.equal(result.reviewStatus, 'incomplete')
     assert.equal(result.needsRevision, true)

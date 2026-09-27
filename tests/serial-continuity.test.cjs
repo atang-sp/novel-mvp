@@ -164,6 +164,25 @@ test('a 100-point model score with false plot evidence cannot pass', () => {
   assert.throws(() => validateEvalEvidence({ ...valid, plotEvidence: { quote: '我核对了凭证', resolvedPromises: [], localArcPayoffQuote: '并未出现的目标兑现' } }, '我核对了凭证。'), /Incomplete evaluation evidence/)
 })
 
+test('paragraph comments must point to an exact quote in the numbered paragraph', () => {
+  const content = '第一段写了特定事件。\n\n第二段写了另一件事。'
+  const base = {
+    final_score: 90, evaluations: [], feedback: '第二段需要具体化。',
+    literaryScores: { prose: 80, continuity: 90, plotProgress: 85 },
+    plotEvidence: { quote: '第一段写了特定事件', resolvedPromises: [] },
+  }
+  const comment = { paragraph: 2, quote: '第二段写了另一件事', issue: '事件没有结果', suggestion: '写出结果', severity: 'major' }
+  assert.equal(validateEvalEvidence({ ...base, paragraphComments: [comment] }, content).paragraphComments[0].paragraph, 2)
+  assert.throws(() => validateEvalEvidence({ ...base, paragraphComments: [{ ...comment, paragraph: 1 }] }, content), /Invalid paragraph review evidence/)
+  assert.throws(() => validateEvalEvidence({ ...base, paragraphComments: [{ ...comment, quote: '正文没有的内容' }] }, content), /Invalid paragraph review evidence/)
+})
+
+test('a missed user requirement blocks approval even with a high score', () => {
+  assert.equal(checkNeedsRevision({ reviewStatus: 'complete', final_score: 100,
+    requestAdherence: { followed: false, detail: '主角没有按设定说明动机。' },
+    plotEvidence: { quote: '正文', resolvedPromises: [] } }), true)
+})
+
 test('serial chapter review requires exact evidence for the goal, every beat, and every payoff', () => {
   const content = 'I found the signed ledger. I matched the entries against the bank copy. The missing transfer was confirmed.'
   const plan = { objective: 'confirm the missing transfer', beats: ['find the signed ledger', 'compare both copies'], requiredPayoffs: ['identify the missing transfer'] }

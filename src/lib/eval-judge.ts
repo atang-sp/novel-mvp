@@ -5,6 +5,18 @@ export interface EvalItem {
   deduction: number
 }
 
+export interface ParagraphComment {
+  paragraph: number
+  quote: string
+  issue: string
+  suggestion: string
+  severity: 'blocking' | 'major' | 'minor'
+}
+
+export function reviewParagraphs(content: string): string[] {
+  return content.replace(/\r\n?/g, '\n').split(/\n[ \t]*\n/).map(item => item.trim()).filter(Boolean)
+}
+
 export interface PlanEvidence {
   objectiveQuote: string
   beats: { beat: string; quote: string }[]
@@ -22,6 +34,8 @@ export interface EvalResult {
   evaluations: EvalItem[]
   final_score: number
   feedback: string
+  requestAdherence?: { followed: boolean; detail: string }
+  paragraphComments?: ParagraphComment[]
   needsRevision?: boolean
   reviewStatus?: 'complete' | 'incomplete'
   literaryScores?: { prose: number; continuity: number; plotProgress: number }
@@ -75,14 +89,17 @@ export const EVAL_JUDGE_PROMPT = `你是一个极其严苛、拥有极其敏锐�
   "literaryScores": { "prose": 0, "continuity": 0, "plotProgress": 0 },
   "plotEvidence": { "quote": "能证明本章剧情推进的正文原句", "resolvedPromises": [{ "id": "兑现的承诺ID", "quote": "兑现的正文原句" }], "localArcPayoffQuote": "若五章局部目标已兑现，填正文原句；否则省略" },
   "planEvidence": { "objectiveQuote": "支撑本章目标的正文原句", "beats": [{ "beat": "计划中的节拍原文", "quote": "对应正文原句" }], "requiredPayoffs": [{ "payoff": "计划中的必需回收点原文", "quote": "对应正文原句" }] },
+  "paragraphComments": [{ "paragraph": 1, "quote": "该段中的正文原句", "issue": "具体问题及其与用户设定/章节目标的冲突", "suggestion": "可执行的局部修改建议", "severity": "blocking|major|minor" }],
+  "requestAdherence": { "followed": true, "detail": "核查原始设定、本章指令和相关设定卡后的具体结论；有遗漏须指出要求原文及落空原因" },
   "feedback": "总体评价与修改建议"
 }
-文学分数分别衡量文笔、跨章连续性和剧情推进，各为0到100。缺少前情证据时不得给连续性满分，应说明证据不足。`
+按空行分段，从 1 编号。paragraphComments 只写有问题的段落，同一段可有多条意见；没有问题时返回空数组。每条 quote 必须逐字来自所指段落，issue 要说明具体问题，suggestion 要提出该段可执行的改法。重点检查是否照顾用户原始设定、明确指令，以及相邻段落和前章的套路重复。文学分数分别衡量文笔、跨章连续性和剧情推进，各为0到100。缺少前情证据时不得给连续性满分，应说明证据不足。`
 
 export const REVISION_PROMPT = `你是小说精修编辑。只修改评审指出问题的唯一片段；若问题贯穿整章，才修改当前章。保留其他正文、事实、日期、人物身份与承诺，并在修改后重新评审。`
 
 export function checkNeedsRevision(evalData: Partial<EvalResult>): boolean {
   if (evalData.reviewStatus === 'incomplete' || evalData.final_score == null || !Number.isFinite(evalData.final_score)) return true
+  if (evalData.requestAdherence?.followed === false) return true
   if (!evalData.plotEvidence?.quote) return true
   if (evalData.continuityIssues?.some(issue => issue.blocking)) return true
   if (evalData.literaryScores && (evalData.literaryScores.continuity < 70 || evalData.literaryScores.plotProgress < 65)) return true
@@ -99,6 +116,23 @@ export function checkNeedsRevision(evalData: Partial<EvalResult>): boolean {
 export function validateEvalEvidence(value: unknown, content: string, chapterPlan?: EvaluationChapterPlan): EvalResult {
   if (!value || typeof value !== 'object') throw new Error('Evaluation is not an object')
   const result = value as EvalResult
+  if (result.requestAdherence !== undefined && (typeof result.requestAdherence?.followed !== 'boolean' ||
+    typeof result.requestAdherence.detail !== 'string' || !result.requestAdherence.detail.trim() ||
+    result.requestAdherence.detail.length > 2000)) throw new Error('Invalid request adherence review')
+  if (result.paragraphComments !== undefined) {
+    const paragraphs = reviewParagraphs(content)
+    if (Array.isArray(result.paragraphComments)) for (const item of result.paragraphComments) {
+      if (item && Number.isInteger(item.paragraph) && item.paragraph >= 1 && item.paragraph <= paragraphs.length && typeof item.quote === 'string') {
+        item.quote = exactSourceQuote(paragraphs[item.paragraph - 1], item.quote) || item.quote
+      }
+    }
+    if (!Array.isArray(result.paragraphComments) || result.paragraphComments.length > 40 || result.paragraphComments.some(item =>
+      !item || !Number.isInteger(item.paragraph) || item.paragraph < 1 || item.paragraph > paragraphs.length ||
+      typeof item.quote !== 'string' || !item.quote.trim() || item.quote.length > 500 || !paragraphs[item.paragraph - 1].includes(item.quote) ||
+      typeof item.issue !== 'string' || !item.issue.trim() || item.issue.length > 2000 ||
+      typeof item.suggestion !== 'string' || !item.suggestion.trim() || item.suggestion.length > 2000 ||
+      !['blocking', 'major', 'minor'].includes(item.severity))) throw new Error('Invalid paragraph review evidence')
+  }
   if (result.plotEvidence) {
     const evidence = result.plotEvidence
     evidence.quote = exactSourceQuote(content, evidence.quote || '') || evidence.quote

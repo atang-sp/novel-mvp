@@ -83,6 +83,9 @@ if (fs.existsSync(localLib)) {
       res.end(); return;
     }
     if (req.url === '/api/suggest-plot') { res.setHeader('Content-Type', 'application/json'); res.end('[]'); return; }
+    if (req.url === '/api/stories/00000000-0000-4000-8000-000000000001/settings') {
+      res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify({ premise: '两位成年朋友在雨夜重逢。', outline: '第二章揭开旧信。' })); return;
+    }
     if (req.url.startsWith('/api/memory?')) { res.setHeader('Content-Type', 'application/json'); res.end('{"status":"complete"}'); return; }
     if (req.url === '/api/evaluate') {
       reviews++;
@@ -92,6 +95,8 @@ if (fs.existsSync(localLib)) {
         : reviewMode === 'needs-revision' ? {
           ...reviewPayload(70, '问题片段需要修改'), needsRevision: true,
           evaluations: [{ rule: '缺乏铺垫与设定', violated: true, detail: '草稿片段需要修改', deduction: 30 }],
+          paragraphComments: [{ paragraph: 1, quote: '草稿片段需要修改', issue: '缺少具体事件', suggestion: '补充事件起因', severity: 'major' }],
+          requestAdherence: { followed: false, detail: '草稿没有落实具体要求。' },
         } : { final_score: 0, base_score: 100, evaluations: [], feedback: '未完成评审，请重试。', reviewStatus: 'incomplete', needsRevision: true });
       return;
     }
@@ -118,6 +123,12 @@ if (fs.existsSync(localLib)) {
       console.error('reader did not mount:', await page.locator('body').innerText(), errors);
       throw error;
     });
+    await page.locator('#story-settings-btn').click();
+    const settingsPanel = page.getByRole('dialog', { name: '我的设定' });
+    await settingsPanel.getByText('两位成年朋友在雨夜重逢。').waitFor();
+    await settingsPanel.getByText('第二章揭开旧信。').waitFor();
+    await settingsPanel.getByRole('button', { name: '关闭我的设定' }).click();
+    assert.match(await page.locator('#critic-toggle-btn').innerText(), /生成逐段意见/);
     const saved = () => page.getByText('本章已保存，可以继续创作。', { exact: true }).waitFor();
     const count = () => page.evaluate(() => JSON.parse(localStorage.getItem('chapters')).length);
     const saveCurrentDraft = async () => {
@@ -248,6 +259,7 @@ if (fs.existsSync(localLib)) {
     assert.equal(pendingReviews[1].input.sequence, 12);
     sendReview(pendingReviews[1].res, reviewPayload(92, '当前章节的复核'));
     await page.locator('#critic-panel').getByText('当前章节的复核').waitFor();
+    assert.equal(await page.locator('#critic-re-eval-btn').count(), 0, 'completed review must not offer another generation for unchanged text');
     sendReview(pendingReviews[0].res, reviewPayload(96, '旧章节的复核'));
     await delay(250);
     assert.equal(await page.locator('#critic-panel').getByText('旧章节的复核').count(), 0);
@@ -263,6 +275,8 @@ if (fs.existsSync(localLib)) {
     await page.getByText('草稿片段需要修改。后续事实保持一致。').waitFor();
     await page.locator('#critic-toggle-btn').click();
     await page.locator('#critic-auto-refine-btn').waitFor();
+    await page.locator('#critic-panel').getByText('缺少具体事件').waitFor();
+    await page.locator('#critic-panel').getByRole('button', { name: '定位正文' }).click();
     await page.locator('#critic-auto-refine-btn').click();
     await page.getByRole('alert').getByText(/无法唯一定位/).waitFor();
     assert.equal(await page.locator('article').getByText('草稿片段需要修改。后续事实保持一致。').count(), 1);

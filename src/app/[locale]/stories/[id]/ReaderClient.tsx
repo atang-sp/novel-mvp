@@ -15,7 +15,8 @@ import GachaPanel from './GachaPanel'
 import LorebookPanel from './LorebookPanel'
 import DraftConflictDialog from './DraftConflictDialog'
 import CriticPanel from './CriticPanel'
-import type { EvalResult } from '@/lib/eval-judge'
+import StorySettingsPanel from './StorySettingsPanel'
+import { reviewParagraphs, type EvalResult } from '@/lib/eval-judge'
 import type { CloudDraft } from './actions'
 import { filterProse } from '@/lib/prose-filter'
 import { findUniqueSelectedSpan, replaceSourceSpan, type SourceSpan } from '@/lib/selection-rewrite'
@@ -37,7 +38,7 @@ type EditSelection = { text: string; source: string; span: SourceSpan | null; se
 const multiStageMarker = /^MULTI_STAGE:([123]):(\d+)$/
 const incompleteReview = (message: string): EvalResult => ({ base_score: 100, evaluations: [], final_score: 0, feedback: message, needsRevision: true, reviewStatus: 'incomplete' })
 
-export default function ReaderClient({ storyId, title, initialSegments, initialChapterCount, initialLatestSequence, initialCloudDraft, premise, initAutoStart, initMultiStage, initialChapter, initialIsPublic = false, initialMemoryUpdate = null }: {
+export default function ReaderClient({ storyId, title, initialSegments, initialChapterCount, initialLatestSequence, initialCloudDraft, premise, initialOutline = '', initAutoStart, initMultiStage, initialChapter, initialIsPublic = false, initialMemoryUpdate = null }: {
   storyId: string
   title: string
   initialSegments: Segment[]
@@ -45,6 +46,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   initialLatestSequence?: number
   initialCloudDraft?: { id: string; content: string; prompt: string; sequence: number; revision: number; device_id: string } | null
   premise: string
+  initialOutline?: string
   initAutoStart?: boolean
   initMultiStage?: boolean
   initialChapter?: number
@@ -82,6 +84,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const [isShareOpen, setIsShareOpen] = useState(false)
   const [isExportOpen, setIsExportOpen] = useState(false)
   const [isLorebookOpen, setIsLorebookOpen] = useState(false)
+  const [isSettingsOpen, setIsSettingsOpen] = useState(false)
   const [isPublic, setIsPublic] = useState(initialIsPublic)
   const [theme, setTheme] = useState<'paper' | 'eye' | 'night'>('paper')
   const [fontSize, setFontSize] = useState<'sm' | 'base' | 'lg'>('base')
@@ -455,7 +458,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     return true
   }, [storyId, storageKey, selectChapter, setCompletion, fetchSuggestions, isPublic, latestSequence, t])
 
-  const runEvaluation = useCallback(async (text: string, saved?: { id: string; sequence: number }, draftTarget?: { id: string; sequence: number }): Promise<EvalResult | null> => {
+  const runEvaluation = useCallback(async (text: string, saved?: { id: string; sequence: number }, draftTarget?: { id: string; sequence: number; prompt?: string }): Promise<EvalResult | null> => {
     const requestId = ++evaluationRequestId.current
     const sourceId = saved?.id || draftTarget?.id || draft?.id || null
     const sequence = saved?.sequence || draftTarget?.sequence || draft?.sequence || latestSequence + 1
@@ -476,7 +479,10 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       const res = await fetch('/api/evaluate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text, storyId, locale, sequence, ...(saved ? { replacementSegmentId: saved.id } : {}) }),
+        body: JSON.stringify({ text, storyId, locale, sequence,
+          instruction: !saved && !multiStageMarker.test(draftTarget?.prompt || draft?.prompt || '') && (draftTarget?.prompt || draft?.prompt) !== '[Multi-stage auto generation]'
+            ? (draftTarget?.prompt || draft?.prompt || '').slice(0, 4000) : '',
+          ...(saved ? { replacementSegmentId: saved.id } : {}) }),
       })
       if (res.ok) {
         const data = await res.json() as EvalResult
@@ -497,7 +503,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     } finally {
       if (requestId === evaluationRequestId.current) setIsEvaluating(false)
     }
-  }, [storyId, draft?.id, draft?.sequence, latestSequence, locale, t])
+  }, [storyId, draft?.id, draft?.sequence, draft?.prompt, latestSequence, locale, t])
 
   const handleRefine = useCallback(async () => {
     if (!draft || isRefining || isSaving || reviewAndSaveInFlight.current || evalResult?.reviewStatus !== 'complete' || evaluatedSourceId !== draft.id || evaluatedContent !== draftText.trim()) return
@@ -1010,6 +1016,11 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
 
   return (
     <>
+    <button type="button" onClick={() => setIsSettingsOpen(true)}
+      className="fixed bottom-4 left-4 z-40 flex items-center gap-1.5 rounded-full border border-amber-300 bg-white/95 px-3 py-2 text-xs font-semibold text-amber-900 shadow-lg backdrop-blur hover:bg-amber-50"
+      aria-label={t('mySettings')}>
+      <BookOpen className="h-3.5 w-3.5" />{t('mySettings')}
+    </button>
     <div className="space-y-5 pb-48 sm:pb-32">
       <div className="flex flex-wrap items-center justify-between gap-3 text-sm text-stone-500">
         <div className="flex items-center gap-2">
@@ -1067,6 +1078,15 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
           </div>
 
           <Button
+            id="story-settings-btn"
+            variant="outline"
+            size="sm"
+            onClick={() => setIsSettingsOpen(true)}
+            className="h-8 gap-1.5 text-xs text-stone-700"
+          >
+            <BookOpen className="h-3.5 w-3.5" /> {t('mySettings')}
+          </Button>
+          <Button
             variant="outline"
             size="sm"
             onClick={() => setIsLorebookOpen(true)}
@@ -1091,7 +1111,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
             }`}
           >
             <Flame className="h-3.5 w-3.5 text-rose-500" />
-            {currentEvalResult?.reviewStatus === 'incomplete' ? t('reviewIncomplete') : currentEvalResult ? t('criticScore', { score: currentEvalResult.final_score }) : t('critic')}
+            {currentEvalResult?.reviewStatus === 'incomplete' ? t('reviewIncomplete') : currentEvalResult ? t('criticScore', { score: currentEvalResult.final_score }) : selectedChapter ? t('generateParagraphComments') : t('critic')}
           </Button>
           <Button
             variant="outline"
@@ -1290,6 +1310,24 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         onAcceptAndSave={draft && !selectedChapter ? () => void handleAcceptAndSave() : undefined}
         isSaving={isSaving}
         theme={theme}
+        onJumpToQuote={(paragraph, quote) => {
+          const renderedParagraphs = [...(proseRef.current?.querySelectorAll('p') || [])]
+          const numbered = renderedParagraphs[paragraph - 1]
+          const sourceParagraph = reviewParagraphs(visibleText)[paragraph - 1]
+          const target = numbered?.textContent?.includes(quote) ? numbered :
+            renderedParagraphs.find(element => element.textContent?.includes(sourceParagraph || quote)) ||
+            renderedParagraphs.find(element => element.textContent?.includes(quote)) ||
+            [...(proseRef.current?.querySelectorAll('li, blockquote') || [])].find(element => element.textContent?.includes(quote))
+          if (target) {
+            target.scrollIntoView({ behavior: 'smooth', block: 'center' })
+            target.classList.add('bg-amber-200/50', 'rounded')
+            window.setTimeout(() => target.classList.remove('bg-amber-200/50', 'rounded'), 2500)
+          } else if (editingDraft) {
+            const textarea = proseRef.current?.querySelector('textarea')
+            const start = textarea?.value.indexOf(quote) ?? -1
+            if (textarea && start >= 0) { textarea.focus(); textarea.setSelectionRange(start, start + quote.length) }
+          }
+        }}
       />
 
       {selectedChapter && <nav aria-label={t('chapterNavigation')} className="flex items-center justify-between">
@@ -1489,6 +1527,8 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       />}
 
       {isLorebookOpen && <LorebookPanel storyId={storyId} onClose={() => setIsLorebookOpen(false)} />}
+      {isSettingsOpen && <StorySettingsPanel storyId={storyId} initialPremise={premise} initialOutline={initialOutline}
+        onClose={() => setIsSettingsOpen(false)} onLorebook={() => { setIsSettingsOpen(false); setIsLorebookOpen(true) }} />}
 
       {gachaMode && gachaReservation && (
         <GachaPanel

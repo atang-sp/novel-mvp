@@ -84,6 +84,7 @@ export default async function StoryReaderPage({
         initialLatestSequence={latestSequence}
         initialCloudDraft={cloudDraft || null}
         premise={story.premise || ''}
+        initialOutline={story.long_term_outline || ''}
         initialChapter={Number(query.chapter) || undefined}
         initAutoStart={query.init === 'true'}
         initMultiStage={query.init === 'multi' || query.init === 'true'}

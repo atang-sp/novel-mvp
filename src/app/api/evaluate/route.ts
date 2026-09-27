@@ -4,10 +4,11 @@ import { createHash } from 'node:crypto'
 import { createClient } from '@/utils/supabase/server'
 import { getSupabaseAdmin } from '@/lib/supabase-admin'
 import { getAiModel } from '@/lib/ai-provider'
-import { EDITORIAL_RULES, EVAL_JUDGE_PROMPT, checkNeedsRevision, validateEvalEvidence } from '@/lib/eval-judge'
+import { EDITORIAL_RULES, EVAL_JUDGE_PROMPT, checkNeedsRevision, reviewParagraphs, validateEvalEvidence } from '@/lib/eval-judge'
 import { inspectChapter, planContext, SerialStateSchema, type ContinuityIssue, type SerialState } from '@/lib/serial-continuity'
 import { acquireAiRequestGuard } from '@/lib/ai-request-guard'
 import { hasEarlierParagraph } from '@/lib/paragraph-summary'
+import { activeLorePrompt } from '@/lib/lore-activation'
 
 export const maxDuration = 120
 export const runtime = 'nodejs'
@@ -19,6 +20,7 @@ const requestSchema = z.object({
   locale: z.enum(['zh', 'zh-TW', 'en']).optional(),
   content: z.string().max(50000).optional(),
   text: z.string().max(50000).optional(),
+  instruction: z.string().max(4000).optional(),
 }).refine(data => !!(data.content?.trim() || data.text?.trim()), {
   message: 'content or text must be provided'
 })
@@ -50,9 +52,13 @@ export async function POST(request: Request) {
   let chapterPlan: SerialState['chapterPlans'][number] | undefined
   let reviewedMemorySequence = 0
   let outputLocale: 'zh' | 'zh-TW' | 'en' = parsed.data.locale || 'zh'
+  let savedPremise = ''
+  let priorChapterExcerpt = ''
+  let relevantLore = '无'
   if (parsed.data.storyId && parsed.data.sequence) {
-    const { data: story } = await supabase.from('stories').select('settings, last_memory_sequence').eq('id', parsed.data.storyId).eq('user_id', user.id).single()
+    const { data: story } = await supabase.from('stories').select('premise, settings, last_memory_sequence').eq('id', parsed.data.storyId).eq('user_id', user.id).single()
     if (!story) return Response.json({ error: 'STORY_NOT_FOUND' }, { status: 404 })
+    savedPremise = story.premise || ''
     if (!parsed.data.locale) {
       const savedLocale = (story.settings as Record<string, unknown>)?.language
       if (savedLocale === 'zh' || savedLocale === 'zh-TW' || savedLocale === 'en') outputLocale = savedLocale
@@ -67,6 +73,12 @@ export async function POST(request: Request) {
     const stateResult = SerialStateSchema.safeParse(rawState)
     const { data: prior, error: priorError } = await supabase.from('story_segments').select('content').eq('story_id', parsed.data.storyId)
       .lt('sequence', parsed.data.sequence).order('sequence', { ascending: false }).limit(1)
+    priorChapterExcerpt = prior?.[0]?.content?.slice(-6000) || ''
+    const { data: loreCards, error: loreError } = await supabase.from('lore_cards')
+      .select('name, aliases, category, content, entity_state, pinned').eq('story_id', parsed.data.storyId)
+    if (loreError) return Response.json({ error: 'LORE_CONTEXT_PENDING' }, { status: 503 })
+    relevantLore = activeLorePrompt(loreCards || [], `${rawText}\n${parsed.data.instruction || ''}`, card =>
+      `${card.name}（${card.category}）：${card.content}${card.entity_state ? `\n当前状态：${JSON.stringify(card.entity_state)}` : ''}`)
     if (!priorError && stateResult.success) {
       reviewedMemorySequence = parsed.data.replacementSegmentId ? parsed.data.sequence - 1 : story.last_memory_sequence
       serialState = stateResult.data
@@ -98,7 +110,7 @@ export async function POST(request: Request) {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       model: ai.model as any,
       system: `${EVAL_JUDGE_PROMPT}\n\n${languageInstruction}`,
-      prompt: `请对以下小说文本进行严格质检打分，并给出剧情推进及承诺兑现的正文原句证据。不得把未发生的情节算作已完成。\n\n[全书约束及本章计划]\n${serialState && chapterPlan ? planContext(serialState, parsed.data.sequence!) : '无'}\n\n[本章正文]\n${rawText}\n\n必须填写 literaryScores 和 plotEvidence。plotEvidence.quote 直接复制正文中唯一的剧情推进原句；resolvedPromises 对每个已兑现的到期承诺填写原 ID 和兑现原句。不得用概述代替引文。${chapterPlan ? `\n\n本章计划存在时必须额外填写 planEvidence：objectiveQuote 是证明目标推进或完成的正文原句；beats 必须按原顺序逐项列出这些节拍，并为每项提供正文引文；requiredPayoffs 必须逐项列出全部必需回收点并提供正文引文。beat/payoff 字段必须与计划文字完全一致。\n计划目标：${chapterPlan.objective}\n计划节拍：${JSON.stringify(chapterPlan.beats)}\n必需回收点：${JSON.stringify(chapterPlan.requiredPayoffs)}` : ''}`,
+      prompt: `请对以下小说文本进行严格质检打分，并给出剧情推进及承诺兑现的正文原句证据。不得把未发生的情节算作已完成。尤其检查正文是否采纳用户设定和本章指令，是否用同样的冲突、训话、动作或句式反复填充。\n\n[用户保存的原始设定]\n${savedPremise || '无'}\n\n[用户本章指令]\n${parsed.data.instruction || '无单独指令'}\n\n[相关设定卡]\n${relevantLore}\n\n[上一章结尾，供检查跨章重复]\n${priorChapterExcerpt || '无'}\n\n[全书约束及本章计划]\n${serialState && chapterPlan ? planContext(serialState, parsed.data.sequence!) : '无'}\n\n[本章正文（段落编号仅供定位，不属于正文）]\n${reviewParagraphs(rawText).map((paragraph, index) => `[P${index + 1}] ${paragraph}`).join('\n\n')}\n\n必须填写 literaryScores、plotEvidence、paragraphComments 和 requestAdherence。requestAdherence 要逐项核查原始设定、本章指令和相关设定卡，任何明确要求被忽略或违背时 followed 必须为 false，并在 detail 写出具体要求。对具体问题给出逐段 CR 式意见：段落号、原文引句、具体原因、可执行改法。原始设定或本章指令被忽略时，指出对应段落以及被忽略的要求。没有段落问题时 paragraphComments 返回 []。plotEvidence.quote 直接复制正文中唯一的剧情推进原句；resolvedPromises 对每个已兑现的到期承诺填写原 ID 和兑现原句。不得用概述代替引文。${chapterPlan ? `\n\n本章计划存在时必须额外填写 planEvidence：objectiveQuote 是证明目标推进或完成的正文原句；beats 必须按原顺序逐项列出这些节拍，并为每项提供正文引文；requiredPayoffs 必须逐项列出全部必需回收点并提供正文引文。beat/payoff 字段必须与计划文字完全一致。\n计划目标：${chapterPlan.objective}\n计划节拍：${JSON.stringify(chapterPlan.beats)}\n必需回收点：${JSON.stringify(chapterPlan.requiredPayoffs)}` : ''}`,
       temperature: 0.1,
       abortSignal: AbortSignal.timeout(110000),
       maxRetries: 0,
@@ -113,6 +125,8 @@ export async function POST(request: Request) {
     const reviewedRules = new Set(evalResult.evaluations.map(item => item.rule))
     if (evalResult.evaluations.length !== EDITORIAL_RULES.length ||
       EDITORIAL_RULES.some(rule => !reviewedRules.has(rule))) throw new Error('Incomplete editorial rules')
+    if (!evalResult.requestAdherence || !Array.isArray(evalResult.paragraphComments) ||
+      ((evalResult.evaluations.some(item => item.violated) || !evalResult.requestAdherence.followed) && evalResult.paragraphComments.length === 0)) throw new Error('Missing paragraph review')
     evalResult.base_score = 100
     evalResult.final_score = Math.max(0, 100 - evalResult.evaluations.reduce((total, item) => total + item.deduction, 0))
     const evidence = evalResult.plotEvidence

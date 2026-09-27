@@ -18,6 +18,7 @@ interface CriticPanelProps {
   onRefine: () => void
   onReEvaluate: () => void
   onAcceptAndSave?: () => void
+  onJumpToQuote?: (paragraph: number, quote: string) => void
   isSaving?: boolean
   theme?: 'paper' | 'eye' | 'night'
 }
@@ -34,6 +35,7 @@ export default function CriticPanel({
   onRefine,
   onReEvaluate,
   onAcceptAndSave,
+  onJumpToQuote,
   isSaving = false,
   theme = 'paper'
 }: CriticPanelProps) {
@@ -68,7 +70,7 @@ export default function CriticPanel({
     <aside
       id="critic-panel"
       aria-label={t('aria')}
-      className={`fixed bottom-0 right-0 sm:bottom-6 sm:right-6 z-50 w-full sm:max-w-md rounded-t-2xl sm:rounded-2xl border shadow-2xl backdrop-blur-xl transition-all duration-300 animate-in fade-in slide-in-from-bottom-5 ${
+      className={`fixed bottom-0 right-0 sm:bottom-6 sm:right-6 z-50 w-full sm:max-w-xl rounded-t-2xl sm:rounded-2xl border shadow-2xl backdrop-blur-xl transition-all duration-300 animate-in fade-in slide-in-from-bottom-5 ${
         isNight
           ? 'bg-stone-900/95 border-stone-700/80 text-stone-100 shadow-black/60'
           : 'bg-white/95 border-stone-200/90 text-stone-800 shadow-stone-400/40'
@@ -91,18 +93,18 @@ export default function CriticPanel({
         </div>
 
         <div className="flex items-center gap-1.5">
-          <Button
+          {(!evalReport || evalReport.reviewStatus === 'incomplete') && <Button
             id="critic-re-eval-btn"
             variant="ghost"
             size="sm"
             onClick={onReEvaluate}
             disabled={isEvaluating || isRefining || isSaving}
             className="h-7 px-2 text-xs text-stone-500 hover:text-stone-900 dark:hover:text-stone-100"
-            title={t('reEvaluateTitle')}
+            title={evalReport ? t('retryParagraphComments') : t('generateParagraphComments')}
           >
             <RotateCcw className={`w-3.5 h-3.5 mr-1 ${isEvaluating ? 'animate-spin' : ''}`} />
-            {isEvaluating ? t('evaluatingShort') : t('review')}
-          </Button>
+            {isEvaluating ? t('evaluatingShort') : evalReport ? t('retryParagraphComments') : t('generateParagraphComments')}
+          </Button>}
           <button
             id="critic-close-btn"
             onClick={onClose}
@@ -224,6 +226,32 @@ export default function CriticPanel({
                 <div key={label} className="rounded-lg border border-stone-200 p-2 dark:border-stone-700"><div>{label}</div><strong>{score}/100</strong></div>
               ))}
             </div>
+          )}
+          {evalReport.requestAdherence && (
+            <div className={`rounded-lg border p-3 text-xs ${evalReport.requestAdherence.followed ? 'border-emerald-300 bg-emerald-50 text-emerald-950 dark:bg-emerald-950/30 dark:text-emerald-100' : 'border-rose-300 bg-rose-50 text-rose-950 dark:bg-rose-950/30 dark:text-rose-100'}`}>
+              <strong>{t('requestAdherence')}: {evalReport.requestAdherence.followed ? t('requestFollowed') : t('requestMissed')}</strong>
+              <p className="mt-1 leading-relaxed">{evalReport.requestAdherence.detail}</p>
+            </div>
+          )}
+          {evalReport.paragraphComments && (
+            <section aria-label={t('paragraphReview')} className="space-y-2">
+              <div className="flex items-center justify-between text-xs font-semibold">
+                <span>{t('paragraphReview')}</span>
+                <span className="text-stone-500">{t('paragraphCount', { count: evalReport.paragraphComments.length })}</span>
+              </div>
+              {evalReport.paragraphComments.length === 0 ? <p className="rounded-lg border p-3 text-xs text-stone-500">{t('noParagraphIssues')}</p> :
+                [...evalReport.paragraphComments].sort((a, b) => a.paragraph - b.paragraph).map((comment, index) => (
+                  <div key={`${comment.paragraph}-${index}`} className={`rounded-lg border-l-4 p-3 text-xs ${comment.severity === 'blocking' ? 'border-rose-600 bg-rose-50 dark:bg-rose-950/30' : comment.severity === 'major' ? 'border-amber-500 bg-amber-50 dark:bg-amber-950/30' : 'border-sky-500 bg-sky-50 dark:bg-sky-950/30'}`}>
+                    <div className="mb-2 flex items-center justify-between gap-2 font-semibold">
+                      <span>{t('paragraphLabel', { number: comment.paragraph })} · {t(`severity${comment.severity[0].toUpperCase()}${comment.severity.slice(1)}` as 'severityBlocking' | 'severityMajor' | 'severityMinor')}</span>
+                      {onJumpToQuote && <button type="button" onClick={() => onJumpToQuote(comment.paragraph, comment.quote)} className="shrink-0 underline underline-offset-2">{t('jumpToText')}</button>}
+                    </div>
+                    <blockquote className="mb-2 border-l-2 border-stone-400 pl-2 text-stone-600 dark:text-stone-300">“{comment.quote}”</blockquote>
+                    <p className="mb-1 text-stone-800 dark:text-stone-100">{comment.issue}</p>
+                    <p className="text-stone-600 dark:text-stone-300"><span className="font-semibold">{t('suggestion')} </span>{comment.suggestion}</p>
+                  </div>
+                ))}
+            </section>
           )}
           {!!evalReport.continuityIssues?.length && (
             <div className="rounded-lg border border-rose-300 bg-rose-50 p-3 text-xs text-rose-900 dark:bg-rose-950/30 dark:text-rose-200">
