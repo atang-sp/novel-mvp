@@ -64,6 +64,39 @@ export const EDITORIAL_RULES = [
   '自我重复与复制粘贴',
 ] as const
 
+export const DIRECT_LANGUAGE_RULE = '书面化身体用词'
+// Longer entries come first so a phrase is counted once.
+export const FORMAL_BODY_TERMS = ['臀部', '臀'] as const
+const formalBodyPattern = new RegExp(FORMAL_BODY_TERMS.join('|'), 'g')
+
+export function applyDirectLanguageRule(result: EvalResult, content: string, locale: 'zh' | 'zh-TW' | 'en' = 'zh'): EvalResult {
+  if (locale === 'en') return result
+  const paragraphs = reviewParagraphs(content)
+  const matches = content.match(formalBodyPattern) || []
+  if (!matches.length) return result
+  const firstParagraph = paragraphs.findIndex(paragraph => FORMAL_BODY_TERMS.some(term => paragraph.includes(term)))
+  const quote = firstParagraph >= 0 && paragraphs[firstParagraph].includes('臀部') ? '臀部' : '臀'
+  const detail = locale === 'zh-TW'
+    ? `正文出現「臀」系書面用詞 ${matches.length} 處；此類用詞按章固定扣 50 分，請改成符合人物視角的自然日常措辭。`
+    : `正文出现“臀”系书面用词 ${matches.length} 处；此类用词按章固定扣 50 分，请改成符合人物视角的自然日常措辞。`
+  const comment: ParagraphComment = {
+    paragraph: firstParagraph + 1,
+    quote,
+    issue: detail,
+    suggestion: locale === 'zh-TW' ? '改用作者設定中的直接、自然用詞。' : '改用作者设定中的直接、自然用词。',
+    severity: 'blocking',
+  }
+  return {
+    ...result,
+    evaluations: [...result.evaluations, { rule: DIRECT_LANGUAGE_RULE, violated: true, detail, deduction: 50 }],
+    paragraphComments: [...(result.paragraphComments || []).slice(0, 39), comment],
+    requestAdherence: result.requestAdherence && {
+      followed: false,
+      detail: `${result.requestAdherence.detail} ${detail}`.trim(),
+    },
+  }
+}
+
 export const EVAL_JUDGE_PROMPT = `你是一个极其严苛、拥有极其敏锐的物理逻辑和文学审美的质检员。
 文章的基础分为 100 分。为了避免遗漏任何规则，你必须【逐一排查】以下 9 条核心红线。每发现一处违反，必须记录并扣分。
 

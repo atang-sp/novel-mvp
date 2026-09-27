@@ -6,7 +6,7 @@ const { EDITORIAL_RULES } = loadTS('src/lib/eval-judge.ts')
 const chapter = '我核对了原始凭证，确认报表里的金额与银行流水一致。'
 const evaluations = () => EDITORIAL_RULES.map(rule => ({ rule, violated: false, detail: '符合要求', deduction: 0 }))
 
-async function evaluate(modelResult) {
+async function evaluate(modelResult, content = chapter, locale = 'zh') {
   let released = 0
   const route = loadTS('src/app/api/evaluate/route.ts', {
     ai: { generateText: async () => ({ text: JSON.stringify(modelResult) }) },
@@ -16,11 +16,41 @@ async function evaluate(modelResult) {
     '@/lib/ai-request-guard': { acquireAiRequestGuard: async () => ({ ok: true, release: async () => { released++ } }) },
   })
   const response = await route.POST(new Request('http://localhost/api/evaluate', {
-    method: 'POST', body: JSON.stringify({ text: chapter }),
+    method: 'POST', body: JSON.stringify({ text: content, locale }),
   }))
   assert.equal(released, 1)
   return response.json()
 }
+
+test('formal body diction incurs one deterministic 50 point deduction and blocks approval', async () => {
+  const content = `${chapter}\n\n她把“臀部”写进了报告，正文又用了臀这个字。`
+  const result = await evaluate({
+    base_score: 100, final_score: 100, evaluations: evaluations(), feedback: '已经通过。',
+    literaryScores: { prose: 90, continuity: 90, plotProgress: 90 },
+    plotEvidence: { quote: '我核对了原始凭证', resolvedPromises: [] },
+    paragraphComments: [],
+    requestAdherence: { followed: true, detail: '没有遗漏要求。' },
+  }, content)
+  assert.equal(result.final_score, 50)
+  assert.equal(result.needsRevision, true)
+  assert.equal(result.requestAdherence.followed, false)
+  const rule = result.evaluations.find(item => item.rule === '书面化身体用词')
+  assert.equal(rule.deduction, 50)
+  assert.equal(result.paragraphComments.at(-1).paragraph, 2)
+  assert.equal(result.paragraphComments.at(-1).quote, '臀部')
+})
+
+test('direct everyday wording does not receive the formal diction deduction', async () => {
+  const result = await evaluate({
+    base_score: 100, final_score: 100, evaluations: evaluations(), feedback: '已经通过。',
+    literaryScores: { prose: 90, continuity: 90, plotProgress: 90 },
+    plotEvidence: { quote: '我核对了原始凭证', resolvedPromises: [] },
+    paragraphComments: [],
+    requestAdherence: { followed: true, detail: '没有遗漏要求。' },
+  }, `${chapter}他在对话里说了屁股。`)
+  assert.equal(result.final_score, 100)
+  assert.equal(result.evaluations.some(item => item.rule === '书面化身体用词'), false)
+})
 
 test('editorial review uses actual deductions instead of the model total', async () => {
   const rules = evaluations()

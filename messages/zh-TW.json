@@ -543,6 +543,7 @@
     "ruleStyle": "文風與表達",
     "ruleTaste": "低俗內容",
     "ruleRepetition": "重複內容",
+    "ruleFormalBodyLanguage": "書面化身體用詞",
     "missingContext": "缺少全書計畫或前情，因此無法完成連貫性複核。"
   },
   "StorySettingsPanel": {

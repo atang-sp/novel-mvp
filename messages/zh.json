@@ -543,6 +543,7 @@
     "ruleStyle": "文风与表达",
     "ruleTaste": "低俗内容",
     "ruleRepetition": "重复内容",
+    "ruleFormalBodyLanguage": "书面化身体用词",
     "missingContext": "缺少全书计划或前情，因此未完成连续性评审。"
   },
   "StorySettingsPanel": {

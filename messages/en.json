@@ -543,6 +543,7 @@
     "ruleStyle": "Style and wording",
     "ruleTaste": "Explicit or vulgar content",
     "ruleRepetition": "Repetition",
+    "ruleFormalBodyLanguage": "Overly clinical body language",
     "missingContext": "The story outline or prior context is missing, so continuity review could not be completed."
   },
   "StorySettingsPanel": {

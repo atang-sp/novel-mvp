@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto'
 import { createClient } from '@/utils/supabase/server'
 import { getSupabaseAdmin } from '@/lib/supabase-admin'
 import { getAiModel } from '@/lib/ai-provider'
-import { EDITORIAL_RULES, EVAL_JUDGE_PROMPT, checkNeedsRevision, reviewParagraphs, validateEvalEvidence } from '@/lib/eval-judge'
+import { EDITORIAL_RULES, EVAL_JUDGE_PROMPT, applyDirectLanguageRule, checkNeedsRevision, reviewParagraphs, validateEvalEvidence } from '@/lib/eval-judge'
 import { inspectChapter, planContext, SerialStateSchema, type ContinuityIssue, type SerialState } from '@/lib/serial-continuity'
 import { acquireAiRequestGuard } from '@/lib/ai-request-guard'
 import { hasEarlierParagraph } from '@/lib/paragraph-summary'
@@ -121,12 +121,13 @@ export async function POST(request: Request) {
     if (clean.startsWith('```')) clean = clean.substring(3)
     if (clean.endsWith('```')) clean = clean.substring(0, clean.length - 3)
 
-    const evalResult = validateEvalEvidence(JSON.parse(clean.trim()), rawText, chapterPlan)
-    const reviewedRules = new Set(evalResult.evaluations.map(item => item.rule))
-    if (evalResult.evaluations.length !== EDITORIAL_RULES.length ||
+    const modelReview = validateEvalEvidence(JSON.parse(clean.trim()), rawText, chapterPlan)
+    const reviewedRules = new Set(modelReview.evaluations.map(item => item.rule))
+    if (modelReview.evaluations.length !== EDITORIAL_RULES.length ||
       EDITORIAL_RULES.some(rule => !reviewedRules.has(rule))) throw new Error('Incomplete editorial rules')
-    if (!evalResult.requestAdherence || !Array.isArray(evalResult.paragraphComments) ||
-      ((evalResult.evaluations.some(item => item.violated) || !evalResult.requestAdherence.followed) && evalResult.paragraphComments.length === 0)) throw new Error('Missing paragraph review')
+    if (!modelReview.requestAdherence || !Array.isArray(modelReview.paragraphComments) ||
+      ((modelReview.evaluations.some(item => item.violated) || !modelReview.requestAdherence.followed) && modelReview.paragraphComments.length === 0)) throw new Error('Missing paragraph review')
+    const evalResult = applyDirectLanguageRule(modelReview, rawText, outputLocale)
     evalResult.base_score = 100
     evalResult.final_score = Math.max(0, 100 - evalResult.evaluations.reduce((total, item) => total + item.deduction, 0))
     const evidence = evalResult.plotEvidence

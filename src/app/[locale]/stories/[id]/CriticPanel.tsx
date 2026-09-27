@@ -62,6 +62,7 @@ export default function CriticPanel({
       case '文风油腻与霸总感': return t('ruleStyle')
       case '低俗与媚俗': return t('ruleTaste')
       case '自我重复与复制粘贴': return t('ruleRepetition')
+      case '书面化身体用词': return t('ruleFormalBodyLanguage')
       default: return rule
     }
   }
