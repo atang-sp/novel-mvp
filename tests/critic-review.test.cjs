@@ -26,7 +26,7 @@ test('formal body diction incurs one deterministic 50 point deduction and blocks
   const content = `${chapter}\n\n她把“臀部”写进了报告，正文又用了臀这个字。`
   const result = await evaluate({
     base_score: 100, final_score: 100, evaluations: evaluations(), feedback: '已经通过。',
-    literaryScores: { prose: 90, continuity: 90, plotProgress: 90 },
+    literaryScores: { prose: 100, continuity: 100, plotProgress: 100 },
     plotEvidence: { quote: '我核对了原始凭证', resolvedPromises: [] },
     paragraphComments: [],
     requestAdherence: { followed: true, detail: '没有遗漏要求。' },
@@ -43,7 +43,7 @@ test('formal body diction incurs one deterministic 50 point deduction and blocks
 test('direct everyday wording does not receive the formal diction deduction', async () => {
   const result = await evaluate({
     base_score: 100, final_score: 100, evaluations: evaluations(), feedback: '已经通过。',
-    literaryScores: { prose: 90, continuity: 90, plotProgress: 90 },
+    literaryScores: { prose: 100, continuity: 100, plotProgress: 100 },
     plotEvidence: { quote: '我核对了原始凭证', resolvedPromises: [] },
     paragraphComments: [],
     requestAdherence: { followed: true, detail: '没有遗漏要求。' },
@@ -57,7 +57,7 @@ test('editorial review uses actual deductions instead of the model total', async
   rules[0] = { ...rules[0], violated: true, detail: '缺少必要铺垫', deduction: 20 }
   const result = await evaluate({
     base_score: 100, final_score: 100, evaluations: rules, feedback: '请补足铺垫。',
-    literaryScores: { prose: 90, continuity: 90, plotProgress: 90 },
+    literaryScores: { prose: 100, continuity: 100, plotProgress: 100 },
     plotEvidence: { quote: '我核对了原始凭证', resolvedPromises: [] },
     paragraphComments: [{ paragraph: 1, quote: '我核对了原始凭证', issue: '缺少必要铺垫', suggestion: '补充核对前的具体原因', severity: 'major' }],
     requestAdherence: { followed: true, detail: '已按设定核对凭证。' },
@@ -70,7 +70,7 @@ test('editorial review rejects a missing or malformed rule instead of reporting 
   for (const rules of [evaluations().slice(1), [{ ...evaluations()[0], detail: '' }, ...evaluations().slice(1)]]) {
     const result = await evaluate({
       base_score: 100, final_score: 100, evaluations: rules, feedback: '已经通过。',
-      literaryScores: { prose: 90, continuity: 90, plotProgress: 90 },
+      literaryScores: { prose: 100, continuity: 100, plotProgress: 100 },
       plotEvidence: { quote: '我核对了原始凭证', resolvedPromises: [] },
       paragraphComments: [],
       requestAdherence: { followed: true, detail: '没有遗漏要求。' },
@@ -79,3 +79,29 @@ test('editorial review rejects a missing or malformed rule instead of reporting 
     assert.equal(result.needsRevision, true)
   }
 })
+
+test('final_score reflects the average of literaryScores when sub-scores are not 100', async () => {
+  const result = await evaluate({
+    base_score: 100, final_score: 100, evaluations: evaluations(), feedback: '文笔良好。',
+    literaryScores: { prose: 88, continuity: 85, plotProgress: 82 },
+    plotEvidence: { quote: '我核对了原始凭证', resolvedPromises: [] },
+    paragraphComments: [],
+    requestAdherence: { followed: true, detail: '符合全部设定。' },
+  })
+  // (88 + 85 + 82) / 3 = 85, 0 deductions => base_score: 85, final_score: 85
+  assert.equal(result.base_score, 85)
+  assert.equal(result.final_score, 85)
+
+  const rules = evaluations()
+  rules[0] = { ...rules[0], violated: true, detail: '缺少必要铺垫', deduction: 10 }
+  const deducted = await evaluate({
+    base_score: 100, final_score: 100, evaluations: rules, feedback: '需要修改。',
+    literaryScores: { prose: 88, continuity: 85, plotProgress: 82 },
+    plotEvidence: { quote: '我核对了原始凭证', resolvedPromises: [] },
+    paragraphComments: [{ paragraph: 1, quote: '我核对了原始凭证', issue: '缺少必要铺垫', suggestion: '补充核对前的具体原因', severity: 'minor' }],
+    requestAdherence: { followed: true, detail: '符合全部设定。' },
+  })
+  assert.equal(deducted.base_score, 85)
+  assert.equal(deducted.final_score, 75)
+})
+

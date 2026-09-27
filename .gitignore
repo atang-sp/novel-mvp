@@ -49,3 +49,4 @@ serial_output*.md
 serial_state.json
 serial_quality_*.json
 serial_quality_*.md
+scratch/

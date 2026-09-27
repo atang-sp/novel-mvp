@@ -25,6 +25,11 @@
       "termsSaveFailed": "Failed to save adult content terms acceptance, please try again.",
       "createFailed": "Creation failed, please try again later. Your input has been saved.",
       "loginRequired": "Please sign in first."
+    },
+    "DeleteStory": {
+      "invalidStoryId": "Invalid story ID.",
+      "loginRequired": "Please sign in first.",
+      "deleteFailed": "Failed to delete story. Please try again later."
     }
   },
   "HomePage": {
@@ -118,7 +123,26 @@
     "readerPage": "Reader page",
     "continue": "Continue writing",
     "startFirst": "Start Chapter 1 (3 stages, up to 3 credits reserved)",
-    "readFromStart": "Read from the beginning"
+    "readFromStart": "Read from the beginning",
+    "manage": "Manage",
+    "exportStory": "Export",
+    "viewSettings": "View Setup",
+    "deleteStory": "Delete Story",
+    "deleteConfirmTitle": "Delete this story?",
+    "deleteConfirmDesc": "Are you sure you want to delete “{title}”?",
+    "deleteWarning": "This action cannot be undone. All saved chapters ({count} in total), world-building lore, continuity memory, and drafts will be permanently deleted. Your spent credits are unaffected.",
+    "deleteCancel": "Cancel",
+    "deleteConfirm": "Confirm Delete",
+    "deleting": "Deleting…",
+    "deleteSuccess": "Story deleted",
+    "deleteFailed": "Failed to delete story, please try again later",
+    "settingsTitle": "Story Setup & Worldview",
+    "settingsOutline": "Long-term Outline",
+    "settingsPremise": "World & Background Setup",
+    "noOutline": "No long-term outline configured yet",
+    "openInEditor": "Open in Reader",
+    "noChaptersToExport": "No chapters to export yet",
+    "close": "Close"
   },
   "QuickStoryForm": {
     "title": "Quick Creation",
@@ -509,6 +533,13 @@
     "severityMinor": "Suggestion",
     "jumpToText": "Go to text",
     "suggestion": "Suggestion:",
+    "inlineReviewTitle": "Editorial Review",
+    "toggleInlineComments": "Inline Comments",
+    "showInlineComments": "Show Comments",
+    "hideInlineComments": "Hide Comments",
+    "suggestedRevision": "Suggested Revision",
+    "citedQuote": "Cited Passage",
+    "inlineCrHint": "Inline GitHub CR comments embedded below matching paragraphs",
     "aria": "Editorial review panel",
     "title": "Strict Editorial Review",
     "redLines": "9 critical rules",

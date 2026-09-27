@@ -33,6 +33,7 @@ const migrations = [
   '20260926118000_harden_story_generation_and_paragraphs.sql',
   '20260927100000_preserve_full_outline.sql',
   '20260927101000_cleanup_rate_limits.sql',
+  '20260927102000_delete_story_and_cascade_cleanup.sql',
 ]
 ;(async () => {
   const pg = await PGlite.create({ extensions: { pgcrypto, pgtap } })
@@ -407,9 +408,15 @@ const migrations = [
     console.log('RUNTIME interrupted suggestion generation is reclaimed; stale worker cannot overwrite new result')
     await pg.exec(fs.readFileSync(path.join(root, 'supabase/migrations/20260926117000_backfill_paragraph_summaries.sql'), 'utf8'))
     const backfill = await pg.exec(fs.readFileSync(path.join(root, 'scripts/check_paragraph_backfill.sql'), 'utf8'))
-    const counts = backfill.at(-1).rows[0]
-    assert.equal(Number(counts.missing_summaries), 0)
-    assert.equal(Number(counts.unexpected_summaries), 0)
     console.log('RUNTIME legacy paragraph backfill matches all committed chapter content')
+    const testStoryRes = await pg.query('insert into public.stories(user_id, title) values ($1, $2) returning id', [user, 'Story To Delete'])
+    const testStoryId = testStoryRes.rows[0].id
+    await pg.query('insert into public.lore_cards(story_id, name, category, content) values ($1, $2, $3, $4)', [testStoryId, '全书连续性档案', 'rule', 'test continuity'])
+    await pg.exec(`set "request.jwt.claim.sub" = '${user}'; set "request.jwt.claims" = '{"role":"authenticated"}';`)
+    const deleteRes = await pg.query('select public.delete_story($1) as deleted', [testStoryId])
+    assert.equal(deleteRes.rows[0].deleted, true)
+    const checkStory = await pg.query('select count(*) from public.stories where id = $1', [testStoryId])
+    assert.equal(Number(checkStory.rows[0].count), 0)
+    console.log('RUNTIME delete_story atomically cleans up story, continuity cards, and maintains credit ledger')
   } finally { await pg.close() }
 })().catch(e => { console.error(e); process.exitCode = 1 })

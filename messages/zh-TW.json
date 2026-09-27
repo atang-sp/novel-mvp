@@ -25,6 +25,11 @@
       "termsSaveFailed": "成人內容條款確認保存失敗，請重試。",
       "createFailed": "創建失敗，請稍後重試。你填寫的內容已保留。",
       "loginRequired": "請先登入。"
+    },
+    "DeleteStory": {
+      "invalidStoryId": "無效的小說 ID。",
+      "loginRequired": "請先登入。",
+      "deleteFailed": "刪除小說失敗，請稍後重試。"
     }
   },
   "HomePage": {
@@ -118,7 +123,26 @@
     "readerPage": "讀者頁",
     "continue": "繼續創作",
     "startFirst": "開始第一章（三階段，最多預留 3 點）",
-    "readFromStart": "從頭閱讀"
+    "readFromStart": "從頭閱讀",
+    "manage": "管理作品",
+    "exportStory": "導出全書",
+    "viewSettings": "查看設定",
+    "deleteStory": "刪除作品",
+    "deleteConfirmTitle": "確認刪除小說？",
+    "deleteConfirmDesc": "確定要刪除小說《{title}》嗎？",
+    "deleteWarning": "此操作不可逆。將永久刪除該小說的所有已保存章節（共 {count} 章）、世界觀設定、連續性記憶檔案及草稿。已消耗的創作點數不會受到影響。",
+    "deleteCancel": "取消",
+    "deleteConfirm": "確認刪除",
+    "deleting": "正在刪除…",
+    "deleteSuccess": "作品已刪除",
+    "deleteFailed": "刪除失敗，請稍後重試",
+    "settingsTitle": "作品設定與世界觀",
+    "settingsOutline": "長期大綱",
+    "settingsPremise": "世界觀與背景設定",
+    "noOutline": "暫無長期大綱設定",
+    "openInEditor": "前往閱讀器",
+    "noChaptersToExport": "尚無章節可導出",
+    "close": "關閉"
   },
   "QuickStoryForm": {
     "title": "快速創作",
@@ -509,6 +533,13 @@
     "severityMinor": "可優化",
     "jumpToText": "定位正文",
     "suggestion": "建議：",
+    "inlineReviewTitle": "主編批註",
+    "toggleInlineComments": "正文批註",
+    "showInlineComments": "顯示批註",
+    "hideInlineComments": "隱藏批註",
+    "suggestedRevision": "修改建議",
+    "citedQuote": "引用原文",
+    "inlineCrHint": "已在正文對應段落下方嵌入 GitHub CR 式批註",
     "aria": "主編檢查面板",
     "title": "嚴格主編檢查台",
     "redLines": "嚴格檢查 9 項規則",

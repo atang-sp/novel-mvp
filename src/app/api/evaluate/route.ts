@@ -128,8 +128,12 @@ export async function POST(request: Request) {
     if (!modelReview.requestAdherence || !Array.isArray(modelReview.paragraphComments) ||
       ((modelReview.evaluations.some(item => item.violated) || !modelReview.requestAdherence.followed) && modelReview.paragraphComments.length === 0)) throw new Error('Missing paragraph review')
     const evalResult = applyDirectLanguageRule(modelReview, rawText, outputLocale)
-    evalResult.base_score = 100
-    evalResult.final_score = Math.max(0, 100 - evalResult.evaluations.reduce((total, item) => total + item.deduction, 0))
+    const literaryAvg = evalResult.literaryScores
+      ? Math.round((evalResult.literaryScores.prose + evalResult.literaryScores.continuity + evalResult.literaryScores.plotProgress) / 3)
+      : 100
+    const deductions = evalResult.evaluations.reduce((total, item) => total + item.deduction, 0)
+    evalResult.base_score = literaryAvg
+    evalResult.final_score = Math.max(0, literaryAvg - deductions)
     const evidence = evalResult.plotEvidence
     if (!evidence) throw new Error('Missing plot evidence')
     if (serialState && parsed.data.sequence) {

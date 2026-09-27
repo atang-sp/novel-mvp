@@ -1,12 +1,12 @@
 'use client'
 
 import { useCompletion } from '@ai-sdk/react'
-import { useState, useEffect, useRef, useCallback } from 'react'
+import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { saveSegment, submitFeedback, saveDraftToCloud, replaceConflictedDraft, deleteCloudDraft, getCloudDraft, replaceSavedSegment, retryMemoryUpdate, getCommittedChapter, getStoryShareStatus } from './actions'
 import ReactMarkdown from 'react-markdown'
-import { BookOpen, ChevronLeft, ChevronRight, Loader2, Square, RotateCcw, Check, Copy, Share2, Download, Dices, Sparkles, MessageSquare, ThumbsUp, ThumbsDown, Flame } from 'lucide-react'
+import { BookOpen, ChevronLeft, ChevronRight, Loader2, Square, RotateCcw, Check, Copy, Share2, Download, Dices, Sparkles, MessageSquare, MessageSquareQuote, ThumbsUp, ThumbsDown, Flame } from 'lucide-react'
 import ProgressStatus from '@/components/ProgressStatus'
 import { chapterLengths, type ChapterLength } from '@/lib/chapter-lengths'
 import StoryExportModal from '@/components/StoryExportModal'
@@ -16,7 +16,8 @@ import LorebookPanel from './LorebookPanel'
 import DraftConflictDialog from './DraftConflictDialog'
 import CriticPanel from './CriticPanel'
 import StorySettingsPanel from './StorySettingsPanel'
-import { reviewParagraphs, type EvalResult } from '@/lib/eval-judge'
+import InlineReviewCard from './InlineReviewCard'
+import { reviewParagraphs, type EvalResult, type ParagraphComment } from '@/lib/eval-judge'
 import type { CloudDraft } from './actions'
 import { filterProse } from '@/lib/prose-filter'
 import { findUniqueSelectedSpan, replaceSourceSpan, type SourceSpan } from '@/lib/selection-rewrite'
@@ -55,6 +56,8 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
 }) {
   const locale = useLocale()
   const t = useTranslations('Reader')
+  const tCritic = useTranslations('CriticPanel')
+  const [showInlineComments, setShowInlineComments] = useState(true)
   const [segments, setSegments] = useState<Segment[]>(initialSegments)
   const [chapterCount, setChapterCount] = useState(initialChapterCount ?? initialSegments.length)
   const [latestSequence, setLatestSequence] = useState(initialLatestSequence ?? initialSegments.at(-1)?.sequence ?? 0)
@@ -860,6 +863,17 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const isLatestChapter = !selectedChapter || selectedChapter.sequence === latestSequence
   const visibleText = selectedChapter?.content || draftText
   const currentEvalResult = evaluatedContent === visibleText.trim() && evaluatedSourceId === (selectedChapter?.id || draft?.id || null) ? evalResult : null
+  const paragraphCommentsList = useMemo(() => currentEvalResult?.paragraphComments || [], [currentEvalResult?.paragraphComments])
+  const commentsByParagraph = useMemo(() => {
+    const map = new Map<number, ParagraphComment[]>()
+    for (const comment of paragraphCommentsList) {
+      const list = map.get(comment.paragraph) || []
+      list.push(comment)
+      map.set(comment.paragraph, list)
+    }
+    return map
+  }, [paragraphCommentsList])
+  const proseParagraphs = useMemo(() => reviewParagraphs(visibleText), [visibleText])
   const stageLabel = currentStage ? t(currentStage === 1 ? 'stageDaily' : currentStage === 2 ? 'stagePsychological' : 'stageResolution') : ''
   const statusLabel = isSaving ? t('savingCurrent') : currentStage ? `${stageLabel} (${currentStage}/3)` : draftText ? t('statusStreaming') : t('statusWaiting')
 
@@ -875,6 +889,11 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     if (!selection || selection.isCollapsed || selection.rangeCount === 0) return
     const range = selection.getRangeAt(0)
     if (!proseRef.current?.contains(range.commonAncestorContainer)) return
+    if (range.commonAncestorContainer.nodeType === Node.ELEMENT_NODE) {
+      if ((range.commonAncestorContainer as Element).closest('.not-prose')) return
+    } else if (range.commonAncestorContainer.parentElement?.closest('.not-prose')) {
+      return
+    }
     const text = selection.toString().trim()
     if (text.length < 2) return
     if (text.length > 2000) { setRewriteError(t('maxSelection')); return }
@@ -1113,6 +1132,24 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
             <Flame className="h-3.5 w-3.5 text-rose-500" />
             {currentEvalResult?.reviewStatus === 'incomplete' ? t('reviewIncomplete') : currentEvalResult ? t('criticScore', { score: currentEvalResult.final_score }) : selectedChapter ? t('generateParagraphComments') : t('critic')}
           </Button>
+          {paragraphCommentsList.length > 0 && (
+            <Button
+              id="inline-cr-toggle-btn"
+              variant={showInlineComments ? 'secondary' : 'outline'}
+              size="sm"
+              onClick={() => setShowInlineComments(prev => !prev)}
+              className="h-8 gap-1.5 text-xs text-stone-700"
+              title={showInlineComments ? tCritic('hideInlineComments') : tCritic('showInlineComments')}
+            >
+              <MessageSquareQuote className="h-3.5 w-3.5 text-amber-500" />
+              <span>
+                {tCritic('toggleInlineComments')} ({paragraphCommentsList.length})
+                <span className="ml-1 text-[11px] opacity-75">
+                  [{showInlineComments ? tCritic('hideInlineComments') : tCritic('showInlineComments')}]
+                </span>
+              </span>
+            </Button>
+          )}
           <Button
             variant="outline"
             size="sm"
@@ -1241,6 +1278,25 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
             <h2 className={`text-xl font-semibold ${theme === 'night' ? 'text-stone-100' : 'text-stone-800'}`}>
               {t('chapterSequence', { sequence: (selectedChapter?.sequence || draft?.sequence || 0).toLocaleString(locale) })}
             </h2>
+            {paragraphCommentsList.length > 0 && (
+              <div className="mt-3 flex items-center justify-center">
+                <button
+                  type="button"
+                  onClick={() => setShowInlineComments(prev => !prev)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium border transition-colors ${
+                    showInlineComments
+                      ? 'bg-amber-50 border-amber-200 text-amber-800 dark:bg-amber-950/40 dark:border-amber-800 dark:text-amber-200'
+                      : 'bg-stone-100 border-stone-200 text-stone-600 dark:bg-stone-800 dark:border-stone-700 dark:text-stone-400'
+                  }`}
+                >
+                  <MessageSquareQuote className="w-3.5 h-3.5 text-amber-500" />
+                  <span>{tCritic('toggleInlineComments')} ({paragraphCommentsList.length})</span>
+                  <span className="text-[11px] opacity-75">
+                    {showInlineComments ? `· ${tCritic('hideInlineComments')}` : `· ${tCritic('showInlineComments')}`}
+                  </span>
+                </button>
+              </div>
+            )}
           </div>
           {selectedChapter?.title && <h2 className="mb-6 mt-0 inline-block border-b border-stone-200 pb-2 text-xl font-bold opacity-80">{selectedChapter.title}</h2>}
           <div ref={proseRef} className={`prose max-w-none prose-p:indent-8 ${
@@ -1269,7 +1325,58 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
                 setNotice(t('draftEdited'))
               }}
               rows={18} maxLength={50000} className="min-h-96 w-full bg-white text-base leading-relaxed text-stone-900"
-            /> : <ReactMarkdown>{visibleText}</ReactMarkdown>}
+            /> : proseParagraphs.length === 0 ? (
+              <ReactMarkdown>{visibleText}</ReactMarkdown>
+            ) : (
+              proseParagraphs.map((paragraph, index) => {
+                const pNum = index + 1
+                const pComments = commentsByParagraph.get(pNum) || []
+                const hasComments = pComments.length > 0
+                const hasBlocking = pComments.some(c => c.severity === 'blocking')
+                const hasMajor = pComments.some(c => c.severity === 'major')
+
+                return (
+                  <div key={pNum} className="relative group/paragraph my-3" data-paragraph-block={pNum}>
+                    <div
+                      id={`novel-paragraph-${pNum}`}
+                      data-paragraph={pNum}
+                      className={`transition-colors duration-300 rounded ${
+                        hasComments && showInlineComments
+                          ? hasBlocking
+                            ? 'border-l-2 border-rose-500 pl-3 bg-rose-500/5'
+                            : hasMajor
+                            ? 'border-l-2 border-amber-500 pl-3 bg-amber-500/5'
+                            : 'border-l-2 border-sky-400 pl-3 bg-sky-500/5'
+                          : ''
+                      }`}
+                    >
+                      <ReactMarkdown>{paragraph}</ReactMarkdown>
+                    </div>
+
+                    {showInlineComments && hasComments && (
+                      <div className="not-prose my-3 space-y-2.5">
+                        {pComments.map((comment, cIdx) => (
+                          <InlineReviewCard
+                            key={`inline-cr-${pNum}-${cIdx}`}
+                            comment={comment}
+                            commentIndex={cIdx}
+                            theme={theme}
+                            onLocateQuote={(p) => {
+                              const target = document.getElementById(`novel-paragraph-${p}`)
+                              if (target) {
+                                target.scrollIntoView({ behavior: 'smooth', block: 'center' })
+                                target.classList.add('bg-amber-200/60', 'dark:bg-amber-800/60')
+                                window.setTimeout(() => target.classList.remove('bg-amber-200/60', 'dark:bg-amber-800/60'), 2500)
+                              }
+                            }}
+                          />
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )
+              })
+            )}
           </div>
           {!selectedChapter && draft && !busy && <Button type="button" variant="outline" size="sm" className="mt-4" onClick={() => setEditingDraft(value => !value)}>{editingDraft ? t('finishEditing') : t('editDraft')}</Button>}
           {editSelection && !rewritePreview && !busy && <div role="toolbar" aria-label={t('selectionToolbar')}
@@ -1311,6 +1418,14 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         isSaving={isSaving}
         theme={theme}
         onJumpToQuote={(paragraph, quote) => {
+          setShowInlineComments(true)
+          const paragraphElement = document.getElementById(`novel-paragraph-${paragraph}`)
+          if (paragraphElement) {
+            paragraphElement.scrollIntoView({ behavior: 'smooth', block: 'center' })
+            paragraphElement.classList.add('bg-amber-200/60', 'dark:bg-amber-800/60')
+            window.setTimeout(() => paragraphElement.classList.remove('bg-amber-200/60', 'dark:bg-amber-800/60'), 2500)
+            return
+          }
           const renderedParagraphs = [...(proseRef.current?.querySelectorAll('p') || [])]
           const numbered = renderedParagraphs[paragraph - 1]
           const sourceParagraph = reviewParagraphs(visibleText)[paragraph - 1]

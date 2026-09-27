@@ -58,10 +58,44 @@ test('advanced creation persists edited character, opening and world setting', a
 })
 
 test('both first chapter links start the three stage reader', () => {
-  const library = fs.readFileSync('src/app/[locale]/stories/page.tsx', 'utf8')
+  const library = fs.readFileSync('src/app/[locale]/stories/StoryCard.tsx', 'utf8')
   const advanced = fs.readFileSync('src/app/[locale]/stories/new/AdvancedStoryForm.tsx', 'utf8')
   const quick = fs.readFileSync('src/app/[locale]/stories/new/QuickStoryForm.tsx', 'utf8')
   assert.match(library, /\?init=multi/)
   assert.match(advanced, /\?init=multi/)
   assert.match(quick, /\?init=multi/)
+})
+
+test('deleteStory requires login and validates story id before calling rpc', async () => {
+  let calledRpc = null
+  let currentUser = { id: 'owner' }
+  const client = {
+    auth: { getUser: async () => ({ data: { user: currentUser } }) },
+    rpc: async (name, params) => {
+      calledRpc = { name, params }
+      return { data: true, error: null }
+    }
+  }
+  const { deleteStory } = loadTS('src/app/[locale]/stories/actions.ts', {
+    '@/utils/supabase/server': { createClient: async () => client },
+    'next-intl/server': { getTranslations: async () => key => key },
+    'next/cache': { revalidatePath: () => {} }
+  })
+
+  // Invalid uuid
+  const invalidRes = await deleteStory('invalid-uuid')
+  assert.equal(invalidRes.success, false)
+  assert.equal(calledRpc, null)
+
+  // Not logged in
+  currentUser = null
+  const unauthRes = await deleteStory('00000000-0000-0000-0000-000000000001')
+  assert.equal(unauthRes.success, false)
+  assert.equal(calledRpc, null)
+
+  // Valid deletion
+  currentUser = { id: 'owner' }
+  const validRes = await deleteStory('00000000-0000-0000-0000-000000000001')
+  assert.equal(validRes.success, true)
+  assert.deepEqual(calledRpc, { name: 'delete_story', params: { p_story_id: '00000000-0000-0000-0000-000000000001' } })
 })

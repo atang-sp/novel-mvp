@@ -1,6 +1,7 @@
 import { createClient } from '@/utils/supabase/server'
 import { Link } from '@/i18n/routing'
-import { BookOpen, Feather, Globe, Lock, Plus, Sparkles, ArrowRight, ExternalLink } from 'lucide-react'
+import { BookOpen, Feather, Plus, Sparkles } from 'lucide-react'
+import StoryCard from './StoryCard'
 import { redirect } from 'next/navigation'
 import { getLocale, getTranslations } from 'next-intl/server'
 
@@ -14,7 +15,7 @@ export default async function StoriesPage() {
   const [{ data: stories, error }, { data: balance }] = await Promise.all([
     supabase
       .from('stories')
-      .select('id, title, premise, is_public, updated_at, story_segments(sequence)')
+      .select('id, title, premise, long_term_outline, is_public, updated_at, story_segments(sequence)')
       .eq('user_id', user.id)
       .order('updated_at', { ascending: false }),
     supabase
@@ -149,84 +150,7 @@ export default async function StoriesPage() {
 
           <div className="grid gap-5 sm:grid-cols-2">
             {stories.map((story) => (
-              <div
-                key={story.id}
-                className="group relative flex flex-col justify-between overflow-hidden rounded-2xl border border-stone-200/80 bg-white p-6 shadow-xs hover:shadow-lg hover:-translate-y-0.5 transition-all"
-              >
-                {/* 拟物书脊微渐变彩边 */}
-                <div className="absolute left-0 top-0 bottom-0 w-1.5 bg-gradient-to-b from-amber-600 via-stone-800 to-amber-900 group-hover:w-2 transition-all" />
-
-                <div className="space-y-3.5 pl-2">
-                  {/* 状态徽标与章节数 */}
-                  <div className="flex items-center justify-between gap-3">
-                    <div className="flex items-center gap-2">
-                      {story.is_public ? (
-                        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-medium text-emerald-700 border border-emerald-200">
-                          <Globe className="h-3 w-3" /> {t('public')}
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center gap-1 rounded-full bg-stone-100 px-2.5 py-0.5 text-[11px] text-stone-500">
-                          <Lock className="h-3 w-3" /> {t('private')}
-                        </span>
-                      )}
-                    </div>
-                    <span className="rounded-full bg-stone-100 px-2.5 py-0.5 text-xs text-stone-600 font-medium">
-                      {story.story_segments.length > 0 ? `${story.story_segments.length.toLocaleString(locale)} ${t('chapterUnit')}` : t('waitingFirst')}
-                    </span>
-                  </div>
-
-                  {/* 标题 */}
-                  <h3 className="text-xl font-bold tracking-tight text-stone-900 group-hover:text-amber-900 transition-colors line-clamp-1">
-                    <Link href={`/stories/${story.id}`}>
-                      {story.title}
-                    </Link>
-                  </h3>
-
-                  {/* 简介 */}
-                  <p className="text-xs sm:text-sm text-stone-500 line-clamp-2 leading-relaxed">
-                    {story.premise || t('noPremise')}
-                  </p>
-                </div>
-
-                {/* 底部时间与操作按钮群 */}
-                <div className="pt-5 mt-4 border-t border-stone-100 pl-2 space-y-3">
-                  <div className="flex items-center justify-between text-[11px] text-stone-400">
-                    <span>{t('updated', { date: new Intl.DateTimeFormat(locale).format(new Date(story.updated_at)) })}</span>
-                    {story.is_public && (
-                      <Link
-                        href={`/share/${story.id}`}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex items-center gap-1 text-amber-800 hover:underline"
-                      >
-                        {t('readerPage')} <ExternalLink className="h-3 w-3" />
-                      </Link>
-                    )}
-                  </div>
-
-                  <div className="flex items-center gap-2.5">
-                    <Link
-                      href={`/stories/${story.id}${story.story_segments.length === 0 ? '?init=multi' : ''}`}
-                      className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl bg-stone-900 px-4 py-2 text-xs font-semibold text-white hover:bg-stone-800 transition-colors"
-                    >
-                      {story.story_segments.length > 0 ? (
-                        <>{t('continue')} <ArrowRight className="h-3.5 w-3.5" /></>
-                      ) : (
-                        <><Sparkles className="h-3.5 w-3.5 text-amber-400" /> {t('startFirst')}</>
-                      )}
-                    </Link>
-
-                    {story.story_segments.length > 0 && (
-                      <Link
-                        href={`/stories/${story.id}?chapter=${Math.min(...story.story_segments.map(s => s.sequence))}`}
-                        className="inline-flex items-center justify-center rounded-xl border border-stone-200 px-3.5 py-2 text-xs font-medium text-stone-700 hover:bg-stone-100 transition-colors"
-                      >
-                        {t('readFromStart')}
-                      </Link>
-                    )}
-                  </div>
-                </div>
-              </div>
+              <StoryCard key={story.id} story={story} />
             ))}
           </div>
         </div>

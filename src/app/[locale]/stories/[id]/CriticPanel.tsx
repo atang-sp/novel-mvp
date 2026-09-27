@@ -240,6 +240,11 @@ export default function CriticPanel({
                 <span>{t('paragraphReview')}</span>
                 <span className="text-stone-500">{t('paragraphCount', { count: evalReport.paragraphComments.length })}</span>
               </div>
+              {evalReport.paragraphComments.length > 0 && (
+                <p className="text-[11px] text-stone-500 dark:text-stone-400 bg-stone-100 dark:bg-stone-800/60 rounded px-2 py-1">
+                  💡 {t('inlineCrHint')}
+                </p>
+              )}
               {evalReport.paragraphComments.length === 0 ? <p className="rounded-lg border p-3 text-xs text-stone-500">{t('noParagraphIssues')}</p> :
                 [...evalReport.paragraphComments].sort((a, b) => a.paragraph - b.paragraph).map((comment, index) => (
                   <div key={`${comment.paragraph}-${index}`} className={`rounded-lg border-l-4 p-3 text-xs ${comment.severity === 'blocking' ? 'border-rose-600 bg-rose-50 dark:bg-rose-950/30' : comment.severity === 'major' ? 'border-amber-500 bg-amber-50 dark:bg-amber-950/30' : 'border-sky-500 bg-sky-50 dark:bg-sky-950/30'}`}>

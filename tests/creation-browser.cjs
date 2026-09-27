@@ -44,7 +44,7 @@ process.env.LD_LIBRARY_PATH = [path.join(process.env.HOME || '', '.local/lib'), 
       throw error
     })
     await page.getByLabel('补充偏好（可选）').fill('请让角色主动道歉。')
-    await page.getByRole('checkbox').check()
+    await page.locator('input[name="adult_terms"]').check()
     await page.getByRole('button', { name: /开启创作之旅/ }).click()
     await page.waitForFunction(() => window.pushedPath === '/stories/story-id?init=multi')
     assert.equal(await page.evaluate(() => window.submitted.creationMode), 'quick')
@@ -53,12 +53,14 @@ process.env.LD_LIBRARY_PATH = [path.join(process.env.HOME || '', '.local/lib'), 
     await page.getByRole('tab', { name: '进阶创作' }).click()
     await page.getByLabel('世界观与剧情设定（可选）').fill('自定义城市。')
     await page.getByLabel('角色卡（可直接修改预设）').fill('成年角色甲，31岁。')
-    await page.getByLabel('开场要求（可直接修改预设）').fill('车站坦白。')
-    await page.getByRole('checkbox').check()
+    await page.getByText('面对镜子').click()
+    await page.locator('input[name="adult_terms"]').check()
     await page.getByRole('button', { name: /开启创作之旅/ }).click()
     await page.waitForFunction(() => window.pushedPath === '/stories/story-id?init=multi')
-    assert.deepEqual(await page.evaluate(() => [window.submitted.creationMode, window.submitted.premise, window.submitted.characterCards, window.submitted.opening]),
-      ['advanced', '自定义城市。', '成年角色甲，31岁。', '车站坦白。'])
+    assert.equal(await page.evaluate(() => window.submitted.creationMode), 'advanced')
+    assert.equal(await page.evaluate(() => window.submitted.premise), '自定义城市。')
+    assert.equal(await page.evaluate(() => window.submitted.characterCards), '成年角色甲，31岁。')
+    assert.match(await page.evaluate(() => window.submitted.opening), /大镜子/)
     assert.deepEqual(errors, [])
     console.log('PASS: quick and advanced creation submit custom settings into the same staged first chapter')
   } finally { if (browser) await browser.close(); server.closeAllConnections(); server.close() }

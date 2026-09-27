@@ -25,6 +25,11 @@
       "termsSaveFailed": "成人内容条款确认保存失败，请重试。",
       "createFailed": "创建失败，请稍后重试。你填写的内容已保留。",
       "loginRequired": "请先登录。"
+    },
+    "DeleteStory": {
+      "invalidStoryId": "无效的小说 ID。",
+      "loginRequired": "请先登录。",
+      "deleteFailed": "删除小说失败，请稍后重试。"
     }
   },
   "HomePage": {
@@ -118,7 +123,26 @@
     "readerPage": "读者页",
     "continue": "继续创作",
     "startFirst": "开始第一章（三阶段，最多预留 3 点）",
-    "readFromStart": "从头翻阅"
+    "readFromStart": "从头翻阅",
+    "manage": "管理作品",
+    "exportStory": "导出全书",
+    "viewSettings": "查看设定",
+    "deleteStory": "删除作品",
+    "deleteConfirmTitle": "确认删除小说？",
+    "deleteConfirmDesc": "确定要删除小说《{title}》吗？",
+    "deleteWarning": "此操作不可逆。将永久删除该小说的所有已保存章节（共 {count} 章）、世界观设定、连续性记忆档案及草稿。已消耗的创作点数不会受到影响。",
+    "deleteCancel": "取消",
+    "deleteConfirm": "确认删除",
+    "deleting": "正在删除…",
+    "deleteSuccess": "作品已删除",
+    "deleteFailed": "删除失败，请稍后重试",
+    "settingsTitle": "作品设定与世界观",
+    "settingsOutline": "长期大纲",
+    "settingsPremise": "世界观与背景设定",
+    "noOutline": "暂无长期大纲设定",
+    "openInEditor": "前往阅读器",
+    "noChaptersToExport": "尚无章节可导出",
+    "close": "关闭"
   },
   "QuickStoryForm": {
     "title": "快速创作",
@@ -509,6 +533,13 @@
     "severityMinor": "可优化",
     "jumpToText": "定位正文",
     "suggestion": "建议：",
+    "inlineReviewTitle": "主编批注",
+    "toggleInlineComments": "正文批注",
+    "showInlineComments": "显示批注",
+    "hideInlineComments": "隐藏批注",
+    "suggestedRevision": "修改建议",
+    "citedQuote": "引用原文",
+    "inlineCrHint": "已在正文对应段落下方嵌入 GitHub CR 式批注",
     "aria": "毒舌主编面板",
     "title": "毒舌主编质检台",
     "redLines": "严格 9 条红线",
