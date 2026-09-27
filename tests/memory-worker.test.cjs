@@ -43,7 +43,7 @@ function workerFixture(delta) {
     '@/lib/supabase-admin': { getSupabaseAdmin: () => admin },
     '@/lib/ai-provider': { getAiModel: async () => ({ model: {} }) },
   })
-  return { POST, state, get prompt() { return prompt }, get commit() { return commit }, get retry() { return retry }, wakes }
+  return { POST, state, story, lore, get prompt() { return prompt }, get commit() { return commit }, get retry() { return retry }, wakes }
 }
 
 async function runWorker(fixture) {
@@ -75,6 +75,21 @@ test('formal memory worker reads prior outline and lore, then retains old facts 
   assert.ok(cards.some(card => card.name === '事实:sealed-source' && card.content === '原始数据已经封存'))
   assert.match(fixture.commit.p_updated_outline, /旧大纲：原始数据已经封存/)
   assert.match(fixture.commit.p_updated_outline, /新凭证已由沈见微签收/)
+})
+
+test('memory worker reads bounded recent context but commits the complete outline', async () => {
+  const fixture = workerFixture({})
+  fixture.story.long_term_outline = `旧开篇${'早期事件。'.repeat(1100)}\n第1章：重要前情`
+  fixture.lore.push({ name: '旧模型卡', category: 'rule', content: '不应重复进入提示词', entity_state: { source: 'memory-worker' } })
+  const response = await runWorker(fixture)
+  assert.equal(response.status, 200)
+  assert.ok(fixture.prompt.length < 20000)
+  assert.doesNotMatch(fixture.prompt, /旧开篇/)
+  assert.match(fixture.prompt, /重要前情/)
+  assert.doesNotMatch(fixture.prompt, /不应重复进入提示词/)
+  assert.ok(fixture.commit.p_updated_outline.length > 4000)
+  assert.match(fixture.commit.p_updated_outline, /旧开篇/)
+  assert.match(fixture.commit.p_updated_outline, /第2章：/)
 })
 
 test('memory cards carry merged aliases and a changed character state across chapters', async () => {

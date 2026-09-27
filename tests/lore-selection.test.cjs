@@ -4,7 +4,7 @@ const fs = require('node:fs')
 const loadTS = require('./load-ts.cjs')
 const { defaultSerialState } = loadTS('src/lib/serial-continuity.ts')
 
-const { isLoreCardActive } = loadTS('src/lib/lore-activation.ts')
+const { isLoreCardActive, activeLorePrompt } = loadTS('src/lib/lore-activation.ts')
 const { findUniqueSelectedSpan, replaceSourceSpan } = loadTS('src/lib/selection-rewrite.ts')
 
 test('pinned character stays active when first-person prose omits every name', () => {
@@ -12,6 +12,18 @@ test('pinned character stays active when first-person prose omits every name', (
   assert.equal(isLoreCardActive(card, '她冷冷地看着我。'), true)
   assert.equal(isLoreCardActive({ ...card, pinned: false }, '她冷冷地看着我。'), false)
   assert.equal(isLoreCardActive({ ...card, pinned: false }, '沈老师冷冷地看着我。'), true)
+})
+
+test('active lore stays bounded and prioritizes pinned cards over a large archive', () => {
+  const cards = [
+    { name: '全书连续性档案', aliases: [], pinned: true, category: 'rule', content: '重复档案', entity_state: {} },
+    { name: '沈见微', aliases: [], pinned: true, category: 'character', content: '冷静的负责人', entity_state: {} },
+    ...Array.from({ length: 20 }, (_, index) => ({ name: `卡${index}`, aliases: [], pinned: false, category: 'rule', content: '设定'.repeat(1000), entity_state: {} })),
+  ]
+  const text = activeLorePrompt(cards, cards.map(card => card.name).join(' '), card => `${card.name}:${card.content}`)
+  assert.ok(text.length <= 8000)
+  assert.match(text, /^沈见微:/)
+  assert.doesNotMatch(text, /重复档案/)
 })
 
 test('selected prose maps to one raw span despite paragraph whitespace differences', () => {

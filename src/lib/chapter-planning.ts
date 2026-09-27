@@ -2,6 +2,8 @@ import { generateText } from 'ai'
 import { getAiModel } from '@/lib/ai-provider'
 import { GeneratedChapterPlanSchema, SerialStateSchema, parseJsonObject, type SerialState } from '@/lib/serial-continuity'
 import type { getSupabaseAdmin } from '@/lib/supabase-admin'
+import { recentOutline } from '@/lib/memory-context'
+import { serialPromptState } from '@/lib/serial-continuity'
 
 type AdminClient = ReturnType<typeof getSupabaseAdmin>
 type ChapterExcerpt = { sequence: number; title?: string | null; content: string }
@@ -43,21 +45,14 @@ export async function ensureChapterPlan(input: PlanInput): Promise<PlanResult> {
   try {
     const ai = await getAiModel()
     const context = {
-      pov: current.pov,
-      protagonist: current.protagonist,
-      characters: current.characters,
-      facts: current.facts,
-      timeline: current.timeline,
-      promises: current.promises.filter(item => !item.resolvedBy),
-      unresolved: current.unresolved,
-      localArc: current.localArc,
+      ...serialPromptState(current, input.sequence),
       previousPlans: current.chapterPlans.slice(-3),
       recentChapters: [...input.recentSegments].reverse().map(segment => ({
         sequence: segment.sequence,
         title: segment.title || '',
         ending: segment.content.slice(-1400),
       })),
-      outline: input.outline || '',
+      outline: recentOutline(input.outline),
     }
     const { text } = await generateText({
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
