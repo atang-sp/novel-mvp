@@ -6,9 +6,10 @@ import { getAiModel } from '@/lib/ai-provider'
 import { chapterStreamResponse } from '@/lib/chapter-stream'
 import { chapterLengths } from '@/lib/chapter-lengths'
 import { getPromptProvider } from '@/lib/prompts'
-import { isLoreCardActive } from '@/lib/lore-activation'
+import { activeLorePrompt } from '@/lib/lore-activation'
 import { SerialStateSchema, planContext } from '@/lib/serial-continuity'
 import { checkChapterPlanLimit, ensureChapterPlan } from '@/lib/chapter-planning'
+import { recentOutline } from '@/lib/memory-context'
 
 export const maxDuration = 60
 export const runtime = 'nodejs'
@@ -113,15 +114,14 @@ export async function POST(request: Request) {
   const serialContext = planContext(serialState.data, input.sequence)
 
   const orderedSegments = [...(recentSegments || [])].reverse()
-  const priorText = orderedSegments.map(segment => prompts.formatChapterSegment(segment.sequence, segment.title, segment.content)).join('\n\n') || '无'
+  const priorText = orderedSegments.map(segment => prompts.formatChapterSegment(segment.sequence, segment.title, segment.content.slice(-4000))).join('\n\n') || '无'
   const searchText = `${input.instruction}\n${input.continuation || ''}\n${orderedSegments.at(-1)?.content || ''}`.toLowerCase()
-  const activeLore = (loreCards || []).filter(card => isLoreCardActive(card, searchText))
-    .sort((left, right) => Number(right.pinned) - Number(left.pinned))
-  const loreText = activeLore.map(card => `${card.pinned ? `[全局常驻角色：${card.name}。即使只出现代词，也应保持身份与性格；不要擅自改名。]\n` : ''}${prompts.formatLoreCard(card.name, card.category, card.content, card.entity_state)}`).join('\n') || '无'
+  const loreText = activeLorePrompt(loreCards || [], searchText, card =>
+    `${card.pinned ? `[全局常驻角色：${card.name}。即使只出现代词，也应保持身份与性格；不要擅自改名。]\n` : ''}${prompts.formatLoreCard(card.name, card.category, card.content, card.entity_state)}`)
   
   const prompt = prompts.buildGenerationPrompt({
     premise: story.premise || '',
-    longTermOutline: `${story.long_term_outline || ''}\n\n[全书约束及第${input.sequence}章专属计划]\n${serialContext}`,
+    longTermOutline: `${recentOutline(story.long_term_outline)}\n\n[全书约束及第${input.sequence}章专属计划]\n${serialContext}`,
     loreText,
     priorText,
     instruction: input.instruction,

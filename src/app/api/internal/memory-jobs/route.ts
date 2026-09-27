@@ -3,6 +3,7 @@ import { getSupabaseAdmin } from '@/lib/supabase-admin'
 import { getAiModel } from '@/lib/ai-provider'
 import { applySerialDelta, auditSerialChapter, canonicalizeSerialDelta, defaultSerialState, discardUnsupportedDelta, inspectChapter, mergeSerialState, normalizeSerialDeltaShape, parseJsonObject, serialExtractionPrompt, SerialDeltaSchema, SerialStateSchema } from '@/lib/serial-continuity'
 import { hasEarlierParagraph } from '@/lib/paragraph-summary'
+import { appendChapterOutline, memoryLoreContext, recentOutline } from '@/lib/memory-context'
 
 export const runtime = 'nodejs'
 export const maxDuration = 120
@@ -48,7 +49,7 @@ export async function POST(request: Request) {
     const [{ data: story, error: storyError }, { data: segment, error: segmentError }, { data: lore, error: loreError }] = await Promise.all([
       admin.from('stories').select('premise, long_term_outline, last_memory_sequence, settings').eq('id', job.story_id).single(),
       admin.from('story_segments').select('id, content, sequence').eq('id', job.segment_id).eq('story_id', job.story_id).single(),
-      admin.from('lore_cards').select('name, aliases, category, content, entity_state').eq('story_id', job.story_id),
+      admin.from('lore_cards').select('name, aliases, category, content, entity_state, pinned').eq('story_id', job.story_id),
     ])
     if (storyError || segmentError || loreError || !story || !segment) throw new Error('Memory source data is missing')
     if (segment.sequence !== story.last_memory_sequence + 1) throw new Error('Out-of-order memory job')
@@ -68,7 +69,7 @@ export async function POST(request: Request) {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       model: provider.model as any,
       system: '你是小说事实编辑。仅输出与指定字段一致的 JSON 对象，不要解释或 Markdown。先阅读既有大纲、记忆和全书档案；旧事实在没有正文证据推翻时保留。',
-      prompt: `[既有大纲]\n${story.long_term_outline || '无'}\n[既有记忆卡]\n${JSON.stringify(lore || [])}\n${serialExtractionPrompt(priorState, segment.sequence, segment.content)}${job.last_error ? `\n[上次提取失败，必须修正]\n${String(job.last_error).slice(0, 500)}` : ''}`,
+      prompt: `[近期大纲]\n${recentOutline(story.long_term_outline) || '无'}\n[用户设定卡]\n${memoryLoreContext(lore || [])}\n${serialExtractionPrompt(priorState, segment.sequence, segment.content)}${job.last_error ? `\n[上次提取失败，必须修正]\n${String(job.last_error).slice(0, 500)}` : ''}`,
       abortSignal: AbortSignal.timeout(110000),
       maxOutputTokens: 4500,
       maxRetries: 0,
@@ -85,8 +86,7 @@ export async function POST(request: Request) {
       ...merged.state.facts.map(item => ({ name: `事实:${item.key}`.slice(0, 100), aliases: [], category: 'rule', content: item.value, entity_state: { source: 'memory-worker', evidence: item.evidence } })),
       { name: '全书连续性档案', aliases: [], category: 'rule', content: '全书叙述人称、角色身份、时间线、承诺与逐章计划。', entity_state: merged.state },
     ]
-    const outlineAddition = delta.facts.map(item => item.value).join('；')
-    const updatedOutline = `${story.long_term_outline || ''}\n第${segment.sequence}章：${outlineAddition}`.trim().slice(0, 4000)
+    const updatedOutline = appendChapterOutline(story.long_term_outline, segment.sequence, delta.facts.map(item => item.value))
     const chapterTitle = priorState.chapterPlans.find(item => item.chapter === segment.sequence)?.objective || ''
 
     // Single atomic commit: lore cards + chapter title + outline + job status

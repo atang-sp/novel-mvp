@@ -4,7 +4,7 @@ import { createClient } from '@/utils/supabase/server'
 import { getSupabaseAdmin } from '@/lib/supabase-admin'
 import { getAiModel } from '@/lib/ai-provider'
 import { getPromptProvider } from '@/lib/prompts'
-import { isLoreCardActive } from '@/lib/lore-activation'
+import { activeLorePrompt } from '@/lib/lore-activation'
 import { SerialStateSchema, planContext } from '@/lib/serial-continuity'
 import { checkChapterPlanLimit, ensureChapterPlan } from '@/lib/chapter-planning'
 
@@ -111,9 +111,8 @@ export async function POST(request: Request) {
   const prompts = getPromptProvider(typeof settings.language === 'string' ? settings.language : 'zh')
   const opening = typeof settings.opening === 'string' ? settings.opening.slice(0, 4000) : ''
   const searchText = `${opening}\n${input.context}\n${input.partial}`
-  const loreText = (loreCards || []).filter(card => isLoreCardActive(card, searchText))
-    .sort((left, right) => Number(right.pinned) - Number(left.pinned))
-    .map(card => `${card.pinned ? `[全局常驻角色：${card.name}。即使只出现代词，也应保持身份与性格；不要擅自改名。]\n` : ''}${prompts.formatLoreCard(card.name, card.category, card.content, card.entity_state)}`).join('\n')
+  const loreText = activeLorePrompt(loreCards || [], searchText, card =>
+    `${card.pinned ? `[全局常驻角色：${card.name}。即使只出现代词，也应保持身份与性格；不要擅自改名。]\n` : ''}${prompts.formatLoreCard(card.name, card.category, card.content, card.entity_state)}`)
   const prompt = prompts.buildMultiStagePrompt({
     stage: input.stage,
     premise: story.premise || '',

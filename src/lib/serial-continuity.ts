@@ -31,6 +31,38 @@ export type SerialState = z.infer<typeof SerialStateSchema>
 export type Evidence = z.infer<typeof evidence>
 export type ContinuityIssue = { code: string; detail: string; evidence?: string; blocking: boolean }
 
+// Keep model input bounded while retaining the complete state for deterministic checks.
+export function serialPromptState(state: SerialState, chapter: number, maxChars = 12000) {
+  const context = {
+    pov: state.pov,
+    protagonist: state.protagonist.slice(0, 200),
+    localArc: { ...state.localArc, goal: state.localArc.goal.slice(0, 500) },
+    chapterPlan: state.chapterPlans.find(item => item.chapter === chapter),
+    characters: [] as { id: string; name: string; aliases: string[]; role: string; physicalState?: string; mentalState?: string }[],
+    facts: [] as { key: string; value: string }[],
+    timeline: [] as { key: string; value: string }[],
+    promises: [] as SerialState['promises'],
+    unresolved: [] as { key: string; value: string }[],
+  }
+  const add = <K extends 'characters' | 'facts' | 'timeline' | 'promises' | 'unresolved'>(key: K, item: typeof context[K][number]) => {
+    const next = [...context[key], item]
+    const candidate = { ...context, [key]: next }
+    if (JSON.stringify(candidate).length <= maxChars) context[key] = next as typeof context[K]
+  }
+  const recent = <T extends { evidence: Evidence }>(items: T[]) =>
+    [...items].sort((left, right) => right.evidence.chapter - left.evidence.chapter)
+  // Unresolved obligations are the most important facts for the next chapter.
+  for (const item of [...state.promises.filter(item => !item.resolvedBy)].sort((left, right) => left.dueChapter - right.dueChapter)) add('promises', item)
+  for (const item of recent(state.unresolved)) add('unresolved', { key: item.key.slice(0, 100), value: item.value.slice(0, 500) })
+  for (const item of recent(state.characters)) add('characters', {
+    id: item.id.slice(0, 100), name: item.name.slice(0, 100), aliases: item.aliases.slice(0, 10).map(alias => alias.slice(0, 100)),
+    role: item.role.slice(0, 500), physicalState: item.physicalState?.slice(0, 300), mentalState: item.mentalState?.slice(0, 300),
+  })
+  for (const item of recent(state.facts)) add('facts', { key: item.key.slice(0, 100), value: item.value.slice(0, 500) })
+  for (const item of recent(state.timeline)) add('timeline', { key: item.key.slice(0, 100), value: item.value.slice(0, 500) })
+  return context
+}
+
 export function isReviewedShareReady(rawState: unknown, lastMemorySequence: number, lastChapter: number): boolean {
   if (rawState == null) return true // Existing public stories predate serial state.
   const parsed = SerialStateSchema.safeParse(rawState)
@@ -134,17 +166,7 @@ export function applySerialDelta(previous: SerialState, delta: SerialDelta): Ser
 }
 
 export function serialExtractionPrompt(previous: SerialState, chapter: number, content: string): string {
-  const context = {
-    pov: previous.pov,
-    protagonist: previous.protagonist,
-    characters: previous.characters.map(item => ({ id: item.id, name: item.name, aliases: item.aliases, role: item.role, physicalState: item.physicalState, mentalState: item.mentalState })),
-    facts: previous.facts.map(item => ({ key: item.key, value: item.value })),
-    timeline: previous.timeline.map(item => ({ key: item.key, value: item.value })),
-    promises: previous.promises,
-    unresolved: previous.unresolved.map(item => ({ key: item.key, value: item.value })),
-    localArc: previous.localArc,
-    chapterPlans: previous.chapterPlans.filter(item => item.chapter >= chapter),
-  }
+  const context = serialPromptState(previous, chapter)
   return `你是小说事实编辑，只返回一个 JSON 对象，不要 Markdown。仅提取本章新增或明确兑现的事实，绝不重写全书档案。数组允许为空。\n字段严格为 characters、facts、timeline、promises、unresolved、resolvedThreads、localArcResolvedBy、futurePlans。\ncharacters 每项 {id,name,aliases:[],role,physicalState?:string,mentalState?:string,evidence:{chapter,quote}}；facts/timeline/unresolved 每项 {key,value,evidence:{chapter,quote}}；resolvedThreads 每项 {key,resolvedBy:{chapter,quote}}，只填写本章真正解决的旧线索，沿用旧 key；promises 每项 {id,dueChapter,description,evidence:{chapter,quote},resolvedBy?:{chapter,quote}}；localArcResolvedBy 为证据对象或 null；futurePlans 为新章 {chapter,objective,beats,requiredPayoffs}。\n最多 6 个角色、8 个关键事实、6 条时间点、6 个承诺、6 条悬念。key/id 必须稳定。quote 必须原样摘录本章正文，chapter 必须是 ${chapter}；旧承诺若兑现，必须原样复制旧承诺的 id、dueChapter、description、evidence，仅新增本章的 resolvedBy。不得把下章才会发生的事标为完成。仅记录影响后续连续性的关键变化；旧条目由程序保留，无需重复。futurePlans 可为空。\n[既有全书档案]\n${JSON.stringify(context)}\n[第${chapter}章正文]\n${content}`
 }
 
@@ -394,7 +416,7 @@ function escapeRegExp(text: string): string { return text.replace(/[.*+?^${}()|[
 export function planContext(state: SerialState, chapter: number): string {
   const plan = state.chapterPlans.find(item => item.chapter === chapter)
   if (!plan) throw new Error(`Missing plan for chapter ${chapter}`)
-  return JSON.stringify({ pov: state.pov, protagonist: state.protagonist, characters: state.characters, facts: state.facts, timeline: state.timeline, promises: state.promises.filter(item => !item.resolvedBy), unresolved: state.unresolved, localArc: state.localArc, chapterPlan: plan }, null, 2)
+  return JSON.stringify(serialPromptState(state, chapter))
 }
 
 export function auditSerialBook(state: SerialState, chapters: string[]): ContinuityIssue[] {

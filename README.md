@@ -46,6 +46,8 @@ npm run bootstrap -- --admin-email owner@example.com --invite-count 10 --credits
 - 每次生成以 UUID `requestId` 原子预留额度；账本不可变，重复请求不重复扣费，零输出最多退款一次。
 - `/api/gacha/start` 在任何模型请求开始前一次性预留 3 点，并签发三个受限子请求。
 - 正式保存章节后由数据库触发器在同一事务中创建唯一 `memory_jobs`；保存操作会立即唤起记忆 worker，Supabase Cron 每 5 分钟补偿未处理任务。worker 按章节顺序领取并最多重试 5 次；记忆落库通过 `commit_memory_job` RPC 一次性原子完成（Lorebook + 章节标题 + 长期大纲 + 任务状态），任一步失败整体回滚。页面会区分章节已提交、记忆更新中和记忆更新完成。
+- 长期大纲完整保存；模型调用只选取近期大纲和有预算的连载事实、用户设定卡。修改较新的章节时，即使旧大纲在历史版本中已截断，也会保留能够恢复的前章摘要。
+- `rate_limits` 仅保留两天窗口记录，Supabase Cron 每日清理过期数据。
 - 草稿暂存使用 revision compare-and-swap；只有同一草稿的正文发生分叉时才显示版本选择界面。界面称为“当前版本”和“另一版本”；用户选择前不覆盖任何版本。正式保存会把草稿提交为章节，并自动启动记忆更新。
 - 公开阅读由服务端安全字段查询提供。年龄确认前不读取正文；页面统一 `noindex,nofollow`，公开数据不含 premise、prompt、模型、长期大纲或 Lorebook。
 - 过期 SSO nonce 和 binding intent 每日 03:00 自动清理。

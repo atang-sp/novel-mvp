@@ -31,6 +31,8 @@ const migrations = [
   '20260926116000_paragraph_summaries_and_memory_cards.sql',
   '20260926117000_backfill_paragraph_summaries.sql',
   '20260926118000_harden_story_generation_and_paragraphs.sql',
+  '20260927100000_preserve_full_outline.sql',
+  '20260927101000_cleanup_rate_limits.sql',
 ]
 ;(async () => {
   const pg = await PGlite.create({ extensions: { pgcrypto, pgtap } })
@@ -50,6 +52,11 @@ const migrations = [
     // Scheduling behavior requires the hosted Supabase database.
     for (const name of migrations) await pg.exec(fs.readFileSync(path.join(root, 'supabase/migrations', name), 'utf8'))
     console.log(`APPLIED ${migrations.length} migrations in ephemeral PostgreSQL`)
+    await pg.query("insert into public.rate_limits(scope,subject_hash,window_start) values ('test','old',now()-interval '3 days'),('test','current',now())")
+    assert.equal(Number((await pg.query('select public.cleanup_expired_rate_limits() as removed')).rows[0].removed), 1)
+    assert.deepEqual((await pg.query("select subject_hash from public.rate_limits where scope='test'")).rows.map(row => row.subject_hash), ['current'])
+    assert.equal((await pg.query("select has_function_privilege('authenticated','public.cleanup_expired_rate_limits()','EXECUTE') as allowed")).rows[0].allowed, false)
+    console.log('RUNTIME expired rate windows are removed while active windows remain')
     const result = await pg.exec(fs.readFileSync(path.join(root, 'supabase/tests/serial-quality.test.sql'), 'utf8'))
     const tap = result.flatMap(item => item.rows || []).map(row => Object.values(row).join(' '))
     assert.equal(tap.filter(line => line.startsWith('ok ')).length, 12)
@@ -164,7 +171,9 @@ const migrations = [
     const job = jobResult.rows[0]
     state.lastReviewedChapter = 2
     const cards = [{ name: '全书连续性档案', aliases: [], category: 'rule', content: '全书档案', entity_state: state }]
-    await pg.query('select public.commit_memory_job($1,$2,$3,$4::jsonb,$5,$6,2)', [job.id, story, job.segment_id, JSON.stringify(cards), '核对证据', '第二章记忆'])
+    const longOutline = `初始计划\n第1章：${'证据已整理。'.repeat(700)}\n第2章：第二章记忆`
+    await pg.query('select public.commit_memory_job($1,$2,$3,$4::jsonb,$5,$6,2)', [job.id, story, job.segment_id, JSON.stringify(cards), '核对证据', longOutline])
+    assert.equal((await pg.query('select long_term_outline from public.stories where id=$1', [story])).rows[0].long_term_outline, longOutline)
     const committed = await pg.query("select s.last_memory_sequence,s.settings->'serialState'->>'lastReviewedChapter' as reviewed,j.status from public.stories s join public.memory_jobs j on j.story_id=s.id and j.sequence=2 where s.id=$1", [story])
     assert.equal(committed.rows[0].last_memory_sequence, 2)
     assert.equal(committed.rows[0].reviewed, '2')
@@ -233,6 +242,16 @@ const migrations = [
     assert.equal(rewoundOutline.long_term_outline, priorOutline)
     assert.equal(rewoundOutline.last_memory_sequence, 1)
     console.log('RUNTIME saved edit keeps earlier outline and discards summaries from the edited chapter onward')
+    await pg.exec('reset role')
+    const noMarkerOutline = `${priorOutline}\n${'旧的第一章摘要。'.repeat(500)}`
+    await pg.query('update public.stories set long_term_outline=$2 where id=$1', [story, noMarkerOutline])
+    const revisedAgain = `${revisedSecond} 再次核对材料。`
+    await pg.query("insert into public.story_review_receipts(story_id,user_id,sequence,content_hash,reviewed_memory_sequence) values($1,$2,2,encode(sha256(convert_to($3,'UTF8')),'hex'),1)", [story, user, revisedAgain])
+    await pg.query("select set_config('request.jwt.claims', '{\"role\":\"authenticated\"}', false)")
+    await pg.exec('set role authenticated')
+    await pg.query('select public.replace_story_segment($1,$2,$3,$4)', [story, secondSegment.id, revisedSecond, revisedAgain])
+    assert.equal((await pg.query('select long_term_outline from public.stories where id=$1', [story])).rows[0].long_term_outline, noMarkerOutline)
+    console.log('RUNTIME editing beyond an older truncated outline keeps the earlier summaries')
     await pg.exec('reset role')
     await pg.query("select set_config('request.jwt.claims', '{\"role\":\"service_role\"}', false)")
     const beforeBalance = (await pg.query('select credits from public.user_balances where user_id=$1', [user])).rows[0].credits

@@ -1,5 +1,5 @@
 begin;
-select plan(20);
+select plan(23);
 
 select ok(not has_table_privilege('anon', 'public.invitation_codes', 'SELECT'), 'anon cannot read invitation codes');
 select ok(not has_table_privilege('anon', 'public.system_configs', 'SELECT'), 'anon cannot read system config');
@@ -19,6 +19,9 @@ select ok(exists(select 1 from pg_extension where extname = 'pg_cron'), 'pg_cron
 select ok(exists(select 1 from pg_extension where extname = 'pg_net'), 'pg_net is installed');
 select is((select count(*)::integer from cron.job where jobname = 'memory-worker-every-5-minutes' and schedule = '*/5 * * * *' and active), 1, 'one active five-minute memory worker exists');
 select ok(not has_function_privilege('authenticated', 'public.invoke_memory_worker()', 'EXECUTE'), 'users cannot invoke the internal worker');
+select is((select count(*)::integer from cron.job where jobname = 'cleanup-expired-rate-limits-daily' and schedule = '15 3 * * *' and active), 1, 'one active daily rate-limit cleanup exists');
+select ok(has_function_privilege('service_role', 'public.cleanup_expired_rate_limits()', 'EXECUTE'), 'service role can clean old rate windows');
+select ok(not has_function_privilege('authenticated', 'public.cleanup_expired_rate_limits()', 'EXECUTE'), 'users cannot clean rate windows');
 select ok(
   not has_table_privilege('authenticated', 'public.sso_nonces', 'SELECT')
   and not has_table_privilege('authenticated', 'public.sso_nonces', 'INSERT')
