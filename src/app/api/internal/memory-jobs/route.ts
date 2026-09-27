@@ -1,7 +1,8 @@
 import { generateText } from 'ai'
 import { getSupabaseAdmin } from '@/lib/supabase-admin'
 import { getAiModel } from '@/lib/ai-provider'
-import { applySerialDelta, auditSerialBook, canonicalizeSerialDelta, defaultSerialState, discardUnsupportedDelta, inspectChapter, mergeSerialState, normalizeSerialDeltaShape, parseJsonObject, serialExtractionPrompt, SerialDeltaSchema, SerialStateSchema } from '@/lib/serial-continuity'
+import { applySerialDelta, auditSerialChapter, canonicalizeSerialDelta, defaultSerialState, discardUnsupportedDelta, inspectChapter, mergeSerialState, normalizeSerialDeltaShape, parseJsonObject, serialExtractionPrompt, SerialDeltaSchema, SerialStateSchema } from '@/lib/serial-continuity'
+import { hasEarlierParagraph } from '@/lib/paragraph-summary'
 
 export const runtime = 'nodejs'
 export const maxDuration = 120
@@ -55,10 +56,12 @@ export async function POST(request: Request) {
     const settings = story.settings as Record<string, unknown>
     const parsedState = SerialStateSchema.safeParse(settings?.serialState)
     const priorState = parsedState.success ? parsedState.data : defaultSerialState(String(settings?.opening || ''), story.premise || '')
-    const { data: earlier, error: earlierError } = await admin.from('story_segments').select('content').eq('story_id', job.story_id).lt('sequence', segment.sequence).order('sequence')
+    const { data: earlier, error: earlierError } = await admin.from('story_segments').select('content').eq('story_id', job.story_id).lt('sequence', segment.sequence).order('sequence', { ascending: false }).limit(1)
     if (earlierError) throw new Error('Earlier chapters unavailable')
-    const preflight = inspectChapter(segment.content, priorState, segment.sequence, (earlier || []).map(item => item.content))
+    const priorContent = earlier?.[0]?.content || ''
+    const preflight = inspectChapter(segment.content, priorState, segment.sequence, priorContent ? [priorContent] : [])
     if (preflight.some(item => item.blocking)) throw new Error(`Continuity blocked: ${JSON.stringify(preflight)}`)
+    if (await hasEarlierParagraph(admin, job.story_id, segment.sequence, segment.content)) throw new Error('Continuity blocked: REPEATED_PARAGRAPH')
     
     const provider = await getAiModel()
     const { text: rawDelta } = await generateText({
@@ -75,13 +78,11 @@ export async function POST(request: Request) {
       priorState, segment.sequence, segment.content)
     const merged = mergeSerialState(priorState, applySerialDelta(priorState, delta), segment.sequence, segment.content)
     if (merged.issues.some(item => item.blocking)) throw new Error(`Memory conflict: ${JSON.stringify(merged.issues)}`)
-    if (segment.sequence >= 5) {
-      const fullBookIssues = auditSerialBook(merged.state, [...(earlier || []).map(item => item.content), segment.content])
-      if (fullBookIssues.some(item => item.blocking)) throw new Error(`Book audit blocked: ${JSON.stringify(fullBookIssues)}`)
-    }
+    const chapterIssues = auditSerialChapter(merged.state, segment.sequence, segment.content, priorContent)
+    if (chapterIssues.some(item => item.blocking)) throw new Error(`Book audit blocked: ${JSON.stringify(chapterIssues)}`)
     const loreCards = [
-      ...delta.characters.map(item => ({ name: item.name, aliases: item.aliases, category: 'character', content: item.role, entity_state: { source: 'memory-worker', identityId: item.id, physicalState: item.physicalState, mentalState: item.mentalState, evidence: item.evidence } })),
-      ...delta.facts.map(item => ({ name: `事实:${item.key}`.slice(0, 100), aliases: [], category: 'rule', content: item.value, entity_state: { source: 'memory-worker', evidence: item.evidence } })),
+      ...merged.state.characters.map(item => ({ name: item.name, aliases: item.aliases, category: 'character', content: item.role, entity_state: { source: 'memory-worker', identityId: item.id, physicalState: item.physicalState, mentalState: item.mentalState, evidence: item.evidence, stateEvidence: item.stateEvidence, aliasEvidence: item.aliasEvidence } })),
+      ...merged.state.facts.map(item => ({ name: `事实:${item.key}`.slice(0, 100), aliases: [], category: 'rule', content: item.value, entity_state: { source: 'memory-worker', evidence: item.evidence } })),
       { name: '全书连续性档案', aliases: [], category: 'rule', content: '全书叙述人称、角色身份、时间线、承诺与逐章计划。', entity_state: merged.state },
     ]
     const outlineAddition = delta.facts.map(item => item.value).join('；')

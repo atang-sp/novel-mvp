@@ -5,6 +5,7 @@ import { Link } from '@/i18n/routing'
 import { SerialStateSchema } from '@/lib/serial-continuity'
 import { queueLegacyContinuityRebuild } from './actions'
 import { getTranslations } from 'next-intl/server'
+import { listChapterDirectory } from '@/lib/chapter-pages'
 
 export default async function StoryReaderPage({
   params,
@@ -28,18 +29,28 @@ export default async function StoryReaderPage({
     notFound()
   }
 
-  // Fetch segments
-  const { data: segments, error: segmentsError } = await supabase
-    .from('story_segments')
-    .select('id, sequence, title, content')
-    .eq('story_id', id)
-    .order('sequence', { ascending: true })
-
-  if (segmentsError) {
+  const [{ data: latest, error: latestError }, { count: chapterCount, error: countError }] = await Promise.all([
+    supabase.from('story_segments').select('sequence').eq('story_id', id).order('sequence', { ascending: false }).limit(1).maybeSingle(),
+    supabase.from('story_segments').select('id', { count: 'exact', head: true }).eq('story_id', id),
+  ])
+  if (latestError || countError || chapterCount === null) return <div className="p-8 text-red-500">{t('loadSegmentsFailed')}</div>
+  const latestSequence = latest?.sequence || 0
+  const requestedChapter = Number(query.chapter)
+  const target = Number.isSafeInteger(requestedChapter) && requestedChapter > 0 && requestedChapter <= latestSequence ? requestedChapter : latestSequence
+  // Fetch one bounded directory window around the requested chapter.
+  let directory
+  try { directory = await listChapterDirectory(supabase, id, target === latestSequence
+    ? { before: latestSequence + 1 } : { after: Math.max(0, target - 100) }) }
+  catch {
     return <div className="p-8 text-red-500">{t('loadSegmentsFailed')}</div>
   }
+  const selected = directory.find(segment => segment.sequence === target) || directory.at(-1)
+  const { data: body, error: bodyError } = selected
+    ? await supabase.from('story_segments').select('id, sequence, title, content').eq('story_id', id).eq('id', selected.id).single()
+    : { data: null, error: null }
+  if (bodyError) return <div className="p-8 text-red-500">{t('loadSegmentsFailed')}</div>
+  const segments = directory.map(segment => ({ ...segment, title: segment.title || undefined, content: segment.id === body?.id ? body.content : '' }))
   const hasSerialState = SerialStateSchema.safeParse((story.settings as Record<string, unknown>)?.serialState).success
-  const latestSequence = Math.max(0, ...(segments || []).map(segment => segment.sequence))
   const memoryPending = hasSerialState && latestSequence > Number(story.last_memory_sequence || 0)
   const { data: failedMemory } = memoryPending
     ? await supabase.from('memory_jobs').select('sequence').eq('story_id', id).eq('status', 'failed').order('sequence').limit(1).maybeSingle()
@@ -69,6 +80,8 @@ export default async function StoryReaderPage({
         storyId={story.id}
         title={story.title}
         initialSegments={segments || []}
+        initialChapterCount={chapterCount || 0}
+        initialLatestSequence={latestSequence}
         initialCloudDraft={cloudDraft || null}
         premise={story.premise || ''}
         initialChapter={Number(query.chapter) || undefined}

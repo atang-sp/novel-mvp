@@ -7,6 +7,7 @@ import { getAiModel } from '@/lib/ai-provider'
 import { EDITORIAL_RULES, EVAL_JUDGE_PROMPT, checkNeedsRevision, validateEvalEvidence } from '@/lib/eval-judge'
 import { inspectChapter, planContext, SerialStateSchema, type ContinuityIssue, type SerialState } from '@/lib/serial-continuity'
 import { acquireAiRequestGuard } from '@/lib/ai-request-guard'
+import { hasEarlierParagraph } from '@/lib/paragraph-summary'
 
 export const maxDuration = 120
 export const runtime = 'nodejs'
@@ -64,12 +65,17 @@ export async function POST(request: Request) {
       rawState = snapshot?.state
     }
     const stateResult = SerialStateSchema.safeParse(rawState)
-    const { data: prior, error: priorError } = await supabase.from('story_segments').select('content').eq('story_id', parsed.data.storyId).lt('sequence', parsed.data.sequence).order('sequence')
+    const { data: prior, error: priorError } = await supabase.from('story_segments').select('content').eq('story_id', parsed.data.storyId)
+      .lt('sequence', parsed.data.sequence).order('sequence', { ascending: false }).limit(1)
     if (!priorError && stateResult.success) {
       reviewedMemorySequence = parsed.data.replacementSegmentId ? parsed.data.sequence - 1 : story.last_memory_sequence
       serialState = stateResult.data
       chapterPlan = stateResult.data.chapterPlans.find(plan => plan.chapter === parsed.data.sequence)
       continuityIssues = inspectChapter(rawText, stateResult.data, parsed.data.sequence, (prior || []).map(item => item.content))
+      try {
+        if (await hasEarlierParagraph(getSupabaseAdmin(), parsed.data.storyId, parsed.data.sequence, rawText))
+          continuityIssues.push({ code: 'REPEATED_PARAGRAPH', detail: '整段正文与前章重复', blocking: true })
+      } catch { return Response.json({ error: 'CONTINUITY_CONTEXT_PENDING' }, { status: 503 }) }
       contextComplete = !!chapterPlan && (parsed.data.replacementSegmentId ? true : story.last_memory_sequence === parsed.data.sequence - 1)
     }
   }

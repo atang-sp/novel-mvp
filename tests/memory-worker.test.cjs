@@ -72,8 +72,20 @@ test('formal memory worker reads prior outline and lore, then retains old facts 
   assert.equal(merged.lastReviewedChapter, 2)
   assert.ok(merged.facts.some(item => item.key === 'sealed-source' && item.value === '原始数据已经封存'))
   assert.ok(merged.facts.some(item => item.key === 'new-voucher'))
+  assert.ok(cards.some(card => card.name === '事实:sealed-source' && card.content === '原始数据已经封存'))
   assert.match(fixture.commit.p_updated_outline, /旧大纲：原始数据已经封存/)
   assert.match(fixture.commit.p_updated_outline, /新凭证已由沈见微签收/)
+})
+
+test('memory cards carry merged aliases and a changed character state across chapters', async () => {
+  const fixture = workerFixture({ characters: [{ id: 'shen', name: '沈见微', aliases: ['负责人'], role: '签收人', physicalState: '手臂受伤', evidence: { chapter: 2, quote: '沈见微当面签收' } }] })
+  fixture.state.characters.push({ id: 'shen', name: '沈见微', aliases: ['负责人'], role: '签收人', physicalState: '健康', evidence: { chapter: 1, quote: '沈见微在场' } })
+  const response = await runWorker(fixture)
+  assert.equal(response.status, 200)
+  const card = fixture.commit.p_lore_cards.find(item => item.name === '沈见微')
+  assert.deepEqual(card.aliases, ['负责人'])
+  assert.equal(card.entity_state.physicalState, '手臂受伤')
+  assert.equal(card.entity_state.stateEvidence.chapter, 2)
 })
 
 test('memory worker ignores model attempts to rewrite an existing future chapter plan', async () => {

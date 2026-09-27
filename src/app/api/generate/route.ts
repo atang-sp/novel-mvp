@@ -8,7 +8,7 @@ import { chapterLengths } from '@/lib/chapter-lengths'
 import { getPromptProvider } from '@/lib/prompts'
 import { isLoreCardActive } from '@/lib/lore-activation'
 import { SerialStateSchema, planContext } from '@/lib/serial-continuity'
-import { ensureChapterPlan } from '@/lib/chapter-planning'
+import { checkChapterPlanLimit, ensureChapterPlan } from '@/lib/chapter-planning'
 
 export const maxDuration = 60
 export const runtime = 'nodejs'
@@ -42,6 +42,7 @@ export async function POST(request: Request) {
   ])
   if (storyError || !story) return new Response('小说不存在或无权访问。', { status: 404 })
   if (segmentsError || loreError) return new Response('读取小说上下文失败。', { status: 500 })
+  if ([...(story.premise || '')].length > 40000) return Response.json({ error: 'PREMISE_TOO_LONG' }, { status: 409 })
 
   let provider
   let admin
@@ -52,22 +53,11 @@ export async function POST(request: Request) {
   }
 
   const settings = (story.settings || {}) as Record<string, unknown>
-  const ensuredPlan = await ensureChapterPlan({
-    admin, storyId: input.storyId, userId: user.id, sequence: input.sequence,
-    premise: story.premise || '', outline: story.long_term_outline, settings,
-    recentSegments: recentSegments || [], signal: request.signal,
-  })
-  if (!ensuredPlan.ok) {
-    const status = ensuredPlan.error === 'CONTINUITY_CONTEXT_PENDING' ? 409 : 503
-    return Response.json({ error: ensuredPlan.error, retryable: status === 503 }, { status })
-  }
-  const serialState = SerialStateSchema.safeParse(ensuredPlan.state)
-  if (!serialState.success || story.last_memory_sequence !== input.sequence - 1) {
+  const initialState = SerialStateSchema.safeParse(settings.serialState)
+  if (!initialState.success || story.last_memory_sequence !== input.sequence - 1 ||
+    (recentSegments?.[0]?.sequence || 0) !== input.sequence - 1) {
     return Response.json({ error: 'CONTINUITY_CONTEXT_PENDING' }, { status: 409 })
   }
-  const locale = settings.language as string || 'zh'
-  const prompts = getPromptProvider(locale)
-  const serialContext = planContext(serialState.data, input.sequence)
 
   const reservation = input.reservationId
     ? await supabase.rpc('consume_reserved_generation', { p_request_id: input.requestId, p_batch_id: input.reservationId, p_story_id: input.storyId, p_kind: input.variant! })
@@ -75,14 +65,52 @@ export async function POST(request: Request) {
   if (reservation.error) {
     const message = reservation.error.message.toLowerCase()
     const walletMissing = message.includes('wallet')
-    const status = message.includes('insufficient') ? 402 : walletMissing ? 409 : 400
-    return Response.json({ error: status === 402 ? 'INSUFFICIENT_CREDITS' : walletMissing ? 'ACCOUNT_NOT_INITIALIZED' : 'RESERVATION_FAILED' }, { status })
+    const active = message.includes('already running')
+    const terms = message.includes('adult terms')
+    const status = message.includes('insufficient') ? 402 : terms ? 403 : active || walletMissing ? 409 : 400
+    return Response.json({ error: status === 402 ? 'INSUFFICIENT_CREDITS' : terms ? 'TERMS_ACCEPTANCE_REQUIRED' : active ? 'GENERATION_IN_PROGRESS' : walletMissing ? 'ACCOUNT_NOT_INITIALIZED' : 'RESERVATION_FAILED' }, { status })
   }
   const priorStatus = input.reservationId ? reservation.data : reservation.data?.[0]?.request_status
   if (priorStatus && priorStatus !== 'reserved') return Response.json({ error: 'REQUEST_ALREADY_PROCESSED', status: priorStatus }, { status: 409 })
 
   const { data: runningState, error: runningError } = await admin.rpc('mark_generation_running', { p_request_id: input.requestId })
   if (runningError || runningState !== 'claimed') return Response.json({ error: 'REQUEST_ALREADY_RUNNING', status: runningState }, { status: 409 })
+  const refundPlan = async (reason: string) => {
+    try {
+      const { data, error } = await admin.rpc('settle_generation', { p_request_id: input.requestId, p_had_output: false, p_error_code: reason })
+      if (error || data === 'refund_pending' || data === 'running') console.error('[credits.plan-settle.pending]', input.requestId, error?.message || String(data))
+    } catch (error) { console.error('[credits.plan-settle.pending]', input.requestId, error instanceof Error ? error.message : 'unknown') }
+  }
+
+  const missingPlan = !initialState.data.chapterPlans.some(plan => plan.chapter === input.sequence)
+  let ensuredPlan: Awaited<ReturnType<typeof ensureChapterPlan>>
+  try {
+    if (missingPlan) {
+      const limit = await checkChapterPlanLimit(admin, user.id)
+      if (!limit.ok) {
+        await refundPlan('chapter_plan_rate_limited')
+        return Response.json({ error: limit.status === 429 ? 'RATE_LIMITED' : 'RATE_LIMIT_UNAVAILABLE' }, { status: limit.status })
+      }
+    }
+    ensuredPlan = await ensureChapterPlan({
+      admin, storyId: input.storyId, userId: user.id, sequence: input.sequence,
+      premise: story.premise || '', outline: story.long_term_outline, settings,
+      recentSegments: recentSegments || [], signal: request.signal,
+    })
+  } catch { ensuredPlan = { ok: false, error: 'CHAPTER_PLAN_UNAVAILABLE' } }
+  if (!ensuredPlan.ok) {
+    await refundPlan(ensuredPlan.error)
+    const status = ensuredPlan.error === 'CONTINUITY_CONTEXT_PENDING' ? 409 : 503
+    return Response.json({ error: ensuredPlan.error, retryable: status === 503 }, { status })
+  }
+  const serialState = SerialStateSchema.safeParse(ensuredPlan.state)
+  if (!serialState.success) {
+    await refundPlan('chapter_plan_invalid')
+    return Response.json({ error: 'CHAPTER_PLAN_UNAVAILABLE' }, { status: 503 })
+  }
+  const locale = settings.language as string || 'zh'
+  const prompts = getPromptProvider(locale)
+  const serialContext = planContext(serialState.data, input.sequence)
 
   const orderedSegments = [...(recentSegments || [])].reverse()
   const priorText = orderedSegments.map(segment => prompts.formatChapterSegment(segment.sequence, segment.title, segment.content)).join('\n\n') || '无'
@@ -104,6 +132,7 @@ export async function POST(request: Request) {
   })
 
   let characters = 0
+  let hasText = false
   let outputMarked = false
   let settled = false
   const settle = async (hadOutput: boolean, reason: string) => {
@@ -123,7 +152,8 @@ export async function POST(request: Request) {
       onChunk: ({ chunk }) => {
         if (chunk.type === 'text-delta') {
           characters += chunk.text.length
-          if (!outputMarked && chunk.text.length > 0) {
+          hasText ||= !!chunk.text.trim()
+          if (!outputMarked && hasText) {
             outputMarked = true
             void admin.rpc('mark_generation_output', { p_request_id: input.requestId }).then(({ error }) => {
               if (error) console.error('[credits.output-marker.failed]', { requestId: input.requestId, error: error.message })
@@ -132,18 +162,18 @@ export async function POST(request: Request) {
         }
       },
       onFinish: async ({ finishReason, usage }) => {
-        await settle(characters > 0, `finish:${finishReason}`)
+        await settle(hasText, `finish:${finishReason}`)
         console.info('[ai.generate.finish]', { requestId: input.requestId, provider: provider.provider, finishReason, characters, outputTokens: usage.outputTokens })
       },
       onError: async ({ error }) => {
-        await settle(characters > 0, 'provider_error')
+        await settle(hasText, 'provider_error')
         console.error('[ai.generate.error]', { requestId: input.requestId, error: error instanceof Error ? error.message : 'unknown' })
       },
     })
     return chapterStreamResponse(result.fullStream)
   } catch (error) {
-    await settle(characters > 0, 'synchronous_error')
+    await settle(hasText, 'synchronous_error')
     console.error('[ai.generate.setup]', error instanceof Error ? error.message : 'unknown')
-    return new Response(characters ? '生成连接中断，已保留输出。' : '服务连接失败，未产生正文的额度将自动退还。', { status: 500 })
+    return new Response(hasText ? '生成连接中断，已保留输出。' : '服务连接失败，未产生正文的额度将自动退还。', { status: 500 })
   }
 }

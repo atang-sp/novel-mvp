@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button'
 import { Download, FileText, Check, Copy, X } from 'lucide-react'
 import { formatAsPlainText, formatAsMarkdown, downloadTextFile, type ExportSegment } from '@/lib/story-export'
 import { useTranslations } from 'next-intl'
+import { fetchWholeStory } from '@/lib/chapter-client'
 
 export default function StoryExportModal({
   isOpen,
@@ -13,6 +14,8 @@ export default function StoryExportModal({
   premise,
   segments,
   currentChapter,
+  chaptersEndpoint,
+  expectedCount,
 }: {
   isOpen: boolean
   onClose: () => void
@@ -20,28 +23,42 @@ export default function StoryExportModal({
   premise?: string
   segments: ExportSegment[]
   currentChapter?: ExportSegment | null
+  chaptersEndpoint?: string
+  expectedCount?: number
 }) {
   const t = useTranslations('StoryExportModal')
   const [copiedAll, setCopiedAll] = useState(false)
   const [copiedCurrent, setCopiedCurrent] = useState(false)
+  const [loading, setLoading] = useState(false)
+  const [exportError, setExportError] = useState('')
 
   if (!isOpen) return null
 
-  const handleExportTxt = () => {
-    const text = formatAsPlainText(title, premise, segments)
+  const loadAll = async () => {
+    if (!chaptersEndpoint) return segments
+    return fetchWholeStory(chaptersEndpoint, expectedCount ?? segments.length)
+  }
+  const run = async (operation: (all: ExportSegment[]) => Promise<void> | void) => {
+    setLoading(true); setExportError('')
+    try { await operation(await loadAll()) }
+    catch { setExportError(t('loadFailed')) }
+    finally { setLoading(false) }
+  }
+  const handleExportTxt = () => void run(all => {
+    const text = formatAsPlainText(title, premise, all)
     const filename = `${title || 'story'}.txt`
     downloadTextFile(filename, text, 'text/plain;charset=utf-8')
-  }
+  })
 
-  const handleExportMarkdown = () => {
-    const md = formatAsMarkdown(title, premise, segments)
+  const handleExportMarkdown = () => void run(all => {
+    const md = formatAsMarkdown(title, premise, all)
     const filename = `${title || 'story'}.md`
     downloadTextFile(filename, md, 'text/markdown;charset=utf-8')
-  }
+  })
 
-  const handleCopyForum = async () => {
+  const handleCopyForum = () => void run(async all => {
     // 专门为论坛优化的格式：清理多余的换行，保留单换行为双换行（类似 markdown 变现）
-    let text = formatAsPlainText(title, premise, segments)
+    let text = formatAsPlainText(title, premise, all)
     // 替换超过三个换行为两个换行
     text = text.replace(/\n{3,}/g, '\n\n')
     try {
@@ -51,7 +68,7 @@ export default function StoryExportModal({
     } catch {
       alert(t('copyError'))
     }
-  }
+  })
 
   const handleCopyCurrent = async () => {
     if (!currentChapter) return
@@ -82,14 +99,17 @@ export default function StoryExportModal({
         </div>
 
         <p className="text-sm text-stone-500">
-          {t('saved', { count: segments.length.toLocaleString() })}
+          {t('saved', { count: (expectedCount ?? segments.length).toLocaleString() })}
         </p>
+        {loading && <p role="status" className="text-sm text-stone-500">{t('loading')}</p>}
+        {exportError && <p role="alert" className="text-sm text-red-600">{exportError}</p>}
 
         <div className="space-y-3 pt-1">
           <div className="grid grid-cols-2 gap-3">
             <Button
               variant="outline"
               onClick={handleExportTxt}
+              disabled={loading}
               className="h-16 flex-col gap-1 border-stone-200 hover:border-amber-400 hover:bg-amber-50/50"
             >
               <FileText className="h-5 w-5 text-stone-700" />
@@ -99,6 +119,7 @@ export default function StoryExportModal({
             <Button
               variant="outline"
               onClick={handleExportMarkdown}
+              disabled={loading}
               className="h-16 flex-col gap-1 border-stone-200 hover:border-amber-400 hover:bg-amber-50/50"
             >
               <FileText className="h-5 w-5 text-stone-700" />
@@ -110,6 +131,7 @@ export default function StoryExportModal({
             <Button
               variant="secondary"
               onClick={handleCopyForum}
+              disabled={loading}
               className="w-full justify-center gap-2"
             >
               {copiedAll ? <Check className="h-4 w-4 text-emerald-600" /> : <Copy className="h-4 w-4" />}

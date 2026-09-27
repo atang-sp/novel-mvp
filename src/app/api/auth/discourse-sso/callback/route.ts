@@ -3,7 +3,7 @@ import { createServerClient } from '@supabase/ssr'
 import { type NextRequest, NextResponse } from 'next/server'
 import { getSupabaseAdmin } from '@/lib/supabase-admin'
 import { isDiscourseSsoEnabled, keyedHash, requestIp, safeInternalPath } from '@/lib/request-security'
-import { decodeDiscoursePayload, verifyDiscourseSignature } from '@/lib/discourse-sso'
+import { decodeDiscoursePayload, findDiscourseEmailOwner, verifyDiscourseSignature } from '@/lib/discourse-sso'
 
 function logStatus(requestId: string, status: string, userId?: string) {
   console.info('[discourse.sso]', { requestId, status, ...(userId ? { userId } : {}) })
@@ -57,9 +57,9 @@ export async function GET(request: NextRequest) {
   let createdUser = false
 
   if (!userId) {
-    const { data: usersPage, error: listError } = await admin.auth.admin.listUsers({ page: 1, perPage: 1000 })
-    if (listError) return fail('user_lookup_failed', 500)
-    const emailOwner = usersPage.users.find(user => user.email?.toLowerCase() === email)
+    let emailOwner: { id: string } | null
+    try { emailOwner = await findDiscourseEmailOwner(options => admin.auth.admin.listUsers(options), email) }
+    catch { return fail('user_lookup_failed', 500) }
     if (emailOwner) {
       const bindToken = crypto.randomBytes(32).toString('base64url')
       const tokenHash = crypto.createHash('sha256').update(bindToken).digest('hex')

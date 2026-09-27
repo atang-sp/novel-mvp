@@ -39,7 +39,7 @@ test('ordinary chapter generation injects pinned lore with only pronouns in the 
     from: table => table === 'stories'
       ? { select: () => ({ eq: () => ({ eq: () => ({ single: async () => ({ data: { id: 'story', premise: '设定', settings: { serialState }, last_memory_sequence: 1 }, error: null }) }) }) }) }
       : table === 'story_segments'
-        ? { select: () => ({ eq: () => ({ order: () => ({ limit: async () => ({ data: [], error: null }) }) }) }) }
+        ? { select: () => ({ eq: () => ({ order: () => ({ limit: async () => ({ data: [{ sequence: 1, title: '', content: '前章正文' }], error: null }) }) }) }) }
         : { select: () => ({ eq: async () => ({ data: [{ name: '沈见微', aliases: [], category: 'character', content: '冷静', entity_state: {}, pinned: true }], error: null }) }) },
     rpc: async () => ({ data: [{ request_status: 'reserved' }], error: null }),
   }

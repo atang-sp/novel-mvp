@@ -4,7 +4,7 @@ import { useCompletion } from '@ai-sdk/react'
 import { useState, useEffect, useRef, useCallback } from 'react'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
-import { saveSegment, submitFeedback, saveDraftToCloud, replaceConflictedDraft, deleteCloudDraft, replaceSavedSegment, retryMemoryUpdate, getCommittedChapter, getStoryShareStatus } from './actions'
+import { saveSegment, submitFeedback, saveDraftToCloud, replaceConflictedDraft, deleteCloudDraft, getCloudDraft, replaceSavedSegment, retryMemoryUpdate, getCommittedChapter, getStoryShareStatus } from './actions'
 import ReactMarkdown from 'react-markdown'
 import { BookOpen, ChevronLeft, ChevronRight, Loader2, Square, RotateCcw, Check, Copy, Share2, Download, Dices, Sparkles, MessageSquare, ThumbsUp, ThumbsDown, Flame } from 'lucide-react'
 import ProgressStatus from '@/components/ProgressStatus'
@@ -22,6 +22,7 @@ import { findUniqueSelectedSpan, replaceSourceSpan, type SourceSpan } from '@/li
 import { applyCloudSave, canFastForwardDraft, cloudAsDraft, reconcileStoredDraft, sameDraftContent } from '@/lib/draft-sync'
 import { notifyCredits, watchBatchCredits } from '@/lib/credits-client'
 import { useLocale, useTranslations } from 'next-intl'
+import { fetchChapterBatch, fetchChapterDirectory } from '@/lib/chapter-client'
 
 interface Segment {
   id: string
@@ -29,17 +30,19 @@ interface Segment {
   sequence: number
   title?: string
 }
-type Draft = { id: string; content: string; prompt: string; sequence: number; cloudRevision: number; deviceId: string; localDirty: boolean }
+type Draft = { id: string; content: string; prompt: string; sequence: number; cloudRevision: number; deviceId: string; localDirty: boolean; cleanupPending?: boolean; syncChoiceRequired?: boolean }
 type GachaReservation = { batchId: string; requests: Record<'psychology' | 'action' | 'plot', string> }
 type RewriteMode = 'pressure' | 'sensory' | 'show'
 type EditSelection = { text: string; source: string; span: SourceSpan | null; segmentId: string | null; draftId: string | null; x: number; y: number }
 const multiStageMarker = /^MULTI_STAGE:([123]):(\d+)$/
 const incompleteReview = (message: string): EvalResult => ({ base_score: 100, evaluations: [], final_score: 0, feedback: message, needsRevision: true, reviewStatus: 'incomplete' })
 
-export default function ReaderClient({ storyId, title, initialSegments, initialCloudDraft, premise, initAutoStart, initMultiStage, initialChapter, initialIsPublic = false, initialMemoryUpdate = null }: {
+export default function ReaderClient({ storyId, title, initialSegments, initialChapterCount, initialLatestSequence, initialCloudDraft, premise, initAutoStart, initMultiStage, initialChapter, initialIsPublic = false, initialMemoryUpdate = null }: {
   storyId: string
   title: string
   initialSegments: Segment[]
+  initialChapterCount?: number
+  initialLatestSequence?: number
   initialCloudDraft?: { id: string; content: string; prompt: string; sequence: number; revision: number; device_id: string } | null
   premise: string
   initAutoStart?: boolean
@@ -51,6 +54,11 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const locale = useLocale()
   const t = useTranslations('Reader')
   const [segments, setSegments] = useState<Segment[]>(initialSegments)
+  const [chapterCount, setChapterCount] = useState(initialChapterCount ?? initialSegments.length)
+  const [latestSequence, setLatestSequence] = useState(initialLatestSequence ?? initialSegments.at(-1)?.sequence ?? 0)
+  const [jumpSequence, setJumpSequence] = useState('')
+  const [directoryBusy, setDirectoryBusy] = useState(false)
+  const [chapterLoadError, setChapterLoadError] = useState(false)
   const [selectedId, setSelectedId] = useState<string | null>(() =>
     (initialSegments.find(segment => segment.sequence === initialChapter) || initialSegments.at(-1))?.id || null)
   const [instruction, setInstruction] = useState('')
@@ -80,6 +88,9 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const [gachaMode, setGachaMode] = useState(false)
   const [gachaPrompt, setGachaPrompt] = useState('')
   const [gachaReservation, setGachaReservation] = useState<GachaReservation | null>(null)
+  const [gachaStarting, setGachaStarting] = useState(false)
+  const gachaStartInFlight = useRef(false)
+  const pendingGachaStart = useRef<GachaReservation | null>(null)
   const [isFeedbackOpen, setIsFeedbackOpen] = useState(false)
   const [feedbackType, setFeedbackType] = useState<'thumbs_up' | 'thumbs_down' | 'text'>('text')
   const [feedbackContent, setFeedbackContent] = useState('')
@@ -148,7 +159,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   useEffect(() => {
     if (restored.current) return
     restored.current = true
-
+    const restoreDraft = async () => {
     try {
       deviceId.current = localStorage.getItem(deviceKey) || crypto.randomUUID()
       localStorage.setItem(deviceKey, deviceId.current)
@@ -157,9 +168,28 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       const validLocal = local && typeof local.id === 'string' && /^[0-9a-f-]{36}$/i.test(local.id)
         && typeof local.content === 'string' && typeof local.prompt === 'string' && Number.isInteger(local.sequence) && Number(local.sequence) > 0
       const cloud = initialCloudDraft || null
-      if (validLocal && !initialSegments.some(segment => segment.id === local.id)) {
-        const normalizedLocal: Draft = { id: local.id!, content: local.content!, prompt: local.prompt!, sequence: Number(local.sequence), cloudRevision: Number(local.cloudRevision || 0), deviceId: String(local.deviceId || deviceId.current), localDirty: local.localDirty !== false }
-        const restoredDraft = reconcileStoredDraft(normalizedLocal, cloud)
+      const savedLocal = validLocal && !local.cleanupPending && Number(local.sequence) <= latestSequence
+        ? await getCommittedChapter(storyId, local.id!, local.content!, Number(local.sequence)).catch(() => null) : null
+      if (savedLocal && local) {
+        if (cloud && cloud.id === local.id && cloud.sequence === local.sequence && cloud.content === local.content) {
+          const cleared = await deleteCloudDraft(storyId, cloud.id, cloud.revision).catch(() => false)
+          if (cleared) localStorage.removeItem(storageKey)
+          else {
+            const pending = { ...cloudAsDraft(cloud), cleanupPending: true, syncChoiceRequired: true, localDirty: false }
+            localStorage.setItem(storageKey, JSON.stringify(pending))
+            setDraft(pending); setSelectedId(null); setNotice(t('cloudDraftChangedAfterSave'))
+          }
+        } else {
+          localStorage.removeItem(storageKey)
+          if (cloud) { setDraft(cloudAsDraft(cloud)); setSelectedId(null) }
+        }
+      }
+      if (validLocal && !savedLocal && (!initialSegments.some(segment => segment.id === local.id) || local.cleanupPending)) {
+        const normalizedLocal: Draft = { id: local.id!, content: local.content!, prompt: local.prompt!, sequence: Number(local.sequence), cloudRevision: Number(local.cloudRevision || 0), deviceId: String(local.deviceId || deviceId.current), localDirty: local.localDirty !== false, cleanupPending: !!local.cleanupPending, syncChoiceRequired: !!local.syncChoiceRequired || (!cloud && Number(local.cloudRevision || 0) > 0) }
+        if (normalizedLocal.syncChoiceRequired) setNotice(cloud ? t(normalizedLocal.cleanupPending ? 'cloudDraftChangedAfterSave' : 'cloudDraftChanged') : t('cloudDraftMissing'))
+        const restoredDraft = normalizedLocal.syncChoiceRequired
+          ? { draft: normalizedLocal, conflict: false }
+          : reconcileStoredDraft(normalizedLocal, cloud)
         if (cloud && restoredDraft.conflict) {
           setConflictDialog({
             local: { content: normalizedLocal.content, sequence: normalizedLocal.sequence, deviceId: normalizedLocal.deviceId },
@@ -169,12 +199,14 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         }
         setDraft(restoredDraft.draft)
         setSelectedId(null)
-      } else if (cloud && !initialSegments.some(segment => segment.id === cloud.id)) {
+      } else if (!savedLocal && cloud && !initialSegments.some(segment => segment.id === cloud.id)) {
         setDraft(cloudAsDraft(cloud)); setSelectedId(null)
       }
     } catch { /* Keep server state when local storage is unavailable. */ }
     setDraftReady(true)
-  }, [storageKey, initialSegments, setCompletion, initialCloudDraft, storyId])
+    }
+    void restoreDraft()
+  }, [storageKey, initialSegments, setCompletion, initialCloudDraft, storyId, latestSequence, t])
 
   useEffect(() => {
     if (!draftReady) return
@@ -188,7 +220,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
 
     // Cloud sync debounce (3000ms)
     const cloudTimer = window.setTimeout(() => {
-      if (liveDraft.current?.localDirty && !conflictDialog && !discardingDraft.current && !cloudSyncInFlight.current) {
+      if (liveDraft.current?.localDirty && !liveDraft.current.syncChoiceRequired && !liveDraft.current.cleanupPending && !conflictDialog && !discardingDraft.current && !cloudSyncInFlight.current) {
         const pending = liveDraft.current
         cloudSyncInFlight.current = saveDraftToCloud(storyId, pending).then(result => {
           const latest = liveDraft.current
@@ -208,6 +240,9 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
                 pendingLocal: { ...latest, cloudRevision: server.revision },
               })
             }
+          } else if ('missing' in result && result.missing) {
+            setDraft(current => current?.id === pending.id ? { ...current, syncChoiceRequired: true } : current)
+            setNotice(t('cloudDraftMissing'))
           } else setNotice(t('autoSaveFailed'))
         }).catch(() => setNotice(t('autoSaveFailed')))
           .finally(() => { cloudSyncInFlight.current = null })
@@ -256,6 +291,51 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     url.searchParams.delete('init')
     window.history.replaceState(null, '', url)
   }, [])
+
+  const openChapter = useCallback(async (sequence: number) => {
+    if (!Number.isSafeInteger(sequence) || sequence < 1 || sequence > latestSequence) return
+    const known = segments.find(segment => segment.sequence === sequence)
+    if (known) { selectChapter(known); return }
+    setDirectoryBusy(true)
+    try {
+      const chapters = await fetchChapterDirectory(`/api/stories/${storyId}/chapters`, { after: sequence - 1, limit: 1 })
+      const chapter = chapters[0]
+      if (!chapter || chapter.sequence !== sequence) throw new Error('CHAPTER_DIRECTORY_UNAVAILABLE')
+      const entry = { ...chapter, title: chapter.title || undefined, content: '' }
+      setSegments(previous => [...previous.filter(item => item.id !== entry.id), entry].sort((a, b) => a.sequence - b.sequence))
+      selectChapter(entry)
+    } catch { setChapterLoadError(true); setNotice(t('directoryLoadFailed')) }
+    finally { setDirectoryBusy(false) }
+  }, [latestSequence, segments, selectChapter, storyId, t])
+
+  const loadDirectory = useCallback(async (direction: 'older' | 'newer') => {
+    if (directoryBusy || !segments.length) return
+    setDirectoryBusy(true)
+    try {
+      const options = direction === 'older' ? { before: segments[0].sequence } : { after: segments.at(-1)!.sequence }
+      const chapters = await fetchChapterDirectory(`/api/stories/${storyId}/chapters`, options)
+      setSegments(previous => [...previous, ...chapters.map(chapter => ({ ...chapter, title: chapter.title || undefined, content: '' }))]
+        .filter((chapter, index, all) => all.findIndex(item => item.id === chapter.id) === index).sort((a, b) => a.sequence - b.sequence))
+    } catch { setNotice(t('directoryLoadFailed')) }
+    finally { setDirectoryBusy(false) }
+  }, [directoryBusy, segments, storyId, t])
+
+  const moveChapter = useCallback(async (direction: 'previous' | 'next', sequence: number) => {
+    const adjacent = segments.find(item => item.sequence === sequence + (direction === 'previous' ? -1 : 1))
+    if (adjacent) { selectChapter(adjacent); return }
+    setDirectoryBusy(true)
+    try {
+      const chapters = await fetchChapterDirectory(`/api/stories/${storyId}/chapters`, direction === 'previous'
+        ? { before: sequence, limit: 1 } : { after: sequence, limit: 1 })
+      const chapter = chapters[0]
+      if (!chapter) return
+      const known = segments.find(item => item.id === chapter.id)
+      const entry = known || { ...chapter, title: chapter.title || undefined, content: '' }
+      if (!known) setSegments(previous => [...previous, entry].sort((a, b) => a.sequence - b.sequence))
+      selectChapter(entry)
+    } catch { setNotice(t('directoryLoadFailed')) }
+    finally { setDirectoryBusy(false) }
+  }, [segments, selectChapter, storyId, t])
 
   const fetchSuggestions = useCallback(async (segmentId: string, retryFailed = false) => {
     setFetchingSuggestions(true)
@@ -338,36 +418,47 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       return false
     }
     discardingDraft.current = true
+    let cloudCleanupOk = true
     try {
       if (cloudSyncInFlight.current) await cloudSyncInFlight.current
-      await deleteCloudDraft(storyId)
+      const cloud = await getCloudDraft(storyId)
+      if (cloud) {
+        cloudCleanupOk = cloud.id === finished.id && cloud.sequence === finished.sequence && cloud.content === finished.content
+          ? await deleteCloudDraft(storyId, cloud.id, cloud.revision)
+          : false
+      }
     } catch (error) {
       console.error('[chapter.save.draft-cleanup]', error)
+      cloudCleanupOk = false
     } finally {
       discardingDraft.current = false
     }
     setSegments(previous => previous.some(segment => segment.id === saved.id) ? previous : [...previous, saved])
+    if (saved.sequence > latestSequence) { setLatestSequence(saved.sequence); setChapterCount(previous => previous + 1) }
     selectChapter(saved)
-    setDraft(null)
+    setDraft(cloudCleanupOk ? null : { ...finished, cleanupPending: true, syncChoiceRequired: true, localDirty: false })
     setEditingDraft(false)
-    liveDraft.current = null
+    liveDraft.current = cloudCleanupOk ? null : { ...finished, cleanupPending: true, syncChoiceRequired: true, localDirty: false }
     setSaveRequiresReview(false)
     setCompletion('')
     setInstruction('')
     setIsPublic(false)
-      setNotice(isPublic ? t('sharePaused') : '')
+    setNotice(cloudCleanupOk ? (isPublic ? t('sharePaused') : '') : t('cloudDraftChangedAfterSave'))
     setPlotSuggestions([])
     setMemoryUpdate({ sequence: saved.sequence, status: 'pending' })
-    try { localStorage.removeItem(storageKey) } catch { /* Chapter is already committed. */ }
+    try {
+      if (cloudCleanupOk) localStorage.removeItem(storageKey)
+      else localStorage.setItem(storageKey, JSON.stringify(liveDraft.current))
+    } catch { /* Chapter is already committed. */ }
     setIsSaving(false)
     void fetchSuggestions(saved.id)
     return true
-  }, [storyId, storageKey, selectChapter, setCompletion, fetchSuggestions, isPublic, t])
+  }, [storyId, storageKey, selectChapter, setCompletion, fetchSuggestions, isPublic, latestSequence, t])
 
   const runEvaluation = useCallback(async (text: string, saved?: { id: string; sequence: number }, draftTarget?: { id: string; sequence: number }): Promise<EvalResult | null> => {
     const requestId = ++evaluationRequestId.current
     const sourceId = saved?.id || draftTarget?.id || draft?.id || null
-    const sequence = saved?.sequence || draftTarget?.sequence || draft?.sequence || segments.length + 1
+    const sequence = saved?.sequence || draftTarget?.sequence || draft?.sequence || latestSequence + 1
     if (text.trim().length < 10) {
       setIsEvaluating(false)
       setEvalResult(incompleteReview(t('incompleteReview')))
@@ -406,7 +497,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     } finally {
       if (requestId === evaluationRequestId.current) setIsEvaluating(false)
     }
-  }, [storyId, draft?.id, draft?.sequence, segments.length, locale, t])
+  }, [storyId, draft?.id, draft?.sequence, latestSequence, locale, t])
 
   const handleRefine = useCallback(async () => {
     if (!draft || isRefining || isSaving || reviewAndSaveInFlight.current || evalResult?.reviewStatus !== 'complete' || evaluatedSourceId !== draft.id || evaluatedContent !== draftText.trim()) return
@@ -486,7 +577,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     setNotice('')
     setSelectedId(null)
     setCopied(false)
-    const sequence = draft?.sequence || (segments.length ? Math.max(...segments.map(segment => segment.sequence)) + 1 : 1)
+    const sequence = draft?.sequence || latestSequence + 1
     const prompt = draft?.prompt || (customInstruction || instruction || t('defaultPrompt'))
     const requestDraft: Draft = { id: draft?.id || crypto.randomUUID(), sequence, prompt, content: resume ? draftText : '', cloudRevision: draft?.cloudRevision || 0, deviceId: deviceId.current || crypto.randomUUID(), localDirty: true }
     setDraft(requestDraft)
@@ -509,13 +600,13 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       generating.current = false
       setIsGenerating(false)
     }
-  }, [complete, draft, draftText, instruction, isSaving, length, memoryUpdate?.status, runEvaluation, saveError, segments, setCompletion, storyId, t, locale])
+  }, [complete, draft, draftText, instruction, isSaving, length, memoryUpdate?.status, runEvaluation, saveError, latestSequence, setCompletion, storyId, t, locale])
 
   const handleMultiStage = useCallback(async (resume?: Draft) => {
     if (generating.current || isSaving || saveError) return
     const marker = resume?.prompt.match(multiStageMarker)
     if (resume && !marker) return
-    if (segments.length > 0) return
+    if (chapterCount > 0) return
     evaluationRequestId.current += 1
     setIsEvaluating(false)
     generating.current = true
@@ -592,12 +683,16 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       generating.current = false
       setIsGenerating(false)
     }
-  }, [isSaving, runEvaluation, saveError, segments.length, setCompletion, storyId, t, locale])
+  }, [isSaving, runEvaluation, saveError, chapterCount, setCompletion, storyId, t, locale])
 
   const handleFetchSuggestions = useCallback(() => {
-    if (fetchingSuggestions || segments.length === 0) return
-    void fetchSuggestions(segments.at(-1)!.id, true)
-  }, [segments, fetchSuggestions, fetchingSuggestions])
+    if (fetchingSuggestions || latestSequence === 0) return
+    const latest = segments.find(segment => segment.sequence === latestSequence)
+    if (latest) { void fetchSuggestions(latest.id, true); return }
+    void fetchChapterDirectory(`/api/stories/${storyId}/chapters`, { after: latestSequence - 1, limit: 1 })
+      .then(chapters => { if (chapters[0]?.sequence === latestSequence) void fetchSuggestions(chapters[0].id, true) })
+      .catch(() => setNotice(t('directoryLoadFailed')))
+  }, [segments, fetchSuggestions, fetchingSuggestions, latestSequence, storyId, t])
 
   // "保留本地" handler: do explicit CAS save using server revision so we overwrite cloud with local
   const handleKeepLocal = useCallback(async () => {
@@ -608,7 +703,14 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       const draftToSave = { ...(latest?.id === conflictDialog.pendingLocal.id ? latest : conflictDialog.pendingLocal), cloudRevision: conflictDialog.server.revision }
       const result = await replaceConflictedDraft(storyId, conflictDialog.server.id, conflictDialog.server.revision, draftToSave)
       if (result.success) {
-        setDraft(current => applyCloudSave(current, draftToSave, result.revision, liveDraft.current))
+        if (draftToSave.cleanupPending) {
+          const removed = await deleteCloudDraft(storyId, draftToSave.id, result.revision)
+          if (!removed) throw new Error('cloud draft changed again')
+          setDraft(null)
+          liveDraft.current = null
+          try { localStorage.removeItem(storageKey) } catch { /* Keep saved chapter. */ }
+          setNotice('')
+        } else setDraft(current => ({ ...applyCloudSave(current, draftToSave, result.revision, liveDraft.current)!, syncChoiceRequired: false }))
         setConflictDialog(null)
       } else if (result.conflict && result.serverDraft) {
         // CAS failed again — refresh dialog with latest server state
@@ -617,6 +719,10 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
           server: result.serverDraft as CloudDraft,
           pendingLocal: { ...draftToSave, cloudRevision: result.serverDraft.revision },
         })
+      } else if ('missing' in result && result.missing) {
+        setDraft({ ...draftToSave, syncChoiceRequired: true })
+        setConflictDialog(null)
+        setNotice(t('cloudDraftMissing'))
       } else {
         // Network/server error — keep local draft, dismiss dialog, show notice
         setDraft(conflictDialog.pendingLocal)
@@ -630,7 +736,39 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     } finally {
       setConflictSaving(false)
     }
-  }, [conflictDialog, storyId, t])
+  }, [conflictDialog, storyId, storageKey, t])
+
+  const resaveCloudDraft = async () => {
+    const current = liveDraft.current || draft
+    if (!current) return
+    try {
+      const cloud = await getCloudDraft(storyId)
+      if (cloud) {
+        if (current.cleanupPending && cloud.id === current.id && cloud.content === current.content) {
+          if (!await deleteCloudDraft(storyId, cloud.id, cloud.revision)) throw new Error('cloud draft changed')
+          setDraft(null); liveDraft.current = null; setNotice('')
+          try { localStorage.removeItem(storageKey) } catch { /* Keep saved chapter. */ }
+        } else {
+          setConflictDialog({ local: { content: current.content, sequence: current.sequence, deviceId: current.deviceId }, server: cloud,
+            pendingLocal: { ...current, cloudRevision: cloud.revision } })
+        }
+        return
+      }
+      if (current.cleanupPending) {
+        setDraft(null); liveDraft.current = null; setNotice('')
+        try { localStorage.removeItem(storageKey) } catch { /* Keep saved chapter. */ }
+        return
+      }
+      const result = await saveDraftToCloud(storyId, { ...current, cloudRevision: 0 })
+      if (result.success) {
+        setDraft(previous => previous?.id === current.id ? { ...previous, cloudRevision: result.revision, syncChoiceRequired: false, localDirty: false } : previous)
+        setNotice('')
+      } else if (result.conflict && result.serverDraft) {
+        setConflictDialog({ local: { content: current.content, sequence: current.sequence, deviceId: current.deviceId }, server: result.serverDraft,
+          pendingLocal: { ...current, cloudRevision: result.serverDraft.revision } })
+      } else setNotice(t('autoSaveFailed'))
+    } catch { setNotice(t('autoSaveFailed')) }
+  }
 
   // "使用云端" handler: switch draft to cloud version; local draft will be overwritten on next sync
   const handleUseCloud = useCallback(() => {
@@ -641,29 +779,35 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   }, [conflictDialog])
 
   const handleGachaMode = useCallback(async () => {
-    if (generating.current || isSaving || saveError || draft || memoryUpdate?.status === 'pending' || memoryUpdate?.status === 'failed') return
+    if (gachaStartInFlight.current || gachaMode || generating.current || isSaving || saveError || draft || memoryUpdate?.status === 'pending' || memoryUpdate?.status === 'failed') return
+    gachaStartInFlight.current = true
+    setGachaStarting(true)
+    const requestIds = pendingGachaStart.current || { batchId: crypto.randomUUID(), requests: { psychology: crypto.randomUUID(), action: crypto.randomUUID(), plot: crypto.randomUUID() } }
+    pendingGachaStart.current = requestIds
     const requestPrompt = instruction || t('defaultPrompt')
     try {
-      const response = await fetch('/api/gacha/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ storyId }) })
-      if (!response.ok) { setNotice(response.status === 402 ? t('insufficientGacha') : t('gachaReserveFailed')); return }
+      const response = await fetch('/api/gacha/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ storyId, ...requestIds }) })
+      if (!response.ok) { if (response.status === 402 || response.status === 400) pendingGachaStart.current = null; setNotice(response.status === 402 ? t('insufficientGacha') : t('gachaReserveFailed')); return }
       const reservation = await response.json() as GachaReservation
+      pendingGachaStart.current = null
       notifyCredits('reserved')
       setGachaPrompt(requestPrompt); setGachaReservation(reservation); setGachaMode(true)
     } catch { setNotice(t('gachaReserveFailed')) }
-  }, [draft, instruction, isSaving, memoryUpdate?.status, saveError, storyId, t])
+    finally { gachaStartInFlight.current = false; setGachaStarting(false) }
+  }, [draft, gachaMode, instruction, isSaving, memoryUpdate?.status, saveError, storyId, t])
 
   const acceptGachaResult = useCallback(async (content: string) => {
     if (!content.trim()) return
     if (gachaReservation) watchBatchCredits(gachaReservation.batchId)
     setGachaMode(false)
     setGachaReservation(null)
-    const sequence = segments.length ? Math.max(...segments.map(segment => segment.sequence)) + 1 : 1
+    const sequence = latestSequence + 1
     const filteredContent = filterProse(content, locale as 'zh' | 'en' | 'zh-TW').filtered;
     const newDraft: Draft = { id: crypto.randomUUID(), sequence, prompt: gachaPrompt, content: filteredContent, cloudRevision: 0, deviceId: deviceId.current || crypto.randomUUID(), localDirty: true }
     setCompletion('')
     setDraft(newDraft)
     await runEvaluation(newDraft.content)
-  }, [gachaPrompt, gachaReservation, runEvaluation, segments, setCompletion, locale])
+  }, [gachaPrompt, gachaReservation, runEvaluation, latestSequence, setCompletion, locale])
 
   const handleFeedbackSubmit = async () => {
     if (!feedbackContent.trim() && feedbackType === 'text') return
@@ -686,17 +830,28 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   }
 
   useEffect(() => {
-    if (draftReady && !draft && (initAutoStart || initMultiStage) && segments.length === 0 && !autoStarted.current) {
+    if (draftReady && !draft && (initAutoStart || initMultiStage) && chapterCount === 0 && !autoStarted.current) {
       autoStarted.current = true
       void handleMultiStage()
     }
-  }, [draftReady, draft, initAutoStart, initMultiStage, segments.length, handleGenerate, handleMultiStage])
+  }, [draftReady, draft, initAutoStart, initMultiStage, chapterCount, handleGenerate, handleMultiStage])
 
   const busy = isGenerating || isLoading || isSaving
-  const nextSequence = segments.length ? Math.max(...segments.map(segment => segment.sequence)) + 1 : 1
+  const nextSequence = latestSequence + 1
   const selectedIndex = segments.findIndex(segment => segment.id === selectedId)
   const selectedChapter = segments[selectedIndex]
-  const isLatestChapter = !selectedChapter || selectedIndex === segments.length - 1
+  useEffect(() => {
+    if (!selectedChapter || selectedChapter.content) return
+    let active = true
+    setChapterLoadError(false)
+    fetchChapterBatch(`/api/stories/${storyId}/chapters`, selectedChapter.sequence - 1, 1)
+      .then(chapters => {
+        if (!active || chapters[0]?.id !== selectedChapter.id) throw new Error('CHAPTERS_UNAVAILABLE')
+        setSegments(previous => previous.map(segment => segment.id === selectedChapter.id ? { ...segment, content: chapters[0].content } : segment))
+      }).catch(() => { if (active) setChapterLoadError(true) })
+    return () => { active = false }
+  }, [selectedChapter, storyId])
+  const isLatestChapter = !selectedChapter || selectedChapter.sequence === latestSequence
   const visibleText = selectedChapter?.content || draftText
   const currentEvalResult = evaluatedContent === visibleText.trim() && evaluatedSourceId === (selectedChapter?.id || draft?.id || null) ? evalResult : null
   const stageLabel = currentStage ? t(currentStage === 1 ? 'stageDaily' : currentStage === 2 ? 'stagePsychological' : 'stageResolution') : ''
@@ -817,7 +972,15 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     discardingDraft.current = true
     try {
       if (cloudSyncInFlight.current) await cloudSyncInFlight.current
-      await deleteCloudDraft(storyId)
+      const current = liveDraft.current || draft
+      if (current?.cloudRevision) {
+        const deleted = await deleteCloudDraft(storyId, current.id, current.cloudRevision)
+        if (!deleted && !current.syncChoiceRequired) {
+          setNotice(t('cloudDraftChangedAfterSave'))
+          discardingDraft.current = false
+          return
+        }
+      }
     } catch {
       setNotice(t('draftDeleteFailed'))
       discardingDraft.current = false
@@ -826,7 +989,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     autoStarted.current = true
     setDraft(null); setCompletion(''); setNotice(''); setSaveError('')
     liveDraft.current = null
-    setSelectedId(segments.at(-1)?.id || null)
+    void openChapter(latestSequence)
     try { localStorage.removeItem(storageKey) } catch { /* No stored draft. */ }
     discardingDraft.current = false
   }
@@ -850,7 +1013,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     <div className="space-y-5 pb-48 sm:pb-32">
       <div className="flex flex-wrap items-center justify-between gap-3 text-sm text-stone-500">
         <div className="flex items-center gap-2">
-          <span className="flex items-center gap-1.5"><BookOpen aria-hidden="true" className="h-4 w-4" /> {t('savedCount', { count: segments.length.toLocaleString(locale) })}</span>
+          <span className="flex items-center gap-1.5"><BookOpen aria-hidden="true" className="h-4 w-4" /> {t('savedCount', { count: chapterCount.toLocaleString(locale) })}</span>
           <span className="text-stone-300">·</span>
           <span>{visibleText.length.toLocaleString(locale)} {locale === 'en' ? 'characters' : locale === 'zh-TW' ? '字元' : '字符'} · {draft && !selectedChapter ? t('draftUnsaved') : t('savedText')}</span>
         </div>
@@ -949,15 +1112,19 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         </div>
       </div>
 
-      {(segments.length > 0 || draft) && (
-        <div className="flex items-center gap-3 rounded-xl border border-stone-200 bg-white p-3">
+      {(chapterCount > 0 || draft) && (
+        <div className="flex flex-wrap items-center gap-3 rounded-xl border border-stone-200 bg-white p-3">
+          {segments.length > 0 && segments[0].sequence > 1 && <Button variant="outline" size="sm" disabled={directoryBusy || busy} onClick={() => void loadDirectory('older')}>{t('loadOlder')}</Button>}
           <label htmlFor="chapter-select" className="shrink-0 text-sm font-medium">{t('chapterDirectory')}</label>
           <select id="chapter-select" value={selectedChapter?.id || ''} disabled={busy}
             onChange={event => { const chapter = segments.find(segment => segment.id === event.target.value); if (chapter) selectChapter(chapter); else { evaluationRequestId.current += 1; setIsEvaluating(false); setSelectedId(null) } }}
             className="min-w-0 flex-1 rounded-lg border border-stone-200 bg-stone-50 p-2 text-sm disabled:opacity-60">
-            {segments.map(segment => <option key={segment.id} value={segment.id}>{t('chapterOption', { sequence: segment.sequence.toLocaleString(locale) })} {segment.title ? `- ${segment.title}` : `(${segment.content.slice(0, 15).trim()}…)`}</option>)}
+            {segments.map(segment => <option key={segment.id} value={segment.id}>{t('chapterOption', { sequence: segment.sequence.toLocaleString(locale) })} {segment.title ? `- ${segment.title}` : ''}</option>)}
             {draft && <option value="">{t('draftOption', { sequence: draft.sequence.toLocaleString(locale), status: busy ? t('generating') : t('draft') })}</option>}
           </select>
+          {segments.length > 0 && segments.at(-1)!.sequence < latestSequence && <Button variant="outline" size="sm" disabled={directoryBusy || busy} onClick={() => void loadDirectory('newer')}>{t('loadNewer')}</Button>}
+          <input type="number" min={1} max={latestSequence} value={jumpSequence} onChange={event => setJumpSequence(event.target.value)} aria-label={t('jumpChapter')} className="w-20 rounded-lg border border-stone-200 p-2 text-sm" />
+          <Button variant="outline" size="sm" disabled={directoryBusy || busy || !Number.isSafeInteger(Number(jumpSequence)) || Number(jumpSequence) < 1 || Number(jumpSequence) > latestSequence} onClick={() => void openChapter(Number(jumpSequence))}>{t('jump')}</Button>
         </div>
       )}
 
@@ -1007,7 +1174,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
             })()}
           </p>
           <div className="flex flex-wrap gap-2">
-            {saveError ? <Button onClick={() => void (saveRequiresReview ? handleAcceptAndSave() : persistDraft({ ...draft, content: draftText }))}>{saveRequiresReview ? t('reviewAndSave') : t('retrySave')}</Button>
+            {draft.syncChoiceRequired ? <Button onClick={() => void resaveCloudDraft()}>{t('retrySave')}</Button> : saveError ? <Button onClick={() => void (saveRequiresReview ? handleAcceptAndSave() : persistDraft({ ...draft, content: draftText }))}>{saveRequiresReview ? t('reviewAndSave') : t('retrySave')}</Button>
               : <Button onClick={() => void (multiStageMarker.test(draft.prompt) ? handleMultiStage(draft) : handleGenerate(true))}><RotateCcw aria-hidden="true" className="h-4 w-4" />{multiStageMarker.test(draft.prompt) ? t('resumeStage') : draftText.trim() ? t('continueChapter') : t('retryChapter')}</Button>}
             {!!draftText && <Button variant="outline" onClick={() => void copyDraft()}><Copy aria-hidden="true" className="h-4 w-4" />{copied ? t('copied') : t('copyText')}</Button>}
             {!saveError && !confirmDiscard && <Button variant="ghost" onClick={() => void discardDraft()}>{t('discardDraft')}</Button>}
@@ -1065,7 +1232,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
               ? 'prose-p:text-xl prose-p:leading-loose'
               : 'prose-p:text-lg prose-p:leading-loose'
           }`}>
-            {!selectedChapter && draft && editingDraft ? <Textarea
+            {selectedChapter && !selectedChapter.content ? <p role={chapterLoadError ? 'alert' : 'status'}>{chapterLoadError ? '章节加载失败，请重新选择。' : '…'}</p> : !selectedChapter && draft && editingDraft ? <Textarea
               aria-label={t('editDraftAria')}
               value={draftText}
               disabled={isSaving}
@@ -1126,11 +1293,11 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       />
 
       {selectedChapter && <nav aria-label={t('chapterNavigation')} className="flex items-center justify-between">
-        <Button variant="outline" disabled={busy || selectedIndex <= 0} onClick={() => selectChapter(segments[selectedIndex - 1])}><ChevronLeft aria-hidden="true" className="h-4 w-4" />{t('previous')}</Button>
-        <span className="text-sm text-stone-500">{selectedIndex + 1} / {segments.length}</span>
-        <Button variant="outline" disabled={busy || selectedIndex >= segments.length - 1} onClick={() => selectChapter(segments[selectedIndex + 1])}>{t('next')}<ChevronRight aria-hidden="true" className="h-4 w-4" /></Button>
+        <Button variant="outline" disabled={busy || directoryBusy || selectedChapter.sequence <= 1} onClick={() => void moveChapter('previous', selectedChapter.sequence)}><ChevronLeft aria-hidden="true" className="h-4 w-4" />{t('previous')}</Button>
+        <span className="text-sm text-stone-500">{selectedChapter.sequence} / {latestSequence}</span>
+        <Button variant="outline" disabled={busy || directoryBusy || selectedChapter.sequence >= latestSequence} onClick={() => void moveChapter('next', selectedChapter.sequence)}>{t('next')}<ChevronRight aria-hidden="true" className="h-4 w-4" /></Button>
       </nav>}
-      {draftReady && !segments.length && !draft && !busy && <div className="rounded-2xl border border-dashed border-stone-300 p-12 text-center text-stone-500">{t('emptyStory')}</div>}
+      {draftReady && !chapterCount && !draft && !busy && <div className="rounded-2xl border border-dashed border-stone-300 p-12 text-center text-stone-500">{t('emptyStory')}</div>}
 
       {/* 历史章节阅读提示 */}
       {!isLatestChapter && !draft && !showStudioForPast && (
@@ -1141,15 +1308,15 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
             ? 'bg-[#f4f8f3] border-emerald-200/70 text-stone-700'
             : 'bg-stone-50 border-stone-200 text-stone-600'
         }`}>
-          <p className="text-sm mb-3">{t('pastReading', { current: selectedChapter?.sequence?.toLocaleString(locale), count: segments.length.toLocaleString(locale) })}</p>
+          <p className="text-sm mb-3">{t('pastReading', { current: selectedChapter?.sequence?.toLocaleString(locale), count: chapterCount.toLocaleString(locale) })}</p>
           <div className="flex flex-wrap items-center justify-center gap-2">
             <Button
               variant="outline"
               size="sm"
-              onClick={() => selectChapter(segments[segments.length - 1])}
+              onClick={() => void openChapter(latestSequence)}
               className="gap-1"
             >
-              {t('goLatest', { sequence: segments[segments.length - 1].sequence.toLocaleString(locale) })}
+              {t('goLatest', { sequence: latestSequence.toLocaleString(locale) })}
               <ChevronRight className="h-4 w-4" />
             </Button>
             <Button
@@ -1165,7 +1332,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       )}
 
       {/* 沉浸式文末创作区 (Inline Studio Section) */}
-      {(isLatestChapter || draft || showStudioForPast || !segments.length) && (
+      {(isLatestChapter || draft || showStudioForPast || !chapterCount) && (
         <div className={`mt-8 rounded-2xl border p-4 sm:p-6 shadow-xs transition-colors ${
           theme === 'night'
             ? 'border-stone-800 bg-[#1c1917] text-stone-200'
@@ -1240,14 +1407,14 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
                 : (
                   <div className="flex flex-col gap-2">
                     <Button
-                      onClick={() => draft ? (saveError ? saveRequiresReview ? void handleAcceptAndSave() : void persistDraft({ ...draft, content: draftText }) : multiStageMarker.test(draft.prompt) ? void handleMultiStage(draft) : void handleGenerate(true)) : !segments.length ? void handleMultiStage() : void handleGenerate()}
+                      onClick={() => draft ? (saveError ? saveRequiresReview ? void handleAcceptAndSave() : void persistDraft({ ...draft, content: draftText }) : multiStageMarker.test(draft.prompt) ? void handleMultiStage(draft) : void handleGenerate(true)) : !chapterCount ? void handleMultiStage() : void handleGenerate()}
                       disabled={isSaving || !draftReady || (!draft && memoryUpdate?.status !== undefined && memoryUpdate.status !== 'complete')}
                       className={`mb-0.5 h-10 text-white shadow-xs ${
                         theme === 'night' ? 'bg-amber-600 hover:bg-amber-500' : 'bg-stone-900 hover:bg-stone-800'
                       }`}
                     >
                       {isSaving && <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" />}
-                      {isSaving ? t('saving') : saveError ? saveRequiresReview ? t('reviewAndSave') : t('retrySave') : draft ? (multiStageMarker.test(draft.prompt) ? t('resumeStage') : draftText.trim() ? t('continueChapterAction') : t('retryChapterAction')) : memoryUpdate?.status === 'pending' ? t('memoryUpdating') : memoryUpdate?.status === 'failed' ? t('memoryUpdateFailed') : !segments.length ? t('startFirst') : t('createChapter', { sequence: nextSequence.toLocaleString(locale) })}
+                      {isSaving ? t('saving') : saveError ? saveRequiresReview ? t('reviewAndSave') : t('retrySave') : draft ? (multiStageMarker.test(draft.prompt) ? t('resumeStage') : draftText.trim() ? t('continueChapterAction') : t('retryChapterAction')) : memoryUpdate?.status === 'pending' ? t('memoryUpdating') : memoryUpdate?.status === 'failed' ? t('memoryUpdateFailed') : !chapterCount ? t('startFirst') : t('createChapter', { sequence: nextSequence.toLocaleString(locale) })}
                     </Button>
                     {draft && !!draftText.trim() && !saveError && (
                       <div className="flex flex-col gap-1.5">
@@ -1285,7 +1452,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
                           {fetchingSuggestions ? <Loader2 aria-hidden="true" className="h-3 w-3 mr-1 animate-spin" /> : <Sparkles aria-hidden="true" className="h-3 w-3 mr-1" />}
                           {fetchingSuggestions ? t('suggesting') : t('plotDirection')}
                         </Button>
-                        <Button onClick={handleGachaMode} variant="outline" size="sm" disabled={isSaving || !draftReady} className="flex-1 h-8 text-xs border-amber-200 bg-amber-50/50 hover:bg-amber-100/50 text-amber-700 px-2">
+                        <Button onClick={handleGachaMode} variant="outline" size="sm" disabled={isSaving || gachaStarting || !draftReady} className="flex-1 h-8 text-xs border-amber-200 bg-amber-50/50 hover:bg-amber-100/50 text-amber-700 px-2">
                           <Dices aria-hidden="true" className="h-3 w-3 mr-1" />
                           {t('gachaCost')}
                         </Button>
@@ -1308,6 +1475,8 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         title={title}
         premise={premise}
         segments={segments}
+        expectedCount={chapterCount}
+        chaptersEndpoint={`/api/stories/${storyId}/chapters`}
         currentChapter={selectedChapter}
       />
 
@@ -1325,7 +1494,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         <GachaPanel
           storyId={storyId}
           length={length}
-          sequence={segments.length ? Math.max(...segments.map(s => s.sequence)) + 1 : 1}
+          sequence={latestSequence + 1}
           requestPrompt={gachaPrompt}
           batchId={gachaReservation.batchId}
           requestIds={gachaReservation.requests}

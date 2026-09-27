@@ -1,12 +1,13 @@
 'use client'
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import ReactMarkdown from 'react-markdown'
 import { BookOpen, ChevronLeft, ChevronRight, Download, Share2, Sparkles, Check } from 'lucide-react'
 import StoryExportModal from '@/components/StoryExportModal'
 import { Link } from '@/i18n/routing'
 import { useLocale, useTranslations } from 'next-intl'
+import { fetchChapterBatch, fetchChapterDirectory } from '@/lib/chapter-client'
 
 type Segment = {
   id: string
@@ -20,21 +21,86 @@ export default function PublicReaderClient({
   title,
   premise,
   segments,
+  chapterCount,
+  latestSequence,
 }: {
   storyId: string
   title: string
   premise?: string
   segments: Segment[]
+  chapterCount?: number
+  latestSequence?: number
 }) {
   const locale = useLocale()
   const t = useTranslations('PublicReader')
+  const [directory, setDirectory] = useState(segments)
   const [selectedId, setSelectedId] = useState<string | null>(segments[0]?.id || null)
+  const [jumpSequence, setJumpSequence] = useState('')
+  const [directoryBusy, setDirectoryBusy] = useState(false)
+  const [loaded, setLoaded] = useState<Record<string, string>>(() => Object.fromEntries(segments.filter(item => item.content).map(item => [item.id, item.content])))
+  const [chapterLoadError, setChapterLoadError] = useState(false)
   const [isExportOpen, setIsExportOpen] = useState(false)
   const [copiedLink, setCopiedLink] = useState(false)
   const [reportStatus, setReportStatus] = useState('')
 
-  const selectedIndex = segments.findIndex(s => s.id === selectedId)
-  const currentSegment = selectedIndex >= 0 ? segments[selectedIndex] : segments[0]
+  const total = chapterCount ?? directory.length
+  const lastSequence = latestSequence ?? directory.at(-1)?.sequence ?? 0
+  const selectedIndex = directory.findIndex(s => s.id === selectedId)
+  const selected = selectedIndex >= 0 ? directory[selectedIndex] : directory[0]
+  const currentSegment = selected ? { ...selected, content: loaded[selected.id] || '' } : undefined
+  useEffect(() => {
+    if (!selected || loaded[selected.id]) return
+    let active = true
+    setChapterLoadError(false)
+    fetchChapterBatch(`/api/share/${storyId}/chapters`, selected.sequence - 1, 1)
+      .then(chapters => {
+        if (!active || chapters[0]?.id !== selected.id) throw new Error('CHAPTERS_UNAVAILABLE')
+        setLoaded(previous => ({ ...previous, [selected.id]: chapters[0].content }))
+      }).catch(() => { if (active) setChapterLoadError(true) })
+    return () => { active = false }
+  }, [selected, loaded, storyId])
+
+  const loadDirectory = async (direction: 'older' | 'newer') => {
+    if (directoryBusy || !directory.length) return
+    setDirectoryBusy(true)
+    try {
+      const chapters = await fetchChapterDirectory(`/api/share/${storyId}/chapters`, direction === 'older'
+        ? { before: directory[0].sequence } : { after: directory.at(-1)!.sequence })
+      setDirectory(previous => [...previous, ...chapters.map(chapter => ({ ...chapter, title: chapter.title || undefined, content: '' }))]
+        .filter((chapter, index, all) => all.findIndex(item => item.id === chapter.id) === index).sort((a, b) => a.sequence - b.sequence))
+    } catch { setChapterLoadError(true) }
+    finally { setDirectoryBusy(false) }
+  }
+  const openChapter = async (sequence: number) => {
+    if (!Number.isSafeInteger(sequence) || sequence < 1 || sequence > lastSequence) return
+    const known = directory.find(chapter => chapter.sequence === sequence)
+    if (known) { setSelectedId(known.id); return }
+    setDirectoryBusy(true)
+    try {
+      const chapters = await fetchChapterDirectory(`/api/share/${storyId}/chapters`, { after: sequence - 1, limit: 1 })
+      if (chapters[0]?.sequence !== sequence) throw new Error('CHAPTER_DIRECTORY_UNAVAILABLE')
+      const chapter = { ...chapters[0], title: chapters[0].title || undefined, content: '' }
+      setDirectory(previous => [...previous, chapter].sort((a, b) => a.sequence - b.sequence))
+      setSelectedId(chapter.id)
+    } catch { setChapterLoadError(true) }
+    finally { setDirectoryBusy(false) }
+  }
+  const moveChapter = async (direction: 'previous' | 'next') => {
+    if (!selected) return
+    const adjacent = directory.find(item => item.sequence === selected.sequence + (direction === 'previous' ? -1 : 1))
+    if (adjacent) { setSelectedId(adjacent.id); return }
+    setDirectoryBusy(true)
+    try {
+      const chapters = await fetchChapterDirectory(`/api/share/${storyId}/chapters`, direction === 'previous'
+        ? { before: selected.sequence, limit: 1 } : { after: selected.sequence, limit: 1 })
+      const chapter = chapters[0]
+      if (!chapter) return
+      const known = directory.find(item => item.id === chapter.id)
+      if (!known) setDirectory(previous => [...previous, { ...chapter, title: chapter.title || undefined, content: '' }].sort((a, b) => a.sequence - b.sequence))
+      setSelectedId(chapter.id)
+    } catch { setChapterLoadError(true) }
+    finally { setDirectoryBusy(false) }
+  }
 
   const handleCopyShareLink = async () => {
     try {
@@ -53,7 +119,7 @@ export default function PublicReaderClient({
     setReportStatus(response.ok ? t('reportSent') : t('reportFailed'))
   }
 
-  if (!segments || segments.length === 0) {
+  if (total === 0) {
     return (
       <div className="rounded-2xl border border-dashed border-stone-300 p-12 text-center text-stone-500">
         {t('empty')}
@@ -67,7 +133,7 @@ export default function PublicReaderClient({
       <div className="flex flex-wrap items-center justify-between gap-3 text-sm text-stone-500">
         <div className="flex items-center gap-2">
           <BookOpen aria-hidden="true" className="h-4 w-4" />
-          <span>{t('chapters', { count: segments.length.toLocaleString(locale) })}</span>
+          <span>{t('chapters', { count: total.toLocaleString(locale) })}</span>
           <span className="text-stone-300">·</span>
           <span>{currentSegment ? currentSegment.content.length.toLocaleString(locale) : 0} {t('characters')}</span>
         </div>
@@ -94,7 +160,8 @@ export default function PublicReaderClient({
       </div>
 
       {/* 章节目录下拉切换 */}
-      <div className="flex items-center gap-3 rounded-xl border border-stone-200 bg-white p-3 shadow-xs">
+      <div className="flex flex-wrap items-center gap-3 rounded-xl border border-stone-200 bg-white p-3 shadow-xs">
+        {directory[0]?.sequence > 1 && <Button variant="outline" size="sm" disabled={directoryBusy} onClick={() => void loadDirectory('older')}>{t('loadOlder')}</Button>}
         <label htmlFor="public-chapter-select" className="shrink-0 text-sm font-medium text-stone-700">
           {t('readChapter')}
         </label>
@@ -104,12 +171,15 @@ export default function PublicReaderClient({
           onChange={e => setSelectedId(e.target.value)}
           className="min-w-0 flex-1 rounded-lg border border-stone-200 bg-stone-50 p-2 text-sm text-stone-900 focus:outline-none"
         >
-          {segments.map(s => (
+          {directory.map(s => (
             <option key={s.id} value={s.id}>
-              {t('chapter', { sequence: s.sequence.toLocaleString(locale) })} {s.title ? `- ${s.title}` : `(${s.content.slice(0, 18).trim()}…)`}
+              {t('chapter', { sequence: s.sequence.toLocaleString(locale) })} {s.title ? `- ${s.title}` : ''}
             </option>
           ))}
         </select>
+        {directory.at(-1)!.sequence < lastSequence && <Button variant="outline" size="sm" disabled={directoryBusy} onClick={() => void loadDirectory('newer')}>{t('loadNewer')}</Button>}
+        <input type="number" min={1} max={lastSequence} value={jumpSequence} onChange={event => setJumpSequence(event.target.value)} aria-label={t('jumpChapter')} className="w-20 rounded-lg border border-stone-200 p-2 text-sm" />
+        <Button variant="outline" size="sm" disabled={directoryBusy || !Number.isSafeInteger(Number(jumpSequence)) || Number(jumpSequence) < 1 || Number(jumpSequence) > lastSequence} onClick={() => void openChapter(Number(jumpSequence))}>{t('jump')}</Button>
       </div>
 
       {/* 正文卡片 */}
@@ -120,7 +190,7 @@ export default function PublicReaderClient({
             <h2 className="text-xl font-semibold text-stone-800">{t('chapter', { sequence: currentSegment.sequence.toLocaleString(locale) })} {currentSegment.title ? `· ${currentSegment.title}` : ''}</h2>
           </div>
           <div className="prose prose-stone max-w-none prose-p:leading-loose prose-p:indent-8 prose-p:text-lg">
-            <ReactMarkdown>{currentSegment.content}</ReactMarkdown>
+            {currentSegment.content ? <ReactMarkdown>{currentSegment.content}</ReactMarkdown> : <p role={chapterLoadError ? 'alert' : 'status'}>{chapterLoadError ? t('loadError') : '…'}</p>}
           </div>
         </article>
       )}
@@ -129,19 +199,19 @@ export default function PublicReaderClient({
       <nav aria-label={t('chapterNavigation')} className="flex items-center justify-between pt-2">
         <Button
           variant="outline"
-          disabled={selectedIndex <= 0}
-          onClick={() => setSelectedId(segments[selectedIndex - 1].id)}
+          disabled={directoryBusy || !selected || selected.sequence <= 1}
+          onClick={() => void moveChapter('previous')}
           className="gap-1"
         >
           <ChevronLeft className="h-4 w-4" /> {t('previous')}
         </Button>
         <span className="text-sm text-stone-500">
-          {selectedIndex + 1} / {segments.length}
+          {selected?.sequence || 0} / {lastSequence}
         </span>
         <Button
           variant="outline"
-          disabled={selectedIndex >= segments.length - 1}
-          onClick={() => setSelectedId(segments[selectedIndex + 1].id)}
+          disabled={directoryBusy || !selected || selected.sequence >= lastSequence}
+          onClick={() => void moveChapter('next')}
           className="gap-1"
         >
           {t('next')} <ChevronRight className="h-4 w-4" />
@@ -177,6 +247,8 @@ export default function PublicReaderClient({
         title={title}
         premise={premise}
         segments={segments}
+        expectedCount={total}
+        chaptersEndpoint={`/api/share/${storyId}/chapters`}
         currentChapter={currentSegment}
       />
     </div>

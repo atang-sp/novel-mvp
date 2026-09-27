@@ -20,7 +20,8 @@ function setup(insertError = null, committedBeforeResponse = false) {
       if (table !== 'story_segments') throw new Error(`unexpected table ${table}`)
       const query = {
         select: () => query, eq: () => query, lt: () => query,
-        order: async () => ({ data: [], error: null }),
+        order: () => query,
+        limit: async () => ({ data: [], error: null }),
         maybeSingle: async () => ({ data: inserted ? saved : null }),
         single: async () => ({ data: null }),
       }
@@ -67,4 +68,18 @@ test('database review rejection is reported as a review problem', async () => {
   const subject = setup({ code: 'P0001', message: 'chapter review receipt required' })
   await assert.rejects(() => subject.saveSegment(storyId, content, '写第一章', 1, segmentId), /REVIEW_REQUIRED/)
   assert.equal(subject.wakeCount(), 0)
+})
+
+test('cloud draft read errors remain distinct from an absent draft', async () => {
+  const makeAction = result => loadTS('src/app/[locale]/stories/[id]/actions.ts', {
+    '@/utils/supabase/server': { createClient: async () => ({ from: () => {
+      const query = { select: () => query, eq: () => query, maybeSingle: async () => result }
+      return query
+    } }) },
+    '@/lib/supabase-admin': { getSupabaseAdmin: () => ({}) },
+    '@/lib/serial-continuity': { SerialStateSchema: { safeParse: () => ({ success: true, data: {} }) }, inspectChapter: () => [], defaultSerialState: () => ({}) },
+    'next/cache': { revalidatePath() {} },
+  }).getCloudDraft
+  assert.equal(await makeAction({ data: null, error: null })(storyId), null)
+  await assert.rejects(() => makeAction({ data: null, error: { message: 'connection lost' } })(storyId), /读取云草稿失败/)
 })

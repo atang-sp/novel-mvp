@@ -9,6 +9,7 @@ import { getSupabaseAdmin } from '@/lib/supabase-admin'
 import { inspectChapter, SerialStateSchema } from '@/lib/serial-continuity'
 import { defaultSerialState } from '@/lib/serial-continuity'
 import { getLocalizedMessage } from '@/lib/localized-message'
+import { hasEarlierParagraph } from '@/lib/paragraph-summary'
 
 const supportedLocales = new Set(['zh', 'zh-TW', 'en'])
 const localized = (locale: string) => supportedLocales.has(locale) ? locale : 'zh'
@@ -78,7 +79,7 @@ export async function saveSegment(storyId: string, content: string, promptUsed: 
   if (!story) throw new Error(storyError?.code === 'PGRST116' ? 'STORY_NOT_FOUND' : 'SAVE_SERVICE_UNAVAILABLE')
   const state = SerialStateSchema.safeParse((story.settings as Record<string, unknown>)?.serialState)
   if (!state.success || story.last_memory_sequence !== sequence - 1) throw new Error('CONTINUITY_CONTEXT_PENDING')
-  const { data: earlier, error: earlierError } = await supabase.from('story_segments').select('content').eq('story_id', storyId).lt('sequence', sequence).order('sequence')
+  const { data: earlier, error: earlierError } = await supabase.from('story_segments').select('content').eq('story_id', storyId).lt('sequence', sequence).order('sequence', { ascending: false }).limit(1)
   if (earlierError) throw new Error('CONTINUITY_CONTEXT_PENDING')
   const issues = inspectChapter(normalizedContent, state.data, sequence, (earlier || []).map(item => item.content))
   if (issues.some(issue => issue.blocking)) throw new Error(`CONTINUITY_BLOCKED:${issues.map(issue => issue.code).join(',')}`)
@@ -87,6 +88,12 @@ export async function saveSegment(storyId: string, content: string, promptUsed: 
   catch (error) {
     console.error('[chapter.save.config]', error instanceof Error ? error.message : error)
     throw new Error('SAVE_SERVICE_UNAVAILABLE')
+  }
+  try {
+    if (await hasEarlierParagraph(admin, storyId, sequence, normalizedContent)) throw new Error('CONTINUITY_BLOCKED:REPEATED_PARAGRAPH')
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith('CONTINUITY_BLOCKED:')) throw error
+    throw new Error('CONTINUITY_CONTEXT_PENDING')
   }
   const hash = createHash('sha256').update(normalizedContent).digest('hex')
   const { data: receipt, error: receiptError } = await admin.from('story_review_receipts').select('created_at').eq('story_id', storyId).eq('user_id', user.id).eq('sequence', sequence).eq('content_hash', hash).eq('reviewed_memory_sequence', story.last_memory_sequence).gte('created_at', new Date(Date.now() - 60 * 60 * 1000).toISOString()).maybeSingle()
@@ -343,7 +350,7 @@ export async function saveDraftToCloud(storyId: string, draft: { id: string; seq
     return { success: false as const, conflict: false as const }
   }
   const result = data as unknown as (CloudDraft & { conflict: boolean }) | null
-  if (result?.conflict) return { success: false as const, conflict: true as const, serverDraft: result }
+  if (result?.conflict) return result.id ? { success: false as const, conflict: true as const, serverDraft: result } : { success: false as const, conflict: false as const, missing: true as const }
   return { success: true as const, conflict: false as const, revision: Number(result?.revision || draft.cloudRevision + 1) }
 }
 
@@ -362,7 +369,7 @@ export async function replaceConflictedDraft(storyId: string, expectedCloudId: s
     return { success: false as const, conflict: false as const }
   }
   const result = data as unknown as (CloudDraft & { conflict: boolean }) | null
-  if (result?.conflict) return { success: false as const, conflict: true as const, serverDraft: result }
+  if (result?.conflict) return result.id ? { success: false as const, conflict: true as const, serverDraft: result } : { success: false as const, conflict: false as const, missing: true as const }
   return { success: true as const, conflict: false as const, revision: Number(result?.revision || expectedRevision + 1) }
 }
 
@@ -372,14 +379,17 @@ export async function getCloudDraft(storyId: string) {
     .from('story_drafts')
     .select('id, sequence, prompt, content, revision, device_id, updated_at')
     .eq('story_id', storyId)
-    .single()
+    .maybeSingle()
 
-  if (error || !data) return null
+  if (error) throw new Error('读取云草稿失败')
+  if (!data) return null
   return data
 }
 
-export async function deleteCloudDraft(storyId: string) {
+export async function deleteCloudDraft(storyId: string, draftId: string, revision: number) {
+  if (!uuidSchema.safeParse(storyId).success || !uuidSchema.safeParse(draftId).success || !Number.isSafeInteger(revision) || revision < 1) throw new Error('删除云草稿失败')
   const supabase = await createClient()
-  const { error } = await supabase.rpc('delete_story_draft', { p_story_id: storyId })
+  const { data, error } = await supabase.rpc('delete_story_draft', { p_story_id: storyId, p_id: draftId, p_revision: revision })
   if (error) throw new Error('删除云草稿失败')
+  return data === true
 }

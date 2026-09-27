@@ -422,3 +422,26 @@ export function auditSerialBook(state: SerialState, chapters: string[]): Continu
   else if (state.localArc.dueChapter <= chapters.length) issues.push({ code: 'LOCAL_ARC_OPEN', detail: state.localArc.goal, blocking: true })
   return issues
 }
+
+export function auditSerialChapter(state: SerialState, chapter: number, content: string, priorContent = ''): ContinuityIssue[] {
+  const issues = inspectChapter(content, state, chapter, priorContent ? [priorContent] : [])
+  const check = (source: Evidence | undefined, label: string) => {
+    if (source?.chapter === chapter && !content.includes(source.quote)) issues.push({ code: 'BROKEN_EVIDENCE', detail: label, evidence: source.quote, blocking: true })
+  }
+  for (const item of [...state.characters, ...state.facts, ...state.timeline, ...state.unresolved]) check(item.evidence, '全书事实证据不在正文中')
+  for (const item of state.characters) {
+    check(item.stateEvidence, `角色状态：${item.name}`)
+    for (const source of Object.values(item.aliasEvidence || {})) check(source, `角色别名：${item.name}`)
+  }
+  for (const item of state.promises) {
+    check(item.evidence, `承诺：${item.description}`)
+    check(item.resolvedBy, `承诺兑现：${item.description}`)
+    if (!item.resolvedBy && item.dueChapter <= chapter) issues.push({ code: 'OVERDUE_PROMISE', detail: item.description, blocking: true })
+  }
+  for (const item of state.resolvedThreads) { check(item.openedBy, item.key); check(item.resolvedBy, item.key) }
+  check(state.localArc.resolvedBy, state.localArc.goal)
+  for (const candidate of explicitCommitments(content, chapter)) if (!commitmentAlreadyTracked(candidate, state.promises)) {
+    issues.push({ code: 'UNTRACKED_COMMITMENT', detail: candidate.description, evidence: candidate.evidence.quote, blocking: true })
+  }
+  return issues
+}

@@ -43,7 +43,8 @@ if (fs.existsSync(localLib)) {
       }
       export async function saveDraftToCloud(story,draft){return {success:true,conflict:false,revision:(draft.cloudRevision||0)+1}}
       export async function replaceConflictedDraft(story,id,revision,draft){return {success:true,conflict:false,revision:revision+1}}
-      export async function deleteCloudDraft(){}
+      export async function deleteCloudDraft(){return true}
+      export async function getCloudDraft(){return null}
       export async function retryMemoryUpdate(){return {status:'complete'}}
       export async function getCommittedChapter(story,id,content,sequence){
         return JSON.parse(localStorage.getItem('chapters')).find(item=>item.id===id && item.content===content.trim() && item.sequence===sequence) || null;

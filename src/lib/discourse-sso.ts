@@ -15,3 +15,20 @@ export function decodeDiscoursePayload(payload: string) {
   try { return new URLSearchParams(Buffer.from(payload, 'base64').toString('utf8')) }
   catch { return null }
 }
+
+type UserPage = { users: { id: string; email?: string | null }[]; nextPage?: number | null }
+export async function findDiscourseEmailOwner(
+  listUsers: (options: { page: number; perPage: number }) => Promise<{ data: UserPage | null; error: unknown }>,
+  email: string,
+): Promise<{ id: string } | null> {
+  let page = 1
+  let owner: { id: string } | undefined
+  for (;;) {
+    const result = await listUsers({ page, perPage: 1000 })
+    if (result.error || !result.data) throw new Error('user lookup failed')
+    owner ||= result.data.users.find(user => user.email?.toLowerCase() === email)
+    if (!result.data.nextPage) return owner || null
+    if (result.data.nextPage <= page) throw new Error('invalid user pagination')
+    page = result.data.nextPage
+  }
+}

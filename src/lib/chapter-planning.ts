@@ -19,6 +19,15 @@ type PlanInput = {
 
 type PlanResult = { ok: true; state: SerialState } | { ok: false; error: 'CHAPTER_PLAN_UNAVAILABLE' | 'CONTINUITY_CONTEXT_PENDING' }
 
+export async function checkChapterPlanLimit(admin: AdminClient, userId: string): Promise<{ ok: boolean; status: number }> {
+  const minute = await admin.rpc('check_rate_limit', { p_scope: 'chapter-plan:minute', p_subject_hash: userId, p_window_seconds: 60, p_limit: 5 })
+  if (minute.error || typeof minute.data !== 'boolean') return { ok: false, status: 503 }
+  if (!minute.data) return { ok: false, status: 429 }
+  const day = await admin.rpc('check_rate_limit', { p_scope: 'chapter-plan:day', p_subject_hash: userId, p_window_seconds: 86400, p_limit: 30 })
+  if (day.error || typeof day.data !== 'boolean') return { ok: false, status: 503 }
+  return { ok: day.data, status: day.data ? 200 : 429 }
+}
+
 function parsePersistResult(data: unknown): { status?: string; serial_state?: unknown } {
   if (Array.isArray(data)) return (data[0] || {}) as { status?: string; serial_state?: unknown }
   return (data || {}) as { status?: string; serial_state?: unknown }

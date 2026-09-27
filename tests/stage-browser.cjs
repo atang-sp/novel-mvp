@@ -42,12 +42,14 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
       }
       export async function replaceConflictedDraft(story, expectedCloudId, expectedRevision, draft) {
         const cloud=JSON.parse(localStorage.getItem('cloudDraft') || 'null');
-        if(!cloud || cloud.id!==expectedCloudId || cloud.revision!==expectedRevision) return {success:false,conflict:true,serverDraft:cloud};
+        if(!cloud) return {success:false,conflict:false,missing:true};
+        if(cloud.id!==expectedCloudId || cloud.revision!==expectedRevision) return {success:false,conflict:true,serverDraft:cloud};
         const saved={id:draft.id,content:draft.content,prompt:draft.prompt,sequence:draft.sequence,revision:cloud.revision+1,device_id:draft.deviceId};
         localStorage.setItem('cloudDraft',JSON.stringify(saved));
         return {success:true,conflict:false,revision:saved.revision};
       }
-      export async function deleteCloudDraft() { localStorage.removeItem('cloudDraft'); }
+      export async function deleteCloudDraft(story,id,revision) { const cloud=JSON.parse(localStorage.getItem('cloudDraft') || 'null'); if(!cloud || cloud.id!==id || cloud.revision!==revision)return false; localStorage.removeItem('cloudDraft'); return true; }
+      export async function getCloudDraft() { return JSON.parse(localStorage.getItem('cloudDraft') || 'null'); }
       export async function retryMemoryUpdate() { return { status: 'complete' }; }
       export async function getCommittedChapter(story,id,content,sequence) {
         const saved=JSON.parse(localStorage.getItem('savedChapter') || 'null');
@@ -198,6 +200,51 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
     await conflictPage.waitForFunction(() => JSON.parse(localStorage.getItem('cloudDraft') || 'null')?.id === '00000000-0000-4000-8000-0000000000b1')
     assert.equal(await conflictPage.getByRole('heading', { name: '草稿版本冲突' }).count(), 0)
     await conflictContext.close()
+    const deletedContext = await browser.newContext()
+    await deletedContext.addInitScript(() => {
+      localStorage.setItem('novel-draft:00000000-0000-4000-8000-000000000001', JSON.stringify({
+        id: '00000000-0000-4000-8000-0000000000d1', content: '云端删除后留下的本地正文', prompt: '', sequence: 1,
+        cloudRevision: 2, deviceId: 'current', localDirty: true,
+      }))
+    })
+    const deletedPage = await deletedContext.newPage()
+    await deletedPage.goto(`http://127.0.0.1:${server.address().port}`)
+    await deletedPage.getByText('云端草稿已删除，本地正文仍保留。请选择重新保存或放弃。').waitFor()
+    assert.equal(await deletedPage.getByRole('heading', { name: '草稿版本冲突' }).count(), 0)
+    await deletedPage.getByRole('button', { name: '重试保存', exact: true }).first().click()
+    await deletedPage.waitForFunction(() => JSON.parse(localStorage.getItem('cloudDraft') || 'null')?.content === '云端删除后留下的本地正文')
+    await deletedContext.close()
+    const savedConflictContext = await browser.newContext()
+    await savedConflictContext.addInitScript(() => {
+      localStorage.setItem('cloudDraft', JSON.stringify({ id: '00000000-0000-4000-8000-0000000000e2', content: '另一标签页的新草稿', prompt: '', sequence: 2, revision: 3, device_id: 'other' }))
+      localStorage.setItem('novel-draft:00000000-0000-4000-8000-000000000001', JSON.stringify({
+        id: '00000000-0000-4000-8000-0000000000e1', content: '已经保存的本地正文', prompt: '', sequence: 1,
+        cloudRevision: 2, deviceId: 'current', localDirty: false, cleanupPending: true, syncChoiceRequired: true,
+      }))
+    })
+    const savedConflictPage = await savedConflictContext.newPage()
+    await savedConflictPage.goto(`http://127.0.0.1:${server.address().port}`)
+    await savedConflictPage.getByText('已经保存的本地正文').waitFor()
+    await savedConflictPage.getByText('章节正文已保存，但云端草稿已有新版本。').waitFor()
+    assert.equal(await savedConflictPage.getByRole('heading', { name: '草稿版本冲突' }).count(), 0)
+    await savedConflictContext.close()
+    const vanishedContext = await browser.newContext()
+    await vanishedContext.addInitScript(() => {
+      localStorage.setItem('cloudDraft', JSON.stringify({ id: '00000000-0000-4000-8000-0000000000f2', content: '云端其他正文', prompt: '', sequence: 1, revision: 2, device_id: 'other' }))
+      localStorage.setItem('novel-draft:00000000-0000-4000-8000-000000000001', JSON.stringify({
+        id: '00000000-0000-4000-8000-0000000000f1', content: '冲突中的本地正文', prompt: '', sequence: 1,
+        cloudRevision: 1, deviceId: 'current', localDirty: true,
+      }))
+    })
+    const vanishedPage = await vanishedContext.newPage()
+    await vanishedPage.goto(`http://127.0.0.1:${server.address().port}`)
+    await vanishedPage.getByRole('heading', { name: '草稿版本冲突' }).waitFor()
+    await vanishedPage.evaluate(() => localStorage.removeItem('cloudDraft'))
+    await vanishedPage.getByRole('button', { name: '保留当前版本' }).click()
+    await vanishedPage.getByText('云端草稿已删除，本地正文仍保留。请选择重新保存或放弃。').waitFor()
+    assert.equal(await vanishedPage.getByRole('heading', { name: '草稿版本冲突' }).count(), 0)
+    await vanishedPage.getByText('冲突中的本地正文').waitFor()
+    await vanishedContext.close()
     assert.deepEqual(errors, [])
     console.log('PASS: staged recovery, selection actions, saved chapter replacement, and repeated cross-ID draft conflicts')
   } finally { if (browser) await browser.close(); server.closeAllConnections(); server.close() }

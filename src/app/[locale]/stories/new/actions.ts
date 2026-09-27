@@ -42,7 +42,7 @@ async function createStoryRecord(formData: FormData): Promise<{ id: string } | {
   }
   const premise = composeStoryPremise(background, characterCards, opening, language)
   if (!title || !premise) return { error: t('missingFields') }
-  if (premise.length > 40000) return { error: t('premiseTooLong') }
+  if ([...premise].length > 40000) return { error: t('premiseTooLong') }
 
   const { error: termsError } = await supabase.from('adult_terms_acceptances').upsert({ user_id: user.id, terms_version: '2026-09-21', accepted_at: new Date().toISOString() })
   if (termsError) return { error: t('termsSaveFailed') }

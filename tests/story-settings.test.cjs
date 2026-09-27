@@ -41,7 +41,7 @@ test('save retries with the same draft ID return the existing chapter instead of
         if (stored.has(row.id)) return { data: null, error: { code: '23505' } };
         stored.set(row.id, row); return { data: row, error: null };
       } }) }),
-      select: () => { const filter = {}; const query = { eq: (key, value) => { filter[key] = value; return query; }, lt: () => query, order: async () => ({ data: [] }), single: async () => ({ data: [...stored.values()].find(row => row.id === filter.id && row.story_id === filter.story_id) }), maybeSingle: async () => ({ data: [...stored.values()].find(row => row.id === filter.id && row.story_id === filter.story_id) }) }; return query; },
+      select: () => { const filter = {}; const query = { eq: (key, value) => { filter[key] = value; return query; }, lt: () => query, order: () => query, limit: async () => ({ data: [] }), single: async () => ({ data: [...stored.values()].find(row => row.id === filter.id && row.story_id === filter.story_id) }), maybeSingle: async () => ({ data: [...stored.values()].find(row => row.id === filter.id && row.story_id === filter.story_id) }) }; return query; },
     };
   } };
   const { saveSegment } = loadTS('src/app/[locale]/stories/[id]/actions.ts', {
