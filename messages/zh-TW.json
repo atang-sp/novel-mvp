@@ -132,7 +132,8 @@
     "notesPlaceholder": "寫下想修改的劇情、設定和界線",
     "createError": "建立小說失敗，請重試。",
     "costHint": "第一章分三階段生成，每階段預留 1 點，最多預留 3 點；有輸出後結算消耗，沒有輸出則退還。中斷時正文會保存在草稿中。",
-    "creating": "正在建立小說並進入三階段生成…"
+    "creating": "正在建立小說並進入三階段生成…",
+    "elements": "涉及到的元素 (可多選)"
   },
   "AdvancedStoryForm": {
     "stepCharacter": "第一步：抽取專屬互動角色",

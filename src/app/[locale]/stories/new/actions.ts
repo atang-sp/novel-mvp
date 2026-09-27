@@ -28,11 +28,11 @@ async function createStoryRecord(formData: FormData): Promise<{ id: string } | {
   const starterId = String(formData.get('starterId') || '')
   const pairingId = String(formData.get('pairingId') || '')
   const styleId = String(formData.get('styleId') || '')
-  const scenarioId = String(formData.get('scenarioId') || '')
+  const elementIds = formData.getAll('elementIds').map(String)
   const notes = String(formData.get('notes') || '').trim()
   
   if (mode === 'quick') {
-    const preset = buildQuickStory(pairingId, styleId, scenarioId, language)
+    const preset = buildQuickStory(pairingId, styleId, elementIds, language)
     if (!preset) return { error: t('invalidQuickOptions') }
     title = title || preset.title
     const notesLabel = language === 'zh-TW' ? '使用者補充偏好' : language === 'en' ? 'Additional user preferences' : '用户补充偏好'
@@ -57,7 +57,7 @@ async function createStoryRecord(formData: FormData): Promise<{ id: string } | {
         user_id: user.id,
         settings: {
           creationMode: mode,
-          ...(mode === 'quick' ? { pairingId, styleId, scenarioId, notes } : {}),
+          ...(mode === 'quick' ? { pairingId, styleId, elementIds, notes } : {}),
           characterCards,
           opening,
           background,

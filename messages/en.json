@@ -132,7 +132,8 @@
     "notesPlaceholder": "Describe plot changes, setting details, or boundaries",
     "createError": "Could not create the story. Please try again.",
     "costHint": "Chapter 1 is generated in three stages. One credit is reserved per stage, up to three; credits are charged after output and refunded if there is none. Interrupted text stays in your draft.",
-    "creating": "Creating your story and starting the three-stage generation…"
+    "creating": "Creating your story and starting the three-stage generation…",
+    "elements": "Involved Elements (Multi-select)"
   },
   "AdvancedStoryForm": {
     "stepCharacter": "Step 1: Choose your characters",

@@ -13,7 +13,7 @@ export default function QuickStoryForm() {
   const locale = useLocale()
   const t = useTranslations('QuickStoryForm')
   const router = useRouter()
-  const { pairings, styles, scenarios } = getQuickStoryPresets(locale)
+  const { pairings, styles, elements } = getQuickStoryPresets(locale)
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
 
@@ -42,9 +42,17 @@ export default function QuickStoryForm() {
     <label className="block space-y-2 text-sm font-medium">{t('style')}
       <select name="styleId" className="w-full rounded-lg border border-stone-300 p-3" required>{styles.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}</select>
     </label>
-    <label className="block space-y-2 text-sm font-medium">{t('scenario')}
-      <select name="scenarioId" className="w-full rounded-lg border border-stone-300 p-3" required>{scenarios.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}</select>
-    </label>
+    <fieldset className="block space-y-2 text-sm font-medium">
+      <legend>{t('elements') || '涉及到的元素'}</legend>
+      <div className="grid grid-cols-2 gap-2 mt-2">
+        {elements.map(item => (
+          <label key={item.id} className="flex items-center space-x-2 bg-stone-50 p-2 rounded-lg border border-stone-200">
+            <input type="checkbox" name="elementIds" value={item.id} className="rounded text-amber-600 focus:ring-amber-500 w-4 h-4" />
+            <span className="text-stone-700">{item.label}</span>
+          </label>
+        ))}
+      </div>
+    </fieldset>
     <label className="block space-y-2 text-sm font-medium">{t('bookTitle')}<Input name="title" maxLength={160} placeholder={t('titlePlaceholder')} /></label>
     <label className="block space-y-2 text-sm font-medium">{t('notes')}<Textarea name="notes" maxLength={12000} rows={4} placeholder={t('notesPlaceholder')} /></label>
     {error && <p role="alert" className="text-sm text-red-700">{error}</p>}

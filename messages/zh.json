@@ -132,7 +132,8 @@
     "notesPlaceholder": "写下想修改的剧情、设定和边界",
     "createError": "创建小说失败，请重试。",
     "costHint": "第一章分三阶段生成，每阶段预留 1 点；有输出后结算消耗，零输出退回预留。中断时正文保存在草稿中。",
-    "creating": "正在创建小说并进入三阶段生成…"
+    "creating": "正在创建小说并进入三阶段生成…",
+    "elements": "涉及到的元素 (可多选)"
   },
   "AdvancedStoryForm": {
     "stepCharacter": "第一步：抽取专属互动角色",

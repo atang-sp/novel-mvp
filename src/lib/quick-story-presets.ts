@@ -14,13 +14,10 @@ export type StylePreset = {
   prompt: string
 }
 
-export type ScenarioPreset = {
+export type ElementPreset = {
   id: string
-  title: string
   label: string
-  hook: string
-  setting: string
-  opening: string
+  prompt: string
 }
 
 const localizedPairings: Record<string, PairingPreset[]> = {
@@ -160,62 +157,6 @@ const traditionalStyleLabels: Record<string, string> = {
 }
 localizedWritingStyles['zh-TW'] = localizedWritingStyles.zh.map(style => ({ ...style, label: traditionalStyleLabels[style.id] || style.label }))
 
-const localizedScenarios: Record<string, ScenarioPreset[]> = {
-  zh: [
-    {
-      id: 'hide-mistake',
-      title: '隐瞒危机的代价',
-      label: '职场失误 · 剥底线清算',
-      hook: '偷偷隐瞒重大危机差点酿成大祸，被第一位角色关在办公室，扒掉裤子用戒尺/皮带重重清算。',
-      setting: '深夜静谧的办公室/书房，百叶窗已拉下。第二位角色侥幸心理破灭，因害怕牵连对方而选择隐瞒，却不知第一位角色已兜底摆平一切，正等着算这笔“撒谎与不信任”的私账。',
-      opening: '百叶窗哗啦一声拉下，将窗外夜色彻底隔绝。第一位角色抽出抽屉里沉甸甸的红木戒尺，指了指桌沿：“自己把长裤底裤褪了，光着屁股趴上去。敢瞒我这么大的事，今晚不把你皮扒了，你不长记性。”',
-    },
-    {
-      id: 'rebellion-clash',
-      title: '叛逆刺头挨巴掌',
-      label: '冲动顶撞 · 暴力镇压',
-      hook: '赌气在外喝酒断联至深夜，被拽回玄关反锁大门，直接按在玄关长凳上褪裤立规矩。',
-      setting: '暴雨倾盆的玄关门厅。第二位角色为了试探对方在不在乎自己，故意犯险晚归失联。第一位角色冒雨找回后，怒气与后怕交织。',
-      opening: '玄关大门重重甩上，湿透的大衣被扯落。第一位角色冷着脸单手将第二位角色按趴在长凳上，长裤底裤一把扯到膝弯：“长本事了，深夜失联？今天不用戒尺，就在这儿光着屁股好好挨一顿巴掌，打到你长记性为止！”第一记清脆结实的巴掌带着破风声重重落在光裸臀肉上，痛得第二位角色一口气倒抽在胸口。',
-    },
-  ],
-  'zh-TW': [
-    {
-      id: 'hide-mistake',
-      title: '隱瞞危機的代價',
-      label: '職場失誤 · 隱瞞清算',
-      hook: '偷偷隱瞞重大危機差點酿成大祸，被第一位角色關在辦公室，扒掉裤子用戒尺/皮带重重清算。',
-      setting: '深夜静谧的辦公室/書房，百叶窗已拉下。第二位角色侥幸心理破灭，因害怕牵连對方而选择隱瞞，却不知第一位角色已兜底摆平一切，正等著算這笔“撒謊與不信任”的私賬。',
-      opening: '百叶窗哗啦一声拉下，将窗外夜色彻底隔绝。第一位角色抽出抽屉里沉甸甸的红木戒尺，指了指桌沿：“自己把長裤底裤褪了，光著屁股趴上去。敢瞞我這麼大的事，今晚不把你皮扒了，你不長记性。”',
-    },
-    {
-      id: 'rebellion-clash',
-      title: '叛逆刺頭挨巴掌',
-      label: '衝動頂撞 · 當面管教',
-      hook: '赌气在外喝酒断联至深夜，被拽回玄關反锁大門，直接按在玄關長凳上褪裤立規矩。',
-      setting: '暴雨倾盆的玄關門厅。第二位角色為了试探對方在不在乎自己，故意犯险晚归失联。第一位角色冒雨找回後，怒气與後怕交织。',
-      opening: '玄關大門重重甩上，湿透的大衣被扯落。第一位角色冷著脸单手将第二位角色按趴在長凳上，長裤底裤一把扯到膝弯：“長本事了，深夜失联？今天不用戒尺，就在這儿光著屁股好好挨一顿巴掌，打到你長记性為止！”第一记清脆結實的巴掌带著破风声重重落在光裸臀肉上，痛得第二位角色一口气倒抽在胸口。',
-    },
-  ],
-  en: [
-    {
-      id: 'hide-mistake',
-      title: 'The Cost of Hiding',
-      label: 'Workplace Mistake · Strip & Punish',
-      hook: 'Caught hiding a critical error, the junior is brought into the private office, pants down, for a severe reckoning.',
-      setting: 'Late night quiet office, blinds drawn. The junior thought they could handle it alone, but the senior already cleaned up the mess and is now settling the debt of dishonesty.',
-      opening: 'The blinds snap shut. The senior pulls out the heavy mahogany ruler from the drawer and points to the desk edge: "Drop your pants and underwear, and lean over the desk bare. If you thought you could hide something this big from me, I will make sure you never forget tonight."',
-    },
-    {
-      id: 'rebellion-clash',
-      title: 'Rebellion and Spanking',
-      label: 'Impulsive Defiance · Bare Hand',
-      hook: 'Stayed out late drinking out of spite. Dragged back to the entryway, pinned down, and spanked bare over the bench.',
-      setting: 'Stormy entryway. The junior stayed out dangerously late to test the senior. The senior, having searched in the rain, is furious and terrified.',
-      opening: 'The heavy door slams shut, wet coats thrown aside. The senior pins the junior over the hallway bench with one hand, yanking their pants down to the knees: "Testing my limits tonight? No ruler this time. You are getting a bare-handed spanking right here until you learn." The first heavy, stinging slap lands with a loud crack.',
-    }
-  ]
-}
 
 const extraStyles: Record<string, StylePreset[]> = {
   zh: [
@@ -235,56 +176,89 @@ const extraStyles: Record<string, StylePreset[]> = {
   ],
 }
 
-const extraScenarios: Record<string, ScenarioPreset[]> = {
+
+const localizedElements: Record<string, ElementPreset[]> = {
   zh: [
-    { id: 'missed-promise', title: '失约之后', label: '失约 · 重新建立信任', hook: '一次失约让旧矛盾浮出水面。', setting: '两位成年角色曾约定共同面对难题，其中一人却独自承担风险。此刻他们必须弄清隐瞒的原因和后果。', opening: '雨停后，桌上的两杯茶都凉了。先到的人将未发出的消息推到对方面前：“你说过会告诉我。”' },
-    { id: 'locked-letter', title: '封存的信', label: '旧信 · 隐秘真相', hook: '一封旧信改变了两人对往事的理解。', setting: '两位成年角色共同整理旧居，在抽屉里发现一封从未寄出的信。信中的承诺与他们记得的故事并不相同。', opening: '信封边缘已经泛黄。她念出第一行便停住，抬头看向对面的人：“这件事，你早就知道？”' },
-    { id: 'last-train', title: '末班车前', label: '车站 · 最后一次坦白', hook: '离开之前，双方终于有机会把话说清。', setting: '两位成年角色在车站相遇。末班车即将发车，他们需要决定是继续回避，还是对关系作出清楚的选择。', opening: '站台广播响起，她握着车票，却没有走向车门：“如果现在说，你会听完吗？”' },
-    { id: 'shared-project', title: '共同的期限', label: '合作 · 压力测试', hook: '一个紧迫项目逼两人重新分工。', setting: '两位成年角色共同负责一项即将到期的工作。一次未经商量的决定让合作陷入僵局。', opening: '屏幕上的倒计时只剩三小时。她合上电脑：“先别改文件。我们把刚才的决定说清楚。”' },
+    { id: 'lie', label: '隐瞒/撒谎', prompt: '主角因害怕责罚或不想对方担心，选择隐瞒了一个重要失误，结果东窗事发。' },
+    { id: 'rebel', label: '冲动顶撞', prompt: '情绪失控或理念不合，主角当面顶撞支配方，甚至做出出格的反抗举动。' },
+    { id: 'injury', label: '瞒伤硬撑', prompt: '主角为了不拖后腿或不愿示弱，隐瞒了身体的不适或伤情，导致在关键时刻倒下或失误。' },
+    { id: 'careless', label: '严重粗心', prompt: '因为态度不端正或过度自信，犯下了不该犯的低级且严重的错误。' },
+    { id: 'mirror', label: '面对镜子', prompt: '场景中有一面大镜子，受罚者被迫清楚地看着自己受罚时的难堪姿态与身体反应，羞耻感加倍。' },
+    { id: 'balcony', label: '阳台/窗边', prompt: '惩罚发生在阳台或未拉严窗帘的落地窗边，随时可能被外界窥见的紧张感贯穿始终。' },
+    { id: 'expose', label: '晾臀反省', prompt: '惩罚并非连续打完，中间会要求受罚者保持褪去衣物的姿态长时间晾臀反省，感受空气流动的触感与煎熬。' },
+    { id: 'bystander', label: '第三人围观', prompt: '惩罚过程中有第三人（如其他严厉的前辈、无意撞见的同事等）在场或中途闯入，受罚者无地自容。' },
+    { id: 'public', label: '半公开场合', prompt: '惩罚发生在办公室、更衣室等随时可能有人推门进来的半公开环境，必须极力克制压抑声音。' },
   ],
   en: [
-    { id: 'missed-promise', title: 'After the Broken Promise', label: 'Promise and Trust', hook: 'A broken promise brings an old conflict to light.', setting: 'Two adults agreed to face a problem together, but one took the risk alone. They must understand why.', opening: 'The tea had gone cold. One of them slid an unsent message across the table. "You promised you would tell me."' },
-    { id: 'locked-letter', title: 'The Unsent Letter', label: 'A Hidden Truth', hook: 'An old letter changes how they remember the past.', setting: 'Two adults sort through an old home and find a letter that was never sent.', opening: 'The envelope had yellowed. She read one line, then looked up. "You knew about this?"' },
-    { id: 'last-train', title: 'Before the Last Train', label: 'Station Confession', hook: 'They have one chance to speak before departure.', setting: 'Two adults meet at a station and must choose whether to keep avoiding the truth.', opening: 'The platform announcement sounded. She held her ticket but stayed. "If I speak now, will you listen?"' },
-    { id: 'shared-project', title: 'The Deadline', label: 'Working Together', hook: 'A deadline forces them to divide the work again.', setting: 'Two adults share responsibility for a project. A decision made without discussion has stalled them.', opening: 'The screen showed three hours left. She closed the laptop. "Before we edit anything, we need to talk."' },
+    { id: 'lie', label: 'Lying/Hiding', prompt: 'The protagonist hides a crucial mistake out of fear, only for it to be discovered.' },
+    { id: 'rebel', label: 'Rebellion', prompt: 'Losing emotional control, the protagonist openly defies the mentor and acts out.' },
+    { id: 'injury', label: 'Hiding Injury', prompt: 'To avoid appearing weak, the protagonist hides an injury, leading to a critical failure.' },
+    { id: 'careless', label: 'Carelessness', prompt: 'Due to arrogance or negligence, they make a severe amateur mistake.' },
+    { id: 'mirror', label: 'Facing a Mirror', prompt: 'There is a large mirror in the scene. The protagonist is forced to watch their own flushed, embarrassed state and physical reactions, doubling the shame.' },
+    { id: 'balcony', label: 'Balcony/Window', prompt: 'The discipline takes place by a balcony or an uncurtained floor-to-ceiling window, bringing constant anxiety of being seen.' },
+    { id: 'expose', label: 'Exposed Waiting', prompt: 'The punishment is not swift. The protagonist is made to wait bare, feeling the air and agonizing over what is to come.' },
+    { id: 'bystander', label: 'Witness/Bystander', prompt: 'A third party (like another strict senior or an oblivious colleague) is present or accidentally walks in during the discipline.' },
+    { id: 'public', label: 'Semi-Public Setting', prompt: 'Set in a semi-public space like an office or locker room where someone could walk in anytime, forcing the protagonist to suppress their voice.' },
   ],
   'zh-TW': [
-    { id: 'missed-promise', title: '失約之後', label: '失約 · 重建信任', hook: '一次失約讓舊有矛盾浮上檯面。', setting: '兩位成年角色曾約定共同面對難題，其中一人卻獨自承擔風險。此刻他們必須釐清隱瞞的原因與後果。', opening: '雨停後，桌上的兩杯茶都涼了。先到的人將未送出的訊息推到對方面前：「你說過會告訴我。」' },
-    { id: 'locked-letter', title: '封存的信', label: '舊信 · 隱藏真相', hook: '一封舊信改變了兩人對往事的理解。', setting: '兩位成年角色一起整理舊居，在抽屜裡發現一封從未寄出的信。信中的承諾與他們記憶中的故事並不相同。', opening: '信封邊緣已泛黃。她讀完第一行便停住，抬頭看向對面的人：「這件事，你早就知道了？」' },
-    { id: 'last-train', title: '末班車之前', label: '車站 · 最後一次坦白', hook: '離開之前，兩人終於有機會把話說清楚。', setting: '兩位成年角色在車站相遇。末班車即將發車，他們必須決定要繼續迴避，還是清楚面對彼此的關係。', opening: '月台廣播響起，她握著車票，卻沒有走向車門：「如果現在說，你願意聽完嗎？」' },
-    { id: 'shared-project', title: '共同期限', label: '合作 · 壓力測試', hook: '緊迫的專案期限迫使兩人重新分工。', setting: '兩位成年角色共同負責一項即將到期的工作。一次未經商量的決定讓合作陷入僵局。', opening: '螢幕上的倒數只剩三小時。她闔上筆電：「先別改檔案。我們得把剛才的決定說清楚。」' },
-  ],
-}
+    { id: 'lie', label: '隱瞞/撒謊', prompt: '主角因害怕責罰或不想對方擔心，選擇隱瞞了一個重要失誤，結果東窗事發。' },
+    { id: 'rebel', label: '衝動頂撞', prompt: '情緒失控或理念不合，主角當面頂撞支配方，甚至做出出格的反抗舉動。' },
+    { id: 'injury', label: '瞞傷硬撐', prompt: '主角為了不拖後腿或不願示弱，隱瞞了身體的不適或傷情，導致在關鍵時刻倒下或失誤。' },
+    { id: 'careless', label: '嚴重粗心', prompt: '因為態度不端正或過度自信，犯下了不該犯的低級且嚴重的錯誤。' },
+    { id: 'mirror', label: '面對鏡子', prompt: '場景中有一面大鏡子，受罰者被迫清楚地看著自己受罰時的難堪姿態與身體反應，羞恥感加倍。' },
+    { id: 'balcony', label: '陽台/窗邊', prompt: '懲罰發生在陽台或未拉嚴窗簾的落地窗邊，隨時可能被外界窺見的緊張感貫穿始終。' },
+    { id: 'expose', label: '晾臀反省', prompt: '懲罰並非連續打完，中間會要求受罰者保持褪去衣物的姿態長時間晾臀反省，感受空氣流動的觸感與煎熬。' },
+    { id: 'bystander', label: '第三人圍觀', prompt: '懲罰過程中有第三人（如其他嚴厲的前輩、無意撞見的同事等）在場或中途闖入，受罰者無地自容。' },
+    { id: 'public', label: '半公開場合', prompt: '懲罰發生在辦公室、更衣室等隨時可能有人推門進來的半公開環境，必須極力克制壓抑聲音。' },
+  ]
+};
 
 export function getQuickStoryPresets(locale: string = 'zh') {
   const baseLocale = locale
   const extraLocale = locale === 'zh-TW' ? 'zh-TW' : locale === 'zh' ? 'zh' : 'en'
   return {
     pairings: localizedPairings[locale] || localizedPairings['en'],
-    styles: [...(localizedWritingStyles[baseLocale] || localizedWritingStyles['en']), ...extraStyles[extraLocale]],
-    scenarios: [...(localizedScenarios[locale] || localizedScenarios['en']), ...extraScenarios[extraLocale]],
+    styles: [...(localizedWritingStyles[baseLocale] || localizedWritingStyles['en']), ...(extraStyles[extraLocale] || [])],
+    elements: localizedElements[locale] || localizedElements['en'],
   }
 }
 
-export function buildQuickStory(pairingId: string, styleId: string, scenarioId: string, locale: string = 'zh') {
-  const { pairings, styles, scenarios } = getQuickStoryPresets(locale)
+export function buildQuickStory(pairingId: string, styleId: string, elementIds: string[], locale: string = 'zh') {
+  const { pairings, styles, elements } = getQuickStoryPresets(locale)
   const pairing = pairings.find(item => item.id === pairingId)
   const style = styles.find(item => item.id === styleId)
-  const scenario = scenarios.find(item => item.id === scenarioId)
-  if (!pairing || !style || !scenario) return null
+  const selectedElements = elements.filter(item => elementIds.includes(item.id))
+  
+  if (!pairing || !style) return null
 
   const isZh = locale.startsWith('zh')
   const isTraditional = locale === 'zh-TW'
 
+  const elementTexts = selectedElements.map(e => e.prompt).join('\n- ')
+  
+  const elementSection = isZh
+    ? `[涉及元素]\n- ${elementTexts}`
+    : `[Elements Involved]\n- ${elementTexts}`
+
+  const title = isZh
+    ? (isTraditional ? `${pairing.names} 的故事` : `${pairing.names} 的故事`)
+    : `Story of ${pairing.names}`
+
+  const openingInstructions = isZh
+    ? (isTraditional 
+      ? `請直接根據上述設定與元素，生成開場情節與對話，不需拘泥於特定的開場場景，讓劇情自然展開。`
+      : `请直接根据上述设定与元素，生成开场情节与对话，不需拘泥于特定的开场场景，让剧情自然展开。`)
+    : `Please generate the opening plot and dialogue directly based on the above settings and elements. Do not stick to a fixed opening scene; let the story unfold naturally.`
+
   return {
-    title: scenario.title,
+    title: title,
     background: isZh 
-      ? isTraditional
-        ? `[角色組合：${pairing.id} · ${pairing.names}]\n第一位角色：${pairing.first}\n第二位角色：${pairing.second}\n關係模式：第一位掌握規矩與主導權，第二位雖有自己的驕傲，仍願意接受雙方約定的管教。\n\n[核心設定與衝突]\n${scenario.setting}\n\n[寫作風格要求：${style.label}]\n${style.prompt}`
-        : `[角色组合：${pairing.id} · ${pairing.names}]\n第一位角色：${pairing.first}\n第二位角色：${pairing.second}\n关系模式：第一位掌握规矩与主导权，第二位虽有独立骄傲但愿受约束管教。\n\n[核心设定与冲突]\n${scenario.setting}\n\n[写作风格要求：${style.label}]\n${style.prompt}`
-      : `[Pairing: ${pairing.id} - ${pairing.names}]\nFirst Character: ${pairing.first}\nSecond Character: ${pairing.second}\nDynamic: The first holds absolute authority; the second, while proud, is bound by these rules.\n\n[Core Setting & Conflict]\n${scenario.setting}\n\n[Writing Style: ${style.label}]\n${style.prompt}`,
-    opening: scenario.opening,
+      ? (isTraditional
+        ? `[角色組合：${pairing.id} · ${pairing.names}]\n第一位角色：${pairing.first}\n第二位角色：${pairing.second}\n關係模式：第一位掌握規矩與主導權，第二位雖有自己的驕傲，仍願意接受雙方約定的管教。\n\n${elementSection}\n\n[寫作風格要求：${style.label}]\n${style.prompt}\n\n${openingInstructions}`
+        : `[角色组合：${pairing.id} · ${pairing.names}]\n第一位角色：${pairing.first}\n第二位角色：${pairing.second}\n关系模式：第一位掌握规矩与主导权，第二位虽有独立骄傲但愿受约束管教。\n\n${elementSection}\n\n[写作风格要求：${style.label}]\n${style.prompt}\n\n${openingInstructions}`)
+      : `[Pairing: ${pairing.id} - ${pairing.names}]\nFirst Character: ${pairing.first}\nSecond Character: ${pairing.second}\nDynamic: The first holds absolute authority; the second, while proud, is bound by these rules.\n\n${elementSection}\n\n[Writing Style: ${style.label}]\n${style.prompt}\n\n${openingInstructions}`,
+    opening: '',
     names: pairing.names,
-    hook: scenario.hook,
+    hook: '',
   }
 }

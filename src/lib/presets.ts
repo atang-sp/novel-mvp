@@ -205,3 +205,45 @@ export const getCharacterPresets = (locale: string = 'zh'): CharacterPreset[] =>
 export const getOpeningPresets = (locale: string = 'zh'): OpeningPreset[] => {
   return localizedOpeningPresets[locale] || localizedOpeningPresets['en']
 }
+export type ElementPreset = {
+  id: string
+  label: string
+  prompt: string
+}
+
+export const localizedElementPresets: Record<string, ElementPreset[]> = {
+  zh: [
+    { id: 'lie', label: '隐瞒/撒谎', prompt: '主角因害怕责罚或不想对方担心，选择隐瞒了一个重要失误，结果东窗事发。' },
+    { id: 'rebel', label: '冲动顶撞', prompt: '情绪失控或理念不合，主角当面顶撞支配方，甚至做出出格的反抗举动。' },
+    { id: 'injury', label: '瞒伤硬撑', prompt: '主角为了不拖后腿或不愿示弱，隐瞒了身体的不适或伤情，导致在关键时刻倒下或失误。' },
+    { id: 'careless', label: '严重粗心', prompt: '因为态度不端正或过度自信，犯下了不该犯的低级且严重的错误。' },
+    { id: 'mirror', label: '面对镜子', prompt: '场景中有一面大镜子，受罚者被迫清楚地看着自己受罚时的难堪姿态与身体反应，羞耻感加倍。' },
+    { id: 'balcony', label: '阳台/窗边', prompt: '惩罚发生在阳台或未拉严窗帘的落地窗边，随时可能被外界窥见的紧张感贯穿始终。' },
+    { id: 'expose', label: '晾臀反省', prompt: '惩罚并非连续打完，中间会要求受罚者保持褪去衣物的姿态长时间晾臀反省，感受空气流动的触感与煎熬。' },
+    { id: 'bystander', label: '第三人围观', prompt: '惩罚过程中有第三人（如其他严厉的前辈、无意撞见的同事等）在场或中途闯入，受罚者无地自容。' },
+    { id: 'public', label: '半公开场合', prompt: '惩罚发生在办公室、更衣室等随时可能有人推门进来的半公开环境，必须极力克制压抑声音。' },
+  ],
+  en: [
+    { id: 'lie', label: 'Lying/Hiding', prompt: 'The protagonist hides a crucial mistake out of fear, only for it to be discovered.' },
+    { id: 'rebel', label: 'Rebellion', prompt: 'Losing emotional control, the protagonist openly defies the mentor and acts out.' },
+    { id: 'injury', label: 'Hiding Injury', prompt: 'To avoid appearing weak, the protagonist hides an injury, leading to a critical failure.' },
+    { id: 'careless', label: 'Carelessness', prompt: 'Due to arrogance or negligence, they make a severe amateur mistake.' },
+    { id: 'mirror', label: 'Facing a Mirror', prompt: 'There is a large mirror in the scene. The protagonist is forced to watch their own flushed, embarrassed state and physical reactions, doubling the shame.' },
+    { id: 'balcony', label: 'Balcony/Window', prompt: 'The discipline takes place by a balcony or an uncurtained floor-to-ceiling window, bringing constant anxiety of being seen.' },
+    { id: 'expose', label: 'Exposed Waiting', prompt: 'The punishment is not swift. The protagonist is made to wait bare, feeling the air and agonizing over what is to come.' },
+    { id: 'bystander', label: 'Witness/Bystander', prompt: 'A third party (like another strict senior or an oblivious colleague) is present or accidentally walks in during the discipline.' },
+    { id: 'public', label: 'Semi-Public Setting', prompt: 'Set in a semi-public space like an office or locker room where someone could walk in anytime, forcing the protagonist to suppress their voice.' },
+  ],
+  'zh-TW': [
+    { id: 'lie', label: '隱瞞/撒謊', prompt: '主角因害怕責罰或不想對方擔心，選擇隱瞞了一個重要失誤，結果東窗事發。' },
+    { id: 'rebel', label: '衝動頂撞', prompt: '情緒失控或理念不合，主角當面頂撞支配方，甚至做出出格的反抗舉動。' },
+    { id: 'injury', label: '瞞傷硬撐', prompt: '主角為了不拖後腿或不願示弱，隱瞞了身體的不適或傷情，導致在關鍵時刻倒下或失誤。' },
+    { id: 'careless', label: '嚴重粗心', prompt: '因為態度不端正或過度自信，犯下了不該犯的低級且嚴重的錯誤。' },
+    { id: 'mirror', label: '面對鏡子', prompt: '場景中有一面大鏡子，受罰者被迫清楚地看著自己受罰時的難堪姿態與身體反應，羞恥感加倍。' },
+    { id: 'balcony', label: '陽台/窗邊', prompt: '懲罰發生在陽台或未拉嚴窗簾的落地窗邊，隨時可能被外界窺見的緊張感貫穿始終。' },
+    { id: 'expose', label: '晾臀反省', prompt: '懲罰並非連續打完，中間會要求受罰者保持褪去衣物的姿態長時間晾臀反省，感受空氣流動的觸感與煎熬。' },
+    { id: 'bystander', label: '第三人圍觀', prompt: '懲罰過程中有第三人（如其他嚴厲的前輩、無意撞見的同事等）在場或中途闖入，受罰者無地自容。' },
+    { id: 'public', label: '半公開場合', prompt: '懲罰發生在辦公室、更衣室等隨時可能有人推門進來的半公開環境，必須極力克制壓抑聲音。' },
+  ]
+};
+export const getElementPresets = (locale: string = 'zh'): ElementPreset[] => { return localizedElementPresets[locale] || localizedElementPresets['en']; }

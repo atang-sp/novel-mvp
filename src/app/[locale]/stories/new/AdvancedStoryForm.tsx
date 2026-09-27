@@ -4,7 +4,7 @@ import { useState } from 'react'
 import { useRouter } from '@/i18n/routing'
 import { createStoryForGeneration } from './actions'
 import CreateStorySubmit from './CreateStorySubmit'
-import { getCharacterPresets, getOpeningPresets } from '@/lib/presets'
+import { getCharacterPresets, getElementPresets } from '@/lib/presets'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { Label } from '@/components/ui/label'
@@ -15,7 +15,7 @@ export default function AdvancedStoryForm() {
   const locale = useLocale()
   const t = useTranslations('AdvancedStoryForm')
   const characterPresets = getCharacterPresets(locale)
-  const openingPresets = getOpeningPresets(locale)
+  const elementPresets = getElementPresets(locale)
 
 
   const router = useRouter()
@@ -38,19 +38,20 @@ export default function AdvancedStoryForm() {
   }
 
   const [characterId, setCharacterId] = useState<string>(characterPresets[0].id)
-  const [openingId, setOpeningId] = useState<string>(openingPresets[0].id)
+  const [elementIds, setElementIds] = useState<string[]>([])
   const [title, setTitle] = useState('')
   const [background, setBackground] = useState('')
   const [customCharacter, setCustomCharacter] = useState<string | null>(null)
-  const [customOpening, setCustomOpening] = useState<string | null>(null)
-
+  
   const selectedCharacter = characterPresets.find(c => c.id === characterId)!
-  const selectedOpening = openingPresets.find(o => o.id === openingId)!
+  const selectedElements = elementPresets.filter(e => elementIds.includes(e.id))
 
   const characterText = customCharacter ?? selectedCharacter.prompt
-  const openingText = customOpening ?? selectedOpening.prompt
+    const openingText = selectedElements.length > 0 
+    ? `[涉及元素]\n- ` + selectedElements.map(e => e.prompt).join('\n- ') + `\n\n请直接根据上述设定与元素，生成开场情节与对话，不需拘泥于特定的开场场景，让剧情自然展开。`
+    : ''
   const generatedPremise = `${background}\n\n${characterText}\n\n${openingText}`.trim()
-  const displayTitle = title || t('defaultTitle', { character: selectedCharacter.name, opening: selectedOpening.label })
+  const displayTitle = title || t('defaultTitle', { character: selectedCharacter.name, opening: '故事' })
 
   return (
     <form onSubmit={onSubmit} className="space-y-10 animate-in fade-in slide-in-from-bottom-4 duration-500">
@@ -134,16 +135,16 @@ export default function AdvancedStoryForm() {
       <section className="space-y-4 rounded-2xl border border-stone-200/90 bg-white p-6 sm:p-8 shadow-xs">
         <div>
           <h2 className="text-base sm:text-lg font-bold text-stone-900 flex items-center gap-2">
-            <BookOpen className="h-4 w-4 text-amber-700" /> {t('stepOpening')}
+            <BookOpen className="h-4 w-4 text-amber-700" /> {t('elements') || '涉及元素 (可多选)'}
           </h2>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5 pt-2">
-          {openingPresets.map(opening => {
-            const isSelected = openingId === opening.id
+          {elementPresets.map(element => {
+            const isSelected = elementIds.includes(element.id)
             return (
               <label
-                key={opening.id}
+                key={element.id}
                 className={`relative flex items-center justify-between cursor-pointer rounded-xl border-2 p-4 transition-all ${
                   isSelected
                     ? 'border-amber-600 bg-amber-50/50 shadow-xs ring-2 ring-amber-600/10'
@@ -152,13 +153,16 @@ export default function AdvancedStoryForm() {
               >
                 <input
                   className="sr-only"
-                  type="radio"
-                  name="openingId"
-                  value={opening.id}
+                  type="checkbox"
+                  name="elementId"
+                  value={element.id}
                   checked={isSelected}
-                  onChange={() => { setOpeningId(opening.id); setCustomOpening(null) }}
+                  onChange={(e) => {
+                    if (e.target.checked) setElementIds([...elementIds, element.id])
+                    else setElementIds(elementIds.filter(id => id !== element.id))
+                  }}
                 />
-                <span className={`text-sm font-bold ${isSelected ? 'text-amber-900' : 'text-stone-700'}`}>{opening.label}</span>
+                <span className={`text-sm font-bold ${isSelected ? 'text-amber-900' : 'text-stone-700'}`}>{element.label}</span>
                 {isSelected && <Check className="h-4 w-4 text-amber-600" />}
               </label>
             )
@@ -175,17 +179,14 @@ export default function AdvancedStoryForm() {
           <Label htmlFor="character-cards">{t('characterCard')}</Label>
           <Textarea id="character-cards" value={characterText} onChange={event => setCustomCharacter(event.target.value)} maxLength={12000} rows={5} />
         </div>
-        <div className="space-y-2">
-          <Label htmlFor="story-opening">{t('opening')}</Label>
-          <Textarea id="story-opening" value={openingText} onChange={event => setCustomOpening(event.target.value)} maxLength={8000} rows={4} />
-        </div>
+        
         <div className="space-y-2">
           <Label htmlFor="advanced-title" className="text-sm font-bold text-stone-900">{t('title')}</Label>
           <Input
             id="advanced-title"
             value={title}
             onChange={e => setTitle(e.target.value)}
-            placeholder={t('titlePlaceholder', { character: selectedCharacter.name, opening: selectedOpening.label })}
+            placeholder={t('titlePlaceholder', { character: selectedCharacter.name, opening: '故事' })}
             className="h-12 text-sm sm:text-base bg-white font-medium shadow-2xs"
           />
         </div>
