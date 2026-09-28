@@ -1,7 +1,8 @@
 'use client'
 
+import { useState } from 'react'
 import { useTranslations } from 'next-intl'
-import { MessageSquareQuote, Lightbulb, Target, ShieldAlert, AlertTriangle, Info } from 'lucide-react'
+import { MessageSquareQuote, Lightbulb, Target, ShieldAlert, AlertTriangle, Info, Sparkles, Loader2 } from 'lucide-react'
 import type { ParagraphComment } from '@/lib/eval-judge'
 
 interface InlineReviewCardProps {
@@ -9,6 +10,7 @@ interface InlineReviewCardProps {
   commentIndex?: number
   theme?: 'paper' | 'eye' | 'night'
   onLocateQuote?: (paragraph: number, quote: string) => void
+  onApplySuggestion?: (comment: ParagraphComment) => Promise<void>
 }
 
 export default function InlineReviewCard({
@@ -16,10 +18,12 @@ export default function InlineReviewCard({
   commentIndex = 0,
   theme = 'paper',
   onLocateQuote,
+  onApplySuggestion,
 }: InlineReviewCardProps) {
   const t = useTranslations('CriticPanel')
   const severity = comment.severity || 'minor'
   const isNight = theme === 'night'
+  const [isApplying, setIsApplying] = useState(false)
 
   // Severity styling
   const severityConfig = {
@@ -113,9 +117,30 @@ export default function InlineReviewCard({
         {/* GitHub "Suggested change" style suggestion block */}
         {comment.suggestion && (
           <div className={`rounded-lg border p-2.5 text-xs sm:text-sm ${severityConfig.suggestionBox}`}>
-            <div className="flex items-center gap-1.5 font-semibold text-stone-900 dark:text-stone-100 mb-1">
-              <Lightbulb className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-              <span>{t('suggestedRevision')}</span>
+            <div className="flex items-center justify-between mb-1">
+              <div className="flex items-center gap-1.5 font-semibold text-stone-900 dark:text-stone-100">
+                <Lightbulb className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                <span>{t('suggestedRevision')}</span>
+              </div>
+              {onApplySuggestion && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setIsApplying(true)
+                    try {
+                      await onApplySuggestion(comment)
+                    } finally {
+                      setIsApplying(false)
+                    }
+                  }}
+                  disabled={isApplying}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium bg-stone-900 text-stone-50 hover:bg-stone-800 dark:bg-stone-100 dark:text-stone-900 dark:hover:bg-stone-200 transition-colors disabled:opacity-50"
+                  title="一键智能采纳"
+                >
+                  {isApplying ? <Loader2 className="w-3 h-3 animate-spin" /> : <Sparkles className="w-3 h-3" />}
+                  <span>一键采纳</span>
+                </button>
+              )}
             </div>
             <div className="text-stone-700 dark:text-stone-300 leading-relaxed pl-5">
               {comment.suggestion}

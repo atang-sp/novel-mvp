@@ -551,6 +551,47 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     }
   }, [draft, draftText, evalResult, evaluatedContent, evaluatedSourceId, isRefining, isSaving, runEvaluation, setCompletion, t, locale])
 
+  const handleApplyParagraphSuggestion = useCallback(async (comment: ParagraphComment) => {
+    if (!draft || isSaving || reviewAndSaveInFlight.current) return
+    const source = draftText
+    try {
+      const res = await fetch('/api/refine', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          originalText: source,
+          feedback: `针对第${comment.paragraph}段的修改建议：${comment.suggestion}`,
+          issueCode: comment.issue,
+          evidence: comment.quote
+        }),
+      })
+      if (!res.ok) {
+        const details = await res.json().catch(() => null) as { error?: string } | null
+        throw new Error(details?.error || (res.status === 429 ? 'RATE_LIMITED' : 'REFINE_INCOMPLETE'))
+      }
+      const fix = await res.json() as { old: string; replacement: string }
+      if (liveDraft.current?.id !== draft.id || liveDraft.current.content !== source) throw new Error('SOURCE_CHANGED')
+      if (!fix.old || source.split(fix.old).length !== 2) throw new Error('TARGET_NOT_UNIQUE')
+      const refined = source.replace(fix.old, fix.replacement)
+      const filteredContent = filterProse(refined, locale as 'zh' | 'en' | 'zh-TW').filtered
+      if (!filteredContent.trim() || filteredContent === source) throw new Error('NO_CHANGE')
+      setDraft(prev => prev?.id === draft.id ? { ...prev, content: filteredContent, localDirty: true } : prev)
+      if (typeof window !== 'undefined') {
+        window.setTimeout(() => runEvaluation(draft.id, filteredContent, true), 300)
+      }
+    } catch (err: unknown) {
+      const e = err as Error
+      const code = e.message
+      const errorMsg = code === 'TARGET_NOT_UNIQUE' ? t('refineTargetNotUnique')
+        : code === 'SOURCE_CHANGED' ? t('sourceChanged')
+        : code === 'RATE_LIMITED' || code === 'AI_CONCURRENCY_LIMITED' ? t('refineRateLimited')
+        : code === 'NO_CHANGE' ? t('refineNoChange')
+        : t('refineFailed')
+      alert(errorMsg)
+    }
+  }, [draft, draftText, isSaving, runEvaluation, t, locale])
+
+
   const handleAcceptAndSave = useCallback(async () => {
     if (!draft || isEvaluating || isSaving || isRefining || isGenerating || isLoading || reviewAndSaveInFlight.current) return
     reviewAndSaveInFlight.current = true
@@ -1361,6 +1402,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
                             comment={comment}
                             commentIndex={cIdx}
                             theme={theme}
+                            onApplySuggestion={handleApplyParagraphSuggestion}
                             onLocateQuote={(p) => {
                               const target = document.getElementById(`novel-paragraph-${p}`)
                               if (target) {
