@@ -577,7 +577,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       if (!filteredContent.trim() || filteredContent === source) throw new Error('NO_CHANGE')
       setDraft(prev => prev?.id === draft.id ? { ...prev, content: filteredContent, localDirty: true } : prev)
       if (typeof window !== 'undefined') {
-        window.setTimeout(() => runEvaluation(draft.id, filteredContent, true), 300)
+        window.setTimeout(() => void runEvaluation(filteredContent), 300)
       }
     } catch (err: unknown) {
       const e = err as Error
