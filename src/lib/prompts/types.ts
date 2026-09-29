@@ -1,4 +1,4 @@
-export type Locale = 'zh' | 'en' | 'zh-TW';
+export type Locale = 'zh' | 'en' | 'zh-TW' | 'ja';
 
 export interface PromptProvider {
   getSystemPrompt(): string;

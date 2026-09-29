@@ -81,6 +81,36 @@ const localizedPairings: Record<string, PairingPreset[]> = {
       names: '洛青與林逾静',
     }
   ],
+  ja: [
+    {
+      id: 'F/M',
+      label: '女性上司/先輩 · ミスを隠す後輩 (F/M)',
+      first: '沈（シェン）、女性、28歳。冷徹で有能な部門ディレクター。規律を重んじ、「ルールは人を守る鎧」だと信じている。',
+      second: '遅（チー）、男性、27歳。能力は高いが悪い報告を避けたがり、ミスを隠して一人で抱え込もうとする。先輩にフルネームで呼ばれることだけを恐れている。',
+      names: '沈と遅',
+    },
+    {
+      id: 'M/F',
+      label: '威厳ある年上男性 · 意地っ張りな娘 (M/F)',
+      first: '周（ジョウ）、男性、32歳。落ち着きがあり自制心が強く、境界線を厳守する。その視線は深く、彼が定めた規律には一切の妥協が許されない。',
+      second: '念（ニェン）、女性、24歳。聡明だが衝動的。非を認めるのが嫌いだが、現行犯で捕まるとすぐに崩れ落ちる。',
+      names: '周と念',
+    },
+    {
+      id: 'M/M',
+      label: '鉄面の先輩/教官 · 反抗的な新人 (M/M)',
+      first: '陸（ルー）、男性、30歳。公平無私なチームリーダー。賞罰は明確で、処罰は容赦ないが、外部の脅威からは真っ先にチームを守る。',
+      second: '江（ジアン）、男性、25歳。才能溢れる攻撃的なルーキー。よく一線を越えるが、陸の戒尺（定規）の前では頭を垂れる。',
+      names: '陸と江',
+    },
+    {
+      id: 'F/F',
+      label: '冷酷なコーチ · 忍耐強いキャプテン (F/F)',
+      first: '洛（ルオ）、女性、31歳。鉄の血を持つ無情なヘッドコーチ。非常に身内思い。ロッカールームでベルトを使ってお仕置きすることに躊躇はない。',
+      second: '林（リン）、女性、23歳。天賦の才を持つキャプテン。怪我を隠してプレーする。コーチの「ズボンを脱げ」という言葉以外に恐れるものはない。',
+      names: '洛と林',
+    }
+  ],
   en: [
     {
       id: 'F/M',
@@ -131,6 +161,23 @@ const localizedWritingStyles: Record<string, StylePreset[]> = {
       prompt: '【纯训诫声明】无性行为暗示。\n大幅增加惩戒过程的实体描写：戒尺/皮带落肉的声响与颜色变化、臀部肌肉不受控制的紧绷与痉挛、强忍痛楚时的抽气与眼泪。工具着肉感要写实写透，必须要求受罚者大声报数确认。疼痛描写淋漓尽致但不恶俗下流。',
     },
   ],
+  ja: [
+    {
+      id: 'realistic',
+      label: 'シリアス・リアル志向（推奨）',
+      prompt: '【純粋なお仕置き宣言】性的暗示なし。\n現実感と職場/現実の論理の厳密さを追求します。理由のない体罰は絶対になく、確固たる事件（データの隠蔽、不正行為、重大なミスなど）が動機となります。動作描写は抑えめで冷酷に。ベルトを解き、ズボンを下ろす羞恥度や、空気に触れる心理的拷問を重視し、環境や身体的特徴（白くなる指先、汗ばむ背中）の描写に重点を置きます。',
+    },
+    {
+      id: 'psychological',
+      label: '重度の心理的緊張（心理劇）',
+      prompt: '【純粋なお仕置き宣言】性的暗示なし。\n後輩の内心のパニック、驚愕、意地を張る様子、そして防壁が崩れる全過程に極度に焦点を当てます。罰を待つ間の頭上の恐怖、ズボンを下ろしお尻を露出した時の逃げ場のない羞恥心、そして先輩のすべてを見透かしたような、一言も発しない圧倒的な心理的対峙を描写します。',
+    },
+    {
+      id: 'action',
+      label: '重度の体感と実写感（痛覚全開）',
+      prompt: '【純粋なお仕置き宣言】性的暗示なし。\nお仕置きのプロセスにおける身体的描写を大幅に増やします：戒尺やベルトが肉を打つ音と色の変化、お尻の筋肉の制御不能な緊張と痙攣、痛みをこらえる時の息の乱れと涙。道具が肉に当たる感覚をリアルに描き、罰を受ける者に大きな声で回数を数えるよう要求します。痛みの描写は生々しく、しかし下品にならないように。',
+    },
+  ],
   en: [
     {
       id: 'realistic',
@@ -164,6 +211,11 @@ const extraStyles: Record<string, StylePreset[]> = {
     { id: 'mystery', label: '悬念与线索', prompt: '以可回收的细节制造悬念。先埋下误解与证据，再让人物逐步辨认真相。人物均为成年人，明确遵守同意边界。' },
     { id: 'healing', label: '温柔修复', prompt: '侧重冲突后的道歉、照料和关系修复。用具体行动表现信任变化，不用空泛独白。人物均为成年人，明确遵守同意边界。' },
   ],
+  ja: [
+    { id: 'dialogue', label: '対話推進', prompt: '言外の意味を含む対話で対立を推進します。大人のキャラクターであることを前提とし、同意の境界を明確に守ります。' },
+    { id: 'mystery', label: 'サスペンスと手がかり', prompt: '回収可能なディテールでサスペンスを作ります。誤解と証拠を先に配置し、徐々に真実を明らかにさせます。' },
+    { id: 'healing', label: '優しい修復', prompt: '対立後の謝罪、ケア、関係修復に焦点を当てます。空虚な独白ではなく、具体的な行動で信頼の変化を表現します。' },
+  ],
   en: [
     { id: 'dialogue', label: 'Dialogue Driven', prompt: 'Move the conflict through dialogue with subtext. Each exchange changes what the adults understand. Respect explicit consent.' },
     { id: 'mystery', label: 'Mystery and Clues', prompt: 'Plant details that can pay off later. Let the adult characters uncover a misunderstanding through evidence. Respect explicit consent.' },
@@ -188,6 +240,17 @@ const localizedElements: Record<string, ElementPreset[]> = {
     { id: 'expose', label: '晾臀反省', prompt: '惩罚并非连续打完，中间会要求受罚者保持褪去衣物的姿态长时间晾臀反省，感受空气流动的触感与煎熬。' },
     { id: 'bystander', label: '第三人围观', prompt: '惩罚过程中有第三人（如其他严厉的前辈、无意撞见的同事等）在场或中途闯入，受罚者无地自容。' },
     { id: 'public', label: '半公开场合', prompt: '惩罚发生在办公室、更衣室等随时可能有人推门进来的半公开环境，必须极力克制压抑声音。' },
+  ],
+  ja: [
+    { id: 'lie', label: '隠蔽/嘘', prompt: '主人公は罰を恐れたり、相手を心配させまいと重大なミスを隠したが、結局発覚してしまう。' },
+    { id: 'rebel', label: '衝動的な反抗', prompt: '感情をコントロールできず、主人公は支配者に正面から反抗し、度を越した態度をとる。' },
+    { id: 'injury', label: '怪我を隠す', prompt: '弱みを見せたくないため体調不良や怪我を隠し、決定的な場面で倒れたりミスをしてしまう。' },
+    { id: 'careless', label: '重大な不注意', prompt: '態度が悪かったり自信過剰なため、犯してはならない初歩的で重大なミスを犯す。' },
+    { id: 'mirror', label: '鏡の前', prompt: 'シーンに大きな鏡がある。罰を受ける者は自分の見苦しい姿と身体的反応をはっきりと見せられ、羞恥心が倍増する。' },
+    { id: 'balcony', label: 'バルコニー/窓辺', prompt: 'お仕置きはバルコニーやカーテンが開いた窓辺で行われ、常に外界から見られるかもしれない緊張感が続く。' },
+    { id: 'expose', label: 'お尻を出して反省', prompt: 'お仕置きは連続して行われず、途中で服を脱いだ状態のまま長時間お尻を出して反省させられ、空気の冷たさと待ち時間の苦痛を味わう。' },
+    { id: 'bystander', label: '第三者の目撃', prompt: 'お仕置きの途中で第三者（他の厳しい先輩や、偶然通りかかった同僚など）が居合わせるか乱入し、罰を受ける者は穴があったら入りたいほど恥ずかしい思いをする。' },
+    { id: 'public', label: '半公共の場', prompt: 'お仕置きはオフィスや更衣室など、いつ誰が入ってくるかわからない半公共の環境で行われ、必死に声を抑えなければならない。' },
   ],
   en: [
     { id: 'lie', label: 'Lying/Hiding', prompt: 'The protagonist hides a crucial mistake out of fear, only for it to be discovered.' },
@@ -233,30 +296,40 @@ export function buildQuickStory(pairingId: string, styleId: string, elementIds: 
 
   const isZh = locale.startsWith('zh')
   const isTraditional = locale === 'zh-TW'
+  const isJa = locale === 'ja'
 
   const elementTexts = selectedElements.map(e => e.prompt).join('\n- ')
   
   const elementSection = isZh
     ? `[涉及元素]\n- ${elementTexts}`
-    : `[Elements Involved]\n- ${elementTexts}`
+    : (isJa ? `[関連する要素]\n- ${elementTexts}` : `[Elements Involved]\n- ${elementTexts}`)
 
   const title = isZh
     ? (isTraditional ? `${pairing.names} 的故事` : `${pairing.names} 的故事`)
-    : `Story of ${pairing.names}`
+    : (isJa ? `${pairing.names} の物語` : `Story of ${pairing.names}`)
 
   const openingInstructions = isZh
     ? (isTraditional 
       ? `請直接根據上述設定與元素，生成開場情節與對話，不需拘泥於特定的開場場景，讓劇情自然展開。`
       : `请直接根据上述设定与元素，生成开场情节与对话，不需拘泥于特定的开场场景，让剧情自然展开。`)
-    : `Please generate the opening plot and dialogue directly based on the above settings and elements. Do not stick to a fixed opening scene; let the story unfold naturally.`
+    : (isJa
+      ? `上記の設定と要素に基づいて、直接オープニングのプロットと会話を生成してください。特定のオープニングシーンにこだわる必要はなく、自然に展開させてください。`
+      : `Please generate the opening plot and dialogue directly based on the above settings and elements. Do not stick to a fixed opening scene; let the story unfold naturally.`)
+
+  let background = ''
+  if (isZh) {
+    background = isTraditional
+      ? `[角色組合：${pairing.id} · ${pairing.names}]\n第一位角色：${pairing.first}\n第二位角色：${pairing.second}\n關係模式：第一位掌握規矩與主導權，第二位雖有自己的驕傲，仍願意接受雙方約定的管教。\n\n${elementSection}\n\n[寫作風格要求：${style.label}]\n${style.prompt}\n\n${openingInstructions}`
+      : `[角色组合：${pairing.id} · ${pairing.names}]\n第一位角色：${pairing.first}\n第二位角色：${pairing.second}\n关系模式：第一位掌握规矩与主导权，第二位虽有独立骄傲但愿受约束管教。\n\n${elementSection}\n\n[写作风格要求：${style.label}]\n${style.prompt}\n\n${openingInstructions}`
+  } else if (isJa) {
+    background = `[キャラクターペア：${pairing.id} · ${pairing.names}]\n第1キャラクター：${pairing.first}\n第2キャラクター：${pairing.second}\n関係性：第1キャラクターが規律と主導権を握り、第2キャラクターは独自のプライドを持ちつつも合意の上の管教を受け入れる。\n\n${elementSection}\n\n[執筆スタイルの要求：${style.label}]\n${style.prompt}\n\n${openingInstructions}`
+  } else {
+    background = `[Pairing: ${pairing.id} - ${pairing.names}]\nFirst Character: ${pairing.first}\nSecond Character: ${pairing.second}\nDynamic: The first holds absolute authority; the second, while proud, is bound by these rules.\n\n${elementSection}\n\n[Writing Style: ${style.label}]\n${style.prompt}\n\n${openingInstructions}`
+  }
 
   return {
     title: title,
-    background: isZh 
-      ? (isTraditional
-        ? `[角色組合：${pairing.id} · ${pairing.names}]\n第一位角色：${pairing.first}\n第二位角色：${pairing.second}\n關係模式：第一位掌握規矩與主導權，第二位雖有自己的驕傲，仍願意接受雙方約定的管教。\n\n${elementSection}\n\n[寫作風格要求：${style.label}]\n${style.prompt}\n\n${openingInstructions}`
-        : `[角色组合：${pairing.id} · ${pairing.names}]\n第一位角色：${pairing.first}\n第二位角色：${pairing.second}\n关系模式：第一位掌握规矩与主导权，第二位虽有独立骄傲但愿受约束管教。\n\n${elementSection}\n\n[写作风格要求：${style.label}]\n${style.prompt}\n\n${openingInstructions}`)
-      : `[Pairing: ${pairing.id} - ${pairing.names}]\nFirst Character: ${pairing.first}\nSecond Character: ${pairing.second}\nDynamic: The first holds absolute authority; the second, while proud, is bound by these rules.\n\n${elementSection}\n\n[Writing Style: ${style.label}]\n${style.prompt}\n\n${openingInstructions}`,
+    background: background,
     opening: '',
     names: pairing.names,
     hook: '',
