@@ -70,7 +70,8 @@
     "newRelease": "New",
     "modeSelection": "Choose a creation mode",
     "quickTab": "Quick creation",
-    "advancedTab": "Advanced creation"
+    "advancedTab": "Advanced creation",
+    "tagTab": "Tag Wizard"
   },
   "NewStoryPage": {
     "backToLibrary": "Back to Library",

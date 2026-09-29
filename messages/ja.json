@@ -70,7 +70,8 @@
     "newRelease": "新登場",
     "modeSelection": "創作方法の選択",
     "quickTab": "クイック創作",
-    "advancedTab": "アドバンス創作"
+    "advancedTab": "アドバンス創作",
+    "tagTab": "タグウィザード"
   },
   "NewStoryPage": {
     "backToLibrary": "マイ書庫に戻る",

@@ -18,7 +18,7 @@ async function createStoryRecord(formData: FormData): Promise<{ id: string } | {
   if (String(formData.get('adult_terms')) !== '2026-09-21') return { error: t('acceptTerms') }
 
   const mode = String(formData.get('creationMode') || 'advanced')
-  if (mode !== 'quick' && mode !== 'advanced') return { error: t('invalidMode') }
+  if (mode !== 'quick' && mode !== 'advanced' && mode !== 'tag') return { error: t('invalidMode') }
   const language = String(formData.get('language') || 'zh')
   
   let title = String(formData.get('title') || '').trim()
@@ -40,6 +40,13 @@ async function createStoryRecord(formData: FormData): Promise<{ id: string } | {
     background = preset.background + (notes ? `\n\n[${notesLabel}]\n${notes}` : '')
     characterCards = ''
     opening = preset.opening
+  } else if (mode === 'tag') {
+    const { buildTagStoryPrompt } = await import('@/lib/tag-story-presets')
+    const tagIds = formData.getAll('tagIds').map(String)
+    title = title || '自定义标签故事'
+    background = buildTagStoryPrompt(tagIds, title, notes)
+    characterCards = ''
+    opening = ''
   }
   const premise = composeStoryPremise(background, characterCards, opening, language)
   if (!title || !premise) return { error: t('missingFields') }
@@ -60,6 +67,7 @@ async function createStoryRecord(formData: FormData): Promise<{ id: string } | {
           creationMode: mode,
           storyLength,
           ...(mode === 'quick' ? { pairingId, styleId, elementIds, notes } : {}),
+          ...(mode === 'tag' ? { tagIds: formData.getAll('tagIds').map(String), notes } : {}),
           characterCards,
           opening,
           background,

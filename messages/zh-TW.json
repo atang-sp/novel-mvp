@@ -70,7 +70,8 @@
     "newRelease": "全新推出",
     "modeSelection": "選擇創作方式",
     "quickTab": "快速創作",
-    "advancedTab": "進階創作"
+    "advancedTab": "進階創作",
+    "tagTab": "標籤導覽"
   },
   "NewStoryPage": {
     "backToLibrary": "返回我的書庫",

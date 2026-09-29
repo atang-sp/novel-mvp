@@ -70,7 +70,8 @@
     "newRelease": "全新推出",
     "modeSelection": "创作方式选择",
     "quickTab": "快速创作",
-    "advancedTab": "进阶创作"
+    "advancedTab": "进阶创作",
+    "tagTab": "标签捏脸"
   },
   "NewStoryPage": {
     "backToLibrary": "返回我的书库",
