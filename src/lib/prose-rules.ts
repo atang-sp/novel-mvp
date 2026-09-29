@@ -16,6 +16,26 @@ export interface ProseRule {
 }
 
 export const PROSE_RULES: ProseRule[] = [
+  // banned_formal_body_terms
+  {
+    id: 'formal-buttocks',
+    category: 'banned_cliche',
+    pattern: /臀(?:部|峰|肉|瓣|尖|沟|腿交界|儿)/gu,
+    description: '违规词汇：必须使用“屁股”等直白词汇（拒绝委婉）',
+    replacement: '屁股',
+    severity: 'error',
+    locales: ['zh', 'zh-TW']
+  },
+  {
+    id: 'formal-undress',
+    category: 'banned_cliche',
+    pattern: /褪去(?:衣物|长裤|裤子)/gu,
+    description: '违规词汇：必须使用“脱下”等直白动作',
+    replacement: '脱下',
+    severity: 'warning',
+    locales: ['zh', 'zh-TW']
+  },
+
   // banned_cliche
   {
     id: 'cedar-scent',
