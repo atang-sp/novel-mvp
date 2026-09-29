@@ -1,7 +1,7 @@
 'use client'
 
 import React, { useState } from 'react'
-import { AlertTriangle, CheckCircle2, XCircle, RotateCcw, ChevronDown, ChevronUp, Wand2, ShieldAlert, BookOpen, Flame, Check } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, XCircle, RotateCcw, ChevronDown, ChevronUp, Wand2, ShieldAlert, BookOpen, Flame, Check, ChevronRight, Copy } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import type { EvalResult } from '@/lib/eval-judge'
 import { useTranslations } from 'next-intl'
@@ -41,8 +41,29 @@ export default function CriticPanel({
 }: CriticPanelProps) {
   const t = useTranslations('CriticPanel')
   const [showAllRules, setShowAllRules] = useState(false)
+  const [isMinimized, setIsMinimized] = useState(false)
+  const isNight = theme === 'night'
+  
+  React.useEffect(() => {
+    if (isOpen) setIsMinimized(false)
+  }, [isOpen])
+
 
   if (!isOpen) return null
+
+  if (isMinimized) {
+    return (
+      <button
+        onClick={() => setIsMinimized(false)}
+        className={`fixed top-1/2 right-0 -translate-y-1/2 z-50 p-2.5 rounded-l-xl shadow-lg border-y border-l transition-all hover:-translate-x-1 ${
+          isNight ? 'bg-stone-800 text-stone-200 border-stone-700' : 'bg-white text-stone-700 border-stone-200'
+        }`}
+        title="展开质检台"
+      >
+        <Flame className="w-5 h-5 text-rose-500 animate-pulse" />
+      </button>
+    )
+  }
 
   const finalScore = evalReport?.final_score ?? 0
   const isIncomplete = evalReport?.reviewStatus !== 'complete'
@@ -50,7 +71,30 @@ export default function CriticPanel({
   const violations = (evalReport?.evaluations || []).filter(e => e.violated)
   const passings = (evalReport?.evaluations || []).filter(e => !e.violated)
 
-  const isNight = theme === 'night'
+
+  const handleExport = () => {
+    if (!evalReport) return
+    let text = `# 质检报告 (分数: ${finalScore})\n\n`
+    if (evalReport.feedback) text += `## 主编评语\n${evalReport.feedback}\n\n`
+    if (violations.length) {
+      text += `## 扣分红线\n`
+      violations.forEach(v => text += `- [${translateRule(v.rule)}] -${v.deduction}分: ${v.detail}\n`)
+      text += '\n'
+    }
+    if (evalReport.paragraphComments && evalReport.paragraphComments.length > 0) {
+      text += `## 逐段修复建议\n`
+      ;[...evalReport.paragraphComments].sort((a, b) => a.paragraph - b.paragraph).forEach(c => {
+        text += `### 第 ${c.paragraph} 段 (${c.severity})\n`
+        if (c.quote) text += `> 原文: “${c.quote}”\n`
+        text += `**问题**: ${c.issue}\n`
+        text += `**修改建议**: ${c.suggestion}\n\n`
+      })
+    }
+    navigator.clipboard.writeText(text)
+    alert('修复意见已复制到剪贴板，方便使用其他工具迭代！')
+  }
+
+
   const translateRule = (rule: string) => {
     switch (rule) {
       case '缺乏铺垫与设定': return t('ruleSetup')
@@ -94,6 +138,18 @@ export default function CriticPanel({
         </div>
 
         <div className="flex items-center gap-1.5">
+          {evalReport && (
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={handleExport}
+              className="h-7 px-2 text-xs text-stone-500 hover:text-stone-900 dark:hover:text-stone-100"
+              title="一键导出修复意见"
+            >
+              <Copy className="w-3.5 h-3.5 mr-1" />
+              导出
+            </Button>
+          )}
           {(!evalReport || evalReport.reviewStatus === 'incomplete') && <Button
             id="critic-re-eval-btn"
             variant="ghost"
@@ -106,6 +162,14 @@ export default function CriticPanel({
             <RotateCcw className={`w-3.5 h-3.5 mr-1 ${isEvaluating ? 'animate-spin' : ''}`} />
             {isEvaluating ? t('evaluatingShort') : evalReport ? t('retryParagraphComments') : t('generateParagraphComments')}
           </Button>}
+          <button
+            type="button"
+            onClick={() => setIsMinimized(true)}
+            className="p-1.5 text-stone-400 hover:text-stone-700 dark:hover:text-stone-200 rounded-lg hover:bg-stone-100 dark:hover:bg-stone-800 transition-colors"
+            title="向右隐藏"
+          >
+            <ChevronRight className="w-4 h-4" />
+          </button>
           <button
             id="critic-close-btn"
             onClick={onClose}
@@ -246,7 +310,7 @@ export default function CriticPanel({
                 </p>
               )}
               {evalReport.paragraphComments.length === 0 ? <p className="rounded-lg border p-3 text-xs text-stone-500">{t('noParagraphIssues')}</p> :
-                [...evalReport.paragraphComments].sort((a, b) => a.paragraph - b.paragraph).map((comment, index) => (
+                 [...evalReport.paragraphComments].sort((a, b) => a.paragraph - b.paragraph).map((comment, index) => (
                   <div key={`${comment.paragraph}-${index}`} className={`rounded-lg border-l-4 p-3 text-xs ${comment.severity === 'blocking' ? 'border-rose-600 bg-rose-50 dark:bg-rose-950/30' : comment.severity === 'major' ? 'border-amber-500 bg-amber-50 dark:bg-amber-950/30' : 'border-sky-500 bg-sky-50 dark:bg-sky-950/30'}`}>
                     <div className="mb-2 flex items-center justify-between gap-2 font-semibold">
                       <span>{t('paragraphLabel', { number: comment.paragraph })} · {t(`severity${comment.severity[0].toUpperCase()}${comment.severity.slice(1)}` as 'severityBlocking' | 'severityMajor' | 'severityMinor')}</span>

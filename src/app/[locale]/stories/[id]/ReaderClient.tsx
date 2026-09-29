@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { saveSegment, submitFeedback, saveDraftToCloud, replaceConflictedDraft, deleteCloudDraft, getCloudDraft, replaceSavedSegment, retryMemoryUpdate, getCommittedChapter, getStoryShareStatus } from './actions'
 import ReactMarkdown from 'react-markdown'
-import { BookOpen, ChevronLeft, ChevronRight, Loader2, Square, RotateCcw, Check, Copy, Share2, Download, Dices, Sparkles, MessageSquare, MessageSquareQuote, ThumbsUp, ThumbsDown, Flame } from 'lucide-react'
+import { BookOpen, ChevronLeft, ChevronRight, Loader2, Square, RotateCcw, Check, Copy, Share2, Download, Dices, Sparkles, MessageSquare, MessageSquareQuote, ThumbsUp, ThumbsDown, Flame , FoldVertical, UnfoldVertical } from 'lucide-react'
 import ProgressStatus from '@/components/ProgressStatus'
 import { chapterLengths, type ChapterLength } from '@/lib/chapter-lengths'
 import StoryExportModal from '@/components/StoryExportModal'
@@ -58,6 +58,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const t = useTranslations('Reader')
   const tCritic = useTranslations('CriticPanel')
   const [showInlineComments, setShowInlineComments] = useState(true)
+  const [inlineCommentsCollapsed, setInlineCommentsCollapsed] = useState(false)
   const [segments, setSegments] = useState<Segment[]>(initialSegments)
   const [chapterCount, setChapterCount] = useState(initialChapterCount ?? initialSegments.length)
   const [latestSequence, setLatestSequence] = useState(initialLatestSequence ?? initialSegments.at(-1)?.sequence ?? 0)
@@ -1191,6 +1192,18 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
               </span>
             </Button>
           )}
+          {paragraphCommentsList.length > 0 && showInlineComments && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setInlineCommentsCollapsed(prev => !prev)}
+              className="h-8 gap-1.5 text-xs text-stone-700 hover:text-stone-900"
+              title={inlineCommentsCollapsed ? "展开所有批注" : "一键折叠所有批注"}
+            >
+              {inlineCommentsCollapsed ? <UnfoldVertical className="h-3.5 w-3.5" /> : <FoldVertical className="h-3.5 w-3.5" />}
+              {inlineCommentsCollapsed ? "展开所有" : "一键折叠"}
+            </Button>
+          )}
           <Button
             variant="outline"
             size="sm"
@@ -1336,6 +1349,16 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
                     {showInlineComments ? `· ${tCritic('hideInlineComments')}` : `· ${tCritic('showInlineComments')}`}
                   </span>
                 </button>
+                {showInlineComments && (
+                  <button
+                    type="button"
+                    onClick={() => setInlineCommentsCollapsed(prev => !prev)}
+                    className="ml-2 inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium border border-stone-200 bg-white text-stone-700 hover:bg-stone-50 dark:border-stone-700 dark:bg-stone-900 dark:text-stone-300 transition-colors"
+                  >
+                    {inlineCommentsCollapsed ? <UnfoldVertical className="w-3.5 h-3.5" /> : <FoldVertical className="w-3.5 h-3.5" />}
+                    <span>{inlineCommentsCollapsed ? "展开所有" : "一键折叠"}</span>
+                  </button>
+                )}
               </div>
             )}
           </div>
@@ -1401,6 +1424,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
                             key={`inline-cr-${pNum}-${cIdx}`}
                             comment={comment}
                             commentIndex={cIdx}
+                            isCollapsedAll={inlineCommentsCollapsed}
                             theme={theme}
                             onApplySuggestion={handleApplyParagraphSuggestion}
                             onLocateQuote={(p) => {
