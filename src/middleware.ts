@@ -19,7 +19,7 @@ export const config = {
     '/',
     
     // Set a cookie to remember the previous locale for all requests that have a locale prefix
-    '/(zh|en)/:path*',
+    '/(zh|en|zh-TW|ja)/:path*',
     
     // Enable redirects that add a locale to any path missing it
     '/((?!_next|_vercel|api|.*\\..*).*)'
