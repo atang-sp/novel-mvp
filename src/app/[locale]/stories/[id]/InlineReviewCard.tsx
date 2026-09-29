@@ -1,11 +1,12 @@
 'use client'
 
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
 import { useTranslations } from 'next-intl'
-import { MessageSquareQuote, Lightbulb, Target, ShieldAlert, AlertTriangle, Info, Sparkles, Loader2 } from 'lucide-react'
+import { MessageSquareQuote, Lightbulb, Target, ChevronDown, ChevronRight, ShieldAlert, AlertTriangle, Info, Sparkles, Loader2 } from 'lucide-react'
 import type { ParagraphComment } from '@/lib/eval-judge'
 
 interface InlineReviewCardProps {
+  isCollapsedAll?: boolean;
   comment: ParagraphComment
   commentIndex?: number
   theme?: 'paper' | 'eye' | 'night'
@@ -17,6 +18,7 @@ export default function InlineReviewCard({
   comment,
   commentIndex = 0,
   theme = 'paper',
+  isCollapsedAll,
   onLocateQuote,
   onApplySuggestion,
 }: InlineReviewCardProps) {
@@ -24,6 +26,14 @@ export default function InlineReviewCard({
   const severity = comment.severity || 'minor'
   const isNight = theme === 'night'
   const [isApplying, setIsApplying] = useState(false)
+  const [isCollapsed, setIsCollapsed] = useState(isCollapsedAll ?? false)
+
+  useEffect(() => {
+    if (isCollapsedAll !== undefined) {
+      setIsCollapsed(isCollapsedAll)
+    }
+  }, [isCollapsedAll])
+
 
   // Severity styling
   const severityConfig = {
@@ -62,13 +72,16 @@ export default function InlineReviewCard({
       className={`rounded-xl border border-l-4 shadow-sm my-3 overflow-hidden text-xs sm:text-sm transition-all duration-300 ${severityConfig.borderClass}`}
     >
       {/* GitHub CR style header */}
-      <div className={`flex items-center justify-between px-3.5 py-2 border-b ${
-        isNight
-          ? 'border-stone-800/80 bg-stone-900/70'
-          : 'border-stone-200/70 bg-stone-50/90'
-      }`}>
+      <div 
+        onClick={() => setIsCollapsed(!isCollapsed)}
+        className={`flex items-center justify-between px-3.5 py-2 ${!isCollapsed ? 'border-b' : ''} cursor-pointer hover:bg-stone-100/50 dark:hover:bg-stone-800/50 transition-colors ${
+          isNight
+            ? 'border-stone-800/80 bg-stone-900/70'
+            : 'border-stone-200/70 bg-stone-50/90'
+        }`}>
         <div className="flex items-center gap-2 flex-wrap">
           <span className="flex items-center gap-1.5 font-semibold text-stone-900 dark:text-stone-100">
+            {isCollapsed ? <ChevronRight className="w-4 h-4 text-stone-400" /> : <ChevronDown className="w-4 h-4 text-stone-400" />}
             <MessageSquareQuote className="w-3.5 h-3.5 text-stone-600 dark:text-stone-300" />
             <span>{t('inlineReviewTitle')}</span>
           </span>
@@ -96,6 +109,7 @@ export default function InlineReviewCard({
       </div>
 
       {/* GitHub CR comment body */}
+      {!isCollapsed && (
       <div className="p-3.5 space-y-2.5">
         {/* Quoted excerpt in diff hunk style */}
         {comment.quote && (
@@ -148,6 +162,7 @@ export default function InlineReviewCard({
           </div>
         )}
       </div>
+      )}
     </div>
   )
 }
