@@ -125,6 +125,34 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const [isRefining, setIsRefining] = useState(false)
   const [refineMessage, setRefineMessage] = useState('')
   const [refineFailed, setRefineFailed] = useState(false)
+
+  useEffect(() => {
+    try {
+      const cached = localStorage.getItem(`novel_eval_${storyId}`)
+      if (cached) {
+        const parsed = JSON.parse(cached)
+        if (parsed.content && parsed.result) {
+          setEvaluatedContent(parsed.content)
+          setEvaluatedSourceId(parsed.sourceId || null)
+          setEvalResult(parsed.result)
+        }
+      }
+    } catch (e) {
+      // ignore
+    }
+  }, [storyId])
+
+  useEffect(() => {
+    if (evaluatedContent && evalResult) {
+      try {
+        localStorage.setItem(`novel_eval_${storyId}`, JSON.stringify({
+          content: evaluatedContent,
+          sourceId: evaluatedSourceId,
+          result: evalResult
+        }))
+      } catch (e) {}
+    }
+  }, [evaluatedContent, evaluatedSourceId, evalResult, storyId])
   const [isCriticOpen, setIsCriticOpen] = useState(false)
   const evaluationRequestId = useRef(0)
   const reviewAndSaveInFlight = useRef(false)
