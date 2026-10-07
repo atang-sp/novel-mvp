@@ -87,7 +87,7 @@ rtk proxy npm run eval:strict -- --samples 2 --output .test-artifacts/new-strict
 
 移动端 MVP 未实现 Web 的所有工具：完整 lorebook/故事设置管理、批量抽卡、逐段 AI 精修、分享和导出仍以 Web 为准；本轮核心路径可人工编辑正文并重新评审。服务首次连接当前要求手动输入可信 HTTPS 地址，尚无托管测试实例可预填。正式发版仍需 master 决策；没有合入 main 或 master、公开 APK 下载、打 tag 或修改生产。
 
-私有本地账号、配置与验收 harness 保存在 `/home/atang/.cache/novel-mvp-acceptance/`（目录 700，凭据文件 600），未进入仓库。隔离服务数据留存以便复核，不包含生产用户作品。可以复核 `.test-artifacts/local-api-acceptance-20261007.json`，它不包含账号口令或令牌。
+私有本地账号、配置与验收 harness 保存在 `/home/atang/.cache/novel-mvp-acceptance/`（目录 700，凭据文件 600），未进入仓库。隔离服务采证后停止，数据库卷及私有验收状态留存以便复核，不包含生产用户作品。再次启动需恢复隔离容器的本地 TLS CA；本机 DNS search 曾令 Kong 上游解析到 fake-IP，去除该隔离容器的 search 并 reload 后实际 API 可用，没有修改主机/Docker 全局 DNS。可以复核 `.test-artifacts/local-api-acceptance-20261007.json`，它不包含账号口令或令牌。
 
 ## 交付与发布边界
 
