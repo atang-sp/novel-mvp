@@ -137,7 +137,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
           setEvalResult(parsed.result)
         }
       }
-    } catch (e) {
+    } catch {
       // ignore
     }
   }, [storyId])
@@ -150,7 +150,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
           sourceId: evaluatedSourceId,
           result: evalResult
         }))
-      } catch (e) {}
+      } catch {}
     }
   }, [evaluatedContent, evaluatedSourceId, evalResult, storyId])
   const [isCriticOpen, setIsCriticOpen] = useState(false)

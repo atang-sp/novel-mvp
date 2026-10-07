@@ -7,11 +7,13 @@ import { createStoryForGeneration } from './actions'
 import CreateStorySubmit from './CreateStorySubmit'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
-import { tagCategories } from '@/lib/tag-story-presets'
+import { getTagCategories } from '@/lib/tag-story-presets'
 
 export default function TagStoryForm() {
   const locale = useLocale()
   const t = useTranslations('QuickStoryForm') // Reuse some general translations like title placeholder
+  const wizard = useTranslations('TagWizard')
+  const tagCategories = getTagCategories(locale)
   const router = useRouter()
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
@@ -32,7 +34,7 @@ export default function TagStoryForm() {
 
   const [selectedTags, setSelectedTags] = useState<string[]>([])
 
-  const toggleTag = (id: string, multiSelect: boolean, categoryOptions: typeof tagCategories[0]['options']) => {
+  const toggleTag = (id: string, multiSelect: boolean, categoryOptions: ReturnType<typeof getTagCategories>[number]['options']) => {
     if (multiSelect) {
       setSelectedTags(prev => prev.includes(id) ? prev.filter(t => t !== id) : [...prev, id])
     } else {
@@ -50,8 +52,8 @@ export default function TagStoryForm() {
       ))}
       
       <div className="space-y-2">
-        <h2 className="text-lg font-bold">标签向导创作 (Tag Wizard)</h2>
-        <p className="text-sm text-stone-600">通过勾选标签，像“捏脸”一样快速生成完全符合你偏好的故事设定，摆脱手写长提示词的烦恼。</p>
+        <h2 className="text-lg font-bold">{wizard('title')}</h2>
+        <p className="text-sm text-stone-600">{wizard('description')}</p>
       </div>
 
       <div className="space-y-8 mt-6">
@@ -78,7 +80,7 @@ export default function TagStoryForm() {
                     </div>
                     <div className="flex flex-col">
                       <span className="text-sm font-semibold text-stone-900">{option.label}</span>
-                      <span className="text-xs text-stone-500 mt-1 line-clamp-2">{option.prompt}</span>
+                      
                     </div>
                   </label>
                 )
@@ -95,16 +97,16 @@ export default function TagStoryForm() {
         </label>
         
         <label className="block space-y-2 text-sm font-medium">
-          {t('storyLength') || '篇幅'}
+          {t('storyLength')}
           <select name="storyLength" className="w-full rounded-lg border border-stone-300 p-3" required>
-            <option value="long">{t('lengthLong') || '长篇小说 (细致铺垫，节奏缓慢)'}</option>
-            <option value="short">{t('lengthShort') || '短篇小说 (直入主题，节奏紧凑)'}</option>
+            <option value="long">{t('lengthLong')}</option>
+            <option value="short">{t('lengthShort')}</option>
           </select>
         </label>
 
         <label className="block space-y-2 text-sm font-medium">
           {t('notes')}
-          <Textarea name="notes" maxLength={12000} rows={4} placeholder="可以在这里补充一些额外的设定，比如具体的人名、特定的情节要求等..." />
+          <Textarea name="notes" maxLength={12000} rows={4} placeholder={wizard('notesPlaceholder')} />
         </label>
       </div>
 

@@ -1,11 +1,12 @@
 import 'server-only'
 
+import type { LanguageModel } from 'ai'
 import { createGoogleGenerativeAI } from '@ai-sdk/google'
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible'
 import { getSystemConfig } from '@/lib/config-db'
 import { aiBaseURL, aiModel } from '@/lib/ai-config'
 
-export async function getAiModel(options: { modelName?: string } = {}) {
+export async function getAiModel(options: { modelName?: string } = {}): Promise<{ model: LanguageModel; provider: string; modelName: string }> {
   const provider = (await getSystemConfig('ACTIVE_AI_PROVIDER')) || process.env.ACTIVE_AI_PROVIDER || 'opencode'
   if (provider === 'google') {
     const apiKey = process.env.GOOGLE_AI_API_KEY?.trim()

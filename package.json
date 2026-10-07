@@ -13,10 +13,14 @@
     "test:db": "supabase test db",
     "test:db:local": "node scripts/verify_serial_db_local.cjs",
     "bootstrap": "node scripts/bootstrap.mjs",
-    "eval": "npx -y tsx scripts/eval.ts"
+    "eval": "npx -y tsx scripts/eval.ts",
+    "lint:mobile": "eslint mobile/src --ext .ts,.tsx --max-warnings=0",
+    "typecheck:mobile": "tsc --noEmit -p mobile/tsconfig.json",
+    "test:mobile-ui": "node tests/mobile-browser.cjs",
+    "eval:strict": "npx -y tsx scripts/eval_strict.ts"
   },
   "dependencies": {
-    "@ai-sdk/google": "^4.0.76",
+    "@ai-sdk/google": "^3.0.130",
     "@ai-sdk/openai": "^3.0.114",
     "@ai-sdk/openai-compatible": "^2.0.75",
     "@ai-sdk/react": "^3.0.289",
