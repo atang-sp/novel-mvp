@@ -50,7 +50,7 @@ export default function TagStoryForm() {
       {selectedTags.map(tagId => (
         <input key={tagId} type="hidden" name="tagIds" value={tagId} />
       ))}
-      
+
       <div className="space-y-2">
         <h2 className="text-lg font-bold">{wizard('title')}</h2>
         <p className="text-sm text-stone-600">{wizard('description')}</p>
@@ -63,16 +63,16 @@ export default function TagStoryForm() {
               <legend className="text-base font-bold text-stone-900">{category.label}</legend>
               {category.description && <p className="text-sm text-stone-500">{category.description}</p>}
             </div>
-            
+
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               {category.options.map(option => {
                 const isSelected = selectedTags.includes(option.id);
                 return (
                   <label key={option.id} className={`relative flex cursor-pointer rounded-lg border p-4 items-start gap-3 transition-colors ${isSelected ? 'bg-amber-50 border-amber-500 ring-1 ring-amber-500' : 'border-stone-200 bg-stone-50 hover:bg-amber-50/50 hover:border-amber-200'}`}>
                     <div className="flex h-5 items-center mt-0.5">
-                      <input 
-                        type={category.multiSelect ? "checkbox" : "radio"} 
-                        name={`ui_fake_${category.id}`} 
+                      <input
+                        type={category.multiSelect ? "checkbox" : "radio"}
+                        name={`ui_fake_${category.id}`}
                         checked={isSelected}
                         onChange={() => toggleTag(option.id, category.multiSelect ?? false, category.options)}
                         className="h-4 w-4 rounded-sm border-stone-300 text-amber-600 focus:ring-amber-600"
@@ -80,7 +80,7 @@ export default function TagStoryForm() {
                     </div>
                     <div className="flex flex-col">
                       <span className="text-sm font-semibold text-stone-900">{option.label}</span>
-                      
+
                     </div>
                   </label>
                 )
@@ -95,7 +95,7 @@ export default function TagStoryForm() {
           {t('bookTitle')}
           <Input name="title" maxLength={160} placeholder={t('titlePlaceholder')} />
         </label>
-        
+
         <label className="block space-y-2 text-sm font-medium">
           {t('storyLength')}
           <select name="storyLength" className="w-full rounded-lg border border-stone-300 p-3" required>
@@ -111,14 +111,14 @@ export default function TagStoryForm() {
       </div>
 
       {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
-      
+
       {!pending && (
         <>
           <CreateStorySubmit />
           <p className="text-center text-xs text-stone-500">{t('costHint')}</p>
         </>
       )}
-      
+
       {pending && <p role="status">{t('creating')}</p>}
     </form>
   )

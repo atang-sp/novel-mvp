@@ -91,6 +91,6 @@ rtk proxy npm run eval:strict -- --samples 2 --output .test-artifacts/new-strict
 
 ## 交付与发布边界
 
-已生成内部 APK、实现提交 4151640、真实联调修复提交 404f068、审查补丁 `.test-artifacts/novel-android-mvp-review.patch`。用户的 master-only 要求继续生效：远端现有 master 是 main 的较早祖先，将本轮历史合入 master 会同时承接 main 的既有历史，因此在作出分支策略决定前不更新远端、不发正式版本。没有修改默认分支。
+已生成内部 APK、实现提交 4151640、真实联调修复提交 404f068、审查补丁 `.test-artifacts/novel-android-mvp-review.patch`。用户的 master-only 要求继续生效：远端现有 master 是 main 的较早祖先，将本轮历史合入 master 会同时承接 main 的既有历史，因此在作出分支策略决定前不更新远端 main/master、不发正式版本；本轮实现通过独立分支提交 MR 审查。没有修改默认分支。
 
 剩余最少操作：确定 master 承接策略；准备 Android 可达且证书可信的 HTTPS 测试 API/Auth 地址（不能在手机填写 127.0.0.1），应用全部迁移、配置模型与 Vault worker/Cron；接入开启 USB 调试或已配对 ADB 的 Android 设备完成安装、流式生成、后台/断网恢复和持久化验收。安全配置留在本地文件，无需在聊天提供凭据。

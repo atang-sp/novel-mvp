@@ -59,18 +59,18 @@ async function runEval() {
   const inputArg = process.argv.indexOf('--input');
   const reportPath = path.resolve(inputArg < 0 ? 'eval_report.json' : process.argv[inputArg + 1]);
   const data = JSON.parse(fs.readFileSync(reportPath, 'utf-8'));
-  
+
   console.log("🚀 开始用极其严苛的新标准重新评估现有的 30 篇文章...");
-  
+
   const run = evaluationRun('strict', data.length);
   const strictResults: unknown[] = [];
   try {
   const model = await getModel();
-  
+
   for (const i of run.indices) {
     const text = data[i].generatedText;
     console.log(`\n⏳ 正在重新评估第 ${i+1}/${data.length} 篇...`);
-    
+
     let evalJson: any;
     try {
       const { text: evalResultRaw } = await run.generate(i, 'strict-review', {
@@ -88,9 +88,9 @@ async function runEval() {
       console.error("Strict review failed; the selected sample is retained.");
       evalJson = { error: "Failed to parse judge output", final_score: 0, violations: [] };
     }
-    
+
     console.log(`原最终得分: ${data[i].finalScores.final_score} -> 严苛版得分: ${evalJson.final_score}`);
-    
+
     strictResults.push({
       sampleIndex: i,
       contentSha256: run.hash(text),
@@ -103,7 +103,7 @@ async function runEval() {
     });
     run.write(strictResults);
   }
-  
+
   run.finish(true);
   } catch { run.write(strictResults); run.finish(false); process.exitCode = 1; }
   console.log("\n✅ 严苛评估完成！");
