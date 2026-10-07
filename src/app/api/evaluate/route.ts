@@ -116,6 +116,7 @@ export async function POST(request: Request) {
       maxRetries: 0,
     })
 
+    console.info('[ai.evaluate.finish]', { storyId: parsed.data.storyId, sequence: parsed.data.sequence, provider: ai.provider, model: ai.modelName, finishReason: response.finishReason, usage: response.usage })
     let clean = response.text.trim()
     if (clean.startsWith('```json')) clean = clean.substring(7)
     if (clean.startsWith('```')) clean = clean.substring(3)

@@ -29,18 +29,30 @@ mobile 是独立 npm/Expo SDK 57 工作区，React 19.2.3 / RN 0.86.3。Node 至
 
 ## 当前证据边界
 
-- 自动数据库：全部 25 个迁移在临时 PGlite PostgreSQL 应用；pgTAP 基线 12/12、AI 控制 12/12，以及评审凭据、额度、记忆事务、草稿冲突和重试运行检查通过。这不是托管 PostgreSQL/Cron 验收。
+- 自动数据库：26 个业务迁移在临时 PGlite PostgreSQL 应用（不含 2 个依赖 pg_net/Vault 的 worker 调度迁移）；pgTAP 基线 12/12、AI 控制 12/12，以及评审凭据、额度、记忆事务、草稿冲突和重试运行检查通过。这不是托管 PostgreSQL/Cron 验收。
 - 类型与 lint：Web、mobile 已通过；Expo doctor 21/21。
 - Web production build 通过（本地占位配置），不证明真实后端配置正确。
-- 浏览器回归和 APK 构建仍在进行；以最终交付记录为准。
-- 用户确认尚无 staging。隔离本地 Supabase 正在尝试启动；真实 Auth/API、托管 worker/Cron 和 Android 真机均不得据此标为通过。
-- npm audit --omit=dev 未通过：现有 Web 依赖树 11 high / 4 moderate，多项来自构建/CLI 依赖，另有 sharp/source-map-js。没有使用 force 升级来掩盖。最终交付须保留此限制。
+- 自动回归：163 个测试通过；Web reader/长章节、创建/阶段生成/设定卡/额度浏览器回归通过。移动端导出的真实 Expo Web 组件通过全链路、断流/重复请求/草稿 CAS/保存丢响应/记忆等待回归；其中 Auth、API、模型使用 fixture，不等于真机证据。
+- 真实隔离本地服务：Supabase PostgreSQL 17.11 + Auth + PostgREST + Kong 应用全部 28 个迁移。实际邀请码注册、密码登录、两账号隔离、重复创建、草稿 CAS、未评审保存拒绝、生成流、重复 requestId、评审、正式保存、重开、返回书库、记忆后下一章及云草稿重开均执行。
+- 第一份模型稿真实评审为 83；经一次模型局部修订和人工修订后依次为 81、79、73，仍不能保存。完整人工修订稿真实评审为 88，才获得正常评审凭据并保存。所有早期正文保留在私有本地验收状态中；不将它称为模型一轮自动通过。
+- 本地 worker：为隔离容器配置本地受信任 HTTPS 及 Vault URL/secret，没有关闭 TLS 校验。Cron 有 succeeded 运行记录，pg_net HTTP 响应有实际 200/500。任务第 1 次因 dueChapter=null、第 2 次因擅造已解决线索 key 被拒绝；补充提取提示的类型与旧 key 约束后，第 3 次 succeeded。last_memory_sequence 与 serialState.lastReviewedChapter 均为 1，再执行第二章生成。原类型、证据及连续性门禁保留。
+- 真实扣费：邀请码 8 点，两次显式生成后为 6 点；相同请求重试及记忆处理中被拦截的生成均无额外扣费。第二章为未评审云草稿，没有标成正式保存章节。
+- 用户确认尚无 staging；托管 worker/Cron、Android 可达的可信 HTTPS 服务及 Android 真机均待验收。USB 和 ADB 检查没有连接设备。
+- Web 生产依赖审计已由 11 high / 4 moderate 修复为 0：sharp 0.35.4→0.35.5、source-map-js 1.2.1→1.2.2；shadcn CLI 和 Tailwind 构建插件归入 devDependencies。仅进行兼容补丁更新，没有 force/大版本降级。开发工具与移动端完整依赖树仍有审计告警，不能把生产依赖审计结论扩展到全部工具链。
+- APK 仍在构建；完整来源为 4151640d3090cb685e17f4b45868d7ac0318fd07。后续后端迁移、记忆提示和验证改动另提交；mobile/src、mobile 的锁及共享移动端消息/草稿代码未改变。测试服务必须同时应用后续后端提交。
 
 ## 质量核验
 
 历史普通报告 30 篇，两个题材各 15 篇：28 篇 100 分、另两篇 60/75 分。历史严格报告 30 篇，0 篇达到 85，范围 -10 至 45，平均 21.93。历史严格报告缺少正文 hash 和来源提交，不能作为当前模型质量通过证明。
 
 本轮用本机安全配置中的 OpenCode Go 凭据，对原报告第 0/1 个样本进行真实严格复评，保留原标准及失败样本；得分 5、-10，0/2 达标。实际 2 次模型调用，提供方返回 inputTokens 13945 / outputTokens 1219；不推算费用或剩余额度。失败覆盖逻辑硬伤、回避光裸、脱衣抗拒不足、心理套路、文风注水。没有把失败样本删去、放宽红线或将负分强行改成通过。
+
+
+随后对两个不同题材执行当前普通生成评测：3 阶段生成、评审和必要修订，初始分 80/100，经 1/0 次修订最终均为 100；10 次调用，inputTokens 54901 / outputTokens 24355。对这两份新生成正文再执行原严格标准，分数为 30、25，0/2 达标；2 次调用，inputTokens 15733 / outputTokens 963。普通评测通过不代表严格质量通过。
+
+本轮评测脚本共 14 次完成调用；真实本地 API 共 11 次完成调用（生成 2、评审 5、局部修订 1、记忆提取 3）。合计 25 次，提供方返回 inputTokens 114471 / outputTokens 44731。逐次明细在 `.test-artifacts/real-provider-usage-total-20261007.json`；不推算现金费用或提供方剩余额度。没有扩大到 30 个样本。
+
+新增的评分校验按原 rubric 扣分求和，拒绝缺项、重复项、未知规则及无效扣分，不信任模型的算术结果；严格负分继续保留。生成或评审失败的选中样本及部分正文继续写入新报告。新运行清单记录来源提交及模型标识，历史报告保持原样。
 
 新评测默认只选 2 个样本；扩大需显式 --samples / --indices。输出采用新文件并拒绝覆盖旧报告；每次调用记录输入/输出 SHA-256、finishReason 与提供方用量。普通评测的缺失/解析失败不再被当成无需修订，修订评审解析失败不再沿用旧分数。Google provider 从不兼容的 v4 切回 AI SDK 6 对应的 ai-v6/v3 系列，并在应用 provider 返回类型上显式检查兼容性。
 
@@ -58,3 +70,11 @@ rtk proxy npm run eval:strict -- --samples 2 --output .test-artifacts/new-strict
 ```
 
 本轮私有输出位于 .test-artifacts/eval-strict-real-20261007.json 及 .usage.json。它们没有进入仓库，也没有公开用户作品。
+
+## 已修复的实际兼容问题与剩余范围
+
+真实 Auth/API 发现稳定作品 UUID 缺少列级 INSERT 权限。新增 `20261007152000_allow_client_story_ids.sql` 仅授予 authenticated 对 id 的插入权限，保留所有权 RLS、id 更新限制及其他敏感列限制；本地真实 API 和 PGlite 均重测。目标测试环境必须应用该迁移。
+
+移动端 MVP 未实现 Web 的所有工具：完整 lorebook/故事设置管理、批量抽卡、逐段 AI 精修、分享和导出仍以 Web 为准；本轮核心路径可人工编辑正文并重新评审。服务首次连接当前要求手动输入可信 HTTPS 地址，尚无托管测试实例可预填。正式发版仍需 master 决策；没有合入 main 或 master、公开 APK 下载、打 tag 或修改生产。
+
+私有本地账号、配置与验收 harness 保存在 `/home/atang/.cache/novel-mvp-acceptance/`（目录 700，凭据文件 600），未进入仓库。隔离服务数据留存以便复核，不包含生产用户作品。可以复核 `.test-artifacts/local-api-acceptance-20261007.json`，它不包含账号口令或令牌。

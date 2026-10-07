@@ -2,6 +2,7 @@ import { loadEnvConfig } from '@next/env';
 loadEnvConfig(process.cwd());
 
 import { evaluationRun } from './eval-run';
+import { checkedEvaluationScore } from './eval-score';
 import { createGoogleGenerativeAI } from '@ai-sdk/google';
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import { aiBaseURL, aiModel } from '../src/lib/ai-config';
@@ -70,7 +71,7 @@ async function runEval() {
     const text = data[i].generatedText;
     console.log(`\n⏳ 正在重新评估第 ${i+1}/${data.length} 篇...`);
     
-    let evalJson;
+    let evalJson: any;
     try {
       const { text: evalResultRaw } = await run.generate(i, 'strict-review', {
         model,
@@ -82,7 +83,7 @@ async function runEval() {
       if (cleanJson.startsWith('```json')) cleanJson = cleanJson.substring(7);
       if (cleanJson.startsWith('```')) cleanJson = cleanJson.substring(3);
       if (cleanJson.endsWith('```')) cleanJson = cleanJson.substring(0, cleanJson.length - 3);
-      evalJson = JSON.parse(cleanJson.trim());
+      evalJson = checkedEvaluationScore(JSON.parse(cleanJson.trim()), 'strict');
     } catch (e) {
       console.error("Strict review failed; the selected sample is retained.");
       evalJson = { error: "Failed to parse judge output", final_score: 0, violations: [] };

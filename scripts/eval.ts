@@ -2,6 +2,7 @@ import { loadEnvConfig } from '@next/env';
 loadEnvConfig(process.cwd());
 
 import { evaluationRun } from './eval-run';
+import { checkedEvaluationScore } from './eval-score';
 import { createGoogleGenerativeAI } from '@ai-sdk/google';
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import { aiBaseURL, aiModel } from '../src/lib/ai-config';
@@ -95,6 +96,7 @@ async function runEval() {
     console.log(`📝 [${i+1}/${testStarters.length}] 正在分阶段生成测试文章 [主题: ${starter.title}]...`);
     
     let generatedText = "";
+    try {
     
     for (let stage = 1; stage <= 3; stage++) {
       console.log(`⏳ 正在生成第 ${stage} 阶段...`);
@@ -126,13 +128,13 @@ async function runEval() {
       temperature: 0.1,
     });
 
-    let evalJson;
+    let evalJson: any;
     try {
       let cleanJson = evalResultRaw.trim();
       if (cleanJson.startsWith('```json')) cleanJson = cleanJson.substring(7);
       if (cleanJson.startsWith('```')) cleanJson = cleanJson.substring(3);
       if (cleanJson.endsWith('```')) cleanJson = cleanJson.substring(0, cleanJson.length - 3);
-      evalJson = JSON.parse(cleanJson.trim());
+      evalJson = checkedEvaluationScore(JSON.parse(cleanJson.trim()), 'ordinary');
     } catch (e) {
       console.error("Judge output could not be parsed; sample failed.");
       evalJson = { error: "Failed to parse judge output", final_score: 0 };
@@ -192,7 +194,7 @@ async function runEval() {
         if (cleanJson.startsWith('```json')) cleanJson = cleanJson.substring(7);
         if (cleanJson.startsWith('```')) cleanJson = cleanJson.substring(3);
         if (cleanJson.endsWith('```')) cleanJson = cleanJson.substring(0, cleanJson.length - 3);
-        finalEvalJson = JSON.parse(cleanJson.trim());
+        finalEvalJson = checkedEvaluationScore(JSON.parse(cleanJson.trim()), 'ordinary');
       } catch (e) {
         console.error("Revised judge output could not be parsed; sample failed.");
         finalEvalJson = { error: "Failed to parse revised judge output", final_score: 0 };
@@ -227,6 +229,12 @@ async function runEval() {
   
 
       }
+    }
+    } catch {
+      results.push({ sampleIndex: run.indices[i], testCase: starter.title, originalText: generatedText, generatedText,
+        finalScores: { final_score: 0, error: 'Generation or review did not complete' }, failed: true });
+      run.write(results);
+      console.error('Selected sample failed; partial text and failure are retained.');
     }
   }
 

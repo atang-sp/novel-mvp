@@ -65,7 +65,7 @@ export async function POST(request: Request) {
     if (await hasEarlierParagraph(admin, job.story_id, segment.sequence, segment.content)) throw new Error('Continuity blocked: REPEATED_PARAGRAPH')
     
     const provider = await getAiModel()
-    const { text: rawDelta } = await generateText({
+    const extraction = await generateText({
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       model: provider.model as any,
       system: '你是小说事实编辑。仅输出与指定字段一致的 JSON 对象，不要解释或 Markdown。先阅读既有大纲、记忆和全书档案；旧事实在没有正文证据推翻时保留。',
@@ -74,8 +74,9 @@ export async function POST(request: Request) {
       maxOutputTokens: 4500,
       maxRetries: 0,
     })
+    console.info('[ai.memory.finish]', { jobId: job.id, provider: provider.provider, model: provider.modelName, finishReason: extraction.finishReason, usage: extraction.usage })
     const delta = discardUnsupportedDelta(
-      canonicalizeSerialDelta(SerialDeltaSchema.parse(normalizeSerialDeltaShape(parseJsonObject(rawDelta))), segment.sequence, segment.content),
+      canonicalizeSerialDelta(SerialDeltaSchema.parse(normalizeSerialDeltaShape(parseJsonObject(extraction.text))), segment.sequence, segment.content),
       priorState, segment.sequence, segment.content)
     const merged = mergeSerialState(priorState, applySerialDelta(priorState, delta), segment.sequence, segment.content)
     if (merged.issues.some(item => item.blocking)) throw new Error(`Memory conflict: ${JSON.stringify(merged.issues)}`)

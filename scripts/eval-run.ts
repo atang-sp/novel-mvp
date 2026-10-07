@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { createHash } from 'node:crypto'
 import { generateText } from 'ai'
+import { execFileSync } from 'node:child_process'
 
 // Keep legacy reports intact. Small representative runs are the default; an
 // expanded run is explicit and retains every selected sample, including failures.
@@ -22,14 +23,17 @@ export function evaluationRun(kind: 'ordinary' | 'strict', total: number) {
   if (fs.existsSync(output) || fs.existsSync(manifestPath)) throw new Error('Refusing to overwrite an existing evaluation')
   fs.mkdirSync(path.dirname(output), { recursive: true })
   const hash = (value: string) => createHash('sha256').update(value).digest('hex')
-  const calls: { sample: number; purpose: string; status: string; inputSha256: string; outputSha256?: string; usage?: unknown; finishReason?: string }[] = []
+  const calls: { sample: number; purpose: string; status: string; inputSha256: string; outputSha256?: string; usage?: unknown; finishReason?: string; model?: string; provider?: string }[] = []
+  let sourceCommit: string | null = null
+  try { sourceCommit = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() } catch { /* An exported source tree has no Git metadata. */ }
   let status = 'running'
-  const checkpoint = () => fs.writeFileSync(manifestPath, JSON.stringify({ kind, status, indices, attemptedCalls: calls.length, completedCalls: calls.filter(call => call.status === 'completed').length, calls }, null, 2))
+  const checkpoint = () => fs.writeFileSync(manifestPath, JSON.stringify({ kind, status, sourceCommit, indices, attemptedCalls: calls.length, completedCalls: calls.filter(call => call.status === 'completed').length, calls }, null, 2))
   checkpoint()
   return {
     indices, input: option('--input') || 'eval_report.json', hash,
     async generate(sample: number, purpose: string, options: Parameters<typeof generateText>[0]) {
       const call: typeof calls[number] = { sample, purpose, status: 'attempted', inputSha256: hash(JSON.stringify({ system: options.system, prompt: options.prompt })) }
+      if (typeof options.model === 'object') Object.assign(call, { model: options.model.modelId, provider: options.model.provider })
       calls.push(call); checkpoint()
       try {
         const result = await generateText({ ...options, maxRetries: 0, abortSignal: AbortSignal.timeout(110000) })

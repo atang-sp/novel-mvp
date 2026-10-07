@@ -54,7 +54,7 @@ export async function ensureChapterPlan(input: PlanInput): Promise<PlanResult> {
       })),
       outline: recentOutline(input.outline),
     }
-    const { text } = await generateText({
+    const result = await generateText({
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       model: ai.model as any,
       system: '你是连载小说的剧情策划。只返回一个 JSON 对象，不要 Markdown 或解释。计划必须承接已发生事实，不得把尚未兑现的承诺标记为已兑现。',
@@ -64,7 +64,8 @@ export async function ensureChapterPlan(input: PlanInput): Promise<PlanResult> {
       maxOutputTokens: 1200,
       maxRetries: 0,
     })
-    generatedPlan = GeneratedChapterPlanSchema.parse({ ...parseJsonObject(text) as object, chapter: input.sequence })
+    console.info('[ai.chapter-plan.finish]', { storyId: input.storyId, sequence: input.sequence, provider: ai.provider, model: ai.modelName, finishReason: result.finishReason, usage: result.usage })
+    generatedPlan = GeneratedChapterPlanSchema.parse({ ...parseJsonObject(result.text) as object, chapter: input.sequence })
   } catch (error) {
     console.error('[chapter.plan.generate]', error instanceof Error ? error.message : 'unknown')
     return { ok: false, error: 'CHAPTER_PLAN_UNAVAILABLE' }
