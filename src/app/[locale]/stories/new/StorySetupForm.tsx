@@ -1,7 +1,6 @@
 'use client'
 
 import TagStoryForm from './TagStoryForm'
-import { useTranslations } from 'next-intl'
 
 export default function StorySetupForm() {
   // const t = useTranslations('StorySetupForm')

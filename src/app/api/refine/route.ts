@@ -40,6 +40,7 @@ export async function POST(request: Request) {
       maxOutputTokens: 5000,
       maxRetries: 0,
     })
+    console.info('[ai.refine.finish]', { provider: ai.provider, model: ai.modelName, finishReason: response.finishReason, usage: response.usage })
     const fix = replacementSchema.parse(parseJsonObject(response.text))
     if (originalText.split(fix.old).length !== 2 || (issueCode !== 'POV_SWITCH' && fix.old.length > originalText.length * 0.45)) {
       return Response.json({ error: 'TARGET_NOT_UNIQUE' }, { status: 422 })

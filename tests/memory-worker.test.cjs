@@ -146,3 +146,14 @@ test('formal memory worker rejects conflicting fact updates before database comm
   assert.match(fixture.retry.last_error, /FACT_CONFLICT/)
   assert.equal(fixture.wakes.length, 1)
 })
+
+
+test('memory extraction specifies numeric deadlines and keeps malformed promises blocked', async () => {
+  const fixture = workerFixture({ promises: [{ id: 'pending', dueChapter: null, description: '核查凭证', evidence: { chapter: 2, quote: '新的原始凭证，沈见微当面签收' } }] })
+  const response = await runWorker(fixture)
+  assert.equal(response.status, 500)
+  assert.equal(fixture.commit, null)
+  assert.match(fixture.prompt, /dueChapter 必须是正整数字段/)
+  assert.match(fixture.prompt, /无法确定期限的未决事项放入 unresolved/)
+  assert.match(fixture.retry.last_error, /dueChapter/)
+})

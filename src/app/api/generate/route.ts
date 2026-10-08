@@ -164,7 +164,7 @@ export async function POST(request: Request) {
       },
       onFinish: async ({ finishReason, usage }) => {
         await settle(hasText, `finish:${finishReason}`)
-        console.info('[ai.generate.finish]', { requestId: input.requestId, provider: provider.provider, finishReason, characters, outputTokens: usage.outputTokens })
+        console.info('[ai.generate.finish]', { requestId: input.requestId, provider: provider.provider, finishReason, characters, usage })
       },
       onError: async ({ error }) => {
         await settle(hasText, 'provider_error')

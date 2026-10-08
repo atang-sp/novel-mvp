@@ -1,7 +1,8 @@
 import { loadEnvConfig } from '@next/env';
 loadEnvConfig(process.cwd());
 
-import { generateText } from 'ai';
+import { evaluationRun } from './eval-run';
+import { checkedEvaluationScore } from './eval-score';
 import { createGoogleGenerativeAI } from '@ai-sdk/google';
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import { aiBaseURL, aiModel } from '../src/lib/ai-config';
@@ -74,16 +75,18 @@ const REVISION_PROMPT = `你是一个顶级的小说精修编辑。请根据以�
 3. 请直接输出修改后的完整小说正文文本，不要输出任何解释说明、章节编号或其他客套废话。`;
 
 async function runEval() {
+  const run = evaluationRun('ordinary', 30);
+  const results: unknown[] = [];
+  try {
   const model = await getModel();
   const prompts = getPromptProvider('zh');
   const starters = getStoryStarters('zh');
 
   console.log("🚀 开始执行自动化评估 (Evals)...");
 
-  const results = [];
 
-  // We will run the eval on the first 2 story starters to benchmark
-  const testStarters = starters.slice(0, 2);
+
+  const testStarters = run.indices.map(i => starters[i % starters.length]);
   
   for (let i = 0; i < testStarters.length; i++) {
     const starter = testStarters[i];
@@ -93,6 +96,7 @@ async function runEval() {
     console.log(`📝 [${i+1}/${testStarters.length}] 正在分阶段生成测试文章 [主题: ${starter.title}]...`);
     
     let generatedText = "";
+    try {
     
     for (let stage = 1; stage <= 3; stage++) {
       console.log(`⏳ 正在生成第 ${stage} 阶段...`);
@@ -103,7 +107,7 @@ async function runEval() {
         context: generatedText
       });
 
-      const { text: stageText } = await generateText({
+      const { text: stageText } = await run.generate(run.indices[i], "generation-or-review", {
         model: model as any,
         system: prompts.getSystemPrompt(),
         prompt: stagePrompt,
@@ -117,22 +121,22 @@ async function runEval() {
     
     console.log("⚖️ 正在交由 AI 裁判进行首次打分...");
     
-    const { text: evalResultRaw } = await generateText({
+    const { text: evalResultRaw } = await run.generate(run.indices[i], "generation-or-review", {
       model: model as any,
       system: EVAL_JUDGE_PROMPT,
       prompt: `请打分：\n\n${generatedText}`,
       temperature: 0.1,
     });
 
-    let evalJson;
+    let evalJson: any;
     try {
       let cleanJson = evalResultRaw.trim();
       if (cleanJson.startsWith('```json')) cleanJson = cleanJson.substring(7);
       if (cleanJson.startsWith('```')) cleanJson = cleanJson.substring(3);
       if (cleanJson.endsWith('```')) cleanJson = cleanJson.substring(0, cleanJson.length - 3);
-      evalJson = JSON.parse(cleanJson.trim());
+      evalJson = checkedEvaluationScore(JSON.parse(cleanJson.trim()), 'ordinary');
     } catch (e) {
-      console.error("解析 JSON 失败", evalResultRaw);
+      console.error("Judge output could not be parsed; sample failed.");
       evalJson = { error: "Failed to parse judge output", final_score: 0 };
     }
 
@@ -142,7 +146,7 @@ async function runEval() {
     const MAX_REVISIONS = 2;
 
     const needsRevision = (evalData: any) => {
-      if (evalData.final_score == null) return false;
+      if (evalData.final_score == null || evalData.error || !Array.isArray(evalData.evaluations) || evalData.evaluations.length !== 9) return true;
       if (evalData.final_score < 85) return true;
       
       const criticalRules = ['逻辑与人体工学硬伤', '低俗与媚俗', '缺乏铺垫与设定', '流水账报数与注水', '自我重复与复制粘贴'];
@@ -167,7 +171,7 @@ async function runEval() {
         
       const revisionPrompt = `【当前文本】\n${finalGeneratedText}\n\n【裁判扣分反馈】\n${feedbackStr}\n\n【总体反馈】\n${finalEvalJson.feedback || '无'}\n\n请根据反馈彻底修复上述问题，并输出完整修订后的小说文本。`;
 
-      const { text: revisedTextRaw } = await generateText({
+      const { text: revisedTextRaw } = await run.generate(run.indices[i], "generation-or-review", {
         model: model as any,
         system: REVISION_PROMPT,
         prompt: revisionPrompt,
@@ -178,7 +182,7 @@ async function runEval() {
 
       console.log(`✅ 第 ${attempts} 次优化重写完成，字数: ${finalGeneratedText.length}，正在重新打分...`);
       
-      const { text: newEvalRaw } = await generateText({
+      const { text: newEvalRaw } = await run.generate(run.indices[i], "generation-or-review", {
         model: model as any,
         system: EVAL_JUDGE_PROMPT,
         prompt: `请打分：\n\n${finalGeneratedText}`,
@@ -190,14 +194,16 @@ async function runEval() {
         if (cleanJson.startsWith('```json')) cleanJson = cleanJson.substring(7);
         if (cleanJson.startsWith('```')) cleanJson = cleanJson.substring(3);
         if (cleanJson.endsWith('```')) cleanJson = cleanJson.substring(0, cleanJson.length - 3);
-        finalEvalJson = JSON.parse(cleanJson.trim());
+        finalEvalJson = checkedEvaluationScore(JSON.parse(cleanJson.trim()), 'ordinary');
       } catch (e) {
-        console.error("解析重写后的 JSON 失败", newEvalRaw);
+        console.error("Revised judge output could not be parsed; sample failed.");
+        finalEvalJson = { error: "Failed to parse revised judge output", final_score: 0 };
         break; 
       }
     }
 
     const result = {
+      sampleIndex: run.indices[i],
       testCase: starter.title,
       originalScores: evalJson,
       finalScores: finalEvalJson,
@@ -207,6 +213,7 @@ async function runEval() {
     };
 
     results.push(result);
+    run.write(results);
 
     console.log(`\n🏆 [${i+1}/${testStarters.length}] 评估迭代完成！`);
     console.log(`初始分: ${evalJson.final_score ?? 'N/A'}/100 -> 最终分: ${finalEvalJson.final_score ?? 'N/A'}/100 (迭代次数: ${attempts})`);
@@ -220,13 +227,19 @@ async function runEval() {
           console.log(`    原因: ${v.detail}`);
         });
   
-        console.log(`\n✨ 经过优化，已无任何扣分项，完美表现！`);
+
       }
+    }
+    } catch {
+      results.push({ sampleIndex: run.indices[i], testCase: starter.title, originalText: generatedText, generatedText,
+        finalScores: { final_score: 0, error: 'Generation or review did not complete' }, failed: true });
+      run.write(results);
+      console.error('Selected sample failed; partial text and failure are retained.');
     }
   }
 
-  const reportPath = path.join(process.cwd(), 'eval_report.json');
-  fs.writeFileSync(reportPath, JSON.stringify(results, null, 2), 'utf-8');
+  run.finish(true);
+  } catch { run.write(results); run.finish(false); process.exitCode = 1; }
   
 }
-runEval().catch(console.error);
+runEval().catch(() => { console.error("Evaluation preflight failed. Check arguments and private provider configuration."); process.exitCode = 1; });

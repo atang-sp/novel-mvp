@@ -34,6 +34,7 @@ const migrations = [
   '20260927100000_preserve_full_outline.sql',
   '20260927101000_cleanup_rate_limits.sql',
   '20260927102000_delete_story_and_cascade_cleanup.sql',
+  '20261007152000_allow_client_story_ids.sql',
 ]
 ;(async () => {
   const pg = await PGlite.create({ extensions: { pgcrypto, pgtap } })
@@ -81,7 +82,11 @@ const migrations = [
     await assert.rejects(pg.query('insert into public.stories(user_id,title,premise) values($1,$2,$3)', [user, '未确认条款', '设定']), /row-level security policy/)
     await pg.query("insert into public.adult_terms_acceptances(user_id,terms_version) values($1,'2026-09-21')", [user])
     await assert.rejects(pg.query('insert into public.stories(user_id,title,premise) values($1,$2,$3)', [user, '超长设定', '设'.repeat(40001)]), /stories_premise_size/)
-    const created = await pg.query('insert into public.stories(user_id,title,premise,settings) values($1,$2,$3,$4::jsonb) returning id', [user, '测试小说', '主角：林晚', JSON.stringify({ serialState: state })])
+    const chosenStoryId = crypto.randomUUID()
+    const created = await pg.query('insert into public.stories(id,user_id,title,premise,settings) values($1,$2,$3,$4,$5::jsonb) returning id', [chosenStoryId, user, '测试小说', '主角：林晚', JSON.stringify({ serialState: state })])
+    assert.equal(created.rows[0].id, chosenStoryId)
+    await assert.rejects(pg.query('update public.stories set id=$1 where id=$2', [crypto.randomUUID(), chosenStoryId]), /permission denied/)
+    console.log('RUNTIME authenticated creation accepts a stable client UUID without granting ID updates')
     const story = created.rows[0].id
     await pg.exec('reset role')
     await pg.query("select set_config('request.jwt.claims', '{\"role\":\"service_role\"}', false)")

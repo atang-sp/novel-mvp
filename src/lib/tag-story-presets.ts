@@ -1,3 +1,5 @@
+import { getLocalizedMessage } from './localized-message'
+
 // Preset tags for Tag-based Wizard mode
 export type TagOption = {
   id: string
@@ -13,7 +15,7 @@ export type TagCategory = {
   multiSelect?: boolean
 }
 
-// For MVP, we define the Chinese tags. In a full app, this would be localized.
+// Prompt semantics remain unchanged; UI labels use the shared locale catalogs.
 export const tagCategories: TagCategory[] = [
   {
     id: 'world',
@@ -116,4 +118,9 @@ export function buildTagStoryPrompt(selectedIds: string[], bookTitle: string, no
   promptParts.push(`\n请直接开始写正文情节，不要输出标签分析，也不要输出多余的寒暄。`)
 
   return promptParts.join('\n')
+}
+
+export function getTagCategories(locale = 'zh'): TagCategory[] {
+  const t = (key: string) => getLocalizedMessage(locale, 'TagWizard', key)
+  return tagCategories.map(category => ({ ...category, label: t('category_' + category.id), description: t(category.multiSelect ? 'multi' : 'single'), options: category.options.map(option => ({ ...option, label: t('option_' + option.id) })) }))
 }
