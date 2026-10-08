@@ -4,7 +4,7 @@
 
 ## 本地开发
 
-要求 Node.js 20、Docker 和 Supabase CLI。
+要求 Node.js 22.14 或更新版本、Docker 和 Supabase CLI。`.nvmrc` 与 Web/mobile CI 使用同一 Node 版本；当前 Supabase SDK 要求 Node 22+ 及原生 WebSocket。
 
 ```bash
 npm ci
@@ -55,6 +55,7 @@ npm run bootstrap -- --admin-email owner@example.com --invite-count 10 --credits
 ## Vercel / Supabase 部署
 
 1. 新建独立 Supabase 项目，从空库执行 `supabase db push`。
+   Web 应用的构建与运行环境需使用 Node.js 22.14 或更新版本；已有 Vercel 项目也需核对 Node.js Version 设置。
 2. 在 Vercel 配置 `.env.example` 中的所有必要变量；不要设置数据库中的 API Key。
 3. 在 Vercel 设置随机的 `CRON_SECRET`，并确认生产域名。
 4. 在 Supabase Vault 创建以下两个 secret；不要把值写进迁移或普通配置表：

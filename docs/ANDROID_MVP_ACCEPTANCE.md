@@ -94,3 +94,9 @@ rtk proxy npm run eval:strict -- --samples 2 --output .test-artifacts/new-strict
 已生成内部 APK、实现提交 4151640、真实联调修复提交 404f068、审查补丁 `.test-artifacts/novel-android-mvp-review.patch`。用户的 master-only 要求继续生效：远端现有 master 是 main 的较早祖先，将本轮历史合入 master 会同时承接 main 的既有历史，因此在作出分支策略决定前不更新远端 main/master、不发正式版本；本轮实现通过独立分支提交 MR 审查。没有修改默认分支。
 
 剩余最少操作：确定 master 承接策略；准备 Android 可达且证书可信的 HTTPS 测试 API/Auth 地址（不能在手机填写 127.0.0.1），应用全部迁移、配置模型与 Vault worker/Cron；接入开启 USB 调试或已配对 ADB 的 Android 设备完成安装、流式生成、后台/断网恢复和持久化验收。安全配置留在本地文件，无需在聊天提供凭据。
+
+## MR 检查补充（2026-10-08）
+
+MR #18 的初次 GitHub CI：mobile 通过，Vercel preview Ready，verify 在 npm test 失败（162/163），后续类型、lint、构建和数据库步骤未执行。实际原因是 verify 使用 Node 20，而锁定的 Supabase SDK 2.116.0 要求 Node 22+；原生 Bearer 契约测试构造客户端时缺少原生 WebSocket。已在 Node 20.20.2 复现，同一组契约测试在 Node 22.14.0 为 9/9。
+
+Web/mobile CI 现共用 .nvmrc 的 Node 22.14.0，根 package.json/锁文件声明最低运行版本，并同步本地及部署文档。没有跳过测试、模拟 WebSocket 或降低断言。Node 22.14.0 本地全量测试 163/163、Web 类型检查和 lint 通过；远端完整 CI 结果以 MR 最新提交状态为准。严格质量、托管 worker 与 Android 真机的未完成边界保持不变。
