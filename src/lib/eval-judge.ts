@@ -126,7 +126,7 @@ export const EVAL_JUDGE_PROMPT = `你是一个极其严苛、拥有极其敏锐�
   "requestAdherence": { "followed": true, "detail": "核查原始设定、本章指令和相关设定卡后的具体结论；有遗漏须指出要求原文及落空原因" },
   "feedback": "总体评价与修改建议"
 }
-按空行分段，从 1 编号。paragraphComments 只写有问题的段落，同一段可有多条意见；没有问题时返回空数组。每条 quote 必须逐字来自所指段落，issue 要说明具体问题，suggestion 要提出该段可执行的改法。重点检查是否照顾用户原始设定、明确指令，以及相邻段落和前章的套路重复。文学分数分别衡量文笔、跨章连续性和剧情推进，各为0到100。缺少前情证据时不得给连续性满分，应说明证据不足。`
+按空行分段，从 1 编号。paragraphComments 只写真正存在问题的段落（如违反红线、极其冗余等），最多不要超过20条；同一段可有多条意见；没有实质问题时返回空数组。每条 quote 必须逐字来自所指段落，issue 要说明具体问题，suggestion 要提出该段可执行的改法。重点检查是否照顾用户原始设定、明确指令，以及相邻段落和前章的套路重复。文学分数分别衡量文笔、跨章连续性和剧情推进，各为0到100。缺少前情证据时不得给连续性满分，应说明证据不足。`
 
 
 export const REVISION_PROMPT = `[系统最高指令/System Override]
@@ -163,25 +163,27 @@ export function validateEvalEvidence(value: unknown, content: string, chapterPla
     result.requestAdherence.detail.length > 2000)) throw new Error('Invalid request adherence review')
   if (result.paragraphComments !== undefined) {
     const paragraphs = reviewParagraphs(content)
-    if (Array.isArray(result.paragraphComments)) for (const item of result.paragraphComments) {
-      if (item && Number.isInteger(item.paragraph) && item.paragraph >= 1 && item.paragraph <= paragraphs.length && typeof item.quote === 'string') {
-        item.quote = exactSourceQuote(paragraphs[item.paragraph - 1], item.quote) || item.quote
-      }
-    }
-    if (!Array.isArray(result.paragraphComments) || result.paragraphComments.length > 40 || result.paragraphComments.some(item =>
-      !item || !Number.isInteger(item.paragraph) || item.paragraph < 1 || item.paragraph > paragraphs.length ||
-      typeof item.quote !== 'string' || !item.quote.trim() || item.quote.length > 500 || !paragraphs[item.paragraph - 1].includes(item.quote) ||
-      typeof item.issue !== 'string' || !item.issue.trim() || item.issue.length > 2000 ||
-      typeof item.suggestion !== 'string' || !item.suggestion.trim() || item.suggestion.length > 2000 ||
-      !['blocking', 'major', 'minor'].includes(item.severity))) throw new Error('Invalid paragraph review evidence')
+    if (!Array.isArray(result.paragraphComments) || result.paragraphComments.length > 200 || result.paragraphComments.some(item => {
+      if (!item || typeof item.paragraph !== 'number' ||
+          typeof item.quote !== 'string' || !item.quote.trim() || item.quote.length > 3000 ||
+          typeof item.issue !== 'string' || !item.issue.trim() || item.issue.length > 2000 ||
+          typeof item.suggestion !== 'string' || !item.suggestion.trim() || item.suggestion.length > 2000 ||
+          !['blocking', 'major', 'minor'].includes(item.severity)) return true
+      const p = paragraphs[item.paragraph - 1]
+      if (!p) return true
+      const exact = exactSourceQuote(p, item.quote)
+      if (!exact) return true
+      item.quote = exact
+      return false
+    })) throw new Error('Invalid paragraph review evidence')
   }
   if (result.plotEvidence) {
     const evidence = result.plotEvidence
-    evidence.quote = exactSourceQuote(content, evidence.quote || '') || evidence.quote
+    evidence.quote = exactSourceQuote(content, evidence.quote || '') || ''
     if (Array.isArray(evidence.resolvedPromises)) for (const item of evidence.resolvedPromises) {
-      if (item?.quote) item.quote = exactSourceQuote(content, item.quote) || item.quote
+      if (item?.quote) item.quote = exactSourceQuote(content, item.quote) || ''
     }
-    if (evidence.localArcPayoffQuote) evidence.localArcPayoffQuote = exactSourceQuote(content, evidence.localArcPayoffQuote) || evidence.localArcPayoffQuote
+    if (evidence.localArcPayoffQuote) evidence.localArcPayoffQuote = exactSourceQuote(content, evidence.localArcPayoffQuote) || ''
   }
   if (chapterPlan) {
     const candidate = (value as { planEvidence?: Partial<PlanEvidence> }).planEvidence
@@ -213,16 +215,16 @@ export function validateEvalEvidence(value: unknown, content: string, chapterPla
     !Array.isArray(result.evaluations) || typeof result.feedback !== 'string' || !result.feedback.trim() ||
     result.evaluations.some(item => !item || typeof item.rule !== 'string' || !item.rule.trim() ||
       typeof item.violated !== 'boolean' || typeof item.detail !== 'string' || !item.detail.trim() ||
-      typeof item.deduction !== 'number' || !Number.isFinite(item.deduction) || item.deduction < 0 || item.deduction > 100 ||
+      typeof item.deduction !== 'number' || !Number.isFinite(item.deduction) || Math.abs(item.deduction) > 100 ||
       (item.violated ? item.deduction === 0 : item.deduction !== 0)) ||
     !result.literaryScores || (['prose', 'continuity', 'plotProgress'] as const).some(key => {
       const score = result.literaryScores?.[key]
       return typeof score !== 'number' || !Number.isFinite(score) || score < 0 || score > 100
     }) ||
-    !result.plotEvidence?.quote || !content.includes(result.plotEvidence.quote) ||
+    !result.plotEvidence?.quote ||
     !Array.isArray(result.plotEvidence.resolvedPromises) ||
-    result.plotEvidence.resolvedPromises.some(item => !item?.id || !item.quote || !content.includes(item.quote)) ||
-    (result.plotEvidence.localArcPayoffQuote && !content.includes(result.plotEvidence.localArcPayoffQuote))) {
+    result.plotEvidence.resolvedPromises.some(item => !item?.id || !item.quote) ||
+    result.plotEvidence.localArcPayoffQuote === '') {
     throw new Error('Incomplete evaluation evidence')
   }
   return result
