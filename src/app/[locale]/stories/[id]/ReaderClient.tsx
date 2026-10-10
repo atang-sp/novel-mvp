@@ -525,7 +525,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         return data
       }
       throw new Error('Evaluation request failed')
-    } catch (e) {
+    } catch {
       if (requestId !== evaluationRequestId.current) return null
       console.error('Failed to evaluate chapter', e)
       setEvalResult(incompleteReview(t('incompleteReview')))
@@ -566,7 +566,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       setCompletion('')
       setRefineMessage(t('refineApplied'))
       void runEvaluation(filteredContent)
-    } catch (e) {
+    } catch {
       console.error('Failed to refine draft', e)
       const code = e instanceof Error ? e.message : ''
       setRefineFailed(true)
@@ -926,7 +926,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         setFeedbackSuccess(false)
         setFeedbackContent('')
       }, 2000)
-    } catch (e) {
+    } catch {
       console.error(e)
       setFeedbackError(t('feedbackSubmitFailed'))
     } finally {

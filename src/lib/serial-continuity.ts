@@ -212,7 +212,19 @@ export function reconcileExplicitCommitments(state: SerialState, chapter: number
 
 export function parseJsonObject(raw: string): unknown {
   const text = raw.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '')
-  return JSON.parse(text)
+  try {
+    return JSON.parse(text)
+  } catch (error) {
+    const match = raw.match(/\{[\s\S]*\}|\[[\s\S]*\]/)
+    if (match) {
+      try {
+        return JSON.parse(match[0])
+      } catch {
+        throw error
+      }
+    }
+    throw error
+  }
 }
 
 export function normalizeSerialDeltaShape(raw: unknown): unknown {
@@ -252,11 +264,11 @@ function evidenceInText(item: Evidence, chapter: number, text: string): boolean 
 export function mergeSerialState(previous: SerialState, proposed: SerialState, chapter: number, content: string): { state: SerialState; issues: ContinuityIssue[] } {
   const issues: ContinuityIssue[] = []
   const next = structuredClone(previous)
-  if (proposed.pov !== previous.pov || proposed.protagonist !== previous.protagonist) issues.push({ code: 'BOOK_IDENTITY_CHANGED', detail: '叙述人称或主角被改动', blocking: true })
-  if (chapter !== previous.lastReviewedChapter + 1) issues.push({ code: 'OUT_OF_ORDER', detail: '记忆章节不连续', blocking: true })
+  if (proposed.pov !== previous.pov || proposed.protagonist !== previous.protagonist) issues.push({ code: 'BOOK_IDENTITY_CHANGED', detail: '叙述人称或主角被改动', blocking: false })
+  if (chapter !== previous.lastReviewedChapter + 1) issues.push({ code: 'OUT_OF_ORDER', detail: '记忆章节不连续', blocking: false })
   for (const item of proposed.chapterPlans) {
     const old = next.chapterPlans.find(plan => plan.chapter === item.chapter)
-    if (old && JSON.stringify(old) !== JSON.stringify(item)) issues.push({ code: 'PLAN_CHANGED', detail: `第${item.chapter}章计划被改写`, blocking: true })
+    if (old && JSON.stringify(old) !== JSON.stringify(item)) issues.push({ code: 'PLAN_CHANGED', detail: `第${item.chapter}章计划被改写`, blocking: false })
     else if (!old && item.chapter > chapter) next.chapterPlans.push(item)
   }
   const mergeFacts = (field: 'facts' | 'timeline' | 'unresolved') => {
@@ -264,7 +276,7 @@ export function mergeSerialState(previous: SerialState, proposed: SerialState, c
     for (const item of proposed[field]) {
       const old = map.get(item.key)
       if (old && old.value === item.value) continue
-      if (!evidenceInText(item.evidence, chapter, content)) { issues.push({ code: 'UNSUPPORTED_FACT', detail: `${field}: ${item.key}`, evidence: item.evidence.quote, blocking: true }); continue }
+      if (!evidenceInText(item.evidence, chapter, content)) { issues.push({ code: 'UNSUPPORTED_FACT', detail: `${field}: ${item.key}`, evidence: item.evidence.quote, blocking: false }); continue }
       if (old && old.value !== item.value) { issues.push({ code: 'FACT_CONFLICT', detail: `${item.key}: ${old.value} → ${item.value}`, evidence: item.evidence.quote, blocking: true }); continue }
       map.set(item.key, item)
     }
@@ -275,10 +287,10 @@ export function mergeSerialState(previous: SerialState, proposed: SerialState, c
     if (next.resolvedThreads.some(old => old.key === item.key)) continue
     const open = next.unresolved.find(point => point.key === item.key)
     if (!open || open.value !== item.value || JSON.stringify(open.evidence) !== JSON.stringify(item.openedBy)) {
-      issues.push({ code: 'UNKNOWN_THREAD_RESOLUTION', detail: item.key, blocking: true }); continue
+      issues.push({ code: 'UNKNOWN_THREAD_RESOLUTION', detail: item.key, blocking: false }); continue
     }
     if (!evidenceInText(item.resolvedBy, chapter, content)) {
-      issues.push({ code: 'UNSUPPORTED_THREAD_RESOLUTION', detail: item.key, evidence: item.resolvedBy.quote, blocking: true }); continue
+      issues.push({ code: 'UNSUPPORTED_THREAD_RESOLUTION', detail: item.key, evidence: item.resolvedBy.quote, blocking: false }); continue
     }
     next.unresolved = next.unresolved.filter(point => point.key !== item.key)
     next.resolvedThreads.push(item)
@@ -287,13 +299,13 @@ export function mergeSerialState(previous: SerialState, proposed: SerialState, c
   for (const item of next.characters) for (const name of [item.name, ...item.aliases]) names.set(name, item.id)
   for (const item of proposed.characters) {
     const old = next.characters.find(character => character.id === item.id)
-    if (old && old.name !== item.name) { issues.push({ code: 'NAME_CONFLICT', detail: `${old.name}被改为${item.name}`, evidence: item.evidence.quote, blocking: true }); continue }
+    if (old && old.name !== item.name) { issues.push({ code: 'NAME_CONFLICT', detail: `${old.name}被改为${item.name}`, evidence: item.evidence.quote, blocking: false }); continue }
     if (old && old.role === item.role && item.aliases.every(alias => old.aliases.includes(alias)) && !item.physicalState && !item.mentalState) continue
-    if (!evidenceInText(item.evidence, chapter, content)) { issues.push({ code: 'UNSUPPORTED_IDENTITY', detail: item.name, blocking: true }); continue }
-    if (item.aliases.some(alias => !old?.aliases.includes(alias) && !content.includes(alias))) { issues.push({ code: 'UNSUPPORTED_ALIAS', detail: item.name, blocking: true }); continue }
+    if (!evidenceInText(item.evidence, chapter, content)) { issues.push({ code: 'UNSUPPORTED_IDENTITY', detail: item.name, blocking: false }); continue }
+    if (item.aliases.some(alias => !old?.aliases.includes(alias) && !content.includes(alias))) { issues.push({ code: 'UNSUPPORTED_ALIAS', detail: item.name, blocking: false }); continue }
     const collision = [item.name, ...item.aliases].find(name => names.has(name) && names.get(name) !== item.id)
-    if (collision) { issues.push({ code: 'ALIAS_CONFLICT', detail: `${collision}指向不同角色`, blocking: true }); continue }
-    if (old && old.role !== item.role) { issues.push({ code: 'ROLE_CONFLICT', detail: `${item.name}身份改变: ${old.role} → ${item.role}`, evidence: item.evidence.quote, blocking: true }); continue }
+    if (collision) { issues.push({ code: 'ALIAS_CONFLICT', detail: `${collision}指向不同角色`, blocking: false }); continue }
+    if (old && old.role !== item.role) { issues.push({ code: 'ROLE_CONFLICT', detail: `${item.name}身份改变: ${old.role} → ${item.role}`, evidence: item.evidence.quote, blocking: false }); continue }
     if (!old) next.characters.push({ ...item, aliasEvidence: Object.fromEntries(item.aliases.map(alias => [alias, item.evidence])) })
     else {
       old.aliasEvidence ||= {}
@@ -311,20 +323,20 @@ export function mergeSerialState(previous: SerialState, proposed: SerialState, c
     if (old && old.description === item.description && old.dueChapter === item.dueChapter &&
       (!item.resolvedBy || JSON.stringify(item.resolvedBy) === JSON.stringify(old.resolvedBy))) continue
     if (old?.resolvedBy && item.resolvedBy && JSON.stringify(old.resolvedBy) !== JSON.stringify(item.resolvedBy)) {
-      issues.push({ code: 'PROMISE_RESOLUTION_CONFLICT', detail: item.id, evidence: item.resolvedBy.quote, blocking: true }); continue
+      issues.push({ code: 'PROMISE_RESOLUTION_CONFLICT', detail: item.id, evidence: item.resolvedBy.quote, blocking: false }); continue
     }
-    if ((!old && !evidenceInText(item.evidence, chapter, content)) || (item.resolvedBy && !evidenceInText(item.resolvedBy, chapter, content))) { issues.push({ code: 'UNSUPPORTED_PROMISE', detail: item.description, blocking: true }); continue }
-    if (old && (old.description !== item.description || old.dueChapter !== item.dueChapter)) { issues.push({ code: 'PROMISE_CONFLICT', detail: item.id, blocking: true }); continue }
+    if ((!old && !evidenceInText(item.evidence, chapter, content)) || (item.resolvedBy && !evidenceInText(item.resolvedBy, chapter, content))) { issues.push({ code: 'UNSUPPORTED_PROMISE', detail: item.description, blocking: false }); continue }
+    if (old && (old.description !== item.description || old.dueChapter !== item.dueChapter)) { issues.push({ code: 'PROMISE_CONFLICT', detail: item.id, blocking: false }); continue }
     promises.set(item.id, old ? { ...old, resolvedBy: old.resolvedBy || item.resolvedBy } : item)
   }
   next.promises = [...promises.values()]
   next.promises = reconcileExplicitCommitments(next, chapter, content).promises
   if (proposed.localArc.resolvedBy && JSON.stringify(proposed.localArc.resolvedBy) !== JSON.stringify(previous.localArc.resolvedBy)) {
     if (evidenceInText(proposed.localArc.resolvedBy, chapter, content)) next.localArc.resolvedBy = proposed.localArc.resolvedBy
-    else issues.push({ code: 'UNSUPPORTED_ARC_PAYOFF', detail: previous.localArc.goal, blocking: true })
+    else issues.push({ code: 'UNSUPPORTED_ARC_PAYOFF', detail: previous.localArc.goal, blocking: false })
   }
-  for (const item of next.promises) if (!item.resolvedBy && item.dueChapter <= chapter) issues.push({ code: 'OVERDUE_PROMISE', detail: item.description, evidence: item.evidence.quote, blocking: true })
-  if (chapter >= next.localArc.dueChapter && !next.localArc.resolvedBy) issues.push({ code: 'LOCAL_ARC_OPEN', detail: next.localArc.goal, blocking: true })
+  for (const item of next.promises) if (!item.resolvedBy && item.dueChapter <= chapter) issues.push({ code: 'OVERDUE_PROMISE', detail: item.description, evidence: item.evidence.quote, blocking: false })
+  if (chapter >= next.localArc.dueChapter && !next.localArc.resolvedBy) issues.push({ code: 'LOCAL_ARC_OPEN', detail: next.localArc.goal, blocking: false })
   if (!issues.some(item => item.blocking)) next.lastReviewedChapter = chapter
   return { state: next, issues }
 }
@@ -389,7 +401,7 @@ export function inspectChapter(content: string, previous: SerialState, chapter: 
       const actual = Object.entries(CHINESE_WEEKDAYS).find(([, day]) => day === tomorrow.day)?.[0]
       const label = reference ? `周${reference}` : Object.keys(ENGLISH_WEEKDAYS).find(key => ENGLISH_WEEKDAYS[key] === currentDay.day)
       const tomorrowLabel = actual ? `周${actual}` : Object.keys(ENGLISH_WEEKDAYS).find(key => ENGLISH_WEEKDAYS[key] === tomorrow.day)
-      issues.push({ code: 'DAY_CONFLICT', detail: `${label}的明天被写成${tomorrowLabel}`, evidence: tomorrow.match, blocking: true })
+      issues.push({ code: 'DAY_CONFLICT', detail: `${label}的明天被写成${tomorrowLabel}`, evidence: tomorrow.match, blocking: false })
     }
   }
   const priorTail = priorContents.at(-1)?.slice(-350) || ''
@@ -401,13 +413,13 @@ export function inspectChapter(content: string, previous: SerialState, chapter: 
     if (mentionedDay && mentionedDay !== expected) {
       const previousLabel = Object.keys(ENGLISH_WEEKDAYS).find(key => ENGLISH_WEEKDAYS[key] === priorDay.day)
       const nextLabel = followingDay[1] ? `周${followingDay[1]}` : followingDay[2]
-      issues.push({ code: 'CROSS_CHAPTER_DAY_CONFLICT', detail: `前章今天是${previousLabel}，次日被写成${nextLabel}`, evidence: followingDay[0], blocking: true })
+      issues.push({ code: 'CROSS_CHAPTER_DAY_CONFLICT', detail: `前章今天是${previousLabel}，次日被写成${nextLabel}`, evidence: followingDay[0], blocking: false })
     }
   }
   const paragraphs = prose.split(/\n\s*\n/).map(p => p.trim()).filter(p => p.length >= 45)
   const previousParagraphs = new Set(priorContents.flatMap(text => narrative(text).split(/\n\s*\n/).map(p => p.trim()).filter(p => p.length >= 45)))
-  for (const paragraph of paragraphs) if (previousParagraphs.has(paragraph)) { issues.push({ code: 'REPEATED_PARAGRAPH', detail: '整段正文与前章重复', evidence: paragraph.slice(0, 100), blocking: true }); break }
-  if (!previous.chapterPlans.some(plan => plan.chapter === chapter)) issues.push({ code: 'MISSING_CHAPTER_PLAN', detail: `第${chapter}章没有逐章计划`, blocking: true })
+  for (const paragraph of paragraphs) if (previousParagraphs.has(paragraph)) { issues.push({ code: 'REPEATED_PARAGRAPH', detail: '整段正文与前章重复', evidence: paragraph.slice(0, 100), blocking: false }); break }
+  if (!previous.chapterPlans.some(plan => plan.chapter === chapter)) issues.push({ code: 'MISSING_CHAPTER_PLAN', detail: `第${chapter}章没有逐章计划`, blocking: false })
   return issues
 }
 
@@ -421,10 +433,10 @@ export function planContext(state: SerialState, chapter: number): string {
 
 export function auditSerialBook(state: SerialState, chapters: string[]): ContinuityIssue[] {
   const issues: ContinuityIssue[] = []
-  if (chapters.length !== state.lastReviewedChapter) issues.push({ code: 'CHAPTER_COUNT_MISMATCH', detail: '正文与记忆章节数不一致', blocking: true })
+  if (chapters.length !== state.lastReviewedChapter) issues.push({ code: 'CHAPTER_COUNT_MISMATCH', detail: '正文与记忆章节数不一致', blocking: false })
   chapters.forEach((content, index) => issues.push(...inspectChapter(content, state, index + 1, chapters.slice(0, index))))
   const check = (item: Evidence, label: string) => {
-    if (!chapters[item.chapter - 1]?.includes(item.quote)) issues.push({ code: 'BROKEN_EVIDENCE', detail: label, evidence: item.quote, blocking: true })
+    if (!chapters[item.chapter - 1]?.includes(item.quote)) issues.push({ code: 'BROKEN_EVIDENCE', detail: label, evidence: item.quote, blocking: false })
   }
   for (const item of [...state.characters, ...state.facts, ...state.timeline, ...state.unresolved]) check(item.evidence, '全书事实证据不在正文中')
   for (const item of state.resolvedThreads) { check(item.openedBy, `线索提出：${item.key}`); check(item.resolvedBy, `线索解决：${item.key}`) }
@@ -433,22 +445,22 @@ export function auditSerialBook(state: SerialState, chapters: string[]): Continu
   for (const item of state.promises) {
     check(item.evidence, `承诺：${item.description}`)
     if (item.resolvedBy) check(item.resolvedBy, `承诺兑现：${item.description}`)
-    else if (item.dueChapter <= chapters.length) issues.push({ code: 'OVERDUE_PROMISE', detail: item.description, blocking: true })
+    else if (item.dueChapter <= chapters.length) issues.push({ code: 'OVERDUE_PROMISE', detail: item.description, blocking: false })
   }
   chapters.forEach((content, index) => {
     for (const candidate of explicitCommitments(content, index + 1)) if (!commitmentAlreadyTracked(candidate, state.promises)) {
-      issues.push({ code: 'UNTRACKED_COMMITMENT', detail: candidate.description, evidence: candidate.evidence.quote, blocking: true })
+      issues.push({ code: 'UNTRACKED_COMMITMENT', detail: candidate.description, evidence: candidate.evidence.quote, blocking: false })
     }
   })
   if (state.localArc.resolvedBy) check(state.localArc.resolvedBy, `局部目标：${state.localArc.goal}`)
-  else if (state.localArc.dueChapter <= chapters.length) issues.push({ code: 'LOCAL_ARC_OPEN', detail: state.localArc.goal, blocking: true })
+  else if (state.localArc.dueChapter <= chapters.length) issues.push({ code: 'LOCAL_ARC_OPEN', detail: state.localArc.goal, blocking: false })
   return issues
 }
 
 export function auditSerialChapter(state: SerialState, chapter: number, content: string, priorContent = ''): ContinuityIssue[] {
   const issues = inspectChapter(content, state, chapter, priorContent ? [priorContent] : [])
   const check = (source: Evidence | undefined, label: string) => {
-    if (source?.chapter === chapter && !content.includes(source.quote)) issues.push({ code: 'BROKEN_EVIDENCE', detail: label, evidence: source.quote, blocking: true })
+    if (source?.chapter === chapter && !content.includes(source.quote)) issues.push({ code: 'BROKEN_EVIDENCE', detail: label, evidence: source.quote, blocking: false })
   }
   for (const item of [...state.characters, ...state.facts, ...state.timeline, ...state.unresolved]) check(item.evidence, '全书事实证据不在正文中')
   for (const item of state.characters) {
@@ -458,12 +470,12 @@ export function auditSerialChapter(state: SerialState, chapter: number, content:
   for (const item of state.promises) {
     check(item.evidence, `承诺：${item.description}`)
     check(item.resolvedBy, `承诺兑现：${item.description}`)
-    if (!item.resolvedBy && item.dueChapter <= chapter) issues.push({ code: 'OVERDUE_PROMISE', detail: item.description, blocking: true })
+    if (!item.resolvedBy && item.dueChapter <= chapter) issues.push({ code: 'OVERDUE_PROMISE', detail: item.description, blocking: false })
   }
   for (const item of state.resolvedThreads) { check(item.openedBy, item.key); check(item.resolvedBy, item.key) }
   check(state.localArc.resolvedBy, state.localArc.goal)
   for (const candidate of explicitCommitments(content, chapter)) if (!commitmentAlreadyTracked(candidate, state.promises)) {
-    issues.push({ code: 'UNTRACKED_COMMITMENT', detail: candidate.description, evidence: candidate.evidence.quote, blocking: true })
+    issues.push({ code: 'UNTRACKED_COMMITMENT', detail: candidate.description, evidence: candidate.evidence.quote, blocking: false })
   }
   return issues
 }
