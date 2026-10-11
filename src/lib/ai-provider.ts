@@ -11,7 +11,8 @@ export async function getAiModel(options: { modelName?: string } = {}): Promise<
   if (provider === 'google') {
     const apiKey = process.env.GOOGLE_AI_API_KEY?.trim()
     if (!apiKey) throw new Error('GOOGLE_AI_API_KEY is not configured')
-    return { model: createGoogleGenerativeAI({ apiKey })('gemini-3.1-pro'), provider, modelName: 'gemini-3.1-pro' }
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    return { model: createGoogleGenerativeAI({ apiKey })('gemini-3.1-pro') as any, provider, modelName: 'gemini-3.1-pro' }
   }
   if (provider !== 'opencode') throw new Error('Unsupported AI provider')
   if (options.modelName && options.modelName !== aiModel) throw new Error(`OpenCode Go model is restricted to ${aiModel}`)
