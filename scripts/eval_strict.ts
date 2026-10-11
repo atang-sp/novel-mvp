@@ -74,7 +74,7 @@ async function runEval() {
     let evalJson: any;
     try {
       const { text: evalResultRaw } = await run.generate(i, 'strict-review', {
-        model,
+        model: model as any,
         system: EVAL_JUDGE_PROMPT,
         prompt: `请用最严厉的眼光打分，挑出它的毛病：\n\n${text}`,
         temperature: 0.1,
