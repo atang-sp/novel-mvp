@@ -48,3 +48,9 @@ Also observed on the phone: a forged deep-link return was rejected with the loca
 5. SDK 57 official WebBrowser/Crypto documentation was consulted before integration, and `expo install` selected the compatible browser module. Mobile and server lint/type checks, the production web build, and all 172 automated tests passed.
 6. The final internal APK matches the installed signature, was installed without uninstalling, and launched. Real-device success, forged-return rejection and cancellation were verified; the limits above distinguish automated replay/error tests from live service coverage.
 7. This report records implementation scope, test evidence, production migration/deployment state, APK path/checksum, device acceptance and remaining limitations.
+
+## PR integration dependency maintenance
+
+PR #21 also updates Next.js / eslint-config-next to 15.5.29, Zod to 4.6.7, and affected Undici lockfile resolutions to patched compatible versions. The production dependency audit reports zero vulnerabilities. Expo remains on SDK 57, updated to 57.0.32 with the compatible Crypto 57.0.4, Linking 57.0.13 and Router 57.0.30 patches selected through `expo install --fix`.
+
+The real-device acceptance and APK checksum above refer to the already installed authentication build before these dependency maintenance changes. They are not a claim of additional device acceptance of the updated dependency tree. The patches are verified by the PR checks; no further production migration is required by this maintenance change.
