@@ -1,0 +1,251 @@
+const esbuild = require('esbuild')
+const { chromium } = require('playwright')
+const http = require('node:http')
+const path = require('node:path')
+const assert = require('node:assert/strict')
+const browserIntlFixture = require('./browser-intl-fixture.cjs')
+
+const root = path.resolve(__dirname, '..')
+const localLib = path.join(process.env.HOME || '', '.local/lib')
+process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boolean).join(':')
+
+;(async () => {
+  const bundle = await esbuild.build({ stdin: { contents: `
+    import React from 'react'; import { createRoot } from 'react-dom/client';
+    import Reader from './src/app/[locale]/stories/[id]/ReaderClient';
+    const cloud=JSON.parse(localStorage.getItem('cloudDraft') || 'null');
+    const library=new URL(location.href).searchParams.has('library');
+    createRoot(document.getElementById('root')).render(<Reader storyId="00000000-0000-4000-8000-000000000001" title="三阶段测试" initialSegments={[]} initialCloudDraft={cloud} premise="成年人在办公室对峙。" initMultiStage={!library} initAutoStart={library} />);
+  `, loader: 'tsx', resolveDir: root }, bundle: true, write: false, format: 'iife', jsx: 'automatic',
+  alias: { '@': root + '/src' },
+  define: { 'process.env.NEXT_PUBLIC_SUPABASE_URL': '"http://127.0.0.1:54321"', 'process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY': '"test-key"' },
+  plugins: [browserIntlFixture(), { name: 'mock-actions', setup(build) {
+    build.onResolve({ filter: /actions$/ }, args => args.importer.endsWith('ReaderClient.tsx') || args.importer.endsWith('StoryShareModal.tsx') ? { path: 'actions', namespace: 'fixture' } : undefined)
+    build.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({ loader: 'js', contents: `
+      export async function saveSegment(story, content, prompt, sequence, id) {
+        localStorage.setItem('savedChapter', JSON.stringify({ content, prompt, sequence, id }));
+        return { id, content, sequence };
+      }
+      export async function replaceSavedSegment(story, id, expectedContent, newContent) {
+        const saved = JSON.parse(localStorage.getItem('savedChapter'));
+        if (saved.id !== id || saved.content !== expectedContent) throw new Error('章节已变化');
+        saved.content = newContent; localStorage.setItem('savedChapter', JSON.stringify(saved));
+        return { id, content: newContent, sequence: saved.sequence };
+      }
+      export async function saveDraftToCloud(story, draft) {
+        const cloud=JSON.parse(localStorage.getItem('cloudDraft') || 'null');
+        if(cloud && (cloud.revision!==draft.cloudRevision || cloud.id!==draft.id)) return {success:false,conflict:true,serverDraft:cloud};
+        if(!cloud && draft.cloudRevision!==0) return {success:false,conflict:true};
+        const saved={id:draft.id,content:draft.content,prompt:draft.prompt,sequence:draft.sequence,revision:(cloud?.revision || 0)+1,device_id:draft.deviceId};
+        localStorage.setItem('cloudDraft',JSON.stringify(saved));
+        return {success:true,conflict:false,revision:saved.revision};
+      }
+      export async function replaceConflictedDraft(story, expectedCloudId, expectedRevision, draft) {
+        const cloud=JSON.parse(localStorage.getItem('cloudDraft') || 'null');
+        if(!cloud) return {success:false,conflict:false,missing:true};
+        if(cloud.id!==expectedCloudId || cloud.revision!==expectedRevision) return {success:false,conflict:true,serverDraft:cloud};
+        const saved={id:draft.id,content:draft.content,prompt:draft.prompt,sequence:draft.sequence,revision:cloud.revision+1,device_id:draft.deviceId};
+        localStorage.setItem('cloudDraft',JSON.stringify(saved));
+        return {success:true,conflict:false,revision:saved.revision};
+      }
+      export async function deleteCloudDraft(story,id,revision) { const cloud=JSON.parse(localStorage.getItem('cloudDraft') || 'null'); if(!cloud || cloud.id!==id || cloud.revision!==revision)return false; localStorage.removeItem('cloudDraft'); return true; }
+      export async function getCloudDraft() { return JSON.parse(localStorage.getItem('cloudDraft') || 'null'); }
+      export async function retryMemoryUpdate() { return { status: 'complete' }; }
+      export async function getCommittedChapter(story,id,content,sequence) {
+        const saved=JSON.parse(localStorage.getItem('savedChapter') || 'null');
+        return saved && saved.id===id && saved.content===content.trim() && saved.sequence===sequence ? saved : null;
+      }
+      export async function submitFeedback() { return { success: true }; }
+      export async function toggleStoryPublic() { return { success: true, isPublic: false }; }
+      export async function getStoryShareStatus() { return { isPublic: false, reason: '章节记忆更新尚未完成。' }; }
+    ` }))
+  } }] })
+  const requests = []
+  const rewriteModes = []
+  let stageTwoAttempts = 0
+  let suggestionCalls = 0
+  let suggestionMode = 'normal'
+  const server = http.createServer(async (req, res) => {
+    if (req.url === '/bundle.js') { res.setHeader('Content-Type', 'text/javascript'); res.end(bundle.outputFiles[0].text); return }
+    if (req.url === '/api/generate/stage') {
+      let body = ''; for await (const chunk of req) body += chunk
+      const input = JSON.parse(body); requests.push(input)
+      res.writeHead(200, { 'Content-Type': 'application/x-ndjson' })
+      const event = item => res.write(`${JSON.stringify(item)}\n`)
+      if (input.stage === 1) { event({ type: 'delta', text: '铺垫。' }); event({ type: 'finish' }) }
+      if (input.stage === 2) {
+        stageTwoAttempts++
+        if (stageTwoAttempts === 1) { event({ type: 'delta', text: '对峙前半。' }); await new Promise(resolve => setTimeout(resolve, 250)); event({ type: 'error', message: '阶段连接中断' }) }
+        else { event({ type: 'delta', text: '对峙后半。' }); event({ type: 'finish' }) }
+      }
+      if (input.stage === 3) { await new Promise(resolve => setTimeout(resolve, 3800)); event({ type: 'delta', text: '清算。' }); event({ type: 'finish' }) }
+      res.end(); return
+    }
+    if (req.url === '/api/rewrite-selection') {
+      let body = ''; for await (const chunk of req) body += chunk
+      const input = JSON.parse(body); rewriteModes.push(input.mode)
+      res.setHeader('Content-Type', 'application/json')
+      res.end(JSON.stringify({ replacement: `${input.mode}${rewriteModes.length}改写后的动作。` })); return
+    }
+    if (req.url === '/api/suggest-plot') { suggestionCalls++; res.setHeader('Content-Type', 'application/json'); if (suggestionMode === 'failed') { res.writeHead(503); res.end('{\"status\":\"failed\"}'); } else if (suggestionCalls === 1) { res.writeHead(202); res.end('{\"status\":\"generating\"}'); } else res.end('{\"status\":\"complete\",\"suggestions\":[\"下一步核对证据\",\"询问负责人\",\"追查回执\"]}'); return }
+    if (req.url.startsWith('/api/memory?')) { res.setHeader('Content-Type', 'application/json'); res.end('{"status":"complete"}'); return }
+    if (req.url === '/api/evaluate') { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify({ final_score: 90, base_score: 100, evaluations: [], feedback: '通过', reviewStatus: 'complete', needsRevision: false })); return }
+    res.setHeader('Content-Type', 'text/html'); res.end('<html lang="zh-CN"><meta charset="utf-8"><style>[role="toolbar"]{position:fixed;background:white;z-index:40}</style><div id="root"></div><script src="/bundle.js"></script></html>')
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  let browser
+  try {
+    browser = await chromium.launch({ headless: true, args: ['--no-sandbox'] })
+    const page = await browser.newPage()
+    const errors = []; page.on('pageerror', error => errors.push(error.message))
+    await page.goto(`http://127.0.0.1:${server.address().port}`)
+    await page.getByText('已完成 1/3 阶段；当前为第 2 阶段。').waitFor({ timeout: 10000 })
+    await page.getByRole('alert').filter({ hasText: '阶段连接中断' }).waitFor({ timeout: 10000 })
+    assert.equal(requests.length, 2)
+    assert.equal(requests[1].context, '铺垫。\n\n')
+    assert.equal(await page.locator('article').innerText().then(text => text.includes('对峙前半')), true)
+    await page.locator('article .prose p').nth(1).scrollIntoViewIfNeeded()
+    await page.evaluate(() => {
+      const node = document.querySelectorAll('article .prose p')[1].firstChild
+      const range = document.createRange(); range.selectNodeContents(node)
+      const selection = window.getSelection(); selection.removeAllRanges(); selection.addRange(range)
+      document.dispatchEvent(new Event('selectionchange'))
+    })
+    await page.getByRole('button', { name: '补充感官细节', exact: true }).click()
+    await page.getByRole('button', { name: '替换选中内容' }).click()
+    await page.waitForFunction(() => (localStorage.getItem('novel-draft:00000000-0000-4000-8000-000000000001') || '').includes('sensory1改写后的动作。'))
+    await page.reload()
+    await page.getByRole('button', { name: '继续当前阶段' }).first().click()
+    await page.waitForFunction(() => JSON.parse(localStorage.getItem('cloudDraft') || 'null')?.revision >= 1, null, { timeout: 10000 })
+    await page.getByRole('button', { name: '质检并保存章节' }).waitFor({ timeout: 10000 })
+    await page.waitForFunction(() => JSON.parse(localStorage.getItem('cloudDraft') || 'null')?.content.includes('清算。'), null, { timeout: 10000 })
+    await page.waitForFunction(() => {
+      const local=JSON.parse(localStorage.getItem('novel-draft:00000000-0000-4000-8000-000000000001') || 'null');
+      const cloud=JSON.parse(localStorage.getItem('cloudDraft') || 'null');
+      return local && cloud && local.cloudRevision===cloud.revision && !local.localDirty;
+    }, null, { timeout: 10000 })
+    await page.addInitScript(() => {
+      const key='novel-draft:00000000-0000-4000-8000-000000000001';
+      const local=JSON.parse(localStorage.getItem(key));
+      local.content += '补充。'; local.cloudRevision=0; local.localDirty=true;
+      localStorage.setItem(key,JSON.stringify(local));
+    })
+    await page.reload()
+    await page.getByRole('button', { name: '质检并保存章节' }).waitFor({ timeout: 10000 })
+    assert.equal(await page.getByRole('heading', { name: '草稿版本冲突' }).count(), 0)
+    await page.waitForFunction(() => JSON.parse(localStorage.getItem('cloudDraft') || 'null')?.content.includes('清算。补充。'), null, { timeout: 10000 })
+    assert.equal(await page.getByRole('heading', { name: '草稿版本冲突' }).count(), 0)
+    await page.getByRole('button', { name: '质检并保存章节' }).click()
+    await page.getByText('本章已保存，可以继续创作。', { exact: true }).waitFor({ timeout: 10000 })
+    await page.getByRole('button', { name: '下一步核对证据' }).waitFor({ timeout: 10000 })
+    assert.ok(suggestionCalls >= 2)
+    suggestionMode = 'failed'
+    const callsBeforeFailure = suggestionCalls
+    await page.getByRole('button', { name: '剧情走向' }).click()
+    await page.getByRole('button', { name: '剧情走向' }).waitFor({ timeout: 5000 })
+    await page.waitForTimeout(1800)
+    assert.equal(suggestionCalls, callsBeforeFailure + 1, 'an explicit failure must stop suggestion polling')
+    assert.equal(await page.evaluate(() => localStorage.getItem('cloudDraft')), null)
+    assert.deepEqual(requests.map(item => item.stage), [1, 2, 2, 3])
+    assert.equal(requests[2].partial, 'sensory1改写后的动作。')
+    assert.match(requests[3].context, /对峙后半/)
+    const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('savedChapter')))
+    assert.equal(saved.sequence, 1)
+    assert.match(saved.content, /铺垫。.*sensory1改写后的动作。.*对峙后半。.*清算。/s)
+    for (const [mode, label] of [['pressure', '加重压迫感'], ['sensory', '补充感官细节'], ['show', '用具体描写呈现情绪']]) {
+      await page.locator('article .prose p').first().scrollIntoViewIfNeeded()
+      await page.evaluate(() => {
+        const node = document.querySelector('article .prose p').firstChild
+        const range = document.createRange(); range.selectNodeContents(node)
+        const selection = window.getSelection(); selection.removeAllRanges(); selection.addRange(range)
+        document.dispatchEvent(new Event('selectionchange'))
+      })
+      await page.getByRole('toolbar', { name: '划线改写工具栏' }).waitFor()
+      await page.getByRole('button', { name: label, exact: true }).click()
+      await page.getByRole('region', { name: '局部改写预览' }).waitFor()
+      await page.getByRole('button', { name: '替换选中内容' }).click()
+      await page.getByText('选中片段已替换。').waitFor()
+      assert.match(await page.evaluate(() => JSON.parse(localStorage.getItem('savedChapter')).content), new RegExp(`${mode}${rewriteModes.length}改写后的动作`))
+    }
+    assert.deepEqual(rewriteModes, ['sensory', 'pressure', 'sensory', 'show'])
+    const libraryContext = await browser.newContext()
+    const libraryPage = await libraryContext.newPage()
+    const beforeLibrary = requests.length
+    await libraryPage.goto(`http://127.0.0.1:${server.address().port}/?library`)
+    await libraryPage.getByRole('button', { name: '质检并保存章节' }).waitFor({ timeout: 12000 })
+    assert.deepEqual(requests.slice(beforeLibrary).map(item => item.stage), [1, 2, 3])
+    await libraryContext.close()
+    const conflictContext = await browser.newContext()
+    await conflictContext.addInitScript(() => {
+      const localId='00000000-0000-4000-8000-0000000000b1'
+      localStorage.setItem('cloudDraft', JSON.stringify({id:'00000000-0000-4000-8000-0000000000a1',content:'云端初版',prompt:'',sequence:1,revision:1,device_id:'other'}))
+      localStorage.setItem('novel-draft:00000000-0000-4000-8000-000000000001', JSON.stringify({id:localId,content:'本地保留的章节',prompt:'',sequence:1,cloudRevision:0,deviceId:'current',localDirty:true}))
+    })
+    const conflictPage = await conflictContext.newPage()
+    await conflictPage.goto(`http://127.0.0.1:${server.address().port}`)
+    await conflictPage.getByRole('heading', { name: '草稿版本冲突' }).waitFor()
+    await conflictPage.evaluate(() => {
+      const cloud=JSON.parse(localStorage.getItem('cloudDraft'))
+      cloud.revision=2; cloud.content='云端第二版'; localStorage.setItem('cloudDraft',JSON.stringify(cloud))
+    })
+    await conflictPage.getByRole('button', { name: '保留当前版本' }).click()
+    await conflictPage.getByText('云端第二版').waitFor()
+    await conflictPage.evaluate(() => {
+      const cloud=JSON.parse(localStorage.getItem('cloudDraft'))
+      cloud.id='00000000-0000-4000-8000-0000000000c1'; cloud.revision=1; cloud.content='另一设备的新草稿'; localStorage.setItem('cloudDraft',JSON.stringify(cloud))
+    })
+    await conflictPage.getByRole('button', { name: '保留当前版本' }).click()
+    await conflictPage.getByText('另一设备的新草稿').waitFor()
+    await conflictPage.getByRole('button', { name: '保留当前版本' }).click()
+    await conflictPage.waitForFunction(() => JSON.parse(localStorage.getItem('cloudDraft') || 'null')?.id === '00000000-0000-4000-8000-0000000000b1')
+    assert.equal(await conflictPage.getByRole('heading', { name: '草稿版本冲突' }).count(), 0)
+    await conflictContext.close()
+    const deletedContext = await browser.newContext()
+    await deletedContext.addInitScript(() => {
+      localStorage.setItem('novel-draft:00000000-0000-4000-8000-000000000001', JSON.stringify({
+        id: '00000000-0000-4000-8000-0000000000d1', content: '云端删除后留下的本地正文', prompt: '', sequence: 1,
+        cloudRevision: 2, deviceId: 'current', localDirty: true,
+      }))
+    })
+    const deletedPage = await deletedContext.newPage()
+    await deletedPage.goto(`http://127.0.0.1:${server.address().port}`)
+    await deletedPage.getByText('云端草稿已删除，本地正文仍保留。请选择重新保存或放弃。').waitFor()
+    assert.equal(await deletedPage.getByRole('heading', { name: '草稿版本冲突' }).count(), 0)
+    await deletedPage.getByRole('button', { name: '重试保存', exact: true }).first().click()
+    await deletedPage.waitForFunction(() => JSON.parse(localStorage.getItem('cloudDraft') || 'null')?.content === '云端删除后留下的本地正文')
+    await deletedContext.close()
+    const savedConflictContext = await browser.newContext()
+    await savedConflictContext.addInitScript(() => {
+      localStorage.setItem('cloudDraft', JSON.stringify({ id: '00000000-0000-4000-8000-0000000000e2', content: '另一标签页的新草稿', prompt: '', sequence: 2, revision: 3, device_id: 'other' }))
+      localStorage.setItem('novel-draft:00000000-0000-4000-8000-000000000001', JSON.stringify({
+        id: '00000000-0000-4000-8000-0000000000e1', content: '已经保存的本地正文', prompt: '', sequence: 1,
+        cloudRevision: 2, deviceId: 'current', localDirty: false, cleanupPending: true, syncChoiceRequired: true,
+      }))
+    })
+    const savedConflictPage = await savedConflictContext.newPage()
+    await savedConflictPage.goto(`http://127.0.0.1:${server.address().port}`)
+    await savedConflictPage.getByText('已经保存的本地正文').waitFor()
+    await savedConflictPage.getByText('章节正文已保存，但云端草稿已有新版本。').waitFor()
+    assert.equal(await savedConflictPage.getByRole('heading', { name: '草稿版本冲突' }).count(), 0)
+    await savedConflictContext.close()
+    const vanishedContext = await browser.newContext()
+    await vanishedContext.addInitScript(() => {
+      localStorage.setItem('cloudDraft', JSON.stringify({ id: '00000000-0000-4000-8000-0000000000f2', content: '云端其他正文', prompt: '', sequence: 1, revision: 2, device_id: 'other' }))
+      localStorage.setItem('novel-draft:00000000-0000-4000-8000-000000000001', JSON.stringify({
+        id: '00000000-0000-4000-8000-0000000000f1', content: '冲突中的本地正文', prompt: '', sequence: 1,
+        cloudRevision: 1, deviceId: 'current', localDirty: true,
+      }))
+    })
+    const vanishedPage = await vanishedContext.newPage()
+    await vanishedPage.goto(`http://127.0.0.1:${server.address().port}`)
+    await vanishedPage.getByRole('heading', { name: '草稿版本冲突' }).waitFor()
+    await vanishedPage.evaluate(() => localStorage.removeItem('cloudDraft'))
+    await vanishedPage.getByRole('button', { name: '保留当前版本' }).click()
+    await vanishedPage.getByText('云端草稿已删除，本地正文仍保留。请选择重新保存或放弃。').waitFor()
+    assert.equal(await vanishedPage.getByRole('heading', { name: '草稿版本冲突' }).count(), 0)
+    await vanishedPage.getByText('冲突中的本地正文').waitFor()
+    await vanishedContext.close()
+    assert.deepEqual(errors, [])
+    console.log('PASS: staged recovery, selection actions, saved chapter replacement, and repeated cross-ID draft conflicts')
+  } finally { if (browser) await browser.close(); server.closeAllConnections(); server.close() }
+})().catch(error => { console.error(error); process.exitCode = 1 })

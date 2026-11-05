@@ -7,110 +7,77 @@ export type StoryStarter = {
   opening: string
 }
 
-// Original starter examples; these are not imported from the user's ChatGPT history.
-export const storyStarters: StoryStarter[] = [
-  {
-    id: 'late-reflection',
-    title: '迟到的反省',
-    genre: '职场 · 惩戒',
-    hook: '搞砸了项目，你被叫到了他的私人办公室。',
-    background: '现代职场。采用角色卡中的人物身份，以主角犯下严重工作失误为背景。重点描写上下级之间转变为严厉管教的张力。',
-    opening: '距离下班已经过去两个小时，主角站在私人办公室的红木办公桌前，连呼吸都不敢用力。项目搞砸的后果比预想的还要严重。桌上放着一份重做的数据，旁边是一把从不轻易拿出来的戒尺。“规矩忘了吗？”他头也没抬，语气平静得让人发指。',
-  },
-  {
-    id: 'first-offline',
-    title: '第一次线下',
-    genre: '圈内 · 试脚',
-    hook: '网聊了三个月的严主，现实中竟然是你的直系上司。',
-    background: '现代都市，涉及圈内社交。主角是一个在现实中压抑、在网络上寻找寄托的被动。重点刻画身份掉马的尴尬与刺激。',
-    opening: '推开私人包间的门，主角以为会见到那个在网上对自己极其严苛的Dom。然而，坐在沙发上悠然品茶的人，竟然是白天刚把自己方案批得体无完肤的顶头上司。对方拍了拍身边的位置：“过来，我们先把白天的账算算，再谈圈里的规矩。”',
-  },
-  {
-    id: 'club-rules',
-    title: '俱乐部的规矩',
-    genre: '圈内 · 调教',
-    hook: '误入圈内顶尖俱乐部，你打破了最不该打破的规矩。',
-    background: '一家隐秘的高端SP俱乐部。主角因好奇或意外闯入，却不慎触犯了主理人定下的铁律。',
-    opening: '走廊尽头的门被推开，嘈杂声瞬间消失。主角打碎了那套名贵的茶具，而在场所有人都用一种怜悯的眼神看过来。主理人拨开人群走到主角面前，温柔地笑了一下：“在这个场子里，犯错是要挨罚的。你是想自己去刑房领罚，还是让我亲自教你规矩？”',
-  },
-  {
-    id: 'runaway-brat',
-    title: '离家出走的Brat',
-    genre: '日常 · 管教',
-    hook: '惹了天大的祸后，你试图逃跑，却被堵在了火车站。',
-    background: '日常同居生活，主被动关系已经确立。主角是Brat属性，习惯用惹祸来试探底线。',
-    opening: '检票口就在眼前，主角拖着行李箱，心里还存着最后一丝侥幸。然而，一只熟悉的手按在了箱子上。回过头，只看到对方冷得结冰的眼神。“跑啊，怎么不跑了？”对方的声音压得很低，“是不是觉得，只要跑出门，家法就落不到你身上了？”',
-  },
-  {
-    id: 'reunion-discipline',
-    title: '久别重逢的家法',
-    genre: '都市 · 重逢',
-    hook: '多年未见，他说的第一句话是：“当年的规矩，都忘干净了吗？”',
-    background: '故事发生在一座沿海城市。两位成年主角曾因一场误会解除主被动关系，多年后因偶然事件重逢。',
-    opening: '暴雨让末班车停运。主角站在车站檐下，瑟瑟发抖。一辆黑色的轿车停在面前，车窗降下，露出那张曾让主角敬畏到骨子里的侧脸。对方看着主角淋湿的狼狈样，冷冷地开口：“当初一气之下解除了契约，现在遇到麻烦，还不是只能站在雨里哭。上车，回家挨顿打，这件事我替你平。”',
-  },
-  {
-    id: 'crossed-lines',
-    title: '逾越的界限',
-    genre: '师徒 · 规矩',
-    hook: '你以为你们只是普通的师徒，直到那把戒尺落在了你的身后。',
-    background: '成人教育或传统技艺背景。主角是 25 岁、天赋异禀但桀骜不驯的成年学员，对方是 32 岁、圈内外都极具声望的导师。',
-    opening: '主角把修改了无数遍依然不及格的论文/图纸重重地拍在桌上，试图反抗这种窒息的控制。导师静静地看了一会儿，没有像往常那样讲道理，而是拉开了抽屉，拿出一把带着岁月痕迹的戒尺。“看来口头说教已经没用了。去把门锁上，然后趴过来。”',
-  },
-  {
-    id: 'company-rules',
-    title: '静室里的规矩',
-    genre: '职场 · 规则',
-    hook: '合伙人违反了共同约定，被连夜叫回私人会所复盘。',
-    background: '两位年满 30 岁、无亲属关系的企业合伙人，自愿建立了有明确边界与安全词的主被动关系。',
-    opening: '静室的青砖地泛着凉意。年长合伙人坐在太师椅上拨弄茶盖，平静提醒对方可以随时使用安全词：“先复述边界，再决定是否按约定领罚。”',
-  },
-  {
-    id: 'infirmary-shame',
-    title: '诊所外的约定',
-    genre: '都市 · 边界',
-    hook: '包扎结束后，私人医生伴侣拿出了你们共同写下的边界清单。',
-    background: '主角 25 岁，私人医生伴侣 34 岁；双方严格区分医疗诊疗与私人关系，并事先约定安全词。',
-    opening: '伤口处理完毕，两人离开诊疗区回到家中。年长伴侣拿出共同写下的边界清单，先问主角是否清醒、自愿，再讨论隐瞒伤情的后果。',
-  },
-  {
-    id: 'brat-scheme',
-    title: '绿茶的阴谋',
-    genre: '年下 · 故意犯错',
-    hook: '他明明是故意搞砸的，却红着眼睛主动把戒尺递到了你手里。',
-    background: '职场或日常，25 岁的男主（Brat 属性）故意惹恼 32 岁、无亲属关系的年长女上司。',
-    opening: '重要的客户资料被全部删除，肇事者却拿着双方共同制定的边界清单来道歉。他眼眶微红，却仍先认真确认：“我现在是清醒和自愿的。你愿意按我们约定的方式陪我复盘吗？”',
-  },
-  {
-    id: 'officer-discipline',
-    title: '教官的复盘',
-    genre: '伴侣 · 军纪',
-    hook: '训练营结业后，你隐瞒伤情的事被年长伴侣发现。',
-    background: '两位无亲属关系的成年伴侣，一方 35 岁、军旅出身，另一方 28 岁；双方事先约定边界和安全词。',
-    opening: '隐瞒伤情的记录被放在茶几上。年长伴侣没有碰任何道具，只先问：“你现在清醒、自愿，也记得安全词吗？”得到肯定回答后，他才示意对方坐下复盘。',
-  },
-  {
-    id: 'contract-trap',
-    title: '合同条款',
-    genre: '金主 · 认主',
-    hook: '签下那份私人助理合同时，你没注意到背面附加的惩戒条款。',
-    background: '总裁与助理，隐藏的Dom/Sub契约。',
-    opening: '“第一天上班就迟到半小时。”总裁坐在老板椅上，将那份合同翻到了最后一页推过来，“按照附加的第三条规矩，迟到一分钟，戒尺一下。现在，过来把裤子褪了。”主角看着那白纸黑字的“自愿接受全方面惩戒管教”，瞬间白了脸。',
-  },
-  {
-    id: 'shame-reflection',
-    title: '晾臀反省',
-    genre: '日常 · 羞耻',
-    hook: '犯错后，你被勒令光着屁股在墙角站满半个小时才准领罚。',
-    background: '日常同居生活，主被动关系。极其注重惩戒前的心理施压和羞耻感。',
-    opening: '厚重的窗帘紧闭，室内静得能听见呼吸声。主角下半身不着寸缕，面朝墙角罚站，双腿因为极度的羞耻和恐惧而微微发抖。身后的沙发上，对方正慢条斯理地用湿巾擦拭着皮拍：“还有十分钟。站直了，手不许去遮挡。”',
-  }
-]
+const localizedStoryStarters: Record<string, StoryStarter[]> = {
+  zh: [
+    {
+      id: 'late-reflection',
+      title: '迟到的反省',
+      genre: '职场 · 惩戒',
+      hook: '搞砸了项目，你被叫到了他的私人办公室。',
+      background: '现代职场与私人管教的交织。主角与对方表面是上下级，实际上存在着深厚的“严师高徒”或“私人管教/监护”契约。这种管教关系是双方默认且长期存在的，并非职场霸凌。重点描写在关上门后，职场身份褪去，转变为纯粹而严厉的私人管教时的张力，以及“天下的好都是管出来的”这种隐秘的羁绊。',
+      opening: '距离下班已经过去两个小时，偌大的办公区空无一人。主角站在私人办公室的红木办公桌前，连呼吸都不敢用力。项目搞砸的后果比预想的还要严重。桌上放着一份重做的数据，旁边是一把从不轻易拿出来的戒尺。这是他们之间心照不宣的底线——出了职场的篓子，关起门来按私人的规矩清算。“规矩忘了吗？”他头也没抬，语气平静得让人发指。',
+    },
+    {
+      id: 'family-rules',
+      title: '家规森严',
+      genre: '家庭 · 长幼',
+      hook: '因为撒谎逃课，你被长辈要求拿家法。',
+      background: '现代家庭。长辈极其注重家教与规矩。主角聪明却叛逆，这次触碰了底线。',
+      opening: '暴雨倾盆的晚上，主角湿透的衣服还没换下，就被叫进了书房。长辈手里端着茶，眼神却没有丝毫温度：“去把家法请出来。今天不说清楚你去了哪里，就不用睡了。”',
+    }
+  ],
+  'zh-TW': [
+    {
+      id: 'late-reflection',
+      title: '遲到的反省',
+      genre: '職場 · 懲戒',
+      hook: '搞砸了項目，你被叫到了他的私人辦公室。',
+      background: '現代職場。採用角色卡中的人物身份，以主角犯下嚴重工作失誤為背景。重點描寫上下級之間轉變為嚴厲管教的張力。',
+      opening: '距離下班已經過去兩個小時，主角站在私人辦公室的紅木辦公桌前，連呼吸都不敢用力。項目搞砸的後果比預想的還要嚴重。桌上放著一份重做的數據，旁邊是一把從不輕易拿出來的戒尺。「規矩忘了嗎？」他頭也沒抬，語氣平靜得讓人發指。',
+    },
+    {
+      id: 'family-rules',
+      title: '家規森嚴',
+      genre: '家庭 · 長幼',
+      hook: '因為撒謊逃課，你被長輩要求拿家法。',
+      background: '現代家庭。長輩極其注重家教與規矩。主角聰明卻叛逆，這次觸碰了底線。',
+      opening: '暴雨傾盆的晚上，主角濕透的衣服還沒換下，就被叫進了書房。長輩手裡端著茶，眼神卻沒有絲毫溫度：「去把家法請出來。今天不說清楚你去了哪裡，就不用睡了。」',
+    }
+  ],
+  en: [
+    {
+      id: 'late-reflection',
+      title: 'Late Reflection',
+      genre: 'Corporate · Discipline',
+      hook: 'You messed up the project and were called into their private office.',
+      background: 'Modern workplace. The protagonist made a severe mistake, transitioning the dynamic from standard workplace to strict discipline.',
+      opening: 'It was two hours past closing. The protagonist stood rigidly before the heavy mahogany desk. The consequence of the ruined project was severe. Beside the rejected data report lay the wooden ruler. "Have you forgotten the rules?" The mentor asked, not even looking up. The calm tone was terrifying.',
+    },
+    {
+      id: 'family-rules',
+      title: 'Strict Family',
+      genre: 'Family · Matriarch',
+      hook: 'Caught skipping class and lying about it, you are summoned.',
+      background: 'Modern family setting. The elder values strict household rules. The protagonist is clever but rebellious.',
+      opening: 'The stormy night had soaked the protagonist to the bone, but there was no time to change before being summoned to the study. The elder sat calmly, holding a cup of tea, but their eyes were freezing. "Bring the ruler. Until you explain exactly where you were today, no one is sleeping."',
+    }
+  ]
+}
 
-export function composeStoryPremise(background: string, characterCards: string, opening: string) {
+export function getStoryStarters(locale: string = 'zh'): StoryStarter[] {
+  return localizedStoryStarters[locale] || localizedStoryStarters['zh'] || localizedStoryStarters['en']
+}
+
+export function composeStoryPremise(background: string, characterCards: string, opening: string, locale: string = 'zh') {
+  const isZh = locale === 'zh' || locale === 'zh-TW'
+  const isTraditional = locale === 'zh-TW'
   return [
-    background.trim() && `[故事背景与补充要求]\n${background}`,
-    characterCards.trim() && `[角色卡原文]\n${characterCards}`,
-    opening.trim() && `[第一章开场]\n${opening}`,
-  ].filter(Boolean).join('\n\n')
+    isTraditional ? '[基本設定]' : isZh ? '[基本设定]' : '[Basic Setting]',
+    background.trim(),
+    '',
+    characterCards.trim() && (isTraditional ? `[角色卡原文]\n${characterCards}` : isZh ? `[角色卡原文]\n${characterCards}` : `[Character Cards]\n${characterCards}`),
+    characterCards.trim() && '',
+    isTraditional ? '[開場要求]' : isZh ? '[开场要求]' : '[Opening Instruction]',
+    opening.trim(),
+  ].filter(line => Boolean(line)).join('\n')
 }

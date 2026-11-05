@@ -1,0 +1,47 @@
+import { z } from 'zod'
+import { createClient } from '@/utils/supabase/server'
+
+export const runtime = 'nodejs'
+const noStore = { 'Cache-Control': 'no-store' }
+
+const statusSchema = z.object({ storyId: z.string().uuid(), sequence: z.number().int().positive() })
+
+const requestSchema = z.object({
+  storyId: z.string().uuid(),
+  sequence: z.number().int().positive(),
+  content: z.string().min(10).max(50000),
+})
+
+// Memory is updated by the queued worker after the chapter is saved.
+// Older clients can use this endpoint to inspect the durable processing state.
+export async function GET(request: Request) {
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) return new Response('请先登录。', { status: 401 })
+  const url = new URL(request.url)
+  const parsed = statusSchema.safeParse({ storyId: url.searchParams.get('storyId'), sequence: Number(url.searchParams.get('sequence')) })
+  if (!parsed.success) return Response.json({ error: 'INVALID_REQUEST' }, { status: 400, headers: noStore })
+  const { storyId, sequence } = parsed.data
+  const { data: story } = await supabase.from('stories').select('last_memory_sequence').eq('id', storyId).eq('user_id', user.id).single()
+  if (!story) return Response.json({ error: 'STORY_NOT_FOUND' }, { status: 404, headers: noStore })
+  const { data: segment } = await supabase.from('story_segments').select('id').eq('story_id', storyId).eq('sequence', sequence).maybeSingle()
+  if (!segment) return Response.json({ error: 'CHAPTER_NOT_SAVED' }, { status: 404, headers: noStore })
+  if (story.last_memory_sequence >= sequence) return Response.json({ status: 'complete' }, { headers: noStore })
+  const { data: failed } = await supabase.from('memory_jobs').select('sequence').eq('story_id', storyId)
+    .lte('sequence', sequence).eq('status', 'failed').order('sequence').limit(1).maybeSingle()
+  return Response.json(failed ? { status: 'failed', failedSequence: failed.sequence } : { status: 'pending' }, { headers: noStore })
+}
+
+export async function POST(request: Request) {
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) return new Response('请先登录。', { status: 401 })
+  const parsed = requestSchema.safeParse(await request.json().catch(() => null))
+  if (!parsed.success) return Response.json({ error: 'INVALID_REQUEST' }, { status: 400 })
+  const { storyId, sequence, content } = parsed.data
+  const { data: story } = await supabase.from('stories').select('id, last_memory_sequence').eq('id', storyId).eq('user_id', user.id).single()
+  if (!story) return Response.json({ error: 'STORY_NOT_FOUND' }, { status: 404 })
+  const { data: segment } = await supabase.from('story_segments').select('id, content').eq('story_id', storyId).eq('sequence', sequence).maybeSingle()
+  if (!segment || segment.content !== content) return Response.json({ error: 'CHAPTER_NOT_SAVED' }, { status: 409 })
+  return Response.json({ success: story.last_memory_sequence >= sequence, status: story.last_memory_sequence >= sequence ? 'complete' : 'pending' })
+}

@@ -1,0 +1,114 @@
+'use server'
+
+import { createClient } from '@/utils/supabase/server'
+import { redirect } from 'next/navigation'
+import { getStoryStarters, composeStoryPremise } from '@/lib/story-starters'
+import { buildQuickStory } from '@/lib/quick-story-presets'
+import { z } from 'zod'
+import { defaultSerialState } from '@/lib/serial-continuity'
+
+import { getTranslations } from 'next-intl/server'
+
+async function createStoryRecord(formData: FormData): Promise<{ id: string } | { error: string }> {
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+
+  const language = String(formData.get('language') || 'zh')
+  const t = await getTranslations({ locale: ['zh', 'zh-TW', 'en'].includes(language) ? language : 'zh', namespace: 'Actions.CreateStory' })
+
+  if (!user) return { error: t('loginRequired') }
+  if (String(formData.get('adult_terms')) !== '2026-09-21') return { error: t('acceptTerms') }
+
+  const mode = String(formData.get('creationMode') || 'advanced')
+  if (mode !== 'quick' && mode !== 'advanced' && mode !== 'tag') return { error: t('invalidMode') }
+  if (!['zh', 'zh-TW', 'en'].includes(language)) return { error: t('invalidMode') }
+  const requestedId = formData.get('storyId')
+  if (requestedId && !z.string().uuid().safeParse(requestedId).success) return { error: t('createFailed') }
+  
+  let title = String(formData.get('title') || '').trim()
+  let background = String(formData.get('premise') || '')
+  let characterCards = String(formData.get('characterCards') || '')
+  let opening = String(formData.get('opening') || '')
+  const starterId = String(formData.get('starterId') || '')
+  const pairingId = String(formData.get('pairingId') || '')
+  const styleId = String(formData.get('styleId') || '')
+  const elementIds = formData.getAll('elementIds').map(String)
+  const notes = String(formData.get('notes') || '').trim()
+  const storyLength = String(formData.get('storyLength') || 'long')
+  
+  if (mode === 'quick') {
+    const preset = buildQuickStory(pairingId, styleId, elementIds, language)
+    if (!preset) return { error: t('invalidQuickOptions') }
+    title = title || preset.title
+    const notesLabel = language === 'zh-TW' ? '使用者補充偏好' : language === 'en' ? 'Additional user preferences' : '用户补充偏好'
+    background = preset.background + (notes ? `\n\n[${notesLabel}]\n${notes}` : '')
+    characterCards = ''
+    opening = preset.opening
+  } else if (mode === 'tag') {
+    const { buildTagStoryPrompt, tagCategories } = await import('@/lib/tag-story-presets')
+    const tagIds = formData.getAll('tagIds').map(String)
+    const validTags = new Set(tagCategories.flatMap(category => category.options.map(option => option.id)))
+    if (tagIds.some(id => !validTags.has(id)) || tagCategories.some(category => !category.multiSelect && category.options.filter(option => tagIds.includes(option.id)).length > 1)) return { error: t('invalidQuickOptions') }
+    title = title || t('defaultTagTitle')
+    background = buildTagStoryPrompt(tagIds, title, notes)
+    characterCards = ''
+    opening = ''
+  }
+  const premise = composeStoryPremise(background, characterCards, opening, language)
+  if (title.length > 200 || !['long', 'short'].includes(storyLength)) return { error: t('missingFields') }
+  if (!title || !premise) return { error: t('missingFields') }
+  if ([...premise].length > 40000) return { error: t('premiseTooLong') }
+
+  const { error: termsError } = await supabase.from('adult_terms_acceptances').upsert({ user_id: user.id, terms_version: '2026-09-21', accepted_at: new Date().toISOString() })
+  if (termsError) return { error: t('termsSaveFailed') }
+
+  const starters = getStoryStarters(language)
+  const { data, error } = await supabase
+    .from('stories')
+    .insert([
+      {
+        ...(requestedId ? { id: String(requestedId) } : {}),
+        title,
+        premise,
+        user_id: user.id,
+        settings: {
+          creationMode: mode,
+          storyLength,
+          ...(mode === 'quick' ? { pairingId, styleId, elementIds, notes } : {}),
+          ...(mode === 'tag' ? { tagIds: formData.getAll('tagIds').map(String), notes } : {}),
+          characterCards,
+          opening,
+          background,
+          starterId: mode === 'advanced' && starters.some(starter => starter.id === starterId) ? starterId : null,
+          language,
+          serialState: defaultSerialState(opening, premise),
+        },
+      }
+    ])
+    .select()
+    .single()
+
+  if (requestedId && (error || !data)) {
+    const { data: existing } = await supabase.from('stories').select('id, title, premise, settings')
+      .eq('id', String(requestedId)).eq('user_id', user.id).maybeSingle()
+    if (existing?.title === title && existing.premise === premise && existing.settings?.language === language) return { id: existing.id }
+  }
+
+  if (error || !data) {
+    console.error('Error creating story', error)
+    return { error: t('createFailed') }
+  }
+
+  return { id: data.id }
+}
+
+export async function createStoryForGeneration(formData: FormData) {
+  return createStoryRecord(formData)
+}
+
+export async function createStory(_previousState: { error: string }, formData: FormData) {
+  const result = await createStoryRecord(formData)
+  if ('error' in result) return result
+  const language = String(formData.get('language') || 'zh')
+  redirect(`/${language}/stories/${result.id}?init=multi`)
+}

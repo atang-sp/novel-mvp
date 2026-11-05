@@ -1,20 +1,21 @@
-import { generateObject } from 'ai'
-import { z } from 'zod'
+import { generateText } from 'ai'
 import { getSupabaseAdmin } from '@/lib/supabase-admin'
 import { getAiModel } from '@/lib/ai-provider'
+import { applySerialDelta, auditSerialChapter, canonicalizeSerialDelta, defaultSerialState, discardUnsupportedDelta, inspectChapter, mergeSerialState, normalizeSerialDeltaShape, parseJsonObject, serialExtractionPrompt, SerialDeltaSchema, SerialStateSchema } from '@/lib/serial-continuity'
+import { hasEarlierParagraph } from '@/lib/paragraph-summary'
+import { appendChapterOutline, memoryLoreContext, recentOutline } from '@/lib/memory-context'
 
 export const runtime = 'nodejs'
-export const maxDuration = 60
+export const maxDuration = 120
 
-const resultSchema = z.object({
-  chapterTitle: z.string().max(100).optional(),
-  updatedOutline: z.string().max(4000),
-  loreCards: z.array(z.object({
-    name: z.string().min(1).max(100), aliases: z.array(z.string().max(100)).max(20),
-    category: z.enum(['character', 'item', 'location', 'rule']), content: z.string().min(1).max(10000),
-    entity_state: z.record(z.string(), z.unknown()).optional(),
-  })).max(30),
-})
+async function wakeWorkerForNextJob(admin: ReturnType<typeof getSupabaseAdmin>) {
+  try {
+    const { error } = await admin.rpc('wake_memory_worker_if_runnable')
+    if (error) console.error('[memory.worker.wake]', error.message)
+  } catch (error) {
+    console.error('[memory.worker.wake]', error instanceof Error ? error.message : 'unknown')
+  }
+}
 
 export async function POST(request: Request) {
   const expected = process.env.CRON_SECRET
@@ -23,10 +24,14 @@ export async function POST(request: Request) {
   const admin = getSupabaseAdmin()
   const [{ data: pendingRefunds }, { data: staleReservations }, { data: staleRunning }] = await Promise.all([
     admin.from('generation_requests').select('id').eq('status', 'refund_pending').limit(20),
-    admin.from('generation_requests').select('id').eq('status', 'reserved').lt('reserved_at', new Date(Date.now() - 10 * 60 * 1000).toISOString()).limit(20),
+    admin.from('generation_requests').select('id, user_id, batch_id').eq('status', 'reserved').lt('reserved_at', new Date(Date.now() - 10 * 60 * 1000).toISOString()).limit(20),
     admin.from('generation_requests').select('id, output_started').eq('status', 'running').lt('started_at', new Date(Date.now() - 10 * 60 * 1000).toISOString()).limit(20),
   ])
-  const refunds = [...(pendingRefunds || []), ...(staleReservations || [])]
+  const refunds = pendingRefunds || []
+  for (const refund of staleReservations || []) {
+    const { data, error } = await admin.rpc('refund_reserved_generation', { p_request_id: refund.id, p_user_id: refund.user_id, p_batch_id: refund.batch_id, p_error_code: 'stale_reservation_reconciled' })
+    if (error || data === 'refund_pending') console.error('[credits.reservation-reconciliation.failed]', { requestId: refund.id, error: error?.message || 'refund_pending' })
+  }
   for (const refund of refunds) {
     const { data, error } = await admin.rpc('settle_generation', { p_request_id: refund.id, p_had_output: false, p_error_code: 'compensation_retry' })
     if (error || data === 'refund_pending') console.error('[credits.compensation.failed]', { requestId: refund.id, error: error?.message || 'refund_pending' })
@@ -38,35 +43,65 @@ export async function POST(request: Request) {
   const { data: jobs, error: claimError } = await admin.rpc('claim_memory_job')
   if (claimError) return Response.json({ error: 'CLAIM_FAILED' }, { status: 500 })
   const job = jobs?.[0]
-  if (!job) return Response.json({ processed: 0, compensationAttempts: refunds.length + (staleRunning?.length || 0) })
+  if (!job) return Response.json({ processed: 0, compensationAttempts: refunds.length + (staleReservations?.length || 0) + (staleRunning?.length || 0) })
 
   try {
     const [{ data: story, error: storyError }, { data: segment, error: segmentError }, { data: lore, error: loreError }] = await Promise.all([
-      admin.from('stories').select('long_term_outline, last_memory_sequence').eq('id', job.story_id).single(),
+      admin.from('stories').select('premise, long_term_outline, last_memory_sequence, settings').eq('id', job.story_id).single(),
       admin.from('story_segments').select('id, content, sequence').eq('id', job.segment_id).eq('story_id', job.story_id).single(),
-      admin.from('lore_cards').select('name, aliases, category, content, entity_state').eq('story_id', job.story_id),
+      admin.from('lore_cards').select('name, aliases, category, content, entity_state, pinned').eq('story_id', job.story_id),
     ])
     if (storyError || segmentError || loreError || !story || !segment) throw new Error('Memory source data is missing')
     if (segment.sequence !== story.last_memory_sequence + 1) throw new Error('Out-of-order memory job')
+    
+    const settings = story.settings as Record<string, unknown>
+    const parsedState = SerialStateSchema.safeParse(settings?.serialState)
+    const priorState = parsedState.success ? parsedState.data : defaultSerialState(String(settings?.opening || ''), story.premise || '')
+    const { data: earlier, error: earlierError } = await admin.from('story_segments').select('content').eq('story_id', job.story_id).lt('sequence', segment.sequence).order('sequence', { ascending: false }).limit(1)
+    if (earlierError) throw new Error('Earlier chapters unavailable')
+    const priorContent = earlier?.[0]?.content || ''
+    const preflight = inspectChapter(segment.content, priorState, segment.sequence, priorContent ? [priorContent] : [])
+    if (preflight.some(item => item.blocking)) throw new Error(`Continuity blocked: ${JSON.stringify(preflight)}`)
+    if (await hasEarlierParagraph(admin, job.story_id, segment.sequence, segment.content)) throw new Error('Continuity blocked: REPEATED_PARAGRAPH')
+    
     const provider = await getAiModel()
-    const { object } = await generateObject({
+    const extraction = await generateText({
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      model: provider.model as any, schema: resultSchema,
-      system: '提取小说章节中对后续连续性有影响的事实。所有人物均应是明确的成年人。不要扩写正文。',
-      prompt: `当前大纲：\n${story.long_term_outline || '无'}\n\n当前设定：\n${JSON.stringify(lore || [])}\n\n第 ${segment.sequence} 章：\n${segment.content}`,
+      model: provider.model as any,
+      system: '你是小说事实编辑。仅输出与指定字段一致的 JSON 对象，不要解释或 Markdown。先阅读既有大纲、记忆和全书档案；旧事实在没有正文证据推翻时保留。',
+      prompt: `[近期大纲]\n${recentOutline(story.long_term_outline) || '无'}\n[用户设定卡]\n${memoryLoreContext(lore || [])}\n${serialExtractionPrompt(priorState, segment.sequence, segment.content)}${job.last_error ? `\n[上次提取失败，必须修正]\n${String(job.last_error).slice(0, 500)}` : ''}`,
+      abortSignal: AbortSignal.timeout(110000),
+      maxOutputTokens: 4500,
+      maxRetries: 0,
     })
+    console.info('[ai.memory.finish]', { jobId: job.id, provider: provider.provider, model: provider.modelName, finishReason: extraction.finishReason, usage: extraction.usage })
+    const delta = discardUnsupportedDelta(
+      canonicalizeSerialDelta(SerialDeltaSchema.parse(normalizeSerialDeltaShape(parseJsonObject(extraction.text))), segment.sequence, segment.content),
+      priorState, segment.sequence, segment.content)
+    const merged = mergeSerialState(priorState, applySerialDelta(priorState, delta), segment.sequence, segment.content)
+    if (merged.issues.some(item => item.blocking)) throw new Error(`Memory conflict: ${JSON.stringify(merged.issues)}`)
+    const chapterIssues = auditSerialChapter(merged.state, segment.sequence, segment.content, priorContent)
+    if (chapterIssues.some(item => item.blocking)) throw new Error(`Book audit blocked: ${JSON.stringify(chapterIssues)}`)
+    const loreCards = [
+      ...merged.state.characters.map(item => ({ name: item.name, aliases: item.aliases, category: 'character', content: item.role, entity_state: { source: 'memory-worker', identityId: item.id, physicalState: item.physicalState, mentalState: item.mentalState, evidence: item.evidence, stateEvidence: item.stateEvidence, aliasEvidence: item.aliasEvidence } })),
+      ...merged.state.facts.map(item => ({ name: `事实:${item.key}`.slice(0, 100), aliases: [], category: 'rule', content: item.value, entity_state: { source: 'memory-worker', evidence: item.evidence } })),
+      { name: '全书连续性档案', aliases: [], category: 'rule', content: '全书叙述人称、角色身份、时间线、承诺与逐章计划。', entity_state: merged.state },
+    ]
+    const updatedOutline = appendChapterOutline(story.long_term_outline, segment.sequence, delta.facts.map(item => item.value))
+    const chapterTitle = priorState.chapterPlans.find(item => item.chapter === segment.sequence)?.objective || ''
 
     // Single atomic commit: lore cards + chapter title + outline + job status
     const { error: commitError } = await admin.rpc('commit_memory_job', {
       p_job_id: job.id,
       p_story_id: job.story_id,
       p_segment_id: job.segment_id,
-      p_lore_cards: JSON.stringify(object.loreCards),
-      p_chapter_title: object.chapterTitle || '',
-      p_updated_outline: object.updatedOutline,
+      p_lore_cards: loreCards,
+      p_chapter_title: chapterTitle,
+      p_updated_outline: updatedOutline,
       p_expected_sequence: segment.sequence,
     })
     if (commitError) throw new Error(`Atomic commit failed: ${commitError.message}`)
+    await wakeWorkerForNextJob(admin)
     return Response.json({ processed: 1, jobId: job.id })
   } catch (error) {
     const message = error instanceof Error ? error.message.slice(0, 500) : 'unknown error'
@@ -77,6 +112,7 @@ export async function POST(request: Request) {
       next_attempt_at: new Date(Date.now() + delaySeconds * 1000).toISOString(), updated_at: new Date().toISOString(),
     }).eq('id', job.id).eq('status', 'running')
     if (retryError) console.error('[memory.retry.failed]', { jobId: job.id, error: retryError.message })
+    else await wakeWorkerForNextJob(admin)
     console.error('[memory.job.failed]', { jobId: job.id, attempt: job.attempts, error: message })
     return Response.json({ processed: 1, failed: true }, { status: 500 })
   }

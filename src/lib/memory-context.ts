@@ -1,0 +1,33 @@
+type LoreCard = {
+  name: string
+  aliases?: string[] | null
+  category: string
+  content: string
+  entity_state?: { source?: string } | null
+  pinned?: boolean | null
+}
+
+export function recentOutline(outline: string | null | undefined, maxChars = 4000): string {
+  if (!outline) return ''
+  if (outline.length <= maxChars) return outline
+  const tail = outline.slice(-maxChars)
+  const nextChapter = tail.indexOf('\n第')
+  return nextChapter >= 0 ? tail.slice(nextChapter + 1) : tail
+}
+
+export function appendChapterOutline(outline: string | null | undefined, chapter: number, facts: string[]): string {
+  const summary = facts.join('；').trim() || '本章已完成连续性检查'
+  return `${outline ? `${outline.trimEnd()}\n` : ''}第${chapter}章：${summary}`
+}
+
+export function memoryLoreContext(cards: LoreCard[], maxChars = 4000): string {
+  const selected: Pick<LoreCard, 'name' | 'aliases' | 'category' | 'content'>[] = []
+  const sorted = cards.filter(card => card.entity_state?.source !== 'memory-worker' && card.name !== '全书连续性档案')
+    .sort((left, right) => Number(!!right.pinned) - Number(!!left.pinned))
+  for (const card of sorted) {
+    const compact = { name: card.name.slice(0, 100), aliases: card.aliases?.slice(0, 10), category: card.category, content: card.content.slice(0, 1500) }
+    if (JSON.stringify([...selected, compact]).length > maxChars) continue
+    selected.push(compact)
+  }
+  return JSON.stringify(selected)
+}

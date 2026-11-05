@@ -1,0 +1,429 @@
+'use client'
+
+import React, { useState } from 'react'
+import { AlertTriangle, CheckCircle2, XCircle, RotateCcw, ChevronDown, ChevronUp, Wand2, ShieldAlert, BookOpen, Flame, Check, ChevronRight, Copy } from 'lucide-react'
+import { Button } from '@/components/ui/button'
+import type { EvalResult } from '@/lib/eval-judge'
+import { useTranslations } from 'next-intl'
+
+interface CriticPanelProps {
+  evalReport: EvalResult | null
+  isEvaluating: boolean
+  isRefining: boolean
+  canRefine: boolean
+  refineMessage?: string
+  refineFailed?: boolean
+  isOpen: boolean
+  onClose: () => void
+  onRefine: () => void
+  onReEvaluate: () => void
+  onAcceptAndSave?: () => void
+  onJumpToQuote?: (paragraph: number, quote: string) => void
+  isSaving?: boolean
+  theme?: 'paper' | 'eye' | 'night'
+}
+
+export default function CriticPanel({
+  evalReport,
+  isEvaluating,
+  isRefining,
+  canRefine,
+  refineMessage,
+  refineFailed = false,
+  isOpen,
+  onClose,
+  onRefine,
+  onReEvaluate,
+  onAcceptAndSave,
+  onJumpToQuote,
+  isSaving = false,
+  theme = 'paper'
+}: CriticPanelProps) {
+  const t = useTranslations('CriticPanel')
+  const [showAllRules, setShowAllRules] = useState(false)
+  const [isMinimized, setIsMinimized] = useState(false)
+  const isNight = theme === 'night'
+  
+  React.useEffect(() => {
+    if (isOpen) setIsMinimized(false)
+  }, [isOpen])
+
+
+  if (!isOpen) return null
+
+  if (isMinimized) {
+    return (
+      <button
+        onClick={() => setIsMinimized(false)}
+        className={`fixed top-1/2 right-0 -translate-y-1/2 z-50 p-2.5 rounded-l-xl shadow-lg border-y border-l transition-all hover:-translate-x-1 ${
+          isNight ? 'bg-stone-800 text-stone-200 border-stone-700' : 'bg-white text-stone-700 border-stone-200'
+        }`}
+        title="展开质检台"
+      >
+        <Flame className="w-5 h-5 text-rose-500 animate-pulse" />
+      </button>
+    )
+  }
+
+  const finalScore = evalReport?.final_score ?? 0
+  const isIncomplete = evalReport?.reviewStatus !== 'complete'
+  const isPassing = evalReport?.reviewStatus === 'complete' && finalScore >= 85 && !evalReport?.needsRevision
+  const violations = (evalReport?.evaluations || []).filter(e => e.violated)
+  const passings = (evalReport?.evaluations || []).filter(e => !e.violated)
+
+
+  const handleExport = () => {
+    if (!evalReport) return
+    let text = `# 质检报告 (分数: ${finalScore})\n\n`
+    if (evalReport.feedback) text += `## 主编评语\n${evalReport.feedback}\n\n`
+    if (violations.length) {
+      text += `## 扣分红线\n`
+      violations.forEach(v => text += `- [${translateRule(v.rule)}] -${v.deduction}分: ${v.detail}\n`)
+      text += '\n'
+    }
+    if (evalReport.paragraphComments && evalReport.paragraphComments.length > 0) {
+      text += `## 逐段修复建议\n`
+      ;[...evalReport.paragraphComments].sort((a, b) => a.paragraph - b.paragraph).forEach(c => {
+        text += `### 第 ${c.paragraph} 段 (${c.severity})\n`
+        if (c.quote) text += `> 原文: “${c.quote}”\n`
+        text += `**问题**: ${c.issue}\n`
+        text += `**修改建议**: ${c.suggestion}\n\n`
+      })
+    }
+    navigator.clipboard.writeText(text)
+    alert('修复意见已复制到剪贴板，方便使用其他工具迭代！')
+  }
+
+
+  const translateRule = (rule: string) => {
+    switch (rule) {
+      case '缺乏铺垫与设定': return t('ruleSetup')
+      case '逻辑与人体工学硬伤': return t('ruleErgonomics')
+      case '回避光裸': return t('ruleExposure')
+      case '脱裤太痛快/缺乏极致羞耻': return t('ruleShame')
+      case '心理描写单薄/行为降智': return t('rulePsychology')
+      case '流水账报数与注水': return t('rulePacing')
+      case '文风油腻与霸总感': return t('ruleStyle')
+      case '低俗与媚俗': return t('ruleTaste')
+      case '自我重复与复制粘贴': return t('ruleRepetition')
+      case '书面化身体用词': return t('ruleFormalBodyLanguage')
+      default: return rule
+    }
+  }
+
+  return (
+    <aside
+      id="critic-panel"
+      aria-label={t('aria')}
+      className={`fixed bottom-0 right-0 sm:bottom-6 sm:right-6 z-50 w-full sm:max-w-xl rounded-t-2xl sm:rounded-2xl border shadow-2xl backdrop-blur-xl transition-all duration-300 animate-in fade-in slide-in-from-bottom-5 ${
+        isNight
+          ? 'bg-stone-900/95 border-stone-700/80 text-stone-100 shadow-black/60'
+          : 'bg-white/95 border-stone-200/90 text-stone-800 shadow-stone-400/40'
+      }`}
+    >
+      {/* Header bar */}
+      <div className="flex items-center justify-between px-5 py-3.5 border-b border-stone-200/40 dark:border-stone-800/60 bg-gradient-to-r from-rose-500/10 via-amber-500/5 to-transparent rounded-t-2xl">
+        <div className="flex items-center gap-2.5">
+          <div className="p-1.5 rounded-lg bg-rose-500/15 text-rose-500 ring-1 ring-rose-500/30">
+            <Flame className="w-4 h-4 animate-pulse" />
+          </div>
+          <div>
+            <h3 className="text-sm font-bold tracking-tight text-stone-900 dark:text-stone-100 flex items-center gap-2">
+              <span>{t('title')}</span>
+              <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-stone-100 dark:bg-stone-800 text-stone-600 dark:text-stone-400 border border-stone-200 dark:border-stone-700">
+                {t('redLines')}
+              </span>
+            </h3>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          {evalReport && (
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={handleExport}
+              className="h-7 px-2 text-xs text-stone-500 hover:text-stone-900 dark:hover:text-stone-100"
+              title="一键导出修复意见"
+            >
+              <Copy className="w-3.5 h-3.5 mr-1" />
+              导出
+            </Button>
+          )}
+          {(!evalReport || evalReport.reviewStatus === 'incomplete') && <Button
+            id="critic-re-eval-btn"
+            variant="ghost"
+            size="sm"
+            onClick={onReEvaluate}
+            disabled={isEvaluating || isRefining || isSaving}
+            className="h-7 px-2 text-xs text-stone-500 hover:text-stone-900 dark:hover:text-stone-100"
+            title={evalReport ? t('retryParagraphComments') : t('generateParagraphComments')}
+          >
+            <RotateCcw className={`w-3.5 h-3.5 mr-1 ${isEvaluating ? 'animate-spin' : ''}`} />
+            {isEvaluating ? t('evaluatingShort') : evalReport ? t('retryParagraphComments') : t('generateParagraphComments')}
+          </Button>}
+          <button
+            type="button"
+            onClick={() => setIsMinimized(true)}
+            className="p-1.5 text-stone-400 hover:text-stone-700 dark:hover:text-stone-200 rounded-lg hover:bg-stone-100 dark:hover:bg-stone-800 transition-colors"
+            title="向右隐藏"
+          >
+            <ChevronRight className="w-4 h-4" />
+          </button>
+          <button
+            id="critic-close-btn"
+            onClick={onClose}
+            className="p-1.5 text-stone-400 hover:text-stone-700 dark:hover:text-stone-200 rounded-lg hover:bg-stone-100 dark:hover:bg-stone-800 transition-colors"
+            aria-label={t('close')}
+          >
+            ✕
+          </button>
+        </div>
+      </div>
+
+      {/* Evaluating Skeleton */}
+      {isEvaluating && (
+        <div className="p-6 text-center space-y-3">
+          <div className="inline-flex p-3 rounded-full bg-amber-500/10 text-amber-500 animate-spin">
+            <RotateCcw className="w-6 h-6" />
+          </div>
+          <p className="text-sm font-medium text-stone-700 dark:text-stone-300">
+            {t('loading')}
+          </p>
+          <div className="w-48 mx-auto bg-stone-100 dark:bg-stone-800 rounded-full h-1.5 overflow-hidden">
+            <div className="bg-gradient-to-r from-amber-500 to-rose-500 h-full w-2/3 animate-pulse rounded-full" />
+          </div>
+        </div>
+      )}
+
+      {refineMessage && (
+        <p role={refineFailed ? 'alert' : 'status'} className={`mx-5 my-3 rounded-lg border px-3 py-2 text-xs ${refineFailed ? 'border-rose-300 bg-rose-50 text-rose-800 dark:bg-rose-950/40 dark:text-rose-200' : 'border-emerald-300 bg-emerald-50 text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200'}`}>
+          {refineMessage}
+        </p>
+      )}
+
+      {!isEvaluating && !evalReport && (
+        <p className="px-5 py-4 text-sm text-stone-500 dark:text-stone-400">{t('noReport')}</p>
+      )}
+
+      {/* Main Content */}
+      {!isEvaluating && evalReport && (
+        <div className="p-5 space-y-4 max-h-[75vh] overflow-y-auto">
+          {/* Score & Verdict Banner */}
+          <div
+            className={`p-4 rounded-xl border flex items-center justify-between gap-4 transition-colors ${
+              isPassing
+                ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-950 dark:text-emerald-300'
+                : 'bg-rose-500/10 border-rose-500/30 text-rose-950 dark:text-rose-200'
+            }`}
+          >
+            <div className="space-y-1">
+              <div className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider">
+                {isPassing ? (
+                  <>
+                    <CheckCircle2 className="w-4 h-4 text-emerald-500" />
+                    <span className="text-emerald-700 dark:text-emerald-400">{t('passed', { score: finalScore })}</span>
+                  </>
+                ) : (
+                  <>
+                    <AlertTriangle className="w-4 h-4 text-rose-500" />
+                    <span className="text-rose-700 dark:text-rose-400">{isIncomplete ? t('incomplete') : violations.length ? t('violations', { score: finalScore }) : t('reviewNeedsRevision', { score: finalScore })}</span>
+                  </>
+                )}
+              </div>
+              <p className="text-xs text-stone-600 dark:text-stone-400">
+                {isPassing
+                  ? violations.length ? t('passedWithNotes', { count: violations.length }) : t('passedDescription')
+                  : isIncomplete ? evalReport.feedback : violations.length ? t('violationDescription', { count: violations.length }) : t('reviewNeedsRevisionDescription')}
+              </p>
+            </div>
+
+            {/* Score Pill */}
+            <div className="text-right shrink-0">
+              <div
+                className={`text-3xl font-extrabold tracking-tight tabular-nums ${
+                  isPassing ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'
+                }`}
+              >
+                {isIncomplete ? '—' : finalScore}
+                <span className="text-xs font-normal text-stone-400 ml-0.5">/100</span>
+              </div>
+            </div>
+          </div>
+
+          {/* Action Row */}
+          <div className="flex flex-col gap-2 pt-1">
+            {!isPassing && evalReport.reviewStatus === 'complete' && canRefine && (
+              <Button
+                id="critic-auto-refine-btn"
+                onClick={onRefine}
+                disabled={isRefining || isSaving}
+                className="w-full h-10 bg-gradient-to-r from-rose-600 via-rose-500 to-amber-600 hover:from-rose-500 hover:to-amber-500 text-white font-medium text-xs sm:text-sm shadow-md shadow-rose-500/20 transition-all active:scale-[0.98] rounded-xl flex items-center justify-center gap-2"
+              >
+                <Wand2 className={`w-4 h-4 ${isRefining ? 'animate-spin' : ''}`} />
+                {isRefining ? t('refining') : t('refine')}
+              </Button>
+            )}
+
+            {!isPassing && evalReport.reviewStatus === 'complete' && !canRefine && (
+              <p className="text-xs text-stone-500 dark:text-stone-400">{t('savedRefineHint')}</p>
+            )}
+
+            {onAcceptAndSave && (
+              <Button
+                id="critic-accept-save-btn"
+                onClick={onAcceptAndSave}
+                disabled={isRefining || isEvaluating || isSaving || !isPassing}
+                variant={isPassing ? 'default' : 'outline'}
+                className={`w-full h-10 text-xs sm:text-sm font-medium rounded-xl flex items-center justify-center gap-1.5 ${
+                  isPassing ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-md shadow-emerald-600/20' : ''
+                }`}
+              >
+                <Check className="w-4 h-4" />
+                {isSaving ? t('saving') : t('save')}
+              </Button>
+            )}
+          </div>
+
+          {evalReport.literaryScores && (
+            <div className="grid grid-cols-3 gap-2 text-center text-xs">
+              {([[t('scoreProse'), evalReport.literaryScores.prose], [t('scoreContinuity'), evalReport.literaryScores.continuity], [t('scorePlot'), evalReport.literaryScores.plotProgress]] as const).map(([label, score]) => (
+                <div key={label} className="rounded-lg border border-stone-200 p-2 dark:border-stone-700"><div>{label}</div><strong>{score}/100</strong></div>
+              ))}
+            </div>
+          )}
+          {evalReport.requestAdherence && (
+            <div className={`rounded-lg border p-3 text-xs ${evalReport.requestAdherence.followed ? 'border-emerald-300 bg-emerald-50 text-emerald-950 dark:bg-emerald-950/30 dark:text-emerald-100' : 'border-rose-300 bg-rose-50 text-rose-950 dark:bg-rose-950/30 dark:text-rose-100'}`}>
+              <strong>{t('requestAdherence')}: {evalReport.requestAdherence.followed ? t('requestFollowed') : t('requestMissed')}</strong>
+              <p className="mt-1 leading-relaxed">{evalReport.requestAdherence.detail}</p>
+            </div>
+          )}
+          {evalReport.paragraphComments && (
+            <section aria-label={t('paragraphReview')} className="space-y-2">
+              <div className="flex items-center justify-between text-xs font-semibold">
+                <span>{t('paragraphReview')}</span>
+                <span className="text-stone-500">{t('paragraphCount', { count: evalReport.paragraphComments.length })}</span>
+              </div>
+              {evalReport.paragraphComments.length > 0 && (
+                <p className="text-[11px] text-stone-500 dark:text-stone-400 bg-stone-100 dark:bg-stone-800/60 rounded px-2 py-1">
+                  💡 {t('inlineCrHint')}
+                </p>
+              )}
+              {evalReport.paragraphComments.length === 0 ? <p className="rounded-lg border p-3 text-xs text-stone-500">{t('noParagraphIssues')}</p> :
+                 [...evalReport.paragraphComments].sort((a, b) => a.paragraph - b.paragraph).map((comment, index) => (
+                  <div key={`${comment.paragraph}-${index}`} className={`rounded-lg border-l-4 p-3 text-xs ${comment.severity === 'blocking' ? 'border-rose-600 bg-rose-50 dark:bg-rose-950/30' : comment.severity === 'major' ? 'border-amber-500 bg-amber-50 dark:bg-amber-950/30' : 'border-sky-500 bg-sky-50 dark:bg-sky-950/30'}`}>
+                    <div className="mb-2 flex items-center justify-between gap-2 font-semibold">
+                      <span>{t('paragraphLabel', { number: comment.paragraph })} · {t(`severity${comment.severity[0].toUpperCase()}${comment.severity.slice(1)}` as 'severityBlocking' | 'severityMajor' | 'severityMinor')}</span>
+                      {onJumpToQuote && <button type="button" onClick={() => onJumpToQuote(comment.paragraph, comment.quote)} className="shrink-0 underline underline-offset-2">{t('jumpToText')}</button>}
+                    </div>
+                    <blockquote className="mb-2 border-l-2 border-stone-400 pl-2 text-stone-600 dark:text-stone-300">“{comment.quote}”</blockquote>
+                    <p className="mb-1 text-stone-800 dark:text-stone-100">{comment.issue}</p>
+                    <p className="text-stone-600 dark:text-stone-300"><span className="font-semibold">{t('suggestion')} </span>{comment.suggestion}</p>
+                  </div>
+                ))}
+            </section>
+          )}
+          {!!evalReport.continuityIssues?.length && (
+            <div className="rounded-lg border border-rose-300 bg-rose-50 p-3 text-xs text-rose-900 dark:bg-rose-950/30 dark:text-rose-200">
+              <strong>{t('continuityGate')}</strong>
+              <ul className="mt-2 space-y-1 list-disc pl-4">{evalReport.continuityIssues.map((issue, index) => <li key={`${issue.code}-${index}`}>{issue.code === 'MISSING_CONTEXT' ? t('missingContext') : issue.detail}{issue.evidence ? `: ${issue.evidence}` : ''}</li>)}</ul>
+            </div>
+          )}
+          {evalReport.planEvidence && (
+            <div className="rounded-lg border border-emerald-300 bg-emerald-50 p-3 text-xs text-emerald-950 dark:border-emerald-900 dark:bg-emerald-950/30 dark:text-emerald-100">
+              <strong>{t('planEvidence')}</strong>
+              <p className="mt-2"><span className="font-semibold">{t('planObjective')}:</span> “{evalReport.planEvidence.objectiveQuote}”</p>
+              {!!evalReport.planEvidence.beats.length && (
+                <ul className="mt-2 space-y-1 list-disc pl-4">{evalReport.planEvidence.beats.map((item, index) => <li key={`beat-${index}`}><span className="font-semibold">{item.beat}</span>: “{item.quote}”</li>)}</ul>
+              )}
+              {!!evalReport.planEvidence.requiredPayoffs.length && (
+                <ul className="mt-2 space-y-1 list-disc pl-4">{evalReport.planEvidence.requiredPayoffs.map((item, index) => <li key={`payoff-${index}`}><span className="font-semibold">{item.payoff}</span>: “{item.quote}”</li>)}</ul>
+              )}
+            </div>
+          )}
+
+          {/* Violations List */}
+          {violations.length > 0 && (
+            <div className="space-y-2">
+              <div className="text-xs font-semibold text-rose-500 dark:text-rose-400 flex items-center gap-1">
+                <XCircle className="w-3.5 h-3.5" />
+                <span>{t('deductions')}</span>
+              </div>
+              <div className="space-y-2">
+                {violations.map((item, idx) => (
+                  <div
+                    key={idx}
+                    className="p-3 rounded-lg bg-rose-500/5 dark:bg-rose-950/20 border border-rose-500/20 text-xs space-y-1"
+                  >
+                    <div className="flex items-center justify-between font-semibold">
+                      <span className="text-rose-700 dark:text-rose-300 flex items-center gap-1.5">
+                        <ShieldAlert className="w-3.5 h-3.5 text-rose-500" />
+                        {translateRule(item.rule)}
+                      </span>
+                      <span className="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-600 dark:text-rose-400 font-bold tabular-nums">
+                        -{item.deduction} {t('points')}
+                      </span>
+                    </div>
+                    <p className="text-stone-600 dark:text-stone-300 leading-relaxed pl-5">
+                      {item.detail}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Editor General Feedback Quote */}
+          {evalReport.feedback && (
+            <div className="p-3.5 rounded-xl bg-stone-100/70 dark:bg-stone-800/60 border border-stone-200/50 dark:border-stone-700/50 text-xs">
+              <span className="font-semibold text-stone-800 dark:text-stone-200 block mb-1">
+                💬 {t('feedback')}
+              </span>
+              <p className="italic text-stone-600 dark:text-stone-400 leading-relaxed">
+                “{evalReport.feedback}”
+              </p>
+            </div>
+          )}
+
+          {/* Collapsible Passed Rules */}
+          {passings.length > 0 && (
+            <div className="pt-1">
+              <button
+                type="button"
+                onClick={() => setShowAllRules(!showAllRules)}
+                className="w-full flex items-center justify-between py-1.5 px-2 text-xs text-stone-500 hover:text-stone-700 dark:hover:text-stone-300 transition-colors rounded"
+              >
+                <span className="flex items-center gap-1.5">
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
+                  <span>{t('passingRules', { count: passings.length })}</span>
+                </span>
+                {showAllRules ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+              </button>
+
+              {showAllRules && (
+                <div className="mt-2 grid grid-cols-2 gap-1.5">
+                  {passings.map((item, idx) => (
+                    <div
+                      key={idx}
+                      className="px-2.5 py-1.5 rounded-md bg-stone-100/50 dark:bg-stone-800/40 text-[11px] text-stone-600 dark:text-stone-400 flex items-center gap-1.5 truncate"
+                      title={item.detail}
+                    >
+                      <span className="text-emerald-500 font-bold">✓</span>
+                      <span className="truncate">{translateRule(item.rule)}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Footer Note */}
+          <div className="pt-2 border-t border-stone-200/40 dark:border-stone-800/50 flex items-center gap-1.5 text-[11px] text-stone-400">
+            <BookOpen className="w-3.5 h-3.5 text-stone-400 shrink-0" />
+            <span>{t('memoryNote')}</span>
+          </div>
+        </div>
+      )}
+    </aside>
+  )
+}

@@ -1,0 +1,159 @@
+const { test } = require('node:test')
+const assert = require('node:assert/strict')
+const loadTS = require('./load-ts.cjs')
+const { initialSerialState } = loadTS('src/lib/serial-continuity.ts')
+
+function workerFixture(delta) {
+  const plans = Array.from({ length: 5 }, (_, index) => ({ chapter: index + 1, objective: `目标${index + 1}`, beats: ['核对凭证'], requiredPayoffs: [] }))
+  const state = initialSerialState('first', '林晚', '完成书面更正', plans)
+  state.lastReviewedChapter = 1
+  state.facts.push({ key: 'sealed-source', value: '原始数据已经封存', evidence: { chapter: 1, quote: '原始数据已经封存' } })
+  const story = { premise: '数据事故', long_term_outline: '旧大纲：原始数据已经封存', last_memory_sequence: 1, settings: { serialState: state } }
+  const segment = { id: 'segment-2', sequence: 2, content: '我找到了新的原始凭证，沈见微当面签收。' }
+  const lore = [{ name: '沈见微', aliases: [], category: 'character', content: '谨慎的负责人', entity_state: {} }]
+  const job = { id: 'job-2', story_id: 'story-1', segment_id: segment.id, sequence: 2, attempts: 1, last_error: null }
+  let prompt = ''
+  let commit = null
+  let retry = null
+  const wakes = []
+  const admin = {
+    rpc: async (name, args) => {
+      if (name === 'claim_memory_job') return { data: [job], error: null }
+      if (name === 'commit_memory_job') { commit = args; return { data: null, error: null } }
+      if (name === 'wake_memory_worker_if_runnable') { wakes.push(name); return { data: null, error: null } }
+      throw new Error(`Unexpected RPC ${name}`)
+    },
+    from: table => {
+      const filters = {}
+      const query = {
+        select() { return this }, eq(key, value) { filters[key] = value; return this },
+        lt() { return this }, order() { return this }, limit() { return this },
+        single: async () => ({ data: table === 'stories' ? story : table === 'story_segments' ? segment : null, error: null }),
+        then(resolve, reject) {
+          const data = table === 'generation_requests' ? [] : table === 'lore_cards' ? lore : table === 'story_segments' ? [{ content: '原始数据已经封存。' }] : null
+          return Promise.resolve({ data, error: null }).then(resolve, reject)
+        },
+        update(values) { retry = values; return this },
+      }
+      return query
+    },
+  }
+  const { POST } = loadTS('src/app/api/internal/memory-jobs/route.ts', {
+    ai: { generateText: async ({ prompt: text }) => { prompt = text; return { text: JSON.stringify(delta) } } },
+    '@/lib/supabase-admin': { getSupabaseAdmin: () => admin },
+    '@/lib/ai-provider': { getAiModel: async () => ({ model: {} }) },
+  })
+  return { POST, state, story, lore, get prompt() { return prompt }, get commit() { return commit }, get retry() { return retry }, wakes }
+}
+
+async function runWorker(fixture) {
+  const oldSecret = process.env.CRON_SECRET
+  process.env.CRON_SECRET = 'local-worker-test'
+  try {
+    return await fixture.POST(new Request('http://localhost/api/internal/memory-jobs', { method: 'POST', headers: { authorization: 'Bearer local-worker-test' } }))
+  } finally {
+    if (oldSecret === undefined) delete process.env.CRON_SECRET
+    else process.env.CRON_SECRET = oldSecret
+  }
+}
+
+test('formal memory worker reads prior outline and lore, then retains old facts in the commit', async () => {
+  const fixture = workerFixture({ facts: [{ key: 'new-voucher', value: '新凭证已由沈见微签收', evidence: { chapter: 2, quote: '新的原始凭证，沈见微当面签收' } }] })
+  const response = await runWorker(fixture)
+  assert.equal(response.status, 200)
+  assert.equal((await response.json()).processed, 1)
+  assert.equal(fixture.wakes.length, 1)
+  assert.match(fixture.prompt, /旧大纲：原始数据已经封存/)
+  assert.match(fixture.prompt, /谨慎的负责人/)
+  assert.match(fixture.prompt, /sealed-source/)
+  const cards = fixture.commit.p_lore_cards
+  assert.ok(Array.isArray(cards))
+  const merged = cards.find(card => card.name === '全书连续性档案').entity_state
+  assert.equal(merged.lastReviewedChapter, 2)
+  assert.ok(merged.facts.some(item => item.key === 'sealed-source' && item.value === '原始数据已经封存'))
+  assert.ok(merged.facts.some(item => item.key === 'new-voucher'))
+  assert.ok(cards.some(card => card.name === '事实:sealed-source' && card.content === '原始数据已经封存'))
+  assert.match(fixture.commit.p_updated_outline, /旧大纲：原始数据已经封存/)
+  assert.match(fixture.commit.p_updated_outline, /新凭证已由沈见微签收/)
+})
+
+test('memory worker reads bounded recent context but commits the complete outline', async () => {
+  const fixture = workerFixture({})
+  fixture.story.long_term_outline = `旧开篇${'早期事件。'.repeat(1100)}\n第1章：重要前情`
+  fixture.lore.push({ name: '旧模型卡', category: 'rule', content: '不应重复进入提示词', entity_state: { source: 'memory-worker' } })
+  const response = await runWorker(fixture)
+  assert.equal(response.status, 200)
+  assert.ok(fixture.prompt.length < 20000)
+  assert.doesNotMatch(fixture.prompt, /旧开篇/)
+  assert.match(fixture.prompt, /重要前情/)
+  assert.doesNotMatch(fixture.prompt, /不应重复进入提示词/)
+  assert.ok(fixture.commit.p_updated_outline.length > 4000)
+  assert.match(fixture.commit.p_updated_outline, /旧开篇/)
+  assert.match(fixture.commit.p_updated_outline, /第2章：/)
+})
+
+test('memory cards carry merged aliases and a changed character state across chapters', async () => {
+  const fixture = workerFixture({ characters: [{ id: 'shen', name: '沈见微', aliases: ['负责人'], role: '签收人', physicalState: '手臂受伤', evidence: { chapter: 2, quote: '沈见微当面签收' } }] })
+  fixture.state.characters.push({ id: 'shen', name: '沈见微', aliases: ['负责人'], role: '签收人', physicalState: '健康', evidence: { chapter: 1, quote: '沈见微在场' } })
+  const response = await runWorker(fixture)
+  assert.equal(response.status, 200)
+  const card = fixture.commit.p_lore_cards.find(item => item.name === '沈见微')
+  assert.deepEqual(card.aliases, ['负责人'])
+  assert.equal(card.entity_state.physicalState, '手臂受伤')
+  assert.equal(card.entity_state.stateEvidence.chapter, 2)
+})
+
+test('memory worker ignores model attempts to rewrite an existing future chapter plan', async () => {
+  const fixture = workerFixture({ futurePlans: [
+    { chapter: 3, objective: '模型试图改写原计划', beats: ['改写'], requiredPayoffs: [] },
+  ] })
+  const response = await runWorker(fixture)
+  assert.equal(response.status, 200)
+  const state = fixture.commit.p_lore_cards.find(card => card.name === '全书连续性档案').entity_state
+  assert.deepEqual(state.chapterPlans.find(plan => plan.chapter === 3), fixture.state.chapterPlans.find(plan => plan.chapter === 3))
+})
+
+test('memory worker discards optional facts without a quote in the chapter', async () => {
+  const fixture = workerFixture({ facts: [
+    { key: 'invented-change-log', value: '不存在的记录', evidence: { chapter: 2, quote: '正文里没有这句话' } },
+    { key: 'signed-voucher', value: '新凭证已签收', evidence: { chapter: 2, quote: '新的原始凭证，沈见微当面签收' } },
+  ] })
+  const response = await runWorker(fixture)
+  assert.equal(response.status, 200)
+  const state = fixture.commit.p_lore_cards.find(card => card.name === '全书连续性档案').entity_state
+  assert.ok(state.facts.some(item => item.key === 'sealed-source'))
+  assert.ok(state.facts.some(item => item.key === 'signed-voucher'))
+  assert.ok(!state.facts.some(item => item.key === 'invented-change-log'))
+})
+
+test('memory worker accepts a single future plan encoded as an object', async () => {
+  const fixture = workerFixture({ futurePlans: {
+    chapter: 6, objective: '核对新凭证', beats: ['查验凭证'], requiredPayoffs: [],
+  } })
+  const response = await runWorker(fixture)
+  assert.equal(response.status, 200)
+  const state = fixture.commit.p_lore_cards.find(card => card.name === '全书连续性档案').entity_state
+  assert.ok(state.chapterPlans.some(plan => plan.chapter === 6))
+})
+
+test('formal memory worker rejects conflicting fact updates before database commit', async () => {
+  const fixture = workerFixture({ facts: [{ key: 'sealed-source', value: '原始数据没有封存', evidence: { chapter: 2, quote: '新的原始凭证，沈见微当面签收' } }] })
+  const response = await runWorker(fixture)
+  assert.equal(response.status, 500)
+  assert.equal((await response.json()).failed, true)
+  assert.equal(fixture.commit, null)
+  assert.equal(fixture.retry.status, 'retry')
+  assert.match(fixture.retry.last_error, /FACT_CONFLICT/)
+  assert.equal(fixture.wakes.length, 1)
+})
+
+
+test('memory extraction specifies numeric deadlines and keeps malformed promises blocked', async () => {
+  const fixture = workerFixture({ promises: [{ id: 'pending', dueChapter: null, description: '核查凭证', evidence: { chapter: 2, quote: '新的原始凭证，沈见微当面签收' } }] })
+  const response = await runWorker(fixture)
+  assert.equal(response.status, 500)
+  assert.equal(fixture.commit, null)
+  assert.match(fixture.prompt, /dueChapter 必须是正整数字段/)
+  assert.match(fixture.prompt, /无法确定期限的未决事项放入 unresolved/)
+  assert.match(fixture.retry.last_error, /dueChapter/)
+})

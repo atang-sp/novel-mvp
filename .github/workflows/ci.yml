@@ -21,7 +21,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version-file: .nvmrc
           cache: npm
       - uses: supabase/setup-cli@v1
         with:
@@ -34,6 +34,31 @@ jobs:
       - run: npm audit --omit=dev --audit-level=high
       - run: npx playwright install --with-deps chromium
       - run: npm run test:ui
+      - run: npm run test:p0-ui
       - run: supabase start
       - run: supabase db reset
       - run: supabase test db
+
+  mobile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            mobile/package-lock.json
+      - run: npm ci
+      - run: npm ci
+        working-directory: mobile
+      - run: npm run lint:mobile
+      - run: npm run typecheck:mobile
+      - run: npx expo install --check
+        working-directory: mobile
+      - run: npx expo export --platform web --output-dir ../.test-artifacts/mobile-web
+        working-directory: mobile
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:mobile-ui

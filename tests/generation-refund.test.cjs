@@ -1,0 +1,17 @@
+const { test } = require('node:test')
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+
+test('cancel uses a locked reserved-only refund and counts actual refunds', () => {
+  const route = fs.readFileSync('src/app/api/gacha/[id]/cancel/route.ts', 'utf8')
+  const worker = fs.readFileSync('src/app/api/internal/memory-jobs/route.ts', 'utf8')
+  const migration = fs.readFileSync('supabase/migrations/20260926110000_atomic_generation_refund.sql', 'utf8')
+  assert.match(route, /rpc\('refund_reserved_generation'/)
+  assert.match(route, /result\.data === 'refunded'/)
+  assert.match(worker, /rpc\('refund_reserved_generation'/)
+  assert.match(migration, /where id=p_request_id for update/)
+  assert.match(migration, /if req\.status = 'refunded' then return 'already_refunded'/)
+  assert.match(migration, /if req\.status <> 'reserved' then return req\.status/)
+  assert.match(migration, /v_had_output := req\.output_started or coalesce\(p_had_output, false\)/)
+  assert.match(migration, /grant execute on function public\.refund_reserved_generation\(uuid,uuid,uuid,text\) to service_role/)
+})

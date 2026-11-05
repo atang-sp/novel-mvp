@@ -4,7 +4,7 @@
 
 ## 本地开发
 
-要求 Node.js 20、Docker 和 Supabase CLI。
+要求 Node.js 22.14 或更新版本、Docker 和 Supabase CLI。`.nvmrc` 与 Web/mobile CI 使用同一 Node 版本；当前 Supabase SDK 要求 Node 22+ 及原生 WebSocket。
 
 ```bash
 npm ci
@@ -45,14 +45,17 @@ npm run bootstrap -- --admin-email owner@example.com --invite-count 10 --credits
 - `/api/generate` 只接收结构化指令；设定、最近章节和 Lorebook 由服务端读取。
 - 每次生成以 UUID `requestId` 原子预留额度；账本不可变，重复请求不重复扣费，零输出最多退款一次。
 - `/api/gacha/start` 在任何模型请求开始前一次性预留 3 点，并签发三个受限子请求。
-- 保存章节后由数据库触发器创建唯一 `memory_jobs`；Supabase Cron 每 5 分钟调用 `/api/internal/memory-jobs`，按章节顺序领取并最多重试 5 次；记忆落库通过 `commit_memory_job` RPC 一次性原子完成（Lorebook + 章节标题 + 长期大纲 + 任务状态），任一步失败整体回滚。
-- 云草稿使用 revision compare-and-swap；冲突时显示明确的冲突恢复界面（展示本地和云端版本详情），用户明确选择"保留本地"或"使用云端"后才覆盖；保留本地时以当前服务器 revision 做一次显式 CAS 保存；CAS 再冲突则重新显示选择界面。
+- 正式保存章节后由数据库触发器在同一事务中创建唯一 `memory_jobs`；保存操作会立即唤起记忆 worker，Supabase Cron 每 5 分钟补偿未处理任务。worker 按章节顺序领取并最多重试 5 次；记忆落库通过 `commit_memory_job` RPC 一次性原子完成（Lorebook + 章节标题 + 长期大纲 + 任务状态），任一步失败整体回滚。页面会区分章节已提交、记忆更新中和记忆更新完成。
+- 长期大纲完整保存；模型调用只选取近期大纲和有预算的连载事实、用户设定卡。修改较新的章节时，即使旧大纲在历史版本中已截断，也会保留能够恢复的前章摘要。
+- `rate_limits` 仅保留两天窗口记录，Supabase Cron 每日清理过期数据。
+- 草稿暂存使用 revision compare-and-swap；只有同一草稿的正文发生分叉时才显示版本选择界面。界面称为“当前版本”和“另一版本”；用户选择前不覆盖任何版本。正式保存会把草稿提交为章节，并自动启动记忆更新。
 - 公开阅读由服务端安全字段查询提供。年龄确认前不读取正文；页面统一 `noindex,nofollow`，公开数据不含 premise、prompt、模型、长期大纲或 Lorebook。
 - 过期 SSO nonce 和 binding intent 每日 03:00 自动清理。
 
 ## Vercel / Supabase 部署
 
 1. 新建独立 Supabase 项目，从空库执行 `supabase db push`。
+   Web 应用的构建与运行环境需使用 Node.js 22.14 或更新版本；已有 Vercel 项目也需核对 Node.js Version 设置。
 2. 在 Vercel 配置 `.env.example` 中的所有必要变量；不要设置数据库中的 API Key。
 3. 在 Vercel 设置随机的 `CRON_SECRET`，并确认生产域名。
 4. 在 Supabase Vault 创建以下两个 secret；不要把值写进迁移或普通配置表：
@@ -72,6 +75,7 @@ npm run bootstrap -- --admin-email owner@example.com --invite-count 10 --credits
 ```bash
 npm test
 npm run test:ui
+npm run test:p0-ui
 npx tsc --noEmit
 npm run lint
 npm run build

@@ -1,4 +1,5 @@
 import crypto from 'crypto'
+import { validFlowId } from '@/lib/mobile-forum'
 import { NextResponse } from 'next/server'
 import { getSupabaseAdmin } from '@/lib/supabase-admin'
 import { isDiscourseSsoEnabled, keyedHash, requestIp, safeInternalPath } from '@/lib/request-security'
@@ -18,6 +19,12 @@ export async function GET(request: Request) {
 
   const nonce = crypto.randomBytes(32).toString('hex')
   const nonceHash = crypto.createHash('sha256').update(nonce).digest('hex')
+  const mobile = new URL(request.url).searchParams.get('mobile')
+  if (mobile !== null) {
+    if (!validFlowId(mobile)) return new Response('Invalid request', { status: 400 })
+    const flow = await admin.from('mobile_forum_flows').update({ nonce_hash: nonceHash }).eq('id', mobile).is('nonce_hash', null).is('consumed_at', null).gt('expires_at', new Date().toISOString()).select('id').maybeSingle()
+    if (flow.error || !flow.data) return new Response('Authorization expired; return to app and retry.', { status: 400 })
+  }
   const { error: nonceError } = await admin.from('sso_nonces').insert({
     nonce_hash: nonceHash,
     provider: 'discourse',
