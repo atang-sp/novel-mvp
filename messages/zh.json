@@ -757,6 +757,11 @@
     "invite": "邀请码",
     "toLogin": "已有账号，去登录",
     "toRegister": "使用邀请码注册",
+    "authInvalidCredentials": "邮箱或密码不正确，请检查后重试。",
+    "authEmailNotConfirmed": "邮箱尚未验证，请先查看验证邮件。",
+    "authRateLimit": "请求过于频繁，请稍后重试。",
+    "authNetworkError": "无法连接认证服务，请检查网络后重试。",
+    "authFailed": "认证未成功，请检查输入或稍后重试。",
     "confirmEmail": "注册已提交，请检查邮箱完成验证后登录。",
     "required": "请填写完整信息。",
     "busy": "处理中…",
@@ -838,7 +843,14 @@
     "connect": "连接创作服务",
     "connectFailed": "无法连接，或该服务尚未支持此版本。请核对测试服务地址。",
     "tag": "标签向导",
-    "archivePastDraft": "保留为历史草稿，再写下一章"
+    "archivePastDraft": "保留为历史草稿，再写下一章",
+    "forumLogin": "论坛登录",
+    "forumBindingRequired": "此论坛邮箱已有小说账号。请输入原小说账号邮箱和密码，再确认绑定；不会仅凭邮箱合并账号。",
+    "forumBindConfirm": "登录原账号并确认绑定",
+    "forumCancelled": "已取消论坛登录。",
+    "forumExpired": "授权已过期或已使用，请重新发起论坛登录。",
+    "forumMismatch": "账号与论坛邮箱不一致，请使用原账号。",
+    "cancel": "取消"
   },
   "TagWizard": {
     "title": "标签向导创作",

@@ -2,6 +2,7 @@ import React, { useCallback, useRef, useState } from 'react';
 import { Text, View } from 'react-native';
 import { router, useFocusEffect } from 'expo-router';
 import { api, errorKey } from '../../lib/api';
+import { useAuth } from '../../providers/AuthProvider';
 import { useLocale } from '../../providers/LocaleProvider';
 import { Page, Button, Languages, Loading, styles } from '../../components/ui';
 
@@ -9,6 +10,7 @@ type Story = { id: string; title: string; updated_at: string };
 type Library = { stories: Story[]; credits: number | null; nextOffset: number | null };
 export default function LibraryScreen() {
   const { t, locale } = useLocale();
+  const { session } = useAuth();
   const [library, setLibrary] = useState<Library>({ stories: [], credits: null, nextOffset: null });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -26,6 +28,7 @@ export default function LibraryScreen() {
   return <Page>
     <Text style={styles.title}>{t('brand')}</Text>
     <Languages />
+    {!!session?.user.email && <Text style={styles.muted}>{t('email')}: {session.user.email}</Text>}
     <Text style={styles.text}>{library.credits === null ? t('unknownCredits') : t('credits', { count: library.credits })}</Text>
     <Button title={t('create')} onPress={() => router.push('/(app)/new')} />
     <Button title={t('refresh')} onPress={() => { void refresh(); }} disabled={busy} secondary />

@@ -5,6 +5,15 @@ const loadTS = require('./load-ts.cjs')
 const storyId = '00000000-0000-4000-8000-000000000001'
 const segmentId = '00000000-0000-4000-8000-000000000002'
 
+test('mobile authentication errors distinguish credentials, confirmation, rate limits, and connectivity', () => {
+  const { authErrorKey } = loadTS('mobile/src/lib/auth-error.ts')
+  assert.equal(authErrorKey({ code: 'invalid_credentials', status: 400 }), 'authInvalidCredentials')
+  assert.equal(authErrorKey({ code: 'email_not_confirmed', status: 400 }), 'authEmailNotConfirmed')
+  assert.equal(authErrorKey({ status: 429 }), 'authRateLimit')
+  assert.equal(authErrorKey({ name: 'AuthRetryableFetchError', status: 0 }), 'authNetworkError')
+  assert.equal(authErrorKey({ status: 400 }), 'authFailed')
+})
+
 test('native bearer auth validates the JWT with Supabase and applies it to RLS queries', async () => {
   const previousFetch = global.fetch
   const previousUrl = process.env.NEXT_PUBLIC_SUPABASE_URL

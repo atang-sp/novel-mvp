@@ -757,6 +757,11 @@
     "invite": "邀請碼",
     "toLogin": "已有帳號，前往登入",
     "toRegister": "使用邀請碼註冊",
+    "authInvalidCredentials": "信箱或密碼不正確，請檢查後重試。",
+    "authEmailNotConfirmed": "信箱尚未驗證，請先查看驗證郵件。",
+    "authRateLimit": "請求過於頻繁，請稍後重試。",
+    "authNetworkError": "無法連線至認證服務，請檢查網路後重試。",
+    "authFailed": "認證未成功，請檢查輸入或稍後重試。",
     "confirmEmail": "註冊已提交，請檢查信箱完成驗證後登入。",
     "required": "請填寫完整資訊。",
     "busy": "處理中…",
@@ -838,7 +843,14 @@
     "connect": "連接創作服務",
     "connectFailed": "無法連接，或此服務尚未支援此版本。請核對測試服務位址。",
     "tag": "標籤精靈",
-    "archivePastDraft": "保留為歷史草稿，再寫下一章"
+    "archivePastDraft": "保留為歷史草稿，再寫下一章",
+    "forumLogin": "論壇登入",
+    "forumBindingRequired": "此論壇信箱已有小說帳號。請輸入原小說帳號信箱和密碼，再確認綁定；不會僅憑信箱合併帳號。",
+    "forumBindConfirm": "登入原帳號並確認綁定",
+    "forumCancelled": "已取消論壇登入。",
+    "forumExpired": "授權已過期或已使用，請重新發起論壇登入。",
+    "forumMismatch": "帳號與論壇信箱不一致，請使用原帳號。",
+    "cancel": "取消"
   },
   "TagWizard": {
     "title": "標籤精靈創作",

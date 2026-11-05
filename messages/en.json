@@ -757,6 +757,11 @@
     "invite": "Invitation code",
     "toLogin": "Already registered? Sign in",
     "toRegister": "Register with an invitation",
+    "authInvalidCredentials": "Incorrect email or password. Check your details and try again.",
+    "authEmailNotConfirmed": "Your email is not confirmed. Check your verification email.",
+    "authRateLimit": "Too many requests. Please try again later.",
+    "authNetworkError": "Could not reach the authentication service. Check your connection and try again.",
+    "authFailed": "Authentication failed. Check your details or try again later.",
     "confirmEmail": "Registration submitted. Verify your email before signing in.",
     "required": "Complete all fields.",
     "busy": "Working…",
@@ -838,7 +843,14 @@
     "connect": "Connect to story service",
     "connectFailed": "Unable to connect, or this service does not support this version. Check the test service URL.",
     "tag": "Tag wizard",
-    "archivePastDraft": "Archive this draft and start the next chapter"
+    "archivePastDraft": "Archive this draft and start the next chapter",
+    "forumLogin": "Forum login",
+    "forumBindingRequired": "This forum email already has a novel account. Enter that account’s email and password, then confirm linking. Email alone never merges accounts.",
+    "forumBindConfirm": "Sign in and confirm linking",
+    "forumCancelled": "Forum login cancelled.",
+    "forumExpired": "Authorization expired or was already used. Start forum login again.",
+    "forumMismatch": "Account does not match the forum email. Use the original account.",
+    "cancel": "Cancel"
   },
   "TagWizard": {
     "title": "Tag wizard",
