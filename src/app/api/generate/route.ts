@@ -126,8 +126,8 @@ export async function POST(request: Request) {
     `${card.pinned ? `[全局常驻角色：${card.name}。即使只出现代词，也应保持身份与性格；不要擅自改名。]\n` : ''}${prompts.formatLoreCard(card.name, card.category, card.content, card.entity_state)}`)
   
   const prompt = prompts.buildGenerationPrompt({
-    premise: story.premise || '',
-    longTermOutline: `${recentOutline(story.long_term_outline)}\n\n[全书约束及第${input.sequence}章专属计划]\n${serialContext}${themeBlock}`,
+    premise: `${story.premise || ''}${themeBlock}`,
+    longTermOutline: `${recentOutline(story.long_term_outline)}\n\n[全书约束及第${input.sequence}章专属计划]\n${serialContext}`,
     loreText,
     priorText,
     instruction: input.instruction,

@@ -121,10 +121,10 @@ export async function POST(request: Request) {
     `${card.pinned ? `[全局常驻角色：${card.name}。即使只出现代词，也应保持身份与性格；不要擅自改名。]\n` : ''}${prompts.formatLoreCard(card.name, card.category, card.content, card.entity_state)}`)
   const prompt = prompts.buildMultiStagePrompt({
     stage: input.stage,
-    premise: story.premise || '',
+    premise: `${story.premise || ''}${themeBlock}`,
     instruction: opening,
     context: input.context,
-    loreText: `${loreText}\n\n[全书约束及本章专属计划]\n${serialContext}${themeBlock}`,
+    loreText: `${loreText}\n\n[全书约束及本章专属计划]\n${serialContext}`,
     storyLength: (settings.storyLength as 'long' | 'short') || 'long',
   }) + (input.partial ? `\n\n[本阶段已生成的正文]\n${input.partial}\n\n请只从断点继续本阶段，不重复已有正文。` : '')
   const encoder = new TextEncoder()
