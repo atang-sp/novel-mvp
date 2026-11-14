@@ -9,7 +9,7 @@ const evaluations = () => EDITORIAL_RULES.map(rule => ({ rule, violated: false, 
 async function evaluate(modelResult, content = chapter, locale = 'zh') {
   let released = 0
   const route = loadTS('src/app/api/evaluate/route.ts', {
-    ai: { generateText: async () => ({ text: JSON.stringify(modelResult) }) },
+    ai: { streamText: () => Promise.resolve({ text: Promise.resolve(JSON.stringify(modelResult)), usage: Promise.resolve({}), finishReason: Promise.resolve('stop') }) },
     '@/utils/supabase/server': { createClient: async () => ({ auth: { getUser: async () => ({ data: { user: { id: 'owner' } } }) } }) },
     '@/lib/ai-provider': { getAiModel: async () => ({ model: {} }) },
     '@/lib/supabase-admin': { getSupabaseAdmin: () => { throw new Error('no receipt without story context') } },
