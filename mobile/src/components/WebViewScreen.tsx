@@ -76,7 +76,11 @@ export default function WebViewScreen() {
   function onShouldStartLoadWithRequest(request: { url: string }) {
     const { url } = request;
     // Allow navigation within the target origin
-    if (url.startsWith(TARGET_ORIGIN)) return true;
+    try {
+      if (new URL(url).origin === new URL(TARGET_ORIGIN).origin) return true;
+    } catch {
+      // Non-HTTP internal URLs are handled below.
+    }
     // Allow about:blank and data URIs used internally
     if (url.startsWith('about:') || url.startsWith('data:')) return true;
     // Open external links in system browser
@@ -87,7 +91,8 @@ export default function WebViewScreen() {
   function retry() {
     setError(null);
     setLoading(true);
-    webViewRef.current?.reload();
+    // Clearing the error remounts the WebView with its original source.
+    canGoBackRef.current = false;
   }
 
   return (
