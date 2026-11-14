@@ -361,6 +361,7 @@
     "generationIncomplete": "本次生成未完成。已有内容已保留，可以接着写或重试本章。",
     "invalidStageDraft": "阶段草稿状态无效，请先保存或放弃草稿。",
     "stopped": "已停止",
+    "insufficientCredits": "クレジットが不足しているため、続きを生成できません。下書きは保存されています。クレジットを追加してから再試行してください。",
     "insufficientStage": "额度不足，第 {stage} 阶段尚未生成；已收到的正文仍在草稿中。",
     "stageRequestFailed": "阶段请求失败，已收到的正文仍在草稿中。",
     "connectFailed": "未能连接创作服务，草稿已保留。",

@@ -362,6 +362,7 @@
     "generationIncomplete": "這次生成未完成。已有內容已保留，可以接著寫或重試本章。",
     "invalidStageDraft": "階段草稿狀態無效，請先保存或放棄草稿。",
     "stopped": "已停止",
+    "insufficientCredits": "額度不足，無法繼續創作。已有正文已保留在草稿中，請充值後重試。",
     "insufficientStage": "額度不足，第 {stage} 階段尚未開始；已收到的正文仍保留在草稿中。",
     "stageRequestFailed": "階段請求失敗，已收到的正文仍保留在草稿中。",
     "connectFailed": "無法連線至創作服務，草稿已保留。",
