@@ -33,6 +33,8 @@ export default function TagStoryForm() {
   }
 
   const [selectedTags, setSelectedTags] = useState<string[]>([])
+  const [customTexts, setCustomTexts] = useState<Record<string, string>>({})
+  const [customOpen, setCustomOpen] = useState<Record<string, boolean>>({})
 
   const toggleTag = (id: string, multiSelect: boolean, categoryOptions: ReturnType<typeof getTagCategories>[number]['options']) => {
     if (multiSelect) {
@@ -43,12 +45,23 @@ export default function TagStoryForm() {
     }
   }
 
+  const toggleCustom = (categoryId: string) => {
+    setCustomOpen(prev => {
+      const next = { ...prev, [categoryId]: !prev[categoryId] }
+      if (!next[categoryId]) setCustomTexts(p => { const n = { ...p }; delete n[categoryId]; return n })
+      return next
+    })
+  }
+
   return (
     <form onSubmit={submit} className="space-y-6 rounded-2xl border border-stone-200 bg-white p-6 sm:p-8">
       <input type="hidden" name="creationMode" value="tag" />
       <input type="hidden" name="language" value={locale} />
       {selectedTags.map(tagId => (
         <input key={tagId} type="hidden" name="tagIds" value={tagId} />
+      ))}
+      {Object.entries(customTexts).map(([catId, text]) => (
+        text.trim() ? <input key={`ct_${catId}`} type="hidden" name={`customTag_${catId}`} value={text} /> : null
       ))}
 
       <div className="space-y-2">
@@ -80,12 +93,29 @@ export default function TagStoryForm() {
                     </div>
                     <div className="flex flex-col">
                       <span className="text-sm font-semibold text-stone-900">{option.label}</span>
-
                     </div>
                   </label>
                 )
               })}
+              <button
+                type="button"
+                onClick={() => toggleCustom(category.id)}
+                className={`relative flex cursor-pointer rounded-lg border p-4 items-center gap-3 transition-colors text-left ${customOpen[category.id] ? 'bg-violet-50 border-violet-500 ring-1 ring-violet-500' : 'border-dashed border-stone-300 bg-white hover:bg-violet-50/50 hover:border-violet-300'}`}
+              >
+                <span className="text-lg leading-none">{customOpen[category.id] ? '−' : '+'}</span>
+                <span className="text-sm font-semibold text-stone-700">{wizard('custom')}</span>
+              </button>
             </div>
+            {customOpen[category.id] && (
+              <Textarea
+                value={customTexts[category.id] || ''}
+                onChange={e => setCustomTexts(prev => ({ ...prev, [category.id]: e.target.value }))}
+                maxLength={2000}
+                rows={3}
+                placeholder={wizard('customPlaceholder')}
+                className="mt-2"
+              />
+            )}
           </fieldset>
         ))}
       </div>

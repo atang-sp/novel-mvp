@@ -726,7 +726,18 @@
     "bannedUntil": "Banned until {date}",
     "noInviteCode": "No invitation code",
     "remaining": "Remaining: {count}",
-    "consumed": "Used in total: {count}"
+    "consumed": "Used in total: {count}",
+    "actions": "Actions",
+    "grantCredits": "Grant credits",
+    "grantTo": "Grant to {email}",
+    "confirm": "Confirm",
+    "grantSuccess": "Successfully granted {count} credits.",
+    "grantFailed": "Failed to grant credits. Please try again.",
+    "searchPlaceholder": "Search by email or user ID…",
+    "noResults": "No matching users found.",
+    "prevPage": "Previous",
+    "nextPage": "Next",
+    "pageInfo": "Page {current} of {total}"
   },
   "AdminSettings": {
     "back": "Back to admin",
@@ -742,7 +753,10 @@
     "generateFailed": "Could not generate invitation codes. Please try again.",
     "readFailed": "Could not load invitation codes. Please try again.",
     "unpublishFailed": "Could not unpublish the story. Please try again.",
-    "reportUpdateFailed": "The story was unpublished, but the report status could not be updated."
+    "reportUpdateFailed": "The story was unpublished, but the report status could not be updated.",
+    "invalidUserId": "Invalid user ID format.",
+    "invalidGrantAmount": "Credit amount must be an integer from 1 to 100,000.",
+    "grantFailed": "Failed to grant credits. Please try again."
   },
   "Mobile": {
     "brand": "Yaoge AI Stories",
@@ -887,6 +901,22 @@
     "option_mirror_room": "Mirrored room",
     "option_naked": "Explicit bodily exposure",
     "option_verbal_shame": "Verbal humiliation",
-    "option_waiting": "Waiting in suspense"
+    "option_waiting": "Waiting in suspense",
+    "option_school": "School discipline",
+    "option_wuxia": "Wuxia martial sect",
+    "option_xianxia": "Xianxia cultivation sect",
+    "option_fantasy": "Fantasy/Alternate world",
+    "option_soft_hard": "Gentle facade, iron will",
+    "option_military_order": "Military authority",
+    "option_outwardly_obedient": "Outwardly obedient",
+    "option_self_sacrifice": "Self-sacrificing type",
+    "option_unauthorized": "Unauthorized action",
+    "option_hiding_injury": "Hiding injury",
+    "option_outdoor": "Outdoor/Wilderness",
+    "option_vehicle": "Confined vehicle",
+    "option_forced_apology": "Forced recitation of rules",
+    "option_group_witness": "Group witnesses",
+    "custom": "Custom",
+    "customPlaceholder": "Describe this aspect in your own words..."
   }
 }
