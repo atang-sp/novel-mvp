@@ -1,6 +1,6 @@
 import { createClient } from '@/utils/supabase/server'
 import { Link } from '@/i18n/routing'
-import { BookOpen, Feather, LogOut, Plus, Sparkles } from 'lucide-react'
+import { BookOpen, Feather, LogOut, Plus, Sparkles, User } from 'lucide-react'
 import BalanceBadge from './BalanceBadge'
 import { getTranslations } from 'next-intl/server'
 import LanguageSwitcher from './LanguageSwitcher'
@@ -63,6 +63,15 @@ export default async function Navbar() {
               >
                 <Plus className="h-3.5 w-3.5" />
                 <span className="hidden xs:inline">{t('newStory')}</span>
+              </Link>
+
+              {/* 个人中心 */}
+              <Link
+                href="/account"
+                title={t('myAccount')}
+                className="rounded-lg p-2 text-stone-400 hover:bg-stone-100 hover:text-stone-700 transition-colors"
+              >
+                <User className="h-4 w-4" />
               </Link>
 
               {/* 登出 */}

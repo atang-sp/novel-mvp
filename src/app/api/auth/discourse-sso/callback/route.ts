@@ -1,4 +1,5 @@
 import crypto from 'crypto'
+import { finishMobileForum, mobileReturn } from '@/lib/mobile-forum'
 import { createServerClient } from '@supabase/ssr'
 import { type NextRequest, NextResponse } from 'next/server'
 import { getSupabaseAdmin } from '@/lib/supabase-admin'
@@ -12,9 +13,13 @@ function logStatus(requestId: string, status: string, userId?: string) {
 export async function GET(request: NextRequest) {
   const requestId = crypto.randomUUID()
   const appUrl = process.env.APP_URL || new URL(request.url).origin
+  let mobileId: string | undefined
   const fail = (code: string, status = 400) => {
     logStatus(requestId, code)
-    const response = NextResponse.redirect(new URL(`/login?error=${encodeURIComponent('论坛登录验证失败，请重试。')}`, appUrl), { status: status >= 500 ? 307 : 302 })
+    const destination = mobileId ? new URL(mobileReturn) : new URL(`/login?error=${encodeURIComponent('论坛登录验证失败，请重试。')}`, appUrl)
+    if (mobileId) { destination.searchParams.set('state', mobileId); destination.searchParams.set('error', 'AUTH_FAILED') }
+    const response = NextResponse.redirect(destination, { status: status >= 500 ? 307 : 302 })
+    response.headers.set('Cache-Control', 'no-store'); response.headers.set('Referrer-Policy', 'no-referrer')
     response.cookies.delete('discourse_sso_nonce'); response.cookies.delete('discourse_sso_next')
     return response
   }
@@ -28,6 +33,11 @@ export async function GET(request: NextRequest) {
   const sso = request.nextUrl.searchParams.get('sso')
   const sig = request.nextUrl.searchParams.get('sig')
   const nonceCookie = request.cookies.get('discourse_sso_nonce')?.value
+  if (nonceCookie) {
+    const mobileResult = await admin.from('mobile_forum_flows').select('id').eq('nonce_hash', crypto.createHash('sha256').update(nonceCookie).digest('hex')).maybeSingle()
+    if (mobileResult.error) return fail('mobile_flow_lookup_failed', 503)
+    mobileId = mobileResult.data?.id
+  }
   if (!sso || !sig || !nonceCookie || !verifyDiscourseSignature(sso, sig, secret)) return fail('invalid_signature')
   const values = decodeDiscoursePayload(sso)
   if (!values) return fail('invalid_payload')
@@ -61,6 +71,7 @@ export async function GET(request: NextRequest) {
     try { emailOwner = await findDiscourseEmailOwner(options => admin.auth.admin.listUsers(options), email) }
     catch { return fail('user_lookup_failed', 500) }
     if (emailOwner) {
+      if (mobileId) return finishMobileForum(mobileId, { binding_email: email, external_id: externalId, username })
       const bindToken = crypto.randomBytes(32).toString('base64url')
       const tokenHash = crypto.createHash('sha256').update(bindToken).digest('hex')
       const { error } = await admin.from('identity_binding_intents').upsert({
@@ -105,6 +116,7 @@ export async function GET(request: NextRequest) {
     }
   }
 
+  if (mobileId) return finishMobileForum(mobileId, { user_id: userId })
   const { data: userResult, error: userError } = await admin.auth.admin.getUserById(userId)
   const accountEmail = userResult.user?.email
   if (userError || !accountEmail) {

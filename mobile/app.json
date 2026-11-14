@@ -25,8 +25,7 @@
     },
     "plugins": [
       "expo-router",
-      "expo-status-bar",
-      "expo-secure-store"
+      "expo-status-bar"
     ],
     "scheme": "novel-mvp",
     "experiments": {

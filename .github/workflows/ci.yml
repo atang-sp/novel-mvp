@@ -60,5 +60,4 @@ jobs:
         working-directory: mobile
       - run: npx expo export --platform web --output-dir ../.test-artifacts/mobile-web
         working-directory: mobile
-      - run: npx playwright install --with-deps chromium
-      - run: npm run test:mobile-ui
+      - run: node --test tests/mobile-webview.test.cjs

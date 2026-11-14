@@ -42,7 +42,7 @@ export default function BalanceBadge({ initialCredits }: { initialCredits: numbe
     return () => window.clearTimeout(timer)
   }, [phase])
 
-  return <Link href="/stories" title={t('title')} className="flex items-center gap-1.5 rounded-full border border-amber-200/80 bg-amber-50/80 px-3 py-1 text-xs font-medium text-amber-900 hover:bg-amber-100/70 transition-colors shadow-xs">
+  return <Link href="/account" title={t('title')} className="flex items-center gap-1.5 rounded-full border border-amber-200/80 bg-amber-50/80 px-3 py-1 text-xs font-medium text-amber-900 hover:bg-amber-100/70 transition-colors shadow-xs">
     <Sparkles className="h-3 w-3 text-amber-600" />
     <span>{t('available', { count: credits.toLocaleString(locale) })}</span>
     {phase === 'reserved' && <span className="text-amber-700">· {t('reserved')}</span>}

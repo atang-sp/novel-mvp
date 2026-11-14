@@ -1,0 +1,37 @@
+name: Build Android APK (PN51 Runner)
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  build-apk:
+    name: Build Android APK on PN51
+    runs-on: [self-hosted, pn51]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            mobile/package-lock.json
+
+      - name: Install dependencies
+        run: |
+          npm ci
+          npm ci --prefix mobile
+
+      - name: Build Android APK
+        run: npm run build:apk
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: novel-android-apk
+          path: .test-artifacts/apk/*.apk
+          retention-days: 14

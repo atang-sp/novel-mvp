@@ -1,6 +1,6 @@
 import { createClient } from '@/utils/supabase/server'
 import { redirect } from 'next/navigation'
-import { Users, Zap, MessageSquare, Settings, ArrowRight } from 'lucide-react'
+import { Users, Zap, MessageSquare, Settings, ArrowRight, FileText, BarChart3 } from 'lucide-react'
 import { Link } from '@/i18n/routing'
 import { InviteCodeManager } from './InviteCodeManager'
 import { isAdminUser } from '@/lib/admin-auth'
@@ -106,6 +106,36 @@ export default async function AdminDashboard() {
               <p className="text-2xl font-bold text-stone-900">{t('usageCount', { count: totalConsumed.toLocaleString(locale) })}</p>
             </div>
           </div>
+        </div>
+
+        {/* Quick Links */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <Link
+            href="/admin/analytics"
+            className="group bg-white rounded-2xl border border-stone-200 p-6 shadow-sm flex items-center gap-4 hover:border-violet-300 hover:shadow-md transition-all"
+          >
+            <div className="p-3 bg-violet-50 text-violet-600 rounded-xl">
+              <BarChart3 className="w-6 h-6" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <p className="text-sm font-medium text-stone-500">{t('analytics')}</p>
+              <p className="text-sm text-stone-700">{t('analyticsDesc')}</p>
+            </div>
+            <ArrowRight className="w-5 h-5 text-stone-300 group-hover:text-violet-600 group-hover:translate-x-0.5 transition-all" />
+          </Link>
+          <Link
+            href="/admin/audit"
+            className="group bg-white rounded-2xl border border-stone-200 p-6 shadow-sm flex items-center gap-4 hover:border-stone-400 hover:shadow-md transition-all"
+          >
+            <div className="p-3 bg-stone-100 text-stone-600 rounded-xl">
+              <FileText className="w-6 h-6" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <p className="text-sm font-medium text-stone-500">{t('auditLog')}</p>
+              <p className="text-sm text-stone-700">{t('auditLogDesc')}</p>
+            </div>
+            <ArrowRight className="w-5 h-5 text-stone-300 group-hover:text-stone-600 group-hover:translate-x-0.5 transition-all" />
+          </Link>
         </div>
 
         {/* Invite Codes */}

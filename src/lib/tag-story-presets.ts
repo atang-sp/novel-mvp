@@ -27,7 +27,11 @@ export const tagCategories: TagCategory[] = [
       { id: 'modern_rich', label: '豪门世家', prompt: '现代豪门望族背景。保留着极其森严的家法、规矩和等级观念。' },
       { id: 'ancient', label: '古风宗族', prompt: '古代宗族或朝堂背景。礼教森严，家法如山，以下犯上是重罪。' },
       { id: 'cyberpunk', label: '赛博朋克', prompt: '高科技低生活的赛博朋克世界。权力绝对集中在财阀与长官手中，底层或下属命如草芥但又存在病态的依附。' },
-      { id: 'military', label: '军营铁血', prompt: '军警或特殊部队背景。军法如山，绝对服从命令是唯一准则。' }
+      { id: 'military', label: '军营铁血', prompt: '军警或特殊部队背景。军法如山，绝对服从命令是唯一准则。' },
+      { id: 'school', label: '校园纪律', prompt: '精英寄宿学校或军事化管理的学院背景。校规铁律、学长制与教官体系并行，违纪者将面对严厉的校纪惩戒。所有角色均为成年人。' },
+      { id: 'wuxia', label: '武侠门派', prompt: '武侠江湖门派背景。师门规矩如铁，逆师欺祖乃大忌。掌门与长老掌生杀予夺之权，弟子犯戒须受门规处置。' },
+      { id: 'xianxia', label: '修仙宗门', prompt: '修仙宗门背景。宗门戒律森严，修为越高责任越重。违反宗规者面临肉体惩罚与禁闭思过，严重者废除修为逐出师门。' },
+      { id: 'fantasy', label: '异世界/奇幻', prompt: '架空异世界或西方奇幻背景。骑士团、魔法学院或贵族领地中存在严格的等级制度与体罚传统。' }
     ]
   },
   {
@@ -39,7 +43,9 @@ export const tagCategories: TagCategory[] = [
       { id: 'cold', label: '冷酷禁欲', prompt: '施罚者极其冷酷，情绪极少外露，宛如没有感情的机器，只认规矩不认人。' },
       { id: 'gentle_control', label: '温柔掌控', prompt: '施罚者表面温柔耐心，实则掌控欲极强，喜欢用最轻柔的语气说出最残酷的惩罚。' },
       { id: 'strict_teacher', label: '痛心疾首', prompt: '施罚者带有师长属性，惩罚时带有强烈的“恨铁不成钢”的情绪，责罚极重但内心有牵挂。' },
-      { id: 'volatile', label: '喜怒无常', prompt: '施罚者脾气难以捉摸，上一秒还在微笑，下一秒可能就会因为一个眼神而暴怒降罚。' }
+      { id: 'volatile', label: '喜怒无常', prompt: '施罚者脾气难以捉摸，上一秒还在微笑，下一秒可能就会因为一个眼神而暴怒降罚。' },
+      { id: 'soft_hard', label: '外柔内刚', prompt: '施罚者平日温和可亲、笑容满面，一旦触碰底线则判若两人，翻脸时的反差感令受罚者格外恐惧。' },
+      { id: 'military_order', label: '军令如山', prompt: '施罚者带有军人或执法者背景，行事极度高效果断，命令不容置疑，惩罚如同执行军法般冷静而系统化。' }
     ]
   },
   {
@@ -51,7 +57,9 @@ export const tagCategories: TagCategory[] = [
       { id: 'stubborn', label: '骨子里的倔强', prompt: '受罚者宁折不弯，即便面对极度的痛苦和羞辱，也会死咬嘴唇尽量不肯求饶。' },
       { id: 'arrogant', label: '高傲自尊', prompt: '受罚者自尊心极强，最害怕的不是肉体疼痛，而是当众或在对方面前颜面尽失的难堪。' },
       { id: 'cowardly_but_loyal', label: '怯懦但有底线', prompt: '受罚者平时胆小怕事、习惯讨好，但为了守护某条底线敢于违抗命令，受罚时一边痛哭一边坚持。' },
-      { id: 'rebellious', label: '桀骜不驯', prompt: '受罚者像一匹野马，时常主动挑衅规矩，非得被彻底打疼了、剥夺了尊严才会低头。' }
+      { id: 'rebellious', label: '桀骜不驯', prompt: '受罚者像一匹野马，时常主动挑衅规矩，非得被彻底打疼了、剥夺了尊严才会低头。' },
+      { id: 'outwardly_obedient', label: '表面乖巧', prompt: '受罚者表面乖顺听话，暗地里小动作不断、阳奉阴违。一旦被识破伪装，之前装出的乖巧反而让惩罚更加严厉。' },
+      { id: 'self_sacrifice', label: '自我牺牲型', prompt: '受罚者总是默默扛下一切，受了委屈不说、有伤不报、替人背锅。施罚者最恨这种自毁式的"懂事"，要用规矩逼其学会开口求助。' }
     ]
   },
   {
@@ -63,7 +71,9 @@ export const tagCategories: TagCategory[] = [
       { id: 'betrayal', label: '欺瞒与背叛', prompt: '受罚者向对方撒了一个自以为天衣无缝的谎言，或隐瞒了重大事件，结果东窗事发。' },
       { id: 'disrespect', label: '态度不敬', prompt: '受罚者在语言或行为上严重顶撞了对方，挑战了上位者的绝对权威。' },
       { id: 'failure', label: '严重失职', prompt: '由于态度散漫或过度自信，受罚者导致了不可挽回的重大损失或任务失败。' },
-      { id: 'protect_others', label: '为保他人犯规', prompt: '受罚者为了保护同伴或无辜者，故意违反了铁律，属于“明知故犯”。' }
+      { id: 'protect_others', label: '为保他人犯规', prompt: '受罚者为了保护同伴或无辜者，故意违反了铁律，属于“明知故犯”。' },
+      { id: 'unauthorized', label: '自作主张', prompt: '受罚者未经允许擅自做了重大决定，虽然出发点可能是好的，但严重越权、破坏了信任与规矩。' },
+      { id: 'hiding_injury', label: '逞强瞒伤', prompt: '受罚者为了不让对方担心或不愿示弱，隐瞒了身体的伤痛或病情，结果在关键时刻暴露，让施罚者又心疼又愤怒。' }
     ]
   },
   {
@@ -75,7 +85,9 @@ export const tagCategories: TagCategory[] = [
       { id: 'private_dark', label: '幽暗密室', prompt: '环境是密闭、隔音且幽暗的私室，气氛压抑死寂，只有呼吸声和刑具破空声。' },
       { id: 'solemn_hall', label: '庄严肃穆', prompt: '环境是祠堂、刑堂或宽大的书房，充满冰冷的仪式感，规矩大于一切。' },
       { id: 'semi_public', label: '半公开场合', prompt: '环境是随时可能来人的办公室或更衣室，受罚者随时处于“可能被外人看见”的极度恐慌中。' },
-      { id: 'mirror_room', label: '满是镜子', prompt: '受罚者被迫面对镜子，清楚地看着自己难堪的姿态和生理反应。' }
+      { id: 'mirror_room', label: '满是镜子', prompt: '受罚者被迫面对镜子，清楚地看着自己难堪的姿态和生理反应。' },
+      { id: 'outdoor', label: '户外荒野', prompt: '惩罚发生在无人的户外——荒野、林间空地或废弃的建筑外。开阔的空间让受罚者无处躲藏，自然环境的风声与冷意加剧了暴露感。' },
+      { id: 'vehicle', label: '车内密闭空间', prompt: '惩罚发生在车内或其他极为狭小的密闭空间。逼仄的距离让羞耻感无限放大，连呼吸声都清晰可闻。' }
     ]
   },
   {
@@ -86,36 +98,164 @@ export const tagCategories: TagCategory[] = [
     options: [
       { id: 'naked', label: '身体直白暴露', prompt: '要求极其详尽地描写脱去衣物的过程，绝不使用委婉词汇，必须直白写出光着身子受罚的屈辱，受罚者必须自己动手暴露。' },
       { id: 'verbal_shame', label: '言语摧毁', prompt: '施罚者在身体责罚的同时，用最诛心的话语粉碎受罚者的自尊，强迫其大声复述规矩或认错。' },
-      { id: 'waiting', label: '晾晒与等待', prompt: '不急于动手，而是让受罚者保持屈辱的姿势长时间等待，描写空气的触感和未知的恐慌。' }
+      { id: 'waiting', label: '晾晒与等待', prompt: '不急于动手，而是让受罚者保持屈辱的姿势长时间等待，描写空气的触感和未知的恐慌。' },
+      { id: 'forced_apology', label: '被迫复述规矩', prompt: '受罚者必须一边受罚一边大声复述自己犯了什么错、违反了哪条规矩，或是被迫向施罚者道歉认错，每说错一个字就要加重处罚。' },
+      { id: 'group_witness', label: '多人在场围观', prompt: '惩罚时有多名旁观者（如其他下属、同门师兄弟、同事）在场围观。受罚者在众目睽睽之下被剥去体面，羞耻感达到极致。' }
     ]
   }
 ]
 
-export function buildTagStoryPrompt(selectedIds: string[], bookTitle: string, notes: string): string {
-  const promptParts = [
-    `【纯训诫声明】无性行为暗示。请严格遵守《专属规范》，绝不委婉，过程详尽，拒绝套路化流水线剧情。`,
-    `请基于以下标签组合，为小说创作第一章：`
-  ]
-  
+const localizedOptionPrompts: Record<string, Record<string, string>> = {
+  en: {
+    modern_corp: 'Modern urban setting. Power exists between superiors and subordinates with strict corporate hierarchy.',
+    modern_rich: 'Modern wealthy dynasty. Extremely strict family rules, etiquette, and rigid hierarchy are preserved.',
+    ancient: 'Historical clan or imperial court setting. Confucian rites are severe, family law is ironclad, and defying authority is a grave offense.',
+    cyberpunk: 'High-tech low-life cyberpunk world. Absolute power is concentrated in the hands of corporate moguls and officers.',
+    military: 'Military or special forces setting. Military law is absolute; unconditional obedience is the only rule.',
+    school: 'Elite boarding school or military academy setting. School rules are ironclad, with a seniority system and discipline officers. All characters are adults.',
+    wuxia: 'Wuxia martial arts sect setting. Sect rules are iron; betraying the master is the greatest taboo. Elders hold absolute power over disciples.',
+    xianxia: 'Xianxia cultivation sect setting. Sect laws are strict; the higher the cultivation, the heavier the responsibility. Violators face physical punishment and seclusion.',
+    fantasy: 'Alternate world or Western fantasy setting. Knight orders, magic academies, or noble territories with strict hierarchies and corporal punishment traditions.',
+    cold: 'The disciplinarian is extremely cold and emotionless, like a machine that only recognizes rules, not people.',
+    gentle_control: 'The disciplinarian appears gentle and patient, but is intensely controlling, delivering the harshest punishments in the softest voice.',
+    strict_teacher: 'The disciplinarian has a mentor quality, punishing with deep disappointment and the emotion of "iron sharpens iron."',
+    volatile: 'The disciplinarian has unpredictable moods — smiling one moment, erupting in fury the next over the slightest provocation.',
+    soft_hard: 'The disciplinarian is warm and approachable normally, but becomes a completely different person once a bottom line is crossed. The contrast makes the punishment terrifying.',
+    military_order: 'The disciplinarian has a military or law enforcement background, executing punishment with cold, systematic efficiency. Orders are never questioned.',
+    stubborn: 'The recipient is unyielding — even facing extreme pain and humiliation, they bite their lip and refuse to beg.',
+    arrogant: 'The recipient has extreme pride; what they fear most is not physical pain but the unbearable loss of face.',
+    cowardly_but_loyal: 'The recipient is usually timid, but will defy orders to protect a core principle, crying throughout yet refusing to give in.',
+    rebellious: 'The recipient is like a wild horse, constantly provoking the rules, only bowing their head after being thoroughly broken.',
+    outwardly_obedient: 'The recipient appears compliant on the surface but secretly disobeys. Once the facade is exposed, the punishment becomes even harsher.',
+    self_sacrifice: 'The recipient silently endures everything — hiding injuries, swallowing grievances, taking blame for others. The disciplinarian despises this self-destructive "maturity."',
+    betrayal: 'The recipient told a lie they thought was perfect, or concealed a major event, only for the truth to come crashing out.',
+    disrespect: 'The recipient severely talked back or defied the authority figure, challenging their absolute power.',
+    failure: 'Due to carelessness or overconfidence, the recipient caused an irreversible major loss or mission failure.',
+    protect_others: 'The recipient deliberately broke an ironclad rule to protect a companion or innocent person — a knowing violation.',
+    unauthorized: 'The recipient made a major decision without permission. The intentions may have been good, but it was a serious breach of trust and rules.',
+    hiding_injury: 'The recipient hid pain or illness to avoid appearing weak, only for it to be exposed at a critical moment, leaving the disciplinarian both heartbroken and furious.',
+    private_dark: 'A sealed, soundproofed, dim private room. The atmosphere is oppressively silent — only breathing and the sound of the implement cutting through air.',
+    solemn_hall: 'An ancestral hall, punishment chamber, or large study filled with cold ritual formality. Rules above all.',
+    semi_public: 'A semi-public space like an office or locker room where someone could walk in at any moment, keeping the recipient in constant panic.',
+    mirror_room: 'The recipient is forced to face a mirror, watching their own humiliating posture and physical reactions clearly.',
+    outdoor: 'The punishment takes place outdoors in the wilderness — an open clearing, forest edge, or abandoned structure. The open space leaves nowhere to hide.',
+    vehicle: 'The punishment takes place inside a car or other extremely confined space. The claustrophobic proximity amplifies every sound and sensation.',
+    naked: 'Extremely detailed description of disrobing. No euphemisms allowed. The humiliation of being bare must be written in the most direct colloquial terms.',
+    verbal_shame: 'While physically punishing, the disciplinarian uses devastating words to shatter the recipient\'s self-esteem, forcing them to recite rules or confess aloud.',
+    waiting: 'No rush to begin. The recipient is made to hold a humiliating position for a long time, feeling the air on exposed skin and the terror of the unknown.',
+    forced_apology: 'The recipient must loudly recite what they did wrong and which rule they violated while being punished, with mistakes adding to the severity.',
+    group_witness: 'Multiple bystanders (other subordinates, sect brothers, colleagues) are present to watch. The recipient is stripped of dignity under all their eyes.',
+  },
+  ja: {
+    modern_corp: '現代都市の背景。権力は上司と部下の間に厳密な職場階級として存在する。',
+    modern_rich: '現代の名門一族の背景。極めて厳格な家法、しきたり、階級意識が保持されている。',
+    ancient: '古代の宗族または朝廷の背景。礼教は厳格、家法は絶対、目上に逆らうことは重罪。',
+    cyberpunk: 'ハイテク・ローライフのサイバーパンク世界。権力は財閥と上官の手に絶対的に集中している。',
+    military: '軍警または特殊部隊の背景。軍法は絶対、命令への無条件服従が唯一の掟。',
+    school: 'エリート寄宿学校や軍事式教育の学園背景。校則は鉄の掟、先輩制と教官制度が並行。全キャラクターは成人。',
+    wuxia: '武侠門派の背景。師門の掟は鉄のごとく、師に逆らうことは最大の禁忌。掌門と長老が弟子の処分を決める。',
+    xianxia: '修仙宗門の背景。宗門の戒律は厳格で、修為が高いほど責任も重い。違反者は肉体的罰と禁閉思過に処される。',
+    fantasy: '異世界またはファンタジー背景。騎士団、魔法学院、貴族領地に厳格な階級制度と体罰の伝統が存在する。',
+    cold: '施罰者は極めて冷酷で感情をほとんど見せず、規則のみを認める機械のような存在。',
+    gentle_control: '施罰者は表面上温和で忍耐強いが、支配欲が極めて強く、最も穏やかな声で最も残酷な罰を言い渡す。',
+    strict_teacher: '施罰者には師の属性があり、「鉄は熱いうちに打て」という激しい感情を込めて罰する。',
+    volatile: '施罰者の気分は予測不能。一瞬前まで微笑んでいたのに、次の瞬間には些細なことで激怒して罰を下す。',
+    soft_hard: '施罰者は普段温和で笑顔が絶えないが、一線を越えると別人のように変貌する。そのギャップが恐怖を倍増させる。',
+    military_order: '施罰者は軍人または法執行者の背景を持ち、冷静かつ体系的に罰を執行する。命令に疑問の余地はない。',
+    stubborn: '受罰者は不屈で、極度の痛みや屈辱に直面しても唇を噛みしめ、懇願を拒む。',
+    arrogant: '受罰者は極めてプライドが高く、最も恐れるのは肉体的苦痛ではなく、面目を失う屈辱。',
+    cowardly_but_loyal: '受罰者は普段臆病だが、ある一線を守るために命令に逆らう勇気を持ち、泣きながらも譲らない。',
+    rebellious: '受罰者は野生の馬のように規則に挑み続け、徹底的に打ちのめされて初めて頭を垂れる。',
+    outwardly_obedient: '受罰者は表面上従順だが、裏では密かに反抗している。仮面が剥がれると罰はさらに厳しくなる。',
+    self_sacrifice: '受罰者は黙ってすべてを背負い、怪我を隠し、他人の罪をかぶる。施罰者はこの自己破壊的な「分別」を最も嫌う。',
+    betrayal: '受罰者は完璧だと思った嘘をついたか、重大な出来事を隠蔽したが、ついに露見した。',
+    disrespect: '受罰者が言葉や行動で上位者に激しく反抗し、絶対的な権威に挑戦した。',
+    failure: '態度の緩みや過信により、受罰者は取り返しのつかない重大な損失や任務失敗を引き起こした。',
+    protect_others: '受罰者は仲間や無辜の者を守るために鉄の掟を故意に破った——確信犯。',
+    unauthorized: '受罰者が無断で重大な決定を下した。動機は善意かもしれないが、深刻な越権行為であり信頼と規律を損なった。',
+    hiding_injury: '受罰者は弱みを見せまいと痛みや病状を隠し、決定的な瞬間に露見して施罰者を心痛と怒りで引き裂いた。',
+    private_dark: '密閉された防音の薄暗い私室。雰囲気は息が詰まるほど静寂で、呼吸音と刑具が空を切る音だけが響く。',
+    solemn_hall: '祠堂、刑堂、または広い書斎。冷たい儀式的な厳粛さに満ち、規則がすべてに優先する。',
+    semi_public: 'オフィスや更衣室のような半公共空間。いつ誰が入ってくるかわからない緊張感が常にある。',
+    mirror_room: '受罰者は鏡に向かわされ、自分の屈辱的な姿勢と生理的反応をはっきりと見せられる。',
+    outdoor: '罰は人のいない屋外——荒野、林間の空き地、廃墟の外で行われる。開放的な空間は隠れ場所を与えない。',
+    vehicle: '罰は車内や極めて狭い密閉空間で行われる。圧迫的な近さがあらゆる音と感覚を増幅させる。',
+    naked: '衣服を脱ぐ過程を極めて詳細に描写する。婉曲表現は禁止。裸で罰を受ける屈辱を最も直接的な口語で書くこと。',
+    verbal_shame: '身体的な罰と同時に、施罰者は最も鋭い言葉で受罰者の自尊心を粉砕し、規則の復唱や謝罪を強制する。',
+    waiting: '急がない。受罰者は屈辱的な姿勢を長時間保たされ、露出した肌に当たる空気と未知の恐怖を感じる。',
+    forced_apology: '受罰者は罰を受けながら大声で自分の過ちと破った規則を復唱しなければならない。間違えるたびに罰が加重される。',
+    group_witness: '複数の傍観者（他の部下、同門の兄弟、同僚）が見守る中で罰が行われる。衆目の下で体面を剥がれる極限の羞恥。',
+  },
+}
+
+const localizedBuildStrings: Record<string, { declaration: string; intro: string; titleLabel: string; notesLabel: string; closing: string; customLabel: string }> = {
+  zh: {
+    declaration: '【纯训诫声明】无性行为暗示。请严格遵守《专属规范》，绝不委婉，过程详尽，拒绝套路化流水线剧情。',
+    intro: '请基于以下标签组合，为小说创作第一章：',
+    titleLabel: '小说标题（参考）',
+    notesLabel: '用户额外要求',
+    closing: '请直接开始写正文情节，不要输出标签分析，也不要输出多余的寒暄。',
+    customLabel: '自定义补充',
+  },
+  'zh-TW': {
+    declaration: '【純訓誡聲明】無性行為暗示。請嚴格遵守《專屬規範》，絕不委婉，過程詳盡，拒絕套路化流水線劇情。',
+    intro: '請基於以下標籤組合，為小說創作第一章：',
+    titleLabel: '小說標題（參考）',
+    notesLabel: '使用者額外要求',
+    closing: '請直接開始寫正文情節，不要輸出標籤分析，也不要輸出多餘的寒暄。',
+    customLabel: '自訂補充',
+  },
+  en: {
+    declaration: '[Strictly Non-Sexual Discipline] No sexual innuendo. Follow the discipline protocol exactly — no euphemisms, thorough detail, no formulaic plots.',
+    intro: 'Based on the following tag combination, write the first chapter of the novel:',
+    titleLabel: 'Novel title (reference)',
+    notesLabel: 'Additional user requirements',
+    closing: 'Begin writing the story directly. Do not output tag analysis or any preamble.',
+    customLabel: 'Custom addition',
+  },
+  ja: {
+    declaration: '【純粋なお仕置き宣言】性的暗示なし。専用規範を厳守し、婉曲表現を排し、過程を詳細に、テンプレ的な展開を拒否すること。',
+    intro: '以下のタグの組み合わせに基づき、小説の第一章を執筆してください：',
+    titleLabel: '小説タイトル（参考）',
+    notesLabel: 'ユーザーの追加要求',
+    closing: '直接本文を書き始めてください。タグ分析や余計な挨拶を出力しないでください。',
+    customLabel: 'カスタム補足',
+  },
+}
+
+export function buildTagStoryPrompt(selectedIds: string[], bookTitle: string, notes: string, locale: string = 'zh', customTexts: Record<string, string> = {}): string {
+  const baseLocale = locale === 'zh-TW' ? 'zh' : locale
+  const strings = localizedBuildStrings[locale] || localizedBuildStrings[baseLocale] || localizedBuildStrings['zh']
+  const optionPrompts = localizedOptionPrompts[locale] || localizedOptionPrompts[baseLocale]
+
+  const t = (key: string) => getLocalizedMessage(locale, 'TagWizard', key)
+
+  const promptParts = [strings.declaration, strings.intro]
+
   tagCategories.forEach(category => {
     const selectedOptions = category.options.filter(opt => selectedIds.includes(opt.id))
-    if (selectedOptions.length > 0) {
-      promptParts.push(`\n[${category.label}]:`)
+    const customText = customTexts[category.id]?.trim()
+    if (selectedOptions.length > 0 || customText) {
+      promptParts.push(`\n[${t('category_' + category.id)}]:`)
       selectedOptions.forEach(opt => {
-        promptParts.push(`- ${opt.prompt}`)
+        const localizedPrompt = optionPrompts?.[opt.id] || opt.prompt
+        promptParts.push(`- ${localizedPrompt}`)
       })
+      if (customText) {
+        promptParts.push(`- [${strings.customLabel}] ${customText}`)
+      }
     }
   })
 
   if (bookTitle) {
-    promptParts.push(`\n小说标题（参考）：${bookTitle}`)
+    promptParts.push(`\n${strings.titleLabel}：${bookTitle}`)
   }
 
   if (notes) {
-    promptParts.push(`\n用户额外要求：${notes}`)
+    promptParts.push(`\n${strings.notesLabel}：${notes}`)
   }
 
-  promptParts.push(`\n请直接开始写正文情节，不要输出标签分析，也不要输出多余的寒暄。`)
+  promptParts.push(`\n${strings.closing}`)
 
   return promptParts.join('\n')
 }

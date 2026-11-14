@@ -50,7 +50,13 @@ async function createStoryRecord(formData: FormData): Promise<{ id: string } | {
     const validTags = new Set(tagCategories.flatMap(category => category.options.map(option => option.id)))
     if (tagIds.some(id => !validTags.has(id)) || tagCategories.some(category => !category.multiSelect && category.options.filter(option => tagIds.includes(option.id)).length > 1)) return { error: t('invalidQuickOptions') }
     title = title || t('defaultTagTitle')
-    background = buildTagStoryPrompt(tagIds, title, notes)
+    const customTexts: Record<string, string> = {}
+    for (const [key, value] of formData.entries()) {
+      if (typeof key === 'string' && key.startsWith('customTag_') && typeof value === 'string' && value.trim()) {
+        customTexts[key.replace('customTag_', '')] = value.trim().slice(0, 2000)
+      }
+    }
+    background = buildTagStoryPrompt(tagIds, title, notes, language, customTexts)
     characterCards = ''
     opening = ''
   }

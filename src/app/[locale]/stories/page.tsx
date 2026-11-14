@@ -99,8 +99,8 @@ export default async function StoriesPage() {
           </div>
         </div>
 
-        {/* 卡片 3: 创作额度 (琥珀金高亮) */}
-        <div className="rounded-2xl border border-amber-200/80 bg-gradient-to-br from-amber-50/90 to-amber-100/40 p-5 sm:p-6 shadow-xs space-y-3">
+        {/* 卡片 3: 创作额度 (琥珀金高亮, 可点击) */}
+        <Link href="/account" className="rounded-2xl border border-amber-200/80 bg-gradient-to-br from-amber-50/90 to-amber-100/40 p-5 sm:p-6 shadow-xs space-y-3 hover:shadow-md transition-shadow block">
           <div className="flex items-center justify-between">
             <p className="text-xs font-semibold text-amber-900">{t('availableCredits')}</p>
             <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-amber-200/60 text-amber-800">
@@ -116,7 +116,7 @@ export default async function StoriesPage() {
               <span className="text-[11px] text-amber-700/80">{t('used', { count: balance.total_consumed.toLocaleString(locale) })}</span>
             ) : null}
           </div>
-        </div>
+        </Link>
       </div>
 
       {/* 小说列表 / 空状态 */}
