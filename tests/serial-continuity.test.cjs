@@ -200,12 +200,23 @@ test('serial chapter review requires exact evidence for the goal, every beat, an
     },
   }
   assert.ok(validateEvalEvidence(result, content, plan).planEvidence)
+  const unmet = structuredClone(result)
+  unmet.planEvidence.objectiveQuote = ''
+  unmet.planEvidence.beats[1].quote = ''
+  const checked = validateEvalEvidence(unmet, content, plan)
+  const { missingPlanEvidenceIssues } = loadTS('src/lib/eval-judge.ts')
+  const issues = missingPlanEvidenceIssues(plan, checked.planEvidence)
+  assert.deepEqual(issues.map(issue => issue.detail), [plan.objective, plan.beats[1]].map(item => `本章计划缺少完成证据：${item}`))
+  assert.equal(checkNeedsRevision({ ...checked, reviewStatus: 'complete', continuityIssues: issues }), true)
   const missing = structuredClone(result)
   missing.planEvidence.beats.pop()
   assert.throws(() => validateEvalEvidence(missing, content, plan), /Incomplete chapter plan evidence/)
   const fabricated = structuredClone(result)
   fabricated.planEvidence.requiredPayoffs[0].quote = 'The report was filed.'
   assert.throws(() => validateEvalEvidence(fabricated, content, plan), /Incomplete chapter plan evidence/)
+  const whitespace = structuredClone(result)
+  whitespace.planEvidence.objectiveQuote = ' '
+  assert.throws(() => validateEvalEvidence(whitespace, content, plan), /Incomplete chapter plan evidence/)
   const legacyNonSerial = { ...result, planEvidence: undefined }
   assert.equal(validateEvalEvidence(legacyNonSerial, content).final_score, 100)
 })

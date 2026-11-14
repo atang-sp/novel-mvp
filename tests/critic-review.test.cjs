@@ -66,6 +66,20 @@ test('editorial review uses actual deductions instead of the model total', async
   assert.equal(result.needsRevision, true)
 })
 
+test('negative model deductions still reduce the score', async () => {
+  const rules = evaluations()
+  rules[0] = { ...rules[0], violated: true, detail: '缺少必要铺垫', deduction: -20 }
+  const result = await evaluate({
+    final_score: 100, evaluations: rules, feedback: '请补足铺垫。',
+    literaryScores: { prose: 100, continuity: 100, plotProgress: 100 },
+    plotEvidence: { quote: '我核对了原始凭证', resolvedPromises: [] },
+    paragraphComments: [{ paragraph: 1, quote: '我核对了原始凭证', issue: '缺少铺垫', suggestion: '补充原因', severity: 'major' }],
+    requestAdherence: { followed: true, detail: '已核对设定。' },
+  })
+  assert.equal(result.final_score, 80)
+  assert.equal(result.evaluations[0].deduction, 20)
+})
+
 test('editorial review rejects a missing or malformed rule instead of reporting a pass', async () => {
   for (const rules of [evaluations().slice(1), [{ ...evaluations()[0], detail: '' }, ...evaluations().slice(1)]]) {
     const result = await evaluate({

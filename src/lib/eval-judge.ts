@@ -121,7 +121,7 @@ export const EVAL_JUDGE_PROMPT = `你是一个极其严苛、拥有极其敏锐�
   "final_score": 100,
   "literaryScores": { "prose": 0, "continuity": 0, "plotProgress": 0 },
   "plotEvidence": { "quote": "能证明本章剧情推进的正文原句", "resolvedPromises": [{ "id": "兑现的承诺ID", "quote": "兑现的正文原句" }], "localArcPayoffQuote": "若五章局部目标已兑现，填正文原句；否则省略" },
-  "planEvidence": { "objectiveQuote": "支撑本章目标的正文原句", "beats": [{ "beat": "计划中的节拍原文", "quote": "对应正文原句" }], "requiredPayoffs": [{ "payoff": "计划中的必需回收点原文", "quote": "对应正文原句" }] },
+  "planEvidence": { "objectiveQuote": "支撑本章目标的正文原句，未完成时为空字符串", "beats": [{ "beat": "计划中的节拍原文", "quote": "对应正文原句，未完成时为空字符串" }], "requiredPayoffs": [{ "payoff": "计划中的必需回收点原文", "quote": "对应正文原句，未完成时为空字符串" }] },
   "paragraphComments": [{ "paragraph": 1, "quote": "该段中的正文原句", "issue": "具体问题及其与用户设定/章节目标的冲突", "suggestion": "可执行的局部修改建议", "severity": "blocking|major|minor" }],
   "requestAdherence": { "followed": true, "detail": "核查原始设定、本章指令和相关设定卡后的具体结论；有遗漏须指出要求原文及落空原因" },
   "feedback": "总体评价与修改建议"
@@ -153,6 +153,16 @@ export function checkNeedsRevision(evalData: Partial<EvalResult>): boolean {
     }
   }
   return false
+}
+
+export function missingPlanEvidenceIssues(plan: EvaluationChapterPlan, evidence: PlanEvidence, locale: 'zh' | 'zh-TW' | 'en' = 'zh'): NonNullable<EvalResult['continuityIssues']> {
+  const missing = [
+    ...(!evidence.objectiveQuote ? [plan.objective] : []),
+    ...evidence.beats.filter(item => !item.quote).map(item => item.beat),
+    ...evidence.requiredPayoffs.filter(item => !item.quote).map(item => item.payoff),
+  ]
+  const prefix = locale === 'en' ? 'No evidence for chapter plan item: ' : locale === 'zh-TW' ? '本章計畫缺少完成證據：' : '本章计划缺少完成证据：'
+  return missing.map(detail => ({ code: 'PLAN_NOT_FULFILLED', detail: prefix + detail, blocking: true }))
 }
 
 export function validateEvalEvidence(value: unknown, content: string, chapterPlan?: EvaluationChapterPlan): EvalResult {
@@ -188,21 +198,23 @@ export function validateEvalEvidence(value: unknown, content: string, chapterPla
   if (chapterPlan) {
     const candidate = (value as { planEvidence?: Partial<PlanEvidence> }).planEvidence
     if (!candidate || typeof candidate !== 'object') throw new Error('Missing chapter plan evidence')
-    const objectiveQuote = exactSourceQuote(content, candidate.objectiveQuote || '')
+    const checkQuote = (quote: unknown): string | null => typeof quote !== 'string' ? null :
+      quote === '' ? '' : !quote.trim() ? null : exactSourceQuote(content, quote)
+    const objectiveQuote = checkQuote(candidate.objectiveQuote)
     const beats = Array.isArray(candidate.beats) ? candidate.beats : []
     const requiredPayoffs = Array.isArray(candidate.requiredPayoffs) ? candidate.requiredPayoffs : []
     const checkedBeats = beats.map(item => ({
       beat: item?.beat,
-      quote: typeof item?.quote === 'string' ? exactSourceQuote(content, item.quote) : null,
+      quote: checkQuote(item?.quote),
     }))
     const checkedPayoffs = requiredPayoffs.map(item => ({
       payoff: item?.payoff,
-      quote: typeof item?.quote === 'string' ? exactSourceQuote(content, item.quote) : null,
+      quote: checkQuote(item?.quote),
     }))
-    if (!objectiveQuote || checkedBeats.length !== chapterPlan.beats.length ||
-      checkedBeats.some((item, index) => item.beat !== chapterPlan.beats[index] || !item.quote) ||
+    if (objectiveQuote === null || checkedBeats.length !== chapterPlan.beats.length ||
+      checkedBeats.some((item, index) => item.beat !== chapterPlan.beats[index] || item.quote === null) ||
       checkedPayoffs.length !== chapterPlan.requiredPayoffs.length ||
-      checkedPayoffs.some((item, index) => item.payoff !== chapterPlan.requiredPayoffs[index] || !item.quote)) {
+      checkedPayoffs.some((item, index) => item.payoff !== chapterPlan.requiredPayoffs[index] || item.quote === null)) {
       throw new Error('Incomplete chapter plan evidence')
     }
     result.planEvidence = {
