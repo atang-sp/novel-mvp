@@ -21,7 +21,7 @@ if (fs.existsSync(localLib)) {
     import Reader from './src/app/[locale]/stories/[id]/ReaderClient';
     const initial=JSON.parse(localStorage.getItem('chapters') || '[{"id":"one","sequence":1,"content":"第一章正文。"},{"id":"two","sequence":2,"content":"第二章正文。"}]');
     localStorage.setItem('chapters',JSON.stringify(initial));
-    createRoot(document.getElementById('root')).render(<Reader storyId="00000000-0000-4000-8000-000000000001" title="测试小说" initialSegments={initial} premise="两位成年朋友在雨夜重逢。" initAutoStart={false} initialIsPublic={localStorage.getItem('public') === 'true'} initialChapter={Number(new URL(location.href).searchParams.get('chapter')) || undefined}/>);
+    createRoot(document.getElementById('root')).render(<Reader storyId="00000000-0000-4000-8000-000000000001" title="测试小说" initialSegments={initial} premise="两位成年朋友在雨夜重逢。" initAutoStart={false} initialMemoryUpdate={new URL(location.href).searchParams.get('memory') === 'failed' ? {sequence:2,status:'failed'} : null} initialIsPublic={localStorage.getItem('public') === 'true'} initialChapter={Number(new URL(location.href).searchParams.get('chapter')) || undefined}/>);
   `, loader: 'tsx', resolveDir: root }, bundle: true, write: false, format: 'iife', jsx: 'automatic', alias: { '@': root + '/src' }, define: { 'process.env.NEXT_PUBLIC_SUPABASE_URL': '"http://127.0.0.1:54321"', 'process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY': '"test-key"' }, plugins: [browserIntlFixture(), { name: 'mock-save', setup(build) {
     build.onResolve({ filter: /actions$/ }, args => (args.importer.endsWith('ReaderClient.tsx') || args.importer.endsWith('StoryShareModal.tsx')) ? { path: 'save', namespace: 'fixture' } : undefined);
     build.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({ loader: 'js', contents: `
@@ -66,6 +66,7 @@ if (fs.existsSync(localLib)) {
     if (req.url === '/styles.css') { res.setHeader('Content-Type', 'text/css'); const css = path.join(root, '.next/static/css/app/layout.css'); res.end(fs.existsSync(css) ? fs.readFileSync(css) : ''); return; }
     if (req.url === '/api/generate') {
       const thisMode = mode, number = ++requests;
+      if (thisMode === 'insufficient') { res.writeHead(402, { 'Content-Type': 'application/json' }); res.end('{"error":"INSUFFICIENT_CREDITS"}'); return; }
       let body = ''; for await (const chunk of req) body += chunk;
       lastRequest = JSON.parse(body);
       async function* source() {
@@ -284,6 +285,27 @@ if (fs.existsSync(localLib)) {
     await page.locator('#critic-auto-refine-btn').click();
     await page.getByText('草稿片段已经修复。后续事实保持一致。').waitFor();
     await page.getByRole('status').getByText(/问题片段已替换/).waitFor();
+    mode = 'insufficient';
+    await page.getByRole('button', { name: '接着写本章', exact: true }).first().click();
+    await page.getByRole('alert').getByText(/额度不足，无法继续创作/).waitFor();
+    assert.match(await page.locator('article').innerText(), /草稿片段已经修复/);
+    const blockedPage = await browser.newPage();
+    await blockedPage.addInitScript(() => localStorage.setItem('novel-draft:00000000-0000-4000-8000-000000000001', JSON.stringify({
+      id: '00000000-0000-4000-8000-000000000014', sequence: 3, prompt: '测试草稿',
+      content: '待续正文。', cloudRevision: 0, deviceId: 'browser-test', localDirty: true,
+    })));
+    await blockedPage.goto(`http://127.0.0.1:${server.address().port}?memory=failed`);
+    await blockedPage.getByText('待续正文。').waitFor();
+    await blockedPage.getByText('记忆更新失败', { exact: true }).first().waitFor();
+    assert.equal(await blockedPage.getByRole('button', { name: '记忆更新失败' }).isDisabled(), true);
+    await blockedPage.getByRole('button', { name: /重试记忆/ }).click();
+    await blockedPage.getByRole('button', { name: '接着写本章', exact: true }).first().waitFor();
+    assert.equal(await blockedPage.getByRole('button', { name: '接着写本章', exact: true }).first().isEnabled(), true);
+    mode = 'success';
+    await blockedPage.getByRole('button', { name: '接着写本章', exact: true }).first().click();
+    await blockedPage.getByText(/次请求的第一段/).waitFor();
+    assert.match(lastRequest.continuation, /待续正文/);
+    await blockedPage.close();
     assert.deepEqual(errors, []);
     console.log('PASS: reader flow, stale review isolation, edits during review, and refine failure/success. Fixture AI and persistence.');
   } finally { if (browser) await browser.close(); server.closeAllConnections(); server.close(); }

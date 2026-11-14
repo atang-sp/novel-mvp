@@ -1310,7 +1310,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         <span>{t('stageProgress', { completed: currentStage - 1, stage: currentStage })}</span>
         <div className="h-1.5 overflow-hidden rounded-full bg-amber-100"><div className="h-full bg-amber-600 transition-all" style={{ width: `${((currentStage - 1) / 3) * 100}%` }} /></div>
       </div>}
-      {!busy && !draft && memoryUpdate && (
+      {!busy && memoryUpdate && (
         <div role="status" className={`flex flex-wrap items-center gap-2 text-sm ${memoryUpdate.status === 'complete' ? 'text-emerald-700' : 'text-amber-800'}`}>
           {memoryUpdate.status === 'complete' ? <Check aria-hidden="true" className="h-4 w-4" /> : <Loader2 aria-hidden="true" className={`h-4 w-4 ${memoryUpdate.status === 'pending' ? 'animate-spin' : ''}`} />}
           <span>{memoryUpdate.status === 'complete' ? t('memorySaved') : memoryUpdate.status === 'failed' ? t('memoryFailed') : t('memoryPending')}</span>
@@ -1323,12 +1323,16 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         <section className="rounded-xl border border-amber-200 bg-amber-50 p-4 space-y-3">
           <p role="alert" className="text-sm leading-relaxed text-amber-900">
             {(() => {
-              const generationMessage = error?.message.includes('长度上限')
+              const generationMessage = error?.message.includes('INSUFFICIENT_CREDITS')
+                ? t('insufficientCredits')
+                : error?.message.includes('CONTINUITY_CONTEXT_PENDING')
+                  ? t('memoryPending')
+                : error?.message.includes('长度上限')
                 ? t('generationOutputLimit')
                 : error?.message.includes('没有收到正文')
                   ? t('generationNoBody')
                   : t('generationError')
-              const msg = saveError || (paused.current ? notice : error ? generationMessage : notice) || ''
+              const msg = saveError || (paused.current || multiStageMarker.test(draft.prompt) ? notice : error ? generationMessage : notice) || ''
               if (msg.includes('https://atang-sp.run.place')) {
                 const parts = msg.split('https://atang-sp.run.place')
                 return (
@@ -1351,7 +1355,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
           </p>
           <div className="flex flex-wrap gap-2">
             {draft.syncChoiceRequired ? <Button onClick={() => void resaveCloudDraft()}>{t('retrySave')}</Button> : saveError ? <Button onClick={() => void (saveRequiresReview ? handleAcceptAndSave() : persistDraft({ ...draft, content: draftText }))}>{saveRequiresReview ? t('reviewAndSave') : t('retrySave')}</Button>
-              : <Button onClick={() => void (multiStageMarker.test(draft.prompt) ? handleMultiStage(draft) : handleGenerate(true))}><RotateCcw aria-hidden="true" className="h-4 w-4" />{multiStageMarker.test(draft.prompt) ? t('resumeStage') : draftText.trim() ? t('continueChapter') : t('retryChapter')}</Button>}
+              : <Button disabled={memoryUpdate?.status === 'pending' || memoryUpdate?.status === 'failed'} onClick={() => void (multiStageMarker.test(draft.prompt) ? handleMultiStage(draft) : handleGenerate(true))}><RotateCcw aria-hidden="true" className="h-4 w-4" />{multiStageMarker.test(draft.prompt) ? t('resumeStage') : draftText.trim() ? t('continueChapter') : t('retryChapter')}</Button>}
             {!!draftText && <Button variant="outline" onClick={() => void copyDraft()}><Copy aria-hidden="true" className="h-4 w-4" />{copied ? t('copied') : t('copyText')}</Button>}
             {!saveError && !confirmDiscard && <Button variant="ghost" onClick={() => void discardDraft()}>{t('discardDraft')}</Button>}
             {!saveError && confirmDiscard && (
@@ -1692,13 +1696,13 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
                   <div className="flex flex-col gap-2">
                     <Button
                       onClick={() => draft ? (saveError ? saveRequiresReview ? void handleAcceptAndSave() : void persistDraft({ ...draft, content: draftText }) : multiStageMarker.test(draft.prompt) ? void handleMultiStage(draft) : void handleGenerate(true)) : !chapterCount ? void handleMultiStage() : void handleGenerate()}
-                      disabled={isSaving || !draftReady || (!draft && memoryUpdate?.status !== undefined && memoryUpdate.status !== 'complete')}
+                      disabled={isSaving || !draftReady || (!saveError && memoryUpdate?.status !== undefined && memoryUpdate.status !== 'complete')}
                       className={`mb-0.5 h-10 text-white shadow-xs ${
                         theme === 'night' ? 'bg-amber-600 hover:bg-amber-500' : 'bg-stone-900 hover:bg-stone-800'
                       }`}
                     >
                       {isSaving && <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" />}
-                      {isSaving ? t('saving') : saveError ? saveRequiresReview ? t('reviewAndSave') : t('retrySave') : draft ? (multiStageMarker.test(draft.prompt) ? t('resumeStage') : draftText.trim() ? t('continueChapterAction') : t('retryChapterAction')) : memoryUpdate?.status === 'pending' ? t('memoryUpdating') : memoryUpdate?.status === 'failed' ? t('memoryUpdateFailed') : !chapterCount ? t('startFirst') : t('createChapter', { sequence: nextSequence.toLocaleString(locale) })}
+                      {isSaving ? t('saving') : saveError ? saveRequiresReview ? t('reviewAndSave') : t('retrySave') : memoryUpdate?.status === 'pending' ? t('memoryUpdating') : memoryUpdate?.status === 'failed' ? t('memoryUpdateFailed') : draft ? (multiStageMarker.test(draft.prompt) ? t('resumeStage') : draftText.trim() ? t('continueChapterAction') : t('retryChapterAction')) : !chapterCount ? t('startFirst') : t('createChapter', { sequence: nextSequence.toLocaleString(locale) })}
                     </Button>
                     {draft && !!draftText.trim() && !saveError && (
                       <div className="flex flex-col gap-1.5">

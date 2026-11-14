@@ -362,6 +362,7 @@
     "generationIncomplete": "Generation did not finish. Your text is saved; you can continue or retry this chapter.",
     "invalidStageDraft": "The stage draft is invalid. Save it or discard it before continuing.",
     "stopped": "Stopped",
+    "insufficientCredits": "Not enough credits to continue writing. Your draft has been preserved; add credits and try again.",
     "insufficientStage": "Not enough credits. Stage {stage} was not started; received text remains in your draft.",
     "stageRequestFailed": "The stage request failed. Received text remains in your draft.",
     "connectFailed": "Could not connect to the writing service. Your draft is saved.",
