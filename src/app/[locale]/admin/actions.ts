@@ -78,6 +78,43 @@ export async function getRecentInviteCodes(locale: string) {
   return data
 }
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+export async function grantCredits(userId: string, amount: number, locale: string) {
+  const t = (key: string) => getLocalizedMessage(locale, 'AdminActions', key)
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+
+  if (!isAdminUser(user)) {
+    throw new Error(t('permissionDenied'))
+  }
+
+  if (!UUID_RE.test(userId)) {
+    throw new Error(t('invalidUserId'))
+  }
+
+  if (!Number.isInteger(amount) || amount < 1 || amount > 100000) {
+    throw new Error(t('invalidGrantAmount'))
+  }
+
+  const adminSupabase = getSupabaseAdmin()
+  const referenceKey = `admin:${user!.id}:${Date.now()}`
+
+  const { error } = await adminSupabase.rpc('service_grant_credit', {
+    p_user_id: userId,
+    p_amount: amount,
+    p_source: 'admin_grant',
+    p_reference_key: referenceKey,
+  })
+
+  if (error) {
+    console.error('Failed to grant credits', error)
+    throw new Error(t('grantFailed'))
+  }
+
+  revalidatePath('/admin/users')
+}
+
 export async function unpublishReportedStory(storyId: string, reportId: string, locale: string) {
   const t = (key: string) => getLocalizedMessage(locale, 'AdminActions', key)
   const supabase = await createClient()
