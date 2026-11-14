@@ -54,7 +54,7 @@ export async function queueLegacyContinuityRebuild(storyId: string, locale: stri
   revalidatePath(`/share/${storyId}`)
 }
 
-export async function saveSegment(storyId: string, content: string, promptUsed: string, sequence: number, segmentId?: string, skipRevalidate?: boolean) {
+export async function saveSegment(storyId: string, content: string, promptUsed: string, sequence: number, segmentId?: string, skipRevalidate?: boolean, skipReviewReceipt?: boolean) {
   const supabase = await createClient()
   const normalizedContent = content.trim()
 
@@ -96,12 +96,14 @@ export async function saveSegment(storyId: string, content: string, promptUsed: 
     throw new Error('CONTINUITY_CONTEXT_PENDING')
   }
   const hash = createHash('sha256').update(normalizedContent).digest('hex')
-  const { data: receipt, error: receiptError } = await admin.from('story_review_receipts').select('created_at').eq('story_id', storyId).eq('user_id', user.id).eq('sequence', sequence).eq('content_hash', hash).eq('reviewed_memory_sequence', story.last_memory_sequence).gte('created_at', new Date(Date.now() - 60 * 60 * 1000).toISOString()).maybeSingle()
-  if (receiptError) {
-    console.error('[chapter.save.receipt]', receiptError.code, receiptError.message)
-    throw new Error('SAVE_SERVICE_UNAVAILABLE')
+  if (!skipReviewReceipt) {
+    const { data: receipt, error: receiptError } = await admin.from('story_review_receipts').select('created_at').eq('story_id', storyId).eq('user_id', user.id).eq('sequence', sequence).eq('content_hash', hash).eq('reviewed_memory_sequence', story.last_memory_sequence).gte('created_at', new Date(Date.now() - 60 * 60 * 1000).toISOString()).maybeSingle()
+    if (receiptError) {
+      console.error('[chapter.save.receipt]', receiptError.code, receiptError.message)
+      throw new Error('SAVE_SERVICE_UNAVAILABLE')
+    }
+    if (!receipt) throw new Error('REVIEW_REQUIRED')
   }
-  if (!receipt) throw new Error('REVIEW_REQUIRED')
 
   // RLS will ensure they can only insert into their own story
   const { data, error } = await supabase

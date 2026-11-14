@@ -1,7 +1,7 @@
 'use client'
 
 import React, { useState } from 'react'
-import { AlertTriangle, CheckCircle2, XCircle, RotateCcw, ChevronDown, ChevronUp, Wand2, ShieldAlert, BookOpen, Flame, Check, ChevronRight, Copy } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, XCircle, RotateCcw, ChevronDown, ChevronUp, Wand2, ShieldAlert, BookOpen, Flame, Check, ChevronRight, Copy, Save } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import type { EvalResult } from '@/lib/eval-judge'
 import { useTranslations } from 'next-intl'
@@ -18,6 +18,7 @@ interface CriticPanelProps {
   onRefine: () => void
   onReEvaluate: () => void
   onAcceptAndSave?: () => void
+  onDirectSave?: () => void
   onJumpToQuote?: (paragraph: number, quote: string) => void
   isSaving?: boolean
   theme?: 'paper' | 'eye' | 'night'
@@ -35,6 +36,7 @@ export default function CriticPanel({
   onRefine,
   onReEvaluate,
   onAcceptAndSave,
+  onDirectSave,
   onJumpToQuote,
   isSaving = false,
   theme = 'paper'
@@ -281,6 +283,19 @@ export default function CriticPanel({
               >
                 <Check className="w-4 h-4" />
                 {isSaving ? t('saving') : t('save')}
+              </Button>
+            )}
+
+            {onDirectSave && !isPassing && (
+              <Button
+                id="critic-direct-save-btn"
+                onClick={onDirectSave}
+                disabled={isRefining || isEvaluating || isSaving}
+                variant="outline"
+                className="w-full h-9 text-xs font-medium rounded-xl flex items-center justify-center gap-1.5 border-stone-300 text-stone-600 hover:bg-stone-100 dark:border-stone-600 dark:text-stone-400 dark:hover:bg-stone-800"
+              >
+                <Save className="w-3.5 h-3.5" />
+                {isSaving ? t('saving') : t('directSave')}
               </Button>
             )}
           </div>
