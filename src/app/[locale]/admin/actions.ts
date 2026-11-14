@@ -127,3 +127,139 @@ export async function unpublishReportedStory(storyId: string, reportId: string, 
   if (reportError) throw new Error(t('reportUpdateFailed'))
   revalidatePath('/admin')
 }
+
+export async function banUser(userId: string, duration: string, reason: string, locale: string) {
+  const t = (key: string) => getLocalizedMessage(locale, 'AdminActions', key)
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+
+  if (!isAdminUser(user)) {
+    throw new Error(t('permissionDenied'))
+  }
+
+  if (!UUID_RE.test(userId)) {
+    throw new Error(t('invalidUserId'))
+  }
+
+  const adminSupabase = getSupabaseAdmin()
+  const { error } = await adminSupabase.auth.admin.updateUserById(userId, {
+    ban_duration: duration,
+    user_metadata: { ban_reason: reason, banned_by: user!.id },
+  })
+
+  if (error) {
+    console.error('Failed to ban user', error)
+    throw new Error(t('banFailed'))
+  }
+
+  revalidatePath('/admin/users')
+}
+
+export async function unbanUser(userId: string, locale: string) {
+  const t = (key: string) => getLocalizedMessage(locale, 'AdminActions', key)
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+
+  if (!isAdminUser(user)) {
+    throw new Error(t('permissionDenied'))
+  }
+
+  if (!UUID_RE.test(userId)) {
+    throw new Error(t('invalidUserId'))
+  }
+
+  const adminSupabase = getSupabaseAdmin()
+  const { error } = await adminSupabase.auth.admin.updateUserById(userId, {
+    ban_duration: 'none',
+  })
+
+  if (error) {
+    console.error('Failed to unban user', error)
+    throw new Error(t('unbanFailed'))
+  }
+
+  revalidatePath('/admin/users')
+}
+
+export async function deductCredits(userId: string, amount: number, reason: string, locale: string) {
+  const t = (key: string) => getLocalizedMessage(locale, 'AdminActions', key)
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+
+  if (!isAdminUser(user)) {
+    throw new Error(t('permissionDenied'))
+  }
+
+  if (!UUID_RE.test(userId)) {
+    throw new Error(t('invalidUserId'))
+  }
+
+  if (!Number.isInteger(amount) || amount < 1 || amount > 100000) {
+    throw new Error(t('invalidDeductAmount'))
+  }
+
+  if (!reason || reason.trim().length === 0) {
+    throw new Error(t('reasonRequired'))
+  }
+
+  const adminSupabase = getSupabaseAdmin()
+
+  const { error } = await adminSupabase.rpc('service_deduct_credit', {
+    p_user_id: userId,
+    p_amount: amount,
+    p_reason: reason.trim(),
+    p_admin_id: user!.id,
+  })
+
+  if (error) {
+    console.error('Failed to deduct credits', error)
+    throw new Error(t('deductFailed'))
+  }
+
+  revalidatePath('/admin/users')
+}
+
+export async function batchGrantCredits(userIds: string[], amount: number, locale: string) {
+  const t = (key: string) => getLocalizedMessage(locale, 'AdminActions', key)
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+
+  if (!isAdminUser(user)) {
+    throw new Error(t('permissionDenied'))
+  }
+
+  if (!Array.isArray(userIds) || userIds.length === 0 || userIds.length > 100) {
+    throw new Error(t('invalidBatchSize'))
+  }
+
+  if (!Number.isInteger(amount) || amount < 1 || amount > 100000) {
+    throw new Error(t('invalidGrantAmount'))
+  }
+
+  const adminSupabase = getSupabaseAdmin()
+  const errors: string[] = []
+
+  for (const uid of userIds) {
+    if (!UUID_RE.test(uid)) {
+      errors.push(uid)
+      continue
+    }
+    const referenceKey = `admin:${user!.id}:batch:${Date.now()}:${uid}`
+    const { error } = await adminSupabase.rpc('service_grant_credit', {
+      p_user_id: uid,
+      p_amount: amount,
+      p_source: 'admin_grant',
+      p_reference_key: referenceKey,
+    })
+    if (error) {
+      console.error(`Failed to grant credits to ${uid}`, error)
+      errors.push(uid)
+    }
+  }
+
+  revalidatePath('/admin/users')
+
+  if (errors.length > 0) {
+    throw new Error(t('batchPartialFail') + ': ' + errors.length)
+  }
+}

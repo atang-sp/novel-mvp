@@ -58,7 +58,7 @@ export async function ensureChapterPlan(input: PlanInput): Promise<PlanResult> {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       model: ai.model as any,
       system: '你是连载小说的剧情策划。只返回一个 JSON 对象，不要 Markdown 或解释。计划必须承接已发生事实，不得把尚未兑现的承诺标记为已兑现。',
-      prompt: `请为第${input.sequence}章生成一个可由正文核验的专属计划。给出 objective、2 至 5 个 beats，以及 0 至 6 个 requiredPayoffs。每个节拍和回收点都必须能在本章正文中通过明确事件或原句验证。不要复写旧章目标。故事设定：\n${input.premise.slice(0, 6000)}\n\n既有全书状态：\n${JSON.stringify(context)}`,
+      prompt: `请为第${input.sequence}章生成一个可由正文核验的专属计划。给出 objective、2 至 5 个 beats，以及 0 至 6 个 requiredPayoffs。每个节拍和回收点都必须能在本章正文中通过明确事件或原句验证。不要复写旧章目标。${current.themeDirectives.length ? `\n\n【题材核心指令——必须遵守】\n${current.themeDirectives.map(d => `- [${d.id}] ${d.description}（频率: ${d.frequency === 'every' ? '每章' : d.frequency === 'most' ? '大多数章' : '弧线级'}）`).join('\n')}\n上述指令是本书的题材根基，章节计划的 beats 中必须至少有一项直接体现题材核心指令。` : ''}故事设定：\n${input.premise.slice(0, 6000)}\n\n既有全书状态：\n${JSON.stringify(context)}`,
       temperature: 0.2,
       abortSignal: AbortSignal.any([input.signal || new AbortController().signal, AbortSignal.timeout(30000)]),
       maxOutputTokens: 1200,

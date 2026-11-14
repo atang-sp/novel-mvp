@@ -7,7 +7,7 @@ import { chapterStreamResponse } from '@/lib/chapter-stream'
 import { chapterLengths } from '@/lib/chapter-lengths'
 import { getPromptProvider } from '@/lib/prompts'
 import { activeLorePrompt } from '@/lib/lore-activation'
-import { SerialStateSchema, planContext } from '@/lib/serial-continuity'
+import { SerialStateSchema, planContext, extractThemeDirectives } from '@/lib/serial-continuity'
 import { checkChapterPlanLimit, ensureChapterPlan } from '@/lib/chapter-planning'
 import { recentOutline } from '@/lib/memory-context'
 
@@ -109,9 +109,15 @@ export async function POST(request: Request) {
     await refundPlan('chapter_plan_invalid')
     return Response.json({ error: 'CHAPTER_PLAN_UNAVAILABLE' }, { status: 503 })
   }
+  if (serialState.data.themeDirectives.length === 0 && story.premise) {
+    serialState.data.themeDirectives = extractThemeDirectives(story.premise)
+  }
   const locale = settings.language as string || 'zh'
   const prompts = getPromptProvider(locale)
   const serialContext = planContext(serialState.data, input.sequence)
+  const themeBlock = serialState.data.themeDirectives.length
+    ? `\n\n[题材核心指令——每章必须遵守]\n${serialState.data.themeDirectives.map(d => `- ${d.description}`).join('\n')}`
+    : ''
 
   const orderedSegments = [...(recentSegments || [])].reverse()
   const priorText = orderedSegments.map(segment => prompts.formatChapterSegment(segment.sequence, segment.title, segment.content.slice(-4000))).join('\n\n') || '无'
@@ -121,7 +127,7 @@ export async function POST(request: Request) {
   
   const prompt = prompts.buildGenerationPrompt({
     premise: story.premise || '',
-    longTermOutline: `${recentOutline(story.long_term_outline)}\n\n[全书约束及第${input.sequence}章专属计划]\n${serialContext}`,
+    longTermOutline: `${recentOutline(story.long_term_outline)}\n\n[全书约束及第${input.sequence}章专属计划]\n${serialContext}${themeBlock}`,
     loreText,
     priorText,
     instruction: input.instruction,

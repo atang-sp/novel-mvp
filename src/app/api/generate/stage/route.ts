@@ -5,7 +5,7 @@ import { getSupabaseAdmin } from '@/lib/supabase-admin'
 import { getAiModel } from '@/lib/ai-provider'
 import { getPromptProvider } from '@/lib/prompts'
 import { activeLorePrompt } from '@/lib/lore-activation'
-import { SerialStateSchema, planContext } from '@/lib/serial-continuity'
+import { SerialStateSchema, planContext, extractThemeDirectives } from '@/lib/serial-continuity'
 import { checkChapterPlanLimit, ensureChapterPlan } from '@/lib/chapter-planning'
 
 export const maxDuration = 120
@@ -106,7 +106,13 @@ export async function POST(request: Request) {
     await refundPlan('chapter_plan_invalid')
     return Response.json({ error: 'CHAPTER_PLAN_UNAVAILABLE', retryable: true }, { status: 503 })
   }
+  if (currentState.data.themeDirectives.length === 0 && story.premise) {
+    currentState.data.themeDirectives = extractThemeDirectives(story.premise)
+  }
   const serialContext = planContext(currentState.data, 1)
+  const themeBlock = currentState.data.themeDirectives.length
+    ? `\n\n[题材核心指令——每章必须遵守]\n${currentState.data.themeDirectives.map(d => `- ${d.description}`).join('\n')}`
+    : ''
 
   const prompts = getPromptProvider(typeof settings.language === 'string' ? settings.language : 'zh')
   const opening = typeof settings.opening === 'string' ? settings.opening.slice(0, 4000) : ''
@@ -118,7 +124,7 @@ export async function POST(request: Request) {
     premise: story.premise || '',
     instruction: opening,
     context: input.context,
-    loreText: `${loreText}\n\n[全书约束及本章专属计划]\n${serialContext}`,
+    loreText: `${loreText}\n\n[全书约束及本章专属计划]\n${serialContext}${themeBlock}`,
     storyLength: (settings.storyLength as 'long' | 'short') || 'long',
   }) + (input.partial ? `\n\n[本阶段已生成的正文]\n${input.partial}\n\n请只从断点继续本阶段，不重复已有正文。` : '')
   const encoder = new TextEncoder()

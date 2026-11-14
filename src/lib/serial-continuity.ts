@@ -13,6 +13,13 @@ export const GeneratedChapterPlanSchema = plan.extend({
   requiredPayoffs: z.array(z.string().trim().min(2).max(200)).max(6).default([]),
 })
 
+const themeDirective = z.object({
+  id: z.string().min(1).max(80),
+  description: z.string().min(1).max(300),
+  frequency: z.enum(['every', 'most', 'arc']).default('most'),
+})
+export type ThemeDirective = z.infer<typeof themeDirective>
+
 export const SerialStateSchema = z.object({
   version: z.literal(1),
   pov: z.enum(['first', 'third']),
@@ -26,6 +33,7 @@ export const SerialStateSchema = z.object({
   chapterPlans: z.array(ChapterPlanSchema),
   localArc: z.object({ goal: z.string().min(1), dueChapter: z.number().int().positive(), resolvedBy: evidence.optional() }),
   lastReviewedChapter: z.number().int().nonnegative(),
+  themeDirectives: z.array(themeDirective).max(8).default([]),
 })
 export type SerialState = z.infer<typeof SerialStateSchema>
 export type Evidence = z.infer<typeof evidence>
@@ -38,6 +46,7 @@ export function serialPromptState(state: SerialState, chapter: number, maxChars 
     protagonist: state.protagonist.slice(0, 200),
     localArc: { ...state.localArc, goal: state.localArc.goal.slice(0, 500) },
     chapterPlan: state.chapterPlans.find(item => item.chapter === chapter),
+    themeDirectives: state.themeDirectives.map(d => ({ id: d.id, description: d.description, frequency: d.frequency })),
     characters: [] as { id: string; name: string; aliases: string[]; role: string; physicalState?: string; mentalState?: string }[],
     facts: [] as { key: string; value: string }[],
     timeline: [] as { key: string; value: string }[],
@@ -243,17 +252,45 @@ export function initialSerialState(pov: 'first' | 'third', protagonist: string, 
   return SerialStateSchema.parse({ version: 1, pov, protagonist, characters: [], facts: [], timeline: [], promises: [], unresolved: [], chapterPlans: plans, localArc: { goal: localGoal, dueChapter: 5 }, lastReviewedChapter: 0 })
 }
 
+export function extractThemeDirectives(premise: string): ThemeDirective[] {
+  const directives: ThemeDirective[] = []
+  const seen = new Set<string>()
+  const add = (id: string, description: string, frequency: ThemeDirective['frequency'] = 'most') => {
+    if (seen.has(id)) return
+    seen.add(id)
+    directives.push({ id, description, frequency })
+  }
+  if (/训诫|管教|惩戒|惩罚|家法|体罚|戒尺|藤条|打屁股|discipline|punishment|spank/i.test(premise)) {
+    add('discipline-scene', '每章须包含实质性的训诫/管教/惩戒情节或其直接后果（余痛、反思、伤痕处理等），不得整章回避核心题材', 'every')
+  }
+  if (/羞耻|羞辱|难堪|屈辱|无地自容|shame|humiliat/i.test(premise)) {
+    add('shame-tension', '保持羞耻感与心理张力的描写，即便非惩戒章节也应有心理余波或恐惧预期')
+  }
+  if (/脱|光|裸|bare|strip|naked/i.test(premise)) {
+    add('exposure-detail', '涉及惩戒场景时必须包含明确的暴露与脱衣细节，不得隔衣或跳过')
+  }
+  if (/挣扎|抗拒|拉锯|reluctan|resist|struggle/i.test(premise)) {
+    add('resistance-arc', '受罚者须经历从抗拒到被迫屈服的心理弧线，不得直接顺从')
+  }
+  if (/契约|规矩|约定|contract|agreement|rule/i.test(premise)) {
+    add('contract-premise', '惩戒必须以契约/规矩为前提，每次惩戒前须交代违规事由')
+  }
+  return directives
+}
+
 export function defaultSerialState(opening: string, premise: string): SerialState {
   const narration = opening.replace(/“[^”]*”|‘[^’]*’|「[^」]*」|"[^"]*"|(?<!\w)'[^'\n]{2,}'(?!\w)/g, '')
   const pov = /我|\b(?:I|me|my|mine|we|us|our|ours)\b/i.test(narration) ? 'first' : 'third'
   const protagonist = /(?:主角|主人公|姓名)[：:]\s*([\u4e00-\u9fa5]{2,4})/.exec(premise)?.[1] || '主角'
-  return initialSerialState(pov, protagonist, '解决开篇的主要冲突，给出可核查的阶段结果', [
+  const state = initialSerialState(pov, protagonist, '解决开篇的主要冲突，给出可核查的阶段结果', [
     { chapter: 1, objective: '建立主要冲突与明确的短期目标', beats: ['说明人物和事件起因', '让主角作出第一项具体行动'], requiredPayoffs: [] },
     { chapter: 2, objective: '调查并核对关键事实', beats: ['追查第一章留下的证据', '发现阻碍目标的新事实'], requiredPayoffs: [] },
     { chapter: 3, objective: '让人物针对事实正面交锋', beats: ['处理第二章发现的阻碍', '确定可执行的解决方案'], requiredPayoffs: [] },
     { chapter: 4, objective: '执行方案并承担后果', beats: ['落实第三章的决定', '让行动改变外部局面'], requiredPayoffs: [] },
     { chapter: 5, objective: '兑现开篇的局部目标', beats: ['交代主要冲突的阶段结果', '留下新的后续悬念'], requiredPayoffs: ['解决开篇的主要冲突，给出可核查的阶段结果'] },
   ])
+  state.themeDirectives = extractThemeDirectives(premise)
+  return state
 }
 
 function evidenceInText(item: Evidence, chapter: number, text: string): boolean {
@@ -425,10 +462,10 @@ export function inspectChapter(content: string, previous: SerialState, chapter: 
 
 function escapeRegExp(text: string): string { return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') }
 
-export function planContext(state: SerialState, chapter: number): string {
+export function planContext(state: SerialState, chapter: number, maxChars?: number): string {
   const plan = state.chapterPlans.find(item => item.chapter === chapter)
   if (!plan) throw new Error(`Missing plan for chapter ${chapter}`)
-  return JSON.stringify(serialPromptState(state, chapter))
+  return JSON.stringify(serialPromptState(state, chapter, maxChars))
 }
 
 export function auditSerialBook(state: SerialState, chapters: string[]): ContinuityIssue[] {
