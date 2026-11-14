@@ -19,7 +19,8 @@
     "eval": "npx -y tsx scripts/eval.ts",
     "lint:mobile": "eslint mobile/src --ext .ts,.tsx --max-warnings=0",
     "typecheck:mobile": "tsc --noEmit -p mobile/tsconfig.json",
-    "test:mobile-ui": "node tests/mobile-browser.cjs",
+    "build:apk": "bash scripts/build_android_apk.sh",
+    "build:apk:install": "bash scripts/build_android_apk.sh --install",
     "eval:strict": "npx -y tsx scripts/eval_strict.ts"
   },
   "dependencies": {

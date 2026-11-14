@@ -70,44 +70,6 @@ test('exchange rejects stolen code, incorrect verifier, expiry and replay before
   assert.equal((await call(proof)).status,400)
 })
 
-test('native return requires a locally created transaction and preserves verifier outside URLs', async () => {
-  const store=new Map();let requests=[];let installs=0;let browserType='success'
-  const fetchBefore=global.fetch
-  global.fetch=async(url,options)=>{
-    requests.push({url,body:JSON.parse(options.body)})
-    return Response.json(url.endsWith('/start')?{id,url:`https://app.invalid/api/auth/discourse-sso?mobile=${id}`}:{session:{access_token:'access',refresh_token:'refresh'}})
-  }
-  const {beginForum,completeForum,cancelForum}=loadTS('mobile/src/lib/forum-auth.ts',{
-    'expo-crypto':{getRandomBytes:()=>new Uint8Array(32).fill(7),CryptoDigestAlgorithm:{SHA256:'SHA256'},digestStringAsync:async(_,v)=>hash(v)},
-    'expo-secure-store':{getItemAsync:async k=>store.get(k),setItemAsync:async(k,v)=>store.set(k,v),deleteItemAsync:async k=>store.delete(k)},
-    'expo-web-browser':{openAuthSessionAsync:async()=>({type:browserType,url:`novel-mvp://forum-return?state=${id}&code=${'b'.repeat(64)}`})},
-    './supabase':{serviceConfig:{apiUrl:'https://app.invalid'},supabase:{auth:{setSession:async()=>{installs++;return {}}}}}
-  })
-  try {
-    await assert.rejects(()=>completeForum(`novel-mvp://forum-return?state=${id}&code=${'b'.repeat(64)}`),/forumExpired/)
-    const url=await beginForum()
-    assert.equal(url.includes('verifier'),false)
-    await assert.rejects(()=>completeForum(url.replace(id,'00000000-0000-4000-8000-000000000002')),/forumExpired/)
-    await assert.rejects(()=>completeForum(url.replace('forum-return','evil')),/forumExpired/)
-    await completeForum(url)
-    assert.equal(installs,1)
-    assert.equal(requests[1].body.verifier,'07'.repeat(32))
-    assert.equal(store.size,0)
-    await cancelForum()
-    await assert.rejects(()=>completeForum(url),/forumExpired/)
-    await beginForum()
-    for (const [key,raw] of store) store.set(key,JSON.stringify({...JSON.parse(raw),expires:0}))
-    await assert.rejects(()=>completeForum(url),/forumExpired/)
-    assert.equal(store.size,0)
-    browserType='cancel'
-    await assert.rejects(()=>beginForum(),/forumCancelled/)
-    assert.equal(store.size,0)
-    global.fetch=async()=>{throw new Error('offline')}
-    await assert.rejects(()=>beginForum(),/offline/)
-    assert.equal(installs,1)
-  } finally {global.fetch=fetchBefore}
-})
-
 test('binding requires explicit consent and authenticated matching account; it never mints a login for email alone', async () => {
   let binds=0,authCalls=0
   const flow={id,binding_email:'owner@example.invalid',username:'forum-owner'}

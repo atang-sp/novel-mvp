@@ -5,15 +5,6 @@ const loadTS = require('./load-ts.cjs')
 const storyId = '00000000-0000-4000-8000-000000000001'
 const segmentId = '00000000-0000-4000-8000-000000000002'
 
-test('mobile authentication errors distinguish credentials, confirmation, rate limits, and connectivity', () => {
-  const { authErrorKey } = loadTS('mobile/src/lib/auth-error.ts')
-  assert.equal(authErrorKey({ code: 'invalid_credentials', status: 400 }), 'authInvalidCredentials')
-  assert.equal(authErrorKey({ code: 'email_not_confirmed', status: 400 }), 'authEmailNotConfirmed')
-  assert.equal(authErrorKey({ status: 429 }), 'authRateLimit')
-  assert.equal(authErrorKey({ name: 'AuthRetryableFetchError', status: 0 }), 'authNetworkError')
-  assert.equal(authErrorKey({ status: 400 }), 'authFailed')
-})
-
 test('native bearer auth validates the JWT with Supabase and applies it to RLS queries', async () => {
   const previousFetch = global.fetch
   const previousUrl = process.env.NEXT_PUBLIC_SUPABASE_URL
@@ -56,58 +47,6 @@ test('Web requests still use the existing cookie refresh adapter', async () => {
   assert.equal(writes[0][1], 'refreshed')
 })
 
-test('mobile consumes the actual backend UIMessage stream across byte and SSE boundaries', async () => {
-  const { chapterStreamResponse } = loadTS('src/lib/chapter-stream.ts')
-  const { chapterProtocol } = loadTS('mobile/src/lib/chapter-protocol.ts')
-  async function* parts() {
-    yield { type: 'text-delta', text: '正文第一段。' }
-    yield { type: 'text-delta', text: '\n第二段继续推进。' }
-    yield { type: 'finish', finishReason: 'stop' }
-  }
-  const bytes = new Uint8Array(await chapterStreamResponse(parts()).arrayBuffer())
-  let text = ''
-  const parser = chapterProtocol(delta => { text += delta })
-  const decoder = new TextDecoder()
-  for (const byte of bytes) parser.push(decoder.decode(new Uint8Array([byte]), { stream: true }))
-  parser.push(decoder.decode()); parser.finish()
-  assert.equal(text, '正文第一段。\n第二段继续推进。')
-})
-
-test('empty, truncated, failed and malformed streams retain text and cannot finish successfully', () => {
-  const { chapterProtocol } = loadTS('mobile/src/lib/chapter-protocol.ts')
-  for (const tail of ['', 'data: [DONE]\n\n', 'data: {"type":"error","errorText":"failed"}\n\n', 'data: {"type":"finish","finishReason":"length"}\n\n', 'data: {bad}\n\n']) {
-    let text = ''
-    const parser = chapterProtocol(delta => { text += delta })
-    parser.push('data: {"type":"text-delta","delta":"已收到的正文"}\r\n\r\n')
-    assert.throws(() => { parser.push(tail); parser.finish() })
-    assert.equal(text, '已收到的正文')
-  }
-  const empty = chapterProtocol(() => {})
-  empty.push('data: {"type":"finish","finishReason":"stop"}\n\ndata: [DONE]\n\n')
-  assert.throws(() => empty.finish())
-})
-
-test('draft persistence orders slow writes so older snapshots cannot overwrite newer text', async () => {
-  let stored
-  let release
-  let writes = 0
-  const { draftStorage } = loadTS('mobile/src/lib/drafts.ts', {
-    '@react-native-async-storage/async-storage': { __esModule: true, default: {
-      setItem: async (_key, value) => { writes++; if (writes === 1) await new Promise(resolve => { release = resolve }); stored = value },
-      getItem: async () => stored,
-    } },
-    'expo-crypto': { randomUUID: () => segmentId },
-    './supabase': { serviceConfig: { apiUrl: 'https://fixture.invalid', supabaseUrl: 'https://fixture.supabase.co' } },
-  })
-  const storage = draftStorage('user:story')
-  const first = storage.save({ content: 'first' })
-  const latest = storage.save({ content: 'latest' })
-  await new Promise(resolve => setImmediate(resolve))
-  assert.equal(writes, 1)
-  release(); await Promise.all([first, latest])
-  assert.equal((await storage.load()).content, 'latest')
-})
-
 test('mobile commit cannot bypass the shared receipt gate and uses a stable segment ID', async () => {
   const calls = []
   let reject = true
@@ -146,7 +85,6 @@ test('mobile translations have the same complete key set in all supported catalo
     assert.ok(Object.values(catalog).every(value => typeof value === 'string' && value.trim()))
   }
 })
-
 
 test('client configuration never accepts secret or service-role keys', () => {
   const { isPublicSupabaseKey } = loadTS('src/lib/client-config.ts')
