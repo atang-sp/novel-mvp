@@ -8,6 +8,7 @@
     "credits": "{count} Credits",
     "newStory": "New",
     "logout": "Sign Out",
+    "myAccount": "My Account",
     "login": "Login",
     "startCreatingFree": "Start for Free"
   },
@@ -638,6 +639,29 @@
     "deleteCard": "Delete setting card: {name}",
     "stateMachine": "State tracker",
     "categorySetting": "Setting"
+  },
+  "Account": {
+    "backToStories": "Back to my stories",
+    "noEmail": "No email set",
+    "provider": "Sign-in method",
+    "forumLinked": "Forum: {username}",
+    "creditsRemaining": "Credits remaining",
+    "totalConsumed": "Total consumed",
+    "registeredAt": "Registered",
+    "creditTransactions": "Credit Transactions",
+    "noTransactions": "No transactions yet.",
+    "txTime": "Time",
+    "txAmount": "Amount",
+    "txSource": "Source",
+    "source_invite": "Invite bonus",
+    "source_generation_reserve": "Generation",
+    "source_generation_refund": "Refund",
+    "source_admin_grant": "Admin grant",
+    "source_sso_grant": "SSO grant",
+    "source_admin_deduct": "Admin deduction",
+    "prev": "Previous",
+    "next": "Next",
+    "pageInfo": "Page {current} of {total}"
   },
   "AccountConnect": {
     "loginRequired": "Sign in to your existing email account before confirming the forum link.",

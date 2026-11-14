@@ -8,6 +8,7 @@
     "credits": "{count} 次",
     "newStory": "新建",
     "logout": "退出登錄",
+    "myAccount": "個人中心",
     "login": "登錄",
     "startCreatingFree": "免費開啟創作"
   },
@@ -638,6 +639,29 @@
     "deleteCard": "刪除設定卡：{name}",
     "stateMachine": "精準狀態機",
     "categorySetting": "設定"
+  },
+  "Account": {
+    "backToStories": "返回我的小說",
+    "noEmail": "未設定電子郵件",
+    "provider": "登入方式",
+    "forumLinked": "論壇：{username}",
+    "creditsRemaining": "剩餘額度",
+    "totalConsumed": "累計消耗",
+    "registeredAt": "註冊時間",
+    "creditTransactions": "額度交易明細",
+    "noTransactions": "目前沒有交易紀錄。",
+    "txTime": "時間",
+    "txAmount": "金額",
+    "txSource": "來源",
+    "source_invite": "邀請碼贈送",
+    "source_generation_reserve": "生成消耗",
+    "source_generation_refund": "退還",
+    "source_admin_grant": "管理員充值",
+    "source_sso_grant": "SSO 贈送",
+    "source_admin_deduct": "管理員扣減",
+    "prev": "上一頁",
+    "next": "下一頁",
+    "pageInfo": "第 {current} / {total} 頁"
   },
   "AccountConnect": {
     "loginRequired": "請先使用原有電子郵件帳號登入，再確認論壇連結。",

@@ -8,6 +8,7 @@
     "credits": "{count} 次",
     "newStory": "新建",
     "logout": "退出登录",
+    "myAccount": "个人中心",
     "login": "登录",
     "startCreatingFree": "免费开启创作"
   },
@@ -638,6 +639,29 @@
     "deleteCard": "删除设定卡：{name}",
     "stateMachine": "精准状态机",
     "categorySetting": "设定"
+  },
+  "Account": {
+    "backToStories": "返回我的小说",
+    "noEmail": "未设置邮箱",
+    "provider": "登录方式",
+    "forumLinked": "论坛：{username}",
+    "creditsRemaining": "剩余额度",
+    "totalConsumed": "累计消耗",
+    "registeredAt": "注册时间",
+    "creditTransactions": "额度交易明细",
+    "noTransactions": "暂无交易记录。",
+    "txTime": "时间",
+    "txAmount": "金额",
+    "txSource": "来源",
+    "source_invite": "邀请码赠送",
+    "source_generation_reserve": "生成消耗",
+    "source_generation_refund": "退还",
+    "source_admin_grant": "管理员充值",
+    "source_sso_grant": "SSO 赠送",
+    "source_admin_deduct": "管理员扣减",
+    "prev": "上一页",
+    "next": "下一页",
+    "pageInfo": "第 {current} / {total} 页"
   },
   "AccountConnect": {
     "loginRequired": "请先用原有邮箱账号登录，再确认论坛绑定。",

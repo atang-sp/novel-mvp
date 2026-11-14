@@ -8,6 +8,7 @@
     "credits": "{count} 回",
     "newStory": "新規作成",
     "logout": "ログアウト",
+    "myAccount": "マイページ",
     "login": "ログイン",
     "startCreatingFree": "無料で創作を始める"
   },
@@ -637,6 +638,29 @@
     "deleteCard": "設定カードを削除：{name}",
     "stateMachine": "高精度ステートマシン",
     "categorySetting": "設定"
+  },
+  "Account": {
+    "backToStories": "マイ小説に戻る",
+    "noEmail": "メールアドレス未設定",
+    "provider": "ログイン方法",
+    "forumLinked": "フォーラム：{username}",
+    "creditsRemaining": "残りクレジット",
+    "totalConsumed": "累計消費",
+    "registeredAt": "登録日時",
+    "creditTransactions": "クレジット取引明細",
+    "noTransactions": "取引履歴はまだありません。",
+    "txTime": "日時",
+    "txAmount": "金額",
+    "txSource": "ソース",
+    "source_invite": "招待コード付与",
+    "source_generation_reserve": "生成消費",
+    "source_generation_refund": "返還",
+    "source_admin_grant": "管理者付与",
+    "source_sso_grant": "SSO付与",
+    "source_admin_deduct": "管理者控除",
+    "prev": "前へ",
+    "next": "次へ",
+    "pageInfo": "{current} / {total} ページ"
   },
   "AccountConnect": {
     "loginRequired": "先に既存のメールアカウントでログインし、フォーラム連携を確認してください。",
