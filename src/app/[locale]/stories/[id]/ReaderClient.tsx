@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { saveSegment, submitFeedback, saveDraftToCloud, replaceConflictedDraft, deleteCloudDraft, getCloudDraft, replaceSavedSegment, retryMemoryUpdate, getCommittedChapter, getStoryShareStatus } from './actions'
 import ReactMarkdown from 'react-markdown'
-import { BookOpen, ChevronLeft, ChevronRight, Loader2, Square, RotateCcw, Check, Copy, Share2, Download, Dices, Sparkles, MessageSquare, MessageSquareQuote, ThumbsUp, ThumbsDown, Flame , FoldVertical, UnfoldVertical } from 'lucide-react'
+import { BookOpen, ChevronLeft, ChevronRight, Loader2, Square, RotateCcw, Check, Copy, Share2, Download, Dices, Sparkles, MessageSquare, MessageSquareQuote, ThumbsUp, ThumbsDown, Flame , FoldVertical, UnfoldVertical, Save } from 'lucide-react'
 import ProgressStatus from '@/components/ProgressStatus'
 import { chapterLengths, type ChapterLength } from '@/lib/chapter-lengths'
 import StoryExportModal from '@/components/StoryExportModal'
@@ -397,14 +397,14 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     }
   }, [storyId])
 
-  const persistDraft = useCallback(async (finished: Draft): Promise<boolean> => {
+  const persistDraft = useCallback(async (finished: Draft, skipReview?: boolean): Promise<boolean> => {
     if (!finished.content.trim()) return false
     setIsSaving(true)
     setSaveError('')
     let saved: Segment | null = null
     let saveFailure: unknown
     try {
-      saved = await saveSegment(storyId, finished.content, finished.prompt, finished.sequence, finished.id)
+      saved = await saveSegment(storyId, finished.content, finished.prompt, finished.sequence, finished.id, undefined, skipReview)
     } catch (error) {
       saveFailure = error
       const message = error instanceof Error ? error.message : ''
@@ -507,37 +507,52 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     setEvaluatedContent(null)
     setEvaluatedSourceId(null)
     setIsCriticOpen(true)
-    const controller = new AbortController()
-    const timeout = setTimeout(() => controller.abort(), 100000)
+    const body = JSON.stringify({ text, storyId, locale, sequence,
+      instruction: !saved && !multiStageMarker.test(draftTarget?.prompt || draft?.prompt || '') && (draftTarget?.prompt || draft?.prompt) !== '[Multi-stage auto generation]'
+        ? (draftTarget?.prompt || draft?.prompt || '').slice(0, 4000) : '',
+      ...(saved ? { replacementSegmentId: saved.id } : {}) })
     try {
-      const res = await fetch('/api/evaluate', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        signal: controller.signal,
-        body: JSON.stringify({ text, storyId, locale, sequence,
-          instruction: !saved && !multiStageMarker.test(draftTarget?.prompt || draft?.prompt || '') && (draftTarget?.prompt || draft?.prompt) !== '[Multi-stage auto generation]'
-            ? (draftTarget?.prompt || draft?.prompt || '').slice(0, 4000) : '',
-          ...(saved ? { replacementSegmentId: saved.id } : {}) }),
-      })
-      if (res.ok) {
-        const data = await res.json() as EvalResult
-        if (requestId !== evaluationRequestId.current) return null
-        setEvalResult(data)
-        setEvaluatedContent(text.trim())
-        setEvaluatedSourceId(sourceId)
-        return data
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const controller = new AbortController()
+        const timeout = setTimeout(() => controller.abort(), 100000)
+        try {
+          const res = await fetch('/api/evaluate', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            signal: controller.signal,
+            body,
+          })
+          if (res.ok) {
+            const data = await res.json() as EvalResult
+            if (requestId !== evaluationRequestId.current) return null
+            if (data.reviewStatus === 'incomplete' && attempt === 0) {
+              console.info('[eval.retry] incomplete on first attempt, retrying')
+              continue
+            }
+            setEvalResult(data)
+            setEvaluatedContent(text.trim())
+            setEvaluatedSourceId(sourceId)
+            return data
+          }
+          throw new Error('Evaluation request failed')
+        } catch (e) {
+          if (requestId !== evaluationRequestId.current) return null
+          const isTimeout = e instanceof DOMException && e.name === 'AbortError'
+          if (isTimeout && attempt === 0) {
+            console.info('[eval.retry] timeout on first attempt, retrying')
+            continue
+          }
+          console.error('Failed to evaluate chapter', isTimeout ? 'timeout after 100s' : e)
+          setEvalResult(incompleteReview(isTimeout ? t('evaluateTimeout') : t('incompleteReview')))
+          setEvaluatedContent(text.trim())
+          setEvaluatedSourceId(sourceId)
+          return null
+        } finally {
+          clearTimeout(timeout)
+        }
       }
-      throw new Error('Evaluation request failed')
-    } catch (e) {
-      if (requestId !== evaluationRequestId.current) return null
-      const isTimeout = e instanceof DOMException && e.name === 'AbortError'
-      console.error('Failed to evaluate chapter', isTimeout ? 'timeout after 100s' : e)
-      setEvalResult(incompleteReview(isTimeout ? t('evaluateTimeout') : t('incompleteReview')))
-      setEvaluatedContent(text.trim())
-      setEvaluatedSourceId(sourceId)
       return null
     } finally {
-      clearTimeout(timeout)
       if (requestId === evaluationRequestId.current) setIsEvaluating(false)
     }
   }, [storyId, draft?.id, draft?.sequence, draft?.prompt, latestSequence, locale, t])
@@ -673,6 +688,13 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       reviewAndSaveInFlight.current = false
     }
   }, [draft, draftText, evalResult, evaluatedContent, evaluatedSourceId, isEvaluating, isGenerating, isLoading, isRefining, isSaving, persistDraft, runEvaluation, saveRequiresReview, t])
+
+  const handleDirectSave = useCallback(async () => {
+    if (!draft || isSaving || isGenerating || isLoading) return
+    const current = { ...draft, content: draftText }
+    if (!current.content.trim()) return
+    await persistDraft(current, true)
+  }, [draft, draftText, isGenerating, isLoading, isSaving, persistDraft])
 
   const handleGenerate = useCallback(async (resume = false, customInstruction?: string) => {
     if (generating.current || isSaving || saveError || memoryUpdate?.status === 'pending' || memoryUpdate?.status === 'failed' || (draft && !resume)) return
@@ -1359,8 +1381,10 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
             })()}
           </p>
           <div className="flex flex-wrap gap-2">
-            {draft.syncChoiceRequired ? <Button onClick={() => void resaveCloudDraft()}>{t('retrySave')}</Button> : saveError ? <Button onClick={() => void (saveRequiresReview ? handleAcceptAndSave() : persistDraft({ ...draft, content: draftText }))}>{saveRequiresReview ? t('reviewAndSave') : t('retrySave')}</Button>
-              : <Button disabled={memoryUpdate?.status === 'pending' || memoryUpdate?.status === 'failed'} onClick={() => void (multiStageMarker.test(draft.prompt) ? handleMultiStage(draft) : handleGenerate(true))}><RotateCcw aria-hidden="true" className="h-4 w-4" />{multiStageMarker.test(draft.prompt) ? t('resumeStage') : draftText.trim() ? t('continueChapter') : t('retryChapter')}</Button>}
+            {draft.syncChoiceRequired ? <Button onClick={() => void resaveCloudDraft()}>{t('retrySave')}</Button> : saveError ? <>
+              <Button onClick={() => void (saveRequiresReview ? handleAcceptAndSave() : persistDraft({ ...draft, content: draftText }))}>{saveRequiresReview ? t('reviewAndSave') : t('retrySave')}</Button>
+              {saveRequiresReview && <Button variant="outline" onClick={() => void handleDirectSave()}><Save className="h-4 w-4" />{t('directSave')}</Button>}
+            </> : <Button disabled={memoryUpdate?.status === 'pending' || memoryUpdate?.status === 'failed'} onClick={() => void (multiStageMarker.test(draft.prompt) ? handleMultiStage(draft) : handleGenerate(true))}><RotateCcw aria-hidden="true" className="h-4 w-4" />{multiStageMarker.test(draft.prompt) ? t('resumeStage') : draftText.trim() ? t('continueChapter') : t('retryChapter')}</Button>}
             {!!draftText && <Button variant="outline" onClick={() => void copyDraft()}><Copy aria-hidden="true" className="h-4 w-4" />{copied ? t('copied') : t('copyText')}</Button>}
             {!saveError && !confirmDiscard && <Button variant="ghost" onClick={() => void discardDraft()}>{t('discardDraft')}</Button>}
             {!saveError && confirmDiscard && (
@@ -1555,6 +1579,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         onRefine={() => void handleRefine()}
         onReEvaluate={() => { setRefineMessage(''); setRefineFailed(false); void runEvaluation(visibleText, selectedChapter) }}
         onAcceptAndSave={draft && !selectedChapter ? () => void handleAcceptAndSave() : undefined}
+        onDirectSave={draft && !selectedChapter ? () => void handleDirectSave() : undefined}
         isSaving={isSaving}
         theme={theme}
         onJumpToQuote={(paragraph, quote) => {
@@ -1737,6 +1762,16 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
                             )}
                           </Button>
                         </div>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => void handleDirectSave()}
+                          disabled={isSaving || isGenerating || isLoading}
+                          className="w-full h-7 text-xs border-stone-300 text-stone-600 hover:bg-stone-100"
+                        >
+                          <Save className="w-3 h-3 mr-1" />
+                          {isSaving ? t('saving') : t('directSave')}
+                        </Button>
                       </div>
                     )}
                     {!draft && !saveError && (
