@@ -374,6 +374,10 @@ export function mergeSerialState(previous: SerialState, proposed: SerialState, c
   }
   for (const item of next.promises) if (!item.resolvedBy && item.dueChapter <= chapter) issues.push({ code: 'OVERDUE_PROMISE', detail: item.description, evidence: item.evidence.quote, blocking: false })
   if (chapter >= next.localArc.dueChapter && !next.localArc.resolvedBy) issues.push({ code: 'LOCAL_ARC_OPEN', detail: next.localArc.goal, blocking: false })
+  // Theme directives are author-defined and must never be lost during merge.
+  if (next.themeDirectives.length === 0 && previous.themeDirectives.length > 0) {
+    next.themeDirectives = previous.themeDirectives
+  }
   if (!issues.some(item => item.blocking)) next.lastReviewedChapter = chapter
   return { state: next, issues }
 }
