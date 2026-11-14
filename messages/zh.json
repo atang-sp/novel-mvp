@@ -726,7 +726,18 @@
     "bannedUntil": "封禁至 {date}",
     "noInviteCode": "无邀请码记录",
     "remaining": "剩余 {count}",
-    "consumed": "累计消耗 {count}"
+    "consumed": "累计消耗 {count}",
+    "actions": "操作",
+    "grantCredits": "充值额度",
+    "grantTo": "为 {email} 充值",
+    "confirm": "确认",
+    "grantSuccess": "已成功充值 {count} 额度。",
+    "grantFailed": "充值失败，请稍后重试。",
+    "searchPlaceholder": "搜索邮箱或用户 ID…",
+    "noResults": "没有找到匹配的用户。",
+    "prevPage": "上一页",
+    "nextPage": "下一页",
+    "pageInfo": "第 {current} / {total} 页"
   },
   "AdminSettings": {
     "back": "返回后台",
@@ -742,7 +753,10 @@
     "generateFailed": "邀请码生成失败，请稍后重试。",
     "readFailed": "邀请码读取失败，请稍后重试。",
     "unpublishFailed": "取消公开失败，请稍后重试。",
-    "reportUpdateFailed": "故事已取消公开，但举报状态更新失败。"
+    "reportUpdateFailed": "故事已取消公开，但举报状态更新失败。",
+    "invalidUserId": "用户 ID 格式无效。",
+    "invalidGrantAmount": "充值额度必须是 1 到 100000 之间的整数。",
+    "grantFailed": "额度充值失败，请稍后重试。"
   },
   "Mobile": {
     "brand": "窈歌 AI 小说创作",
@@ -887,6 +901,22 @@
     "option_mirror_room": "满是镜子",
     "option_naked": "身体直白暴露",
     "option_verbal_shame": "言语摧毁",
-    "option_waiting": "晾晒与等待"
+    "option_waiting": "晾晒与等待",
+    "option_school": "校园纪律",
+    "option_wuxia": "武侠门派",
+    "option_xianxia": "修仙宗门",
+    "option_fantasy": "异世界/奇幻",
+    "option_soft_hard": "外柔内刚",
+    "option_military_order": "军令如山",
+    "option_outwardly_obedient": "表面乖巧",
+    "option_self_sacrifice": "自我牺牲型",
+    "option_unauthorized": "自作主张",
+    "option_hiding_injury": "逞强瞒伤",
+    "option_outdoor": "户外荒野",
+    "option_vehicle": "车内密闭空间",
+    "option_forced_apology": "被迫复述规矩",
+    "option_group_witness": "多人在场围观",
+    "custom": "自定义",
+    "customPlaceholder": "用你自己的文字描述这个维度的设定……"
   }
 }
