@@ -5,6 +5,9 @@ import { redirect } from 'next/navigation'
 import { Link } from '@/i18n/routing'
 import { ArrowLeft, Users } from 'lucide-react'
 import { getLocale, getTranslations } from 'next-intl/server'
+import { GrantCreditsButton } from './GrantCreditsButton'
+import { UserSearch } from './UserSearch'
+import { Suspense } from 'react'
 
 export const dynamic = 'force-dynamic'
 
@@ -23,7 +26,7 @@ function formatDate(value: string | null | undefined, locale: string) {
   }).format(new Date(value))
 }
 
-export default async function AdminUsersPage() {
+export default async function AdminUsersPage({ searchParams }: { searchParams: Promise<{ q?: string; page?: string }> }) {
   const locale = await getLocale()
   const t = await getTranslations('AdminUsers')
   const supabase = await createClient()
@@ -33,10 +36,15 @@ export default async function AdminUsersPage() {
     redirect('/')
   }
 
+  const params = await searchParams
+  const searchQuery = (params.q || '').trim().toLowerCase()
+  const currentPage = Math.max(1, parseInt(params.page || '1', 10) || 1)
+  const perPage = 50
+
   const adminSupabase = getSupabaseAdmin()
 
   const [usersResult, balancesResult] = await Promise.all([
-    adminSupabase.auth.admin.listUsers({ page: 1, perPage: 1000 }),
+    adminSupabase.auth.admin.listUsers({ page: currentPage, perPage }),
     adminSupabase
       .from('user_balances')
       .select('user_id, credits, total_consumed'),
@@ -49,12 +57,22 @@ export default async function AdminUsersPage() {
     console.error('Failed to get user balances', balancesResult.error)
   }
 
-  const users = usersResult.data?.users ?? []
+  const allUsers = usersResult.data?.users ?? []
   const totalUsers = usersResult.error
-    ? users.length
-    : usersResult.data.total || users.length
+    ? allUsers.length
+    : usersResult.data.total || allUsers.length
+  const totalPages = Math.max(1, Math.ceil(totalUsers / perPage))
   const balances = (balancesResult.data ?? []) as Balance[]
   const balanceByUser = new Map(balances.map((balance) => [balance.user_id, balance]))
+
+  const users = searchQuery
+    ? allUsers.filter(u =>
+        (u.email || '').toLowerCase().includes(searchQuery)
+        || u.id.toLowerCase().includes(searchQuery)
+        || (u.user_metadata?.full_name || '').toString().toLowerCase().includes(searchQuery)
+        || (u.user_metadata?.name || '').toString().toLowerCase().includes(searchQuery)
+      )
+    : allUsers
 
   return (
     <div className="min-h-screen bg-stone-50 py-12 px-4 sm:px-6">
@@ -73,6 +91,10 @@ export default async function AdminUsersPage() {
           </div>
         </div>
 
+        <Suspense>
+          <UserSearch />
+        </Suspense>
+
         <div className="bg-white rounded-2xl border border-stone-200 shadow-sm overflow-hidden">
           <div className="px-6 py-5 border-b border-stone-200 flex items-center gap-2">
             <Users className="w-5 h-5 text-blue-600" />
@@ -84,10 +106,10 @@ export default async function AdminUsersPage() {
               {t('loadError', { code: usersResult.error.code || 'unknown' })}
             </div>
           ) : users.length === 0 ? (
-            <div className="px-6 py-10 text-center text-sm text-stone-500">{t('empty')}</div>
+            <div className="px-6 py-10 text-center text-sm text-stone-500">{searchQuery ? t('noResults') : t('empty')}</div>
           ) : (
             <div className="overflow-x-auto">
-              <table className="w-full min-w-[1050px] text-left border-collapse">
+              <table className="w-full min-w-[1200px] text-left border-collapse">
                 <thead className="bg-stone-50 text-xs font-medium text-stone-500 border-b border-stone-200">
                   <tr>
                     <th className="px-5 py-3">{t('user')}</th>
@@ -97,6 +119,7 @@ export default async function AdminUsersPage() {
                     <th className="px-5 py-3">{t('accountStatus')}</th>
                     <th className="px-5 py-3">{t('inviteOrProvider')}</th>
                     <th className="px-5 py-3 text-right">{t('credits')}</th>
+                    <th className="px-5 py-3">{t('actions')}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-stone-100 text-sm">
@@ -146,6 +169,9 @@ export default async function AdminUsersPage() {
                           <div className="font-semibold text-stone-900">{t('remaining', { count: (balance?.credits ?? 0).toLocaleString(locale) })}</div>
                           <div className="mt-1 text-xs text-stone-500">{t('consumed', { count: (balance?.total_consumed ?? 0).toLocaleString(locale) })}</div>
                         </td>
+                        <td className="px-5 py-4">
+                          <GrantCreditsButton userId={registeredUser.id} userEmail={registeredUser.email || registeredUser.id} />
+                        </td>
                       </tr>
                     )
                   })}
@@ -154,6 +180,30 @@ export default async function AdminUsersPage() {
             </div>
           )}
         </div>
+
+        {!searchQuery && totalPages > 1 && (
+          <div className="flex items-center justify-center gap-2">
+            {currentPage > 1 && (
+              <Link
+                href={`/admin/users?page=${currentPage - 1}`}
+                className="px-4 py-2 border border-stone-200 rounded-lg text-sm font-medium text-stone-700 bg-white hover:bg-stone-50 transition-colors"
+              >
+                {t('prevPage')}
+              </Link>
+            )}
+            <span className="text-sm text-stone-500">
+              {t('pageInfo', { current: currentPage.toLocaleString(locale), total: totalPages.toLocaleString(locale) })}
+            </span>
+            {currentPage < totalPages && (
+              <Link
+                href={`/admin/users?page=${currentPage + 1}`}
+                className="px-4 py-2 border border-stone-200 rounded-lg text-sm font-medium text-stone-700 bg-white hover:bg-stone-50 transition-colors"
+              >
+                {t('nextPage')}
+              </Link>
+            )}
+          </div>
+        )}
       </div>
     </div>
   )
