@@ -507,10 +507,13 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     setEvaluatedContent(null)
     setEvaluatedSourceId(null)
     setIsCriticOpen(true)
+    const controller = new AbortController()
+    const timeout = setTimeout(() => controller.abort(), 100000)
     try {
       const res = await fetch('/api/evaluate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
         body: JSON.stringify({ text, storyId, locale, sequence,
           instruction: !saved && !multiStageMarker.test(draftTarget?.prompt || draft?.prompt || '') && (draftTarget?.prompt || draft?.prompt) !== '[Multi-stage auto generation]'
             ? (draftTarget?.prompt || draft?.prompt || '').slice(0, 4000) : '',
@@ -527,12 +530,14 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       throw new Error('Evaluation request failed')
     } catch (e) {
       if (requestId !== evaluationRequestId.current) return null
-      console.error('Failed to evaluate chapter', e)
-      setEvalResult(incompleteReview(t('incompleteReview')))
+      const isTimeout = e instanceof DOMException && e.name === 'AbortError'
+      console.error('Failed to evaluate chapter', isTimeout ? 'timeout after 100s' : e)
+      setEvalResult(incompleteReview(isTimeout ? t('evaluateTimeout') : t('incompleteReview')))
       setEvaluatedContent(text.trim())
       setEvaluatedSourceId(sourceId)
       return null
     } finally {
+      clearTimeout(timeout)
       if (requestId === evaluationRequestId.current) setIsEvaluating(false)
     }
   }, [storyId, draft?.id, draft?.sequence, draft?.prompt, latestSequence, locale, t])

@@ -1,7 +1,7 @@
 import { generateText } from 'ai'
 import { getSupabaseAdmin } from '@/lib/supabase-admin'
 import { getAiModel } from '@/lib/ai-provider'
-import { applySerialDelta, auditSerialChapter, canonicalizeSerialDelta, defaultSerialState, discardUnsupportedDelta, inspectChapter, mergeSerialState, normalizeSerialDeltaShape, parseJsonObject, serialExtractionPrompt, SerialDeltaSchema, SerialStateSchema } from '@/lib/serial-continuity'
+import { applySerialDelta, auditSerialChapter, canonicalizeSerialDelta, defaultSerialState, discardUnsupportedDelta, extractThemeDirectives, inspectChapter, mergeSerialState, normalizeSerialDeltaShape, parseJsonObject, serialExtractionPrompt, SerialDeltaSchema, SerialStateSchema } from '@/lib/serial-continuity'
 import { hasEarlierParagraph } from '@/lib/paragraph-summary'
 import { appendChapterOutline, memoryLoreContext, recentOutline } from '@/lib/memory-context'
 
@@ -57,6 +57,9 @@ export async function POST(request: Request) {
     const settings = story.settings as Record<string, unknown>
     const parsedState = SerialStateSchema.safeParse(settings?.serialState)
     const priorState = parsedState.success ? parsedState.data : defaultSerialState(String(settings?.opening || ''), story.premise || '')
+    if (priorState.themeDirectives.length === 0 && story.premise) {
+      priorState.themeDirectives = extractThemeDirectives(story.premise)
+    }
     const { data: earlier, error: earlierError } = await admin.from('story_segments').select('content').eq('story_id', job.story_id).lt('sequence', segment.sequence).order('sequence', { ascending: false }).limit(1)
     if (earlierError) throw new Error('Earlier chapters unavailable')
     const priorContent = earlier?.[0]?.content || ''

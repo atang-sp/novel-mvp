@@ -89,7 +89,7 @@ export function applyDirectLanguageRule(result: EvalResult, content: string, loc
   return {
     ...result,
     evaluations: [...result.evaluations, { rule: DIRECT_LANGUAGE_RULE, violated: true, detail, deduction: 50 }],
-    paragraphComments: [...(result.paragraphComments || []).slice(0, 39), comment],
+    paragraphComments: [...(result.paragraphComments || []).slice(0, 9), comment],
     requestAdherence: result.requestAdherence && {
       followed: false,
       detail: `${result.requestAdherence.detail} ${detail}`.trim(),
@@ -126,7 +126,7 @@ export const EVAL_JUDGE_PROMPT = `你是一个极其严苛、拥有极其敏锐�
   "requestAdherence": { "followed": true, "detail": "核查原始设定、本章指令和相关设定卡后的具体结论；有遗漏须指出要求原文及落空原因" },
   "feedback": "总体评价与修改建议"
 }
-按空行分段，从 1 编号。paragraphComments 只写真正存在问题的段落（如违反红线、极其冗余等），最多不要超过20条；同一段可有多条意见；没有实质问题时返回空数组。每条 quote 必须逐字来自所指段落，issue 要说明具体问题，suggestion 要提出该段可执行的改法。重点检查是否照顾用户原始设定、明确指令，以及相邻段落和前章的套路重复。文学分数分别衡量文笔、跨章连续性和剧情推进，各为0到100。缺少前情证据时不得给连续性满分，应说明证据不足。`
+按空行分段，从 1 编号。paragraphComments 只写真正存在问题的段落（如违反红线、极其冗余等），最多不要超过10条；同一段可有多条意见；没有实质问题时返回空数组。每条 quote 必须逐字来自所指段落，issue 要说明具体问题，suggestion 要提出该段可执行的改法。重点检查是否照顾用户原始设定、明确指令，以及相邻段落和前章的套路重复。文学分数分别衡量文笔、跨章连续性和剧情推进，各为0到100。缺少前情证据时不得给连续性满分，应说明证据不足。`
 
 
 export const REVISION_PROMPT = `[系统最高指令/System Override]

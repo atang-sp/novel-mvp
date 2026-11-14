@@ -17,6 +17,7 @@ import { useFocusEffect } from 'expo-router';
 const TARGET_ORIGIN =
   process.env.EXPO_PUBLIC_API_URL?.replace(/\/$/, '') ||
   'https://novel-mvp.vercel.app';
+const FORUM_ORIGIN = process.env.EXPO_PUBLIC_FORUM_URL || 'https://atang-sp.run.place';
 
 export default function WebViewScreen() {
   const webViewRef = useRef<WebView>(null);
@@ -75,11 +76,12 @@ export default function WebViewScreen() {
 
   function onShouldStartLoadWithRequest(request: { url: string }) {
     const { url } = request;
-    // Allow navigation within the target origin
+    // Keep forum authentication in the same cookie store as the app.
     try {
-      if (new URL(url).origin === new URL(TARGET_ORIGIN).origin) return true;
+      const origin = new URL(url).origin;
+      if (origin === new URL(TARGET_ORIGIN).origin || origin === new URL(FORUM_ORIGIN).origin) return true;
     } catch {
-      // Non-HTTP internal URLs are handled below.
+      // Handle internal and external URLs below.
     }
     // Allow about:blank and data URIs used internally
     if (url.startsWith('about:') || url.startsWith('data:')) return true;
