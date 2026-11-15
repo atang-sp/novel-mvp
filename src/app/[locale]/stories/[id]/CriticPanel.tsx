@@ -15,6 +15,8 @@ interface CriticPanelProps {
   refineFailed?: boolean
   isOpen: boolean
   onClose: () => void
+  onStopRefine?: () => void
+  stopRefineLabel?: string
   onRefine: () => void
   onReEvaluate: () => void
   onAcceptAndSave?: () => void
@@ -34,6 +36,8 @@ export default function CriticPanel({
   isOpen,
   onClose,
   onRefine,
+  onStopRefine,
+  stopRefineLabel,
   onReEvaluate,
   onAcceptAndSave,
   onDirectSave,
@@ -182,6 +186,8 @@ export default function CriticPanel({
           </button>
         </div>
       </div>
+
+      {isRefining && onStopRefine && <Button variant="outline" className="mx-5 my-3" onClick={onStopRefine}>{stopRefineLabel}</Button>}
 
       {/* Evaluating Skeleton */}
       {isEvaluating && (

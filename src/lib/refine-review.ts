@@ -51,3 +51,46 @@ export function compareRefinementReviews(before: EvalResult, after: EvalResult) 
   return { before: before.final_score, after: after.final_score, resolved, remaining: remaining.size,
     noProgress: resolved === 0 && after.final_score <= before.final_score }
 }
+
+export type RefinementCandidate = { content: string; review: EvalResult }
+
+// Accept improvements only when neither score nor outstanding checks regress.
+export function isBetterRevision(best: EvalResult, candidate: EvalResult): boolean {
+  if (candidate.reviewStatus !== 'complete') return false
+  if (candidate.needsRevision === false) return true
+  const before = reviewFindings(best).size
+  const after = reviewFindings(candidate).size
+  return candidate.final_score >= best.final_score && after <= before &&
+    (candidate.final_score > best.final_score || after < before)
+}
+
+export async function refineUntilStable(initial: RefinementCandidate, options: {
+  revise: (best: RefinementCandidate, round: number) => Promise<string>
+  evaluate: (content: string) => Promise<EvalResult | null>
+  onBest: (best: RefinementCandidate) => void
+  checkActive: () => void
+}) {
+  let best = initial
+  let stalled = 0
+  let rounds = 0
+  while (best.review.needsRevision !== false && stalled < 3) {
+    options.checkActive()
+    rounds++
+    let content: string
+    try { content = await options.revise(best, rounds) }
+    catch (error) {
+      if (error instanceof Error && error.message === 'NO_CHANGE') { stalled++; continue }
+      throw error
+    }
+    options.checkActive()
+    const review = await options.evaluate(content)
+    options.checkActive()
+    if (!review || review.reviewStatus !== 'complete') throw new Error('REVIEW_INCOMPLETE')
+    if (isBetterRevision(best.review, review)) {
+      best = { content, review }
+      stalled = 0
+      options.onBest(best)
+    } else stalled++
+  }
+  return { best, rounds, stalled }
+}

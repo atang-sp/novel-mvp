@@ -20,7 +20,7 @@ import InlineReviewCard from './InlineReviewCard'
 import { reviewParagraphs, type EvalResult, type ParagraphComment } from '@/lib/eval-judge'
 import type { CloudDraft } from './actions'
 import { filterProse } from '@/lib/prose-filter'
-import { compareRefinementReviews, paragraphRefinementFeedback, refinementFeedback, validateChapterRevision } from '@/lib/refine-review'
+import { refineUntilStable, compareRefinementReviews, paragraphRefinementFeedback, refinementFeedback, validateChapterRevision } from '@/lib/refine-review'
 import { findUniqueSelectedSpan, replaceSourceSpan, type SourceSpan } from '@/lib/selection-rewrite'
 import { applyCloudSave, canFastForwardDraft, cloudAsDraft, reconcileStoredDraft, sameDraftContent } from '@/lib/draft-sync'
 import { notifyCredits, watchBatchCredits } from '@/lib/credits-client'
@@ -126,6 +126,8 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const [evaluatedSourceId, setEvaluatedSourceId] = useState<string | null>(null)
   const [isEvaluating, setIsEvaluating] = useState(false)
   const [isRefining, setIsRefining] = useState(false)
+  const refinementController = useRef<AbortController | null>(null)
+  useEffect(() => () => refinementController.current?.abort(), [])
   const [refineMessage, setRefineMessage] = useState('')
   const [refineFailed, setRefineFailed] = useState(false)
   const [suggestionStatus, setSuggestionStatus] = useState('')
@@ -523,7 +525,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     return true
   }, [storyId, storageKey, selectChapter, setCompletion, fetchSuggestions, isPublic, latestSequence, t])
 
-  const runEvaluation = useCallback(async (text: string, saved?: { id: string; sequence: number }, draftTarget?: { id: string; sequence: number; prompt?: string }): Promise<EvalResult | null> => {
+  const runEvaluation = useCallback(async (text: string, saved?: { id: string; sequence: number }, draftTarget?: { id: string; sequence: number; prompt?: string }, signal?: AbortSignal): Promise<EvalResult | null> => {
     const requestId = ++evaluationRequestId.current
     const sourceId = saved?.id || draftTarget?.id || draft?.id || null
     const sequence = saved?.sequence || draftTarget?.sequence || draft?.sequence || latestSequence + 1
@@ -552,7 +554,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
           const res = await fetch('/api/evaluate', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            signal: controller.signal,
+            signal: signal ? AbortSignal.any([controller.signal, signal]) : controller.signal,
             body,
           })
           if (res.ok) {
@@ -569,7 +571,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
           }
           throw new Error('Evaluation request failed')
         } catch (e) {
-          if (requestId !== evaluationRequestId.current) return null
+          if (requestId !== evaluationRequestId.current || signal?.aborted) return null
           const isTimeout = e instanceof DOMException && e.name === 'AbortError'
           if (isTimeout && attempt === 0) {
             console.info('[eval.retry] timeout on first attempt, retrying')
@@ -591,69 +593,73 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   }, [storyId, draft?.id, draft?.sequence, draft?.prompt, latestSequence, locale, t])
 
   const handleRefine = useCallback(async () => {
-    if (!draft || isRefining || isSaving || reviewAndSaveInFlight.current || evalResult?.reviewStatus !== 'complete' || evaluatedSourceId !== draft.id || evaluatedContent !== draftText.trim()) return
+    if (!draft || refinementController.current || isRefining || isSaving || reviewAndSaveInFlight.current || evalResult?.reviewStatus !== 'complete' || evaluatedSourceId !== draft.id || evaluatedContent !== draftText.trim()) return
     const initialReview = evalResult
-    let review = initialReview
-    let source = draftText
+    let best = { content: draftText, review: initialReview }
+    const controller = new AbortController()
+    refinementController.current = controller
+    const checkActive = () => {
+      controller.signal.throwIfAborted()
+      if (liveDraft.current?.id !== draft.id || liveDraft.current.content !== best.content) throw new Error('SOURCE_CHANGED')
+    }
+    const restoreReview = () => {
+      setEvalResult(best.review)
+      setEvaluatedContent(best.content.trim())
+      setEvaluatedSourceId(draft.id)
+    }
     setRefineMessage('')
     setRefineFailed(false)
     setIsRefining(true)
     try {
-      // Each review supplies the actual remaining findings to the next revision.
-      // Bound the number of paid AI calls and retain every completed revision.
-      for (let attempt = 0; attempt < 3; attempt++) {
-        const res = await fetch('/api/refine', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal: AbortSignal.timeout(125000),
-          body: JSON.stringify({ scope: 'chapter', storyId, sequence: draft.sequence, originalText: source,
-            feedback: refinementFeedback(review), premise,
-            instruction: !multiStageMarker.test(draft.prompt) && !draft.prompt.startsWith('[Multi-stage') ? draft.prompt.slice(0, 4000) : '', locale }),
-        })
-        if (!res.ok) {
-          const details = await res.json().catch(() => null) as { error?: string } | null
-          throw new Error(details?.error || (res.status === 429 ? 'RATE_LIMITED' : 'REFINE_INCOMPLETE'))
-        }
-        const fix = await res.json() as { content: string }
-        if (liveDraft.current?.id !== draft.id || liveDraft.current.content !== source) throw new Error('SOURCE_CHANGED')
-        if (typeof fix.content !== 'string') throw new Error('REFINE_INCOMPLETE')
-        const refined = validateChapterRevision(source, fix.content)
-        const filteredContent = filterProse(refined, locale as 'zh' | 'en' | 'zh-TW').filtered
-        validateChapterRevision(source, filteredContent)
-        liveDraft.current = { ...liveDraft.current, content: filteredContent, localDirty: true }
-        setDraft(prev => prev?.id === draft.id ? { ...prev, content: filteredContent, localDirty: true } : prev)
-        setCompletion('')
-        setRefineMessage(t('refineApplied'))
-        const nextReview = await runEvaluation(filteredContent, undefined, draft)
-        if (liveDraft.current?.id !== draft.id || liveDraft.current.content !== filteredContent) throw new Error('SOURCE_CHANGED')
-        if (!nextReview || nextReview.reviewStatus !== 'complete') {
-          setRefineFailed(true)
-          setRefineMessage(t('refineReviewIncomplete'))
-          return
-        }
-        review = nextReview
-        source = filteredContent
-        const comparison = compareRefinementReviews(initialReview, review)
-        if (review.needsRevision === false) {
-          setRefineMessage(t('refinePassed') + ' ' + t('refineComparison', { before: comparison.before, after: comparison.after, resolved: comparison.resolved, remaining: comparison.remaining }))
-          return
-        }
-        if (attempt === 2) {
-          setRefineFailed(true)
-          setRefineMessage(t(comparison.noProgress ? 'refineNoProgress' : 'refineStillNeedsRevision') + ' ' + t('refineComparison', { before: comparison.before, after: comparison.after, resolved: comparison.resolved, remaining: comparison.remaining }))
-        }
-      }
+      const result = await refineUntilStable(best, {
+        checkActive,
+        revise: async (current, round) => {
+          setRefineMessage(t('refineRound', { round, score: current.review.final_score }))
+          const res = await fetch('/api/refine', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            signal: AbortSignal.any([controller.signal, AbortSignal.timeout(125000)]),
+            body: JSON.stringify({ scope: 'chapter', storyId, sequence: draft.sequence,
+              originalText: current.content, feedback: refinementFeedback(current.review), premise,
+              instruction: !multiStageMarker.test(draft.prompt) && !draft.prompt.startsWith('[Multi-stage') ? draft.prompt.slice(0, 4000) : '', locale }),
+          })
+          if (!res.ok) {
+            const details = await res.json().catch(() => null) as { error?: string } | null
+            throw new Error(details?.error || (res.status === 429 ? 'RATE_LIMITED' : 'REFINE_INCOMPLETE'))
+          }
+          const fix = await res.json() as { content: string }
+          if (typeof fix.content !== 'string') throw new Error('REFINE_INCOMPLETE')
+          const refined = validateChapterRevision(current.content, fix.content)
+          const filtered = filterProse(refined, locale as 'zh' | 'en' | 'zh-TW').filtered
+          return validateChapterRevision(current.content, filtered)
+        },
+        evaluate: async content => {
+          try { return await runEvaluation(content, undefined, draft, controller.signal) }
+          finally { if (!controller.signal.aborted && liveDraft.current?.id === draft.id && liveDraft.current.content === best.content) restoreReview() }
+        },
+        onBest: current => {
+          best = current
+          liveDraft.current = { ...liveDraft.current!, content: current.content, localDirty: true }
+          setDraft(prev => prev?.id === draft.id ? { ...prev, content: current.content, localDirty: true } : prev)
+          setCompletion('')
+          restoreReview()
+        },
+      })
+      const comparison = compareRefinementReviews(initialReview, result.best.review)
+      setRefineFailed(result.best.review.needsRevision !== false)
+      setRefineMessage(t(result.best.review.needsRevision === false ? 'refinePassed' : 'refineStable') + ' ' + t('refineComparison', { before: comparison.before, after: comparison.after, resolved: comparison.resolved, remaining: comparison.remaining }))
     } catch (e) {
       console.error('Failed to refine draft', e)
       const code = e instanceof Error ? e.message : ''
       setRefineFailed(true)
-      setRefineMessage(source !== draftText && code !== 'SOURCE_CHANGED' ? t('refineStopped')
+      if (liveDraft.current?.id === draft.id && liveDraft.current.content === best.content) restoreReview()
+      setRefineMessage(code === 'SOURCE_CHANGED' ? t('sourceChanged')
+        : controller.signal.aborted ? t('refineCancelled')
         : code === 'TARGET_NOT_UNIQUE' ? t('refineTargetMissing')
-        : code === 'SOURCE_CHANGED' ? t('sourceChanged')
+        : code === 'REVIEW_INCOMPLETE' ? t('refineStopped')
         : code === 'RATE_LIMITED' || code === 'AI_CONCURRENCY_LIMITED' ? t('refineRateLimited')
-        : code === 'NO_CHANGE' ? t('refineNoChange')
-        : t('refineFailed'))
+        : t('refineStopped'))
     } finally {
+      refinementController.current = null
       setIsRefining(false)
     }
   }, [draft, draftText, evalResult, evaluatedContent, evaluatedSourceId, isRefining, isSaving, runEvaluation, setCompletion, t, locale, premise, storyId])
@@ -1761,6 +1767,8 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         evalReport={currentEvalResult}
         isEvaluating={isEvaluating}
         isRefining={isRefining}
+        onStopRefine={() => refinementController.current?.abort()}
+        stopRefineLabel={t('refineStop')}
         canRefine={!!draft && !selectedChapter}
         refineMessage={refineMessage}
         refineFailed={refineFailed}
