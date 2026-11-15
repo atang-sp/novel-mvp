@@ -12,6 +12,7 @@ interface InlineReviewCardProps {
   theme?: 'paper' | 'eye' | 'night'
   onLocateQuote?: (paragraph: number, quote: string) => void
   onApplySuggestion?: (comment: ParagraphComment) => Promise<void>
+  disabled?: boolean
 }
 
 export default function InlineReviewCard({
@@ -21,11 +22,13 @@ export default function InlineReviewCard({
   isCollapsedAll,
   onLocateQuote,
   onApplySuggestion,
+  disabled = false,
 }: InlineReviewCardProps) {
   const t = useTranslations('CriticPanel')
   const severity = comment.severity || 'minor'
   const isNight = theme === 'night'
   const [isApplying, setIsApplying] = useState(false)
+  const [applyError, setApplyError] = useState('')
   const [isCollapsed, setIsCollapsed] = useState(isCollapsedAll ?? false)
 
   useEffect(() => {
@@ -141,24 +144,29 @@ export default function InlineReviewCard({
                   type="button"
                   onClick={async () => {
                     setIsApplying(true)
+                    setApplyError('')
                     try {
                       await onApplySuggestion(comment)
+                    } catch (error) {
+                      setApplyError(error instanceof Error ? error.message : t('applyFailed'))
                     } finally {
                       setIsApplying(false)
                     }
                   }}
-                  disabled={isApplying}
+                  disabled={disabled || isApplying}
+                  aria-busy={isApplying}
                   className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium bg-stone-900 text-stone-50 hover:bg-stone-800 dark:bg-stone-100 dark:text-stone-900 dark:hover:bg-stone-200 transition-colors disabled:opacity-50"
-                  title="一键智能采纳"
+                  title={t('applySuggestion')}
                 >
                   {isApplying ? <Loader2 className="w-3 h-3 animate-spin" /> : <Sparkles className="w-3 h-3" />}
-                  <span>一键采纳</span>
+                  <span>{t(isApplying ? 'applyingSuggestion' : 'applySuggestion')}</span>
                 </button>
               )}
             </div>
             <div className="text-stone-700 dark:text-stone-300 leading-relaxed pl-5">
               {comment.suggestion}
             </div>
+            {applyError && <p role="alert" className="mt-2 text-rose-700 dark:text-rose-300">{applyError}</p>}
           </div>
         )}
       </div>

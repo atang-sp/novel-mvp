@@ -1,4 +1,15 @@
-import type { EvalResult } from './eval-judge'
+import type { EvalResult, ParagraphComment } from './eval-judge'
+
+// A paragraph issue is prose, not the API's short continuity issueCode.
+// Keep the full comment in feedback, including quotes longer than evidence's limit.
+export function paragraphRefinementFeedback(comment: ParagraphComment): string {
+  return JSON.stringify({
+    paragraph: comment.paragraph,
+    quote: comment.quote,
+    issue: comment.issue,
+    suggestion: comment.suggestion,
+  })
+}
 
 // Send the complete actionable report, rather than selecting its first finding.
 export function refinementFeedback(review: EvalResult): string {

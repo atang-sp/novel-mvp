@@ -47,6 +47,7 @@ if (fs.existsSync(localLib)) {
       export async function deleteCloudDraft(){return true}
       export async function getCloudDraft(){return null}
       export async function retryMemoryUpdate(){return {status:'complete'}}
+      export async function wakeStuckMemoryJob(){return {woken:false}}
       export async function getCommittedChapter(story,id,content,sequence){
         return JSON.parse(localStorage.getItem('chapters')).find(item=>item.id===id && item.content===content.trim() && item.sequence===sequence) || null;
       }
@@ -56,6 +57,23 @@ if (fs.existsSync(localLib)) {
     ` }));
   } }] });
   let mode = 'success', reviewMode = 'complete', refineMode = 'target-missing', reviewDelay = false, requests = 0, reviews = 0, lastRequest = {}, lastReviewText = '';
+  let paragraphIssue = '缺少具体事件', paragraphQuote = '草稿片段需要修改', passageMode = 'success';
+  const passageRequests = [];
+  // Exercise the real request validation and replacement contract for button clicks.
+  const passageRoute = require('./load-ts.cjs')('src/app/api/refine/route.ts', {
+    '@/utils/supabase/server': { createClient: async () => ({ auth: { getUser: async () => ({data: {user: {id: 'owner'}}}) } }) },
+    '@/lib/ai-provider': { getAiModel: async () => ({model: {}}) },
+    '@/lib/ai-request-guard': { acquireAiRequestGuard: async () => ({ok: true, release: async () => {}}) },
+    ai: { generateText: async params => {
+      assert.ok(params.prompt.includes(paragraphIssue));
+      assert.ok(params.prompt.includes(paragraphQuote));
+      await delay(300);
+      if (passageMode === 'success') reviewMode = 'complete';
+      return { finishReason: 'stop', text: JSON.stringify({
+        old: passageMode === 'target-missing' ? '不存在的正文片段' : '草稿片段需要修改。', replacement: '草稿片段已经修复。',
+      }) };
+    } },
+  });
   const pendingReviews = [];
   const reviewPayload = (score = 90, feedback = '通过') => ({
     final_score: score, base_score: 100, evaluations: [], feedback, reviewStatus: 'complete', needsRevision: false,
@@ -98,7 +116,7 @@ if (fs.existsSync(localLib)) {
         : reviewMode === 'needs-revision' ? {
           ...reviewPayload(70, '问题片段需要修改'), needsRevision: true,
           evaluations: [{ rule: '缺乏铺垫与设定', violated: true, detail: '草稿片段需要修改', deduction: 30 }],
-          paragraphComments: [{ paragraph: 1, quote: '草稿片段需要修改', issue: '缺少具体事件', suggestion: '补充事件起因', severity: 'major' }],
+          paragraphComments: [{ paragraph: 1, quote: paragraphQuote, issue: paragraphIssue, suggestion: '补充事件起因', severity: 'major' }],
           requestAdherence: { followed: false, detail: '草稿没有落实具体要求。' },
         } : { final_score: 0, base_score: 100, evaluations: [], feedback: '未完成评审，请重试。', reviewStatus: 'incomplete', needsRevision: true });
       return;
@@ -106,6 +124,13 @@ if (fs.existsSync(localLib)) {
     if (req.url === '/api/refine') {
       let body = ''; for await (const chunk of req) body += chunk;
       const input = JSON.parse(body);
+      if (input.scope === 'passage' || input.evidence) {
+        passageRequests.push(input);
+        const response = await passageRoute.POST(new Request('http://localhost/api/refine', {method: 'POST', body}));
+        res.writeHead(response.status, Object.fromEntries(response.headers));
+        res.end(await response.text());
+        return;
+      }
       assert.match(input.originalText, /草稿片段需要修改/);
       assert.equal(input.scope, 'chapter');
       assert.equal(input.storyId, '00000000-0000-4000-8000-000000000001');
@@ -372,7 +397,62 @@ if (fs.existsSync(localLib)) {
     await refreshPage.getByText(/草稿暂存失败，为避免丢稿未刷新/).waitFor();
     assert.equal(refreshPage.url(), storedUrl);
     await refreshPage.close();
+
+    // Long review prose used to be sent as issueCode (max 100) and evidence (max 300).
+    // Verify actual card clicks, inline failures, retry, re-review, and persistence.
+    paragraphIssue = '这一段遗漏了核查原始凭证的具体过程，角色发现日期错误的原因没有交代，需要结合前文补足证据链。'.repeat(4);
+    paragraphQuote = '草稿片段需要修改。' + '她核对原始凭证后，把每个日期和账本上的记录逐一比对。'.repeat(15);
+    assert.ok(paragraphIssue.length > 100 && paragraphQuote.length > 300);
+    const adoptionSource = paragraphQuote + '\n\n后续既定事实保持一致。';
+    const adoptionUpdated = adoptionSource.replace('草稿片段需要修改。', '草稿片段已经修复。');
+    reviewMode = 'needs-revision';
+    passageMode = 'target-missing';
+    const adoptionPage = await browser.newPage();
+    adoptionPage.on('pageerror', error => errors.push(error.stack || error.message));
+    await adoptionPage.addInitScript(source => {
+      localStorage.setItem('novel-draft:00000000-0000-4000-8000-000000000001', JSON.stringify({
+        id: '00000000-0000-4000-8000-000000000003', sequence: 3, prompt: '测试草稿', content: source,
+        cloudRevision: 0, deviceId: 'adoption-test', localDirty: true,
+      }));
+    }, adoptionSource);
+    await adoptionPage.goto(`http://127.0.0.1:${server.address().port}`);
+    await adoptionPage.locator('#critic-toggle-btn').click();
+    await adoptionPage.getByRole('button', {name: '一键采纳', exact: true}).click();
+    const applyingButton = adoptionPage.getByRole('button', {name: '正在采纳…', exact: true});
+    await applyingButton.waitFor();
+    assert.equal(await applyingButton.isDisabled(), true);
+    await adoptionPage.locator('[data-cr-paragraph="1"]').getByRole('alert').getByText(/无法唯一定位/).waitFor();
+    assert.equal(await adoptionPage.locator('#novel-paragraph-1').innerText(), paragraphQuote);
+    assert.equal(passageRequests.length, 1);
+    assert.equal(passageRequests[0].locale, 'zh');
+    assert.deepEqual(JSON.parse(passageRequests[0].feedback), {paragraph: 1, quote: paragraphQuote, issue: paragraphIssue, suggestion: '补充事件起因'});
+    passageMode = 'success';
+    await adoptionPage.getByRole('button', {name: '一键采纳', exact: true}).click();
+    await adoptionPage.getByRole('status').getByText(/建议已采纳/).waitFor();
+    await adoptionPage.waitForFunction(expected => JSON.parse(localStorage.getItem('novel-draft:00000000-0000-4000-8000-000000000001')).content === expected, adoptionUpdated);
+    assert.equal(lastReviewText, adoptionUpdated);
+    assert.equal(passageRequests.length, 2);
+    await adoptionPage.close();
+
+    reviewMode = 'needs-revision';
+    const savedAdoptionPage = await browser.newPage();
+    savedAdoptionPage.on('pageerror', error => errors.push(error.stack || error.message));
+    await savedAdoptionPage.addInitScript(source => {
+      if (!localStorage.getItem('chapters')) localStorage.setItem('chapters', JSON.stringify([
+        {id: 'one', sequence: 1, content: '第一章正文。'}, {id: 'two', sequence: 2, content: source},
+      ]));
+    }, adoptionSource);
+    await savedAdoptionPage.goto(`http://127.0.0.1:${server.address().port}`);
+    await savedAdoptionPage.locator('#critic-toggle-btn').click();
+    await savedAdoptionPage.getByRole('button', {name: '一键采纳', exact: true}).click();
+    await savedAdoptionPage.getByRole('status').getByText(/建议已采纳/).waitFor();
+    assert.equal(await savedAdoptionPage.evaluate(() => JSON.parse(localStorage.getItem('chapters'))[1].content), adoptionUpdated);
+    assert.equal(lastReviewText, adoptionUpdated);
+    assert.equal(passageRequests.length, 3);
+    await savedAdoptionPage.reload();
+    await savedAdoptionPage.locator('#novel-paragraph-1').getByText(/草稿片段已经修复/).waitFor();
+    await savedAdoptionPage.close();
     assert.deepEqual(errors, []);
-    console.log('PASS: reader flow, stale review isolation, edits during review, and refine failure/success. Fixture AI and persistence.');
+    console.log('PASS: reader flow, stale review isolation, edits during review, refine failure/success, and long-comment adoption for drafts and saved chapters. Fixture AI and persistence.');
   } finally { if (browser) await browser.close(); server.closeAllConnections(); server.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });
