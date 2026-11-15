@@ -6,8 +6,16 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { Label } from '@/components/ui/label'
-import { X, Plus, Trash2, BookOpen, Pin, Pencil } from 'lucide-react'
+import { X, Plus, Trash2, BookOpen, Pin, Pencil, Bot, User, Settings } from 'lucide-react'
 import { useTranslations } from 'next-intl'
+
+function cardSource(entityState?: Record<string, unknown>): 'user' | 'ai' | 'premise' | 'edited' {
+  const src = entityState?.source
+  if (src === 'memory-worker') return 'ai'
+  if (src === 'premise-seed') return 'premise'
+  if (src === 'user-edited') return 'edited'
+  return 'user'
+}
 
 export type LoreCard = {
   id: string
@@ -35,6 +43,24 @@ export default function LorebookPanel({ storyId, onClose }: { storyId: string, o
   const [content, setContent] = useState('')
   const [pinned, setPinned] = useState(false)
   const [pinPending, setPinPending] = useState<string | null>(null)
+  const [reseedPending, setReseedPending] = useState(false)
+
+  const handleReseed = async () => {
+    setReseedPending(true)
+    setErrorMessage('')
+    try {
+      const response = await fetch(`/api/stories/${storyId}/reseed-lore`, { method: 'POST' })
+      if (response.status === 409) { setErrorMessage(t('reseedExists')); return }
+      if (!response.ok) throw new Error('reseed failed')
+      const { data } = await supabase.from('lore_cards').select('*').eq('story_id', storyId).order('created_at', { ascending: false })
+      if (data) setCards((data as LoreCard[]).filter(card => card.name !== '全书连续性档案'))
+      setErrorMessage(t('reseedSuccess'))
+    } catch {
+      setErrorMessage(t('reseedFailed'))
+    } finally {
+      setReseedPending(false)
+    }
+  }
 
   useEffect(() => {
     const fetchCards = async () => {
@@ -59,8 +85,12 @@ export default function LorebookPanel({ storyId, onClose }: { storyId: string, o
       content,
       pinned: category === 'character' && pinned,
     }
+    const editedCard = editingId ? cards.find(c => c.id === editingId) : null
+    const editedSource = cardSource(editedCard?.entity_state)
+    const needsSourceUpdate = editedSource === 'ai' || editedSource === 'premise'
+    const updatePayload = { name: newCard.name, aliases: newCard.aliases, category: newCard.category, content: newCard.content, pinned: newCard.pinned, updated_at: new Date().toISOString(), ...(needsSourceUpdate ? { entity_state: { source: 'user-edited' } } : {}) }
     const { data, error } = editingId
-      ? await supabase.from('lore_cards').update({ name: newCard.name, aliases: newCard.aliases, category: newCard.category, content: newCard.content, pinned: newCard.pinned, updated_at: new Date().toISOString() }).eq('id', editingId).eq('story_id', storyId).select().single()
+      ? await supabase.from('lore_cards').update(updatePayload).eq('id', editingId).eq('story_id', storyId).select().single()
       : await supabase.from('lore_cards').insert([newCard]).select().single()
     if (data) {
       setCards(editingId ? cards.map(card => card.id === editingId ? data as LoreCard : card) : [data as LoreCard, ...cards])
@@ -126,9 +156,16 @@ export default function LorebookPanel({ storyId, onClose }: { storyId: string, o
       <div className="flex-1 overflow-y-auto p-4 space-y-4 bg-stone-50">
         {errorMessage && <p role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">{errorMessage}</p>}
         {!isAdding && (
-          <Button className="w-full" onClick={() => setIsAdding(true)}>
-            <Plus className="w-4 h-4 mr-2" /> {t('add')}
-          </Button>
+          <div className="flex gap-2">
+            <Button className="flex-1" onClick={() => setIsAdding(true)}>
+              <Plus className="w-4 h-4 mr-2" /> {t('add')}
+            </Button>
+            {!cards.some(c => cardSource(c.entity_state) === 'premise') && (
+              <Button variant="outline" className="flex-1" disabled={reseedPending} onClick={handleReseed}>
+                <Settings className="w-4 h-4 mr-2" /> {reseedPending ? t('reseedLoading') : t('reseedLore')}
+              </Button>
+            )}
+          </div>
         )}
 
         {isAdding && (
@@ -176,11 +213,18 @@ export default function LorebookPanel({ storyId, onClose }: { storyId: string, o
               <div key={card.id} className="bg-white p-3 rounded-lg border shadow-sm relative group">
                 <div className="flex items-start justify-between mb-2">
                   <div>
-                    <h4 className="font-bold text-stone-800 flex items-center gap-2">
+                    <h4 className="font-bold text-stone-800 flex items-center gap-2 flex-wrap">
                       {card.name}
                       <span className="text-[10px] px-1.5 py-0.5 bg-stone-100 rounded text-stone-500">
                         {card.category === 'character' ? t('categoryCharacter') : card.category === 'location' ? t('categoryLocation') : card.category === 'item' ? t('categoryItem') : card.category === 'rule' ? t('categoryRule') : t('categorySetting')}
                       </span>
+                      {(() => {
+                        const src = cardSource(card.entity_state)
+                        if (src === 'ai') return <span className="inline-flex items-center gap-0.5 text-[10px] px-1.5 py-0.5 bg-blue-50 text-blue-600 rounded"><Bot className="h-2.5 w-2.5" />{t('sourceAI')}</span>
+                        if (src === 'premise') return <span className="inline-flex items-center gap-0.5 text-[10px] px-1.5 py-0.5 bg-violet-50 text-violet-600 rounded"><Settings className="h-2.5 w-2.5" />{t('sourcePremise')}</span>
+                        if (src === 'edited') return <span className="inline-flex items-center gap-0.5 text-[10px] px-1.5 py-0.5 bg-amber-50 text-amber-700 rounded"><User className="h-2.5 w-2.5" />{t('sourceEdited')}</span>
+                        return <span className="inline-flex items-center gap-0.5 text-[10px] px-1.5 py-0.5 bg-green-50 text-green-700 rounded"><User className="h-2.5 w-2.5" />{t('sourceUser')}</span>
+                      })()}
                     </h4>
                     {card.aliases && card.aliases.length > 0 && (
                       <p className="text-xs text-stone-400 mt-0.5">{t('aliasPrefix')} {card.aliases.join(', ')}</p>

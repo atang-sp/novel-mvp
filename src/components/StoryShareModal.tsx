@@ -2,9 +2,11 @@
 
 import { useEffect, useState } from 'react'
 import { Button } from '@/components/ui/button'
-import { Share2, Globe, Lock, Copy, Check, X, ExternalLink, Loader2 } from 'lucide-react'
+import { Share2, Globe, Lock, Copy, Check, X, ExternalLink, Loader2, MessageCircle } from 'lucide-react'
 import { getStoryShareStatus, toggleStoryPublic } from '@/app/[locale]/stories/[id]/actions'
 import { useLocale, useTranslations } from 'next-intl'
+
+const FORUM_URL = 'https://atang-sp.run.place'
 
 export default function StoryShareModal({
   isOpen,
@@ -12,12 +14,14 @@ export default function StoryShareModal({
   storyId,
   isPublic,
   onStatusChange,
+  storyTitle,
 }: {
   isOpen: boolean
   onClose: () => void
   storyId: string
   isPublic: boolean
   onStatusChange?: (isPublic: boolean) => void
+  storyTitle?: string
 }) {
   const locale = useLocale()
   const t = useTranslations('StoryShareModal')
@@ -160,6 +164,29 @@ export default function StoryShareModal({
               >
                 {t('preview')} <ExternalLink className="h-3 w-3" />
               </a>
+            </div>
+
+            <div className="flex items-center gap-2 border-t border-stone-100 pt-3">
+              <span className="text-xs text-stone-500">{t('shareTo')}</span>
+              <button
+                onClick={() => {
+                  const text = storyTitle ? t('twitterText', { title: storyTitle }) : shareUrl
+                  window.open(`https://twitter.com/intent/tweet?url=${encodeURIComponent(shareUrl)}&text=${encodeURIComponent(text)}`, '_blank', 'width=600,height=400')
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-stone-200 px-3 py-1.5 text-xs text-stone-700 hover:bg-stone-50 transition-colors"
+              >
+                <svg viewBox="0 0 24 24" className="h-3.5 w-3.5 fill-current"><path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z"/></svg> {t('shareTwitter')}
+              </button>
+              <button
+                onClick={() => {
+                  const title = storyTitle ? `【分享】${storyTitle}` : t('forumPostTitle')
+                  const body = `${storyTitle ? `${storyTitle}\n\n` : ''}${shareUrl}`
+                  window.open(`${FORUM_URL}/new-topic?title=${encodeURIComponent(title)}&body=${encodeURIComponent(body)}`, '_blank')
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-stone-200 px-3 py-1.5 text-xs text-stone-700 hover:bg-stone-50 transition-colors"
+              >
+                <MessageCircle className="h-3.5 w-3.5" /> {t('shareForum')}
+              </button>
             </div>
           </div>
         ) : (
