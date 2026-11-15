@@ -252,6 +252,15 @@ const migrations = [
     const revisedSecond = `${secondSegment.content} 负责人补签了回执。`
     const priorOutline = '初始计划\n第1章：拿到纸质证据'
     await pg.query('update public.stories set long_term_outline=$2 where id=$1', [story, `${priorOutline}\n第2章：旧摘要`])
+    // A successful AI replacement is insufficient: the revised bytes need a
+    // receipt before an authenticated write. The former inline flow reversed it.
+    await pg.query("select set_config('request.jwt.claims', '{\"role\":\"authenticated\"}', false)")
+    await pg.exec('set role authenticated')
+    await rejects('select public.replace_story_segment($1,$2,$3,$4)', [story, secondSegment.id, secondSegment.content, revisedSecond], /review required/)
+    assert.equal((await pg.query('select content from public.story_segments where id=$1', [secondSegment.id])).rows[0].content, secondSegment.content)
+    console.log('RUNTIME saved suggestion cannot write unreviewed bytes or change the original on failure')
+    await pg.exec('reset role')
+    await pg.query("select set_config('request.jwt.claims', '{\"role\":\"service_role\"}', false)")
     await pg.query("insert into public.story_review_receipts(story_id,user_id,sequence,content_hash,reviewed_memory_sequence) values($1,$2,2,encode(sha256(convert_to($3,'UTF8')),'hex'),1)", [story, user, revisedSecond])
     await pg.query("select set_config('request.jwt.claims', '{\"role\":\"authenticated\"}', false)")
     await pg.exec('set role authenticated')

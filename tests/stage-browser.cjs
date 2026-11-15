@@ -32,6 +32,10 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
         saved.content = newContent; localStorage.setItem('savedChapter', JSON.stringify(saved));
         return { id, content: newContent, sequence: saved.sequence };
       }
+      export async function tryReplaceSavedSegment(...args) {
+        try { return { ok: true, segment: await replaceSavedSegment(...args) }; }
+        catch { return { ok: false, error: 'SOURCE_CHANGED' }; }
+      }
       export async function saveDraftToCloud(story, draft) {
         const cloud=JSON.parse(localStorage.getItem('cloudDraft') || 'null');
         if(cloud && (cloud.revision!==draft.cloudRevision || cloud.id!==draft.id)) return {success:false,conflict:true,serverDraft:cloud};

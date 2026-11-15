@@ -10,6 +10,7 @@ import { inspectChapter, SerialStateSchema } from '@/lib/serial-continuity'
 import { defaultSerialState } from '@/lib/serial-continuity'
 import { getLocalizedMessage } from '@/lib/localized-message'
 import { hasEarlierParagraph } from '@/lib/paragraph-summary'
+import { savedSegmentErrorCodes, savedSegmentFailure, type SavedSegmentErrorCode } from '@/lib/saved-segment'
 
 const supportedLocales = new Set(['zh', 'zh-TW', 'en'])
 const localized = (locale: string) => supportedLocales.has(locale) ? locale : 'zh'
@@ -243,25 +244,38 @@ export async function getCommittedChapter(storyId: string, segmentId: string, ex
 export async function replaceSavedSegment(storyId: string, segmentId: string, expectedContent: string, newContent: string) {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
-  if (!user) throw new Error('请先登录。')
+  if (!user) throw new Error('SAVE_PERMISSION_DENIED')
   if (!uuidSchema.safeParse(storyId).success || !uuidSchema.safeParse(segmentId).success
     || !expectedContent || expectedContent.length > 50000 || !newContent.trim() || newContent.length > 50000) {
-    throw new Error('局部修改内容无效。')
+    throw new Error('INVALID_SEGMENT')
   }
   const { data, error } = await supabase.rpc('replace_story_segment', {
     p_story_id: storyId, p_segment_id: segmentId,
     p_expected_content: expectedContent, p_new_content: newContent,
   }).single()
   if (error || !data) {
-    if (error?.code === 'P0001') throw new Error('章节已在其他位置修改，请刷新后重新划线。')
-    console.error('[chapter.selection-rewrite.save]', error?.message || 'no row returned')
-    throw new Error('局部修改保存失败，原文未改变。')
+    console.error('[chapter.selection-rewrite.save]', { code: error?.code, message: error?.message || 'no row returned' })
+    throw new Error(savedSegmentFailure(error))
   }
-  revalidatePath(`/stories/${storyId}`)
-  revalidatePath('/stories')
-  revalidatePath(`/share/${storyId}`)
+  refreshSavedStory(storyId)
+  try { revalidatePath(`/share/${storyId}`) }
+  catch (error) { console.error('[chapter.selection-rewrite.revalidate]', error instanceof Error ? error.message : 'cache refresh failed') }
   const saved = data as { segment_id: string; updated_content: string; segment_sequence: number }
   return { id: saved.segment_id, content: saved.updated_content, sequence: saved.segment_sequence }
+}
+
+// Expected write failures must cross the Server Action boundary as data.
+// Next.js intentionally redacts thrown error messages in production.
+export async function tryReplaceSavedSegment(storyId: string, segmentId: string, expectedContent: string, newContent: string): Promise<
+  { ok: true; segment: { id: string; content: string; sequence: number } } |
+  { ok: false; error: SavedSegmentErrorCode }
+> {
+  try {
+    return { ok: true, segment: await replaceSavedSegment(storyId, segmentId, expectedContent, newContent) }
+  } catch (error) {
+    const code = error instanceof Error ? error.message : ''
+    return { ok: false, error: savedSegmentErrorCodes.includes(code as SavedSegmentErrorCode) ? code as SavedSegmentErrorCode : 'SAVE_WRITE_FAILED' }
+  }
 }
 
 export async function toggleStoryPublic(storyId: string, input: boolean | { isPublic: boolean; publicSummary?: string; adultsConfirmed?: boolean; consentConfirmed?: boolean }, locale = 'zh') {
