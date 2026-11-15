@@ -1,6 +1,9 @@
 {
   "hello": "Hello",
   "Navbar": {
+    "refresh": "Refresh",
+    "refreshing": "Refreshing…",
+    "refreshHint": "Reload the page to get the latest version",
     "brandName": "YaoGe AI",
     "brandSubtitle": "Novel Studio",
     "myStories": "My Stories",
@@ -346,6 +349,8 @@
     "loadError": "Could not load the public chapters. Please try again later."
   },
   "Reader": {
+    "refreshBusy": "An operation is still running. Wait for it to finish or stop generation before refreshing.",
+    "refreshSaveFailed": "Your draft could not be stored, so refresh was stopped. Copy your text or resolve browser storage issues first.",
     "stageDaily": "Generating stage 1: Everyday setup",
     "stagePsychological": "Generating stage 2: Psychological confrontation",
     "stageResolution": "Generating stage 3: Resolution",

@@ -1,6 +1,9 @@
 {
   "hello": "こんにちは",
   "Navbar": {
+    "refresh": "更新",
+    "refreshing": "更新中…",
+    "refreshHint": "ページを再読み込みして最新版を取得",
     "brandName": "窈歌AI (Yōka AI)",
     "brandSubtitle": "小説創作工房",
     "myStories": "マイ小説",
@@ -346,6 +349,8 @@
     "loadError": "公開チャプターの読み込みに失敗しました。しばらくしてからもう一度お試しください。"
   },
   "Reader": {
+    "refreshBusy": "処理が実行中です。完了を待つか、生成を停止してから更新してください。",
+    "refreshSaveFailed": "下書きを保存できなかったため更新を中止しました。本文をコピーするか、ブラウザーの保存領域を確認してください。",
     "stageDaily": "正在生成第一阶段：日常铺垫",
     "stagePsychological": "正在生成第二阶段：心理对峙",
     "stageResolution": "正在生成第三阶段：冲突收束",

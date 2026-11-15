@@ -4,6 +4,7 @@ import { BookOpen, Feather, LogOut, Plus, Sparkles, User } from 'lucide-react'
 import BalanceBadge from './BalanceBadge'
 import { getTranslations } from 'next-intl/server'
 import LanguageSwitcher from './LanguageSwitcher'
+import RefreshPageButton from './RefreshPageButton'
 
 export default async function Navbar() {
   const supabase = await createClient()
@@ -22,7 +23,7 @@ export default async function Navbar() {
 
   return (
     <header className="sticky top-0 z-40 w-full border-b border-stone-200/70 bg-[#faf9f6]/80 backdrop-blur-md transition-all">
-      <div className="mx-auto flex h-16 max-w-5xl items-center justify-between px-4 sm:px-6">
+      <div className="mx-auto flex min-h-16 max-w-5xl items-center justify-between gap-2 px-4 py-2 sm:px-6">
         {/* Brand Logo */}
         <Link href={user ? '/stories' : '/'} className="flex items-center gap-2.5 group">
           <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-amber-600 to-stone-900 text-white shadow-sm shadow-amber-900/10 group-hover:scale-105 transition-transform">
@@ -39,7 +40,8 @@ export default async function Navbar() {
         </Link>
 
         {/* Right Navigation */}
-        <div className="flex items-center gap-2.5 sm:gap-4">
+        <div className="flex min-w-0 flex-wrap items-center justify-end gap-1 sm:gap-4">
+          <RefreshPageButton />
           <LanguageSwitcher />
           
           {user ? (

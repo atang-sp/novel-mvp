@@ -294,6 +294,24 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   }, [storageKey, draftReady, draft, draftText, storyId, conflictDialog, t])
 
   useEffect(() => {
+    const prepareRefresh = (event: Event) => {
+      if (!draftReady || isGenerating || isLoading || isSaving || isRefining || isEvaluating) {
+        event.preventDefault()
+        setNotice(t('refreshBusy'))
+        return
+      }
+      try {
+        if (liveDraft.current) localStorage.setItem(storageKey, JSON.stringify(liveDraft.current))
+      } catch {
+        event.preventDefault()
+        setNotice(t('refreshSaveFailed'))
+      }
+    }
+    window.addEventListener('novel:before-refresh', prepareRefresh)
+    return () => window.removeEventListener('novel:before-refresh', prepareRefresh)
+  }, [draftReady, isGenerating, isLoading, isSaving, isRefining, isEvaluating, storageKey, t])
+
+  useEffect(() => {
     if (memoryUpdate?.status !== 'pending') return
     const sequence = memoryUpdate.sequence
     let stopped = false

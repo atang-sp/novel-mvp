@@ -1,6 +1,9 @@
 {
   "hello": "你好",
   "Navbar": {
+    "refresh": "重新整理",
+    "refreshing": "正在重新整理…",
+    "refreshHint": "重新載入頁面，取得最新版本",
     "brandName": "窈歌AI",
     "brandSubtitle": "小說創作工坊",
     "myStories": "我的小說",
@@ -346,6 +349,8 @@
     "loadError": "公開章節讀取失敗，請稍後再試。"
   },
   "Reader": {
+    "refreshBusy": "目前操作尚未完成，請等待完成或停止生成後再重新整理。",
+    "refreshSaveFailed": "草稿暫存失敗，為避免遺失未重新整理。請先複製正文或解決瀏覽器儲存問題。",
     "stageDaily": "正在生成第一階段：日常鋪陳",
     "stagePsychological": "正在生成第二階段：心理對峙",
     "stageResolution": "正在生成第三階段：衝突收束",
