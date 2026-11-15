@@ -4,6 +4,7 @@ import { getAiModel } from '@/lib/ai-provider'
 import { applySerialDelta, auditSerialChapter, canonicalizeSerialDelta, defaultSerialState, discardUnsupportedDelta, extractThemeDirectives, inspectChapter, mergeSerialState, normalizeSerialDeltaShape, parseJsonObject, serialExtractionPrompt, SerialDeltaSchema, SerialStateSchema } from '@/lib/serial-continuity'
 import { hasEarlierParagraph } from '@/lib/paragraph-summary'
 import { appendChapterOutline, memoryLoreContext, recentOutline } from '@/lib/memory-context'
+import { ZodError } from 'zod'
 
 export const runtime = 'nodejs'
 export const maxDuration = 120
@@ -21,6 +22,10 @@ export async function POST(request: Request) {
   const expected = process.env.CRON_SECRET
   const authorization = request.headers.get('authorization')
   if (!expected || authorization !== `Bearer ${expected}`) return new Response('Unauthorized', { status: 401 })
+  const startedAt = Date.now()
+  // Budget source reads too, leaving time to commit or persist a retry before
+  // the 120 second function limit.
+  const extractionSignal = AbortSignal.timeout(100000)
   const admin = getSupabaseAdmin()
   const [{ data: pendingRefunds }, { data: staleReservations }, { data: staleRunning }] = await Promise.all([
     admin.from('generation_requests').select('id').eq('status', 'refund_pending').limit(20),
@@ -44,6 +49,9 @@ export async function POST(request: Request) {
   if (claimError) return Response.json({ error: 'CLAIM_FAILED' }, { status: 500 })
   const job = jobs?.[0]
   if (!job) return Response.json({ processed: 0, compensationAttempts: refunds.length + (staleReservations?.length || 0) + (staleRunning?.length || 0) })
+  const claimMs = Date.now() - startedAt
+  let phase = 'source'
+  console.info('[memory.job.started]', { jobId: job.id, sequence: job.sequence, attempt: job.attempts, claimMs })
 
   try {
     const [{ data: story, error: storyError }, { data: segment, error: segmentError }, { data: lore, error: loreError }] = await Promise.all([
@@ -68,23 +76,41 @@ export async function POST(request: Request) {
     if (await hasEarlierParagraph(admin, job.story_id, segment.sequence, segment.content)) throw new Error('Continuity blocked: REPEATED_PARAGRAPH')
     
     const provider = await getAiModel()
-    const extraction = await generateText({
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      model: provider.model as any,
-      system: '你是小说事实编辑。仅输出与指定字段一致的 JSON 对象，不要解释或 Markdown。先阅读既有大纲、记忆和全书档案；旧事实在没有正文证据推翻时保留。',
-      prompt: `[近期大纲]\n${recentOutline(story.long_term_outline) || '无'}\n[用户设定卡]\n${memoryLoreContext(lore || [])}\n${serialExtractionPrompt(priorState, segment.sequence, segment.content)}${job.last_error ? `\n[上次提取失败，必须修正]\n${String(job.last_error).slice(0, 500)}` : ''}`,
-      abortSignal: AbortSignal.timeout(110000),
-      maxOutputTokens: 4500,
-      maxRetries: 0,
-    })
-    console.info('[ai.memory.finish]', { jobId: job.id, provider: provider.provider, model: provider.modelName, finishReason: extraction.finishReason, usage: extraction.usage })
+    phase = 'extraction'
+    const extractionStartedAt = Date.now()
+    const prompt = `[近期大纲]\n${recentOutline(story.long_term_outline) || '无'}\n[用户设定卡]\n${memoryLoreContext(lore || [])}\n${serialExtractionPrompt(priorState, segment.sequence, segment.content)}${job.last_error ? `\n[上次提取失败，必须修正]\n${String(job.last_error).slice(0, 500)}` : ''}`
+    const extractDelta = async (repairError?: Error) => {
+      const extraction = await generateText({
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        model: provider.model as any,
+        system: '你是小说事实编辑。仅输出与指定字段一致的 JSON 对象，不要解释或 Markdown。先阅读既有大纲、记忆和全书档案；旧事实在没有正文证据推翻时保留。',
+        prompt: repairError ? `${prompt}\n[JSON 格式校验失败，请重新提取一次]\n${repairError.message.slice(0, 2000)}\n每个新增或更新条目必须包含规定的 evidence 对象，quote 必须来自本章正文；未变化的旧条目不要重复输出。` : prompt,
+        abortSignal: extractionSignal,
+        maxOutputTokens: 4500,
+        maxRetries: 0,
+      })
+      console.info('[ai.memory.finish]', { jobId: job.id, provider: provider.provider, model: provider.modelName, repair: !!repairError, elapsedMs: Date.now() - extractionStartedAt, finishReason: extraction.finishReason, usage: extraction.usage })
+      return SerialDeltaSchema.parse(normalizeSerialDeltaShape(parseJsonObject(extraction.text)))
+    }
+    let parsedDelta
+    try {
+      parsedDelta = await extractDelta()
+    } catch (error) {
+      // Repair malformed JSON/schema once while this invocation still has a
+      // useful budget, rather than waiting for cron to start the same work again.
+      if (!(error instanceof SyntaxError || error instanceof ZodError) || Date.now() - startedAt > 80000) throw error
+      console.warn('[memory.extraction.repair]', { jobId: job.id, elapsedMs: Date.now() - startedAt })
+      parsedDelta = await extractDelta(error)
+    }
+    const extractionMs = Date.now() - extractionStartedAt
+    phase = 'validation'
     const delta = discardUnsupportedDelta(
-      canonicalizeSerialDelta(SerialDeltaSchema.parse(normalizeSerialDeltaShape(parseJsonObject(extraction.text))), segment.sequence, segment.content),
+      canonicalizeSerialDelta(parsedDelta, segment.sequence, segment.content),
       priorState, segment.sequence, segment.content)
     const merged = mergeSerialState(priorState, applySerialDelta(priorState, delta), segment.sequence, segment.content)
-    if (merged.issues.some(item => item.blocking)) throw new Error(`Memory conflict: ${JSON.stringify(merged.issues)}`)
+    if (merged.issues.some(item => item.blocking)) throw new Error(`Memory conflict: ${JSON.stringify(merged.issues.filter(item => item.blocking))}`)
     const chapterIssues = auditSerialChapter(merged.state, segment.sequence, segment.content, priorContent)
-    if (chapterIssues.some(item => item.blocking)) throw new Error(`Book audit blocked: ${JSON.stringify(chapterIssues)}`)
+    if (chapterIssues.some(item => item.blocking)) throw new Error(`Book audit blocked: ${JSON.stringify(chapterIssues.filter(item => item.blocking))}`)
     const loreCards = [
       ...merged.state.characters.map(item => ({ name: item.name, aliases: item.aliases, category: 'character', content: item.role, entity_state: { source: 'memory-worker', identityId: item.id, physicalState: item.physicalState, mentalState: item.mentalState, evidence: item.evidence, stateEvidence: item.stateEvidence, aliasEvidence: item.aliasEvidence } })),
       ...merged.state.facts.map(item => ({ name: `事实:${item.key}`.slice(0, 100), aliases: [], category: 'rule', content: item.value, entity_state: { source: 'memory-worker', evidence: item.evidence } })),
@@ -94,6 +120,8 @@ export async function POST(request: Request) {
     const chapterTitle = priorState.chapterPlans.find(item => item.chapter === segment.sequence)?.objective || ''
 
     // Single atomic commit: lore cards + chapter title + outline + job status
+    phase = 'commit'
+    const commitStartedAt = Date.now()
     const { error: commitError } = await admin.rpc('commit_memory_job', {
       p_job_id: job.id,
       p_story_id: job.story_id,
@@ -104,6 +132,7 @@ export async function POST(request: Request) {
       p_expected_sequence: segment.sequence,
     })
     if (commitError) throw new Error(`Atomic commit failed: ${commitError.message}`)
+    console.info('[memory.job.completed]', { jobId: job.id, claimMs, sourceMs: extractionStartedAt - startedAt - claimMs, extractionMs, commitMs: Date.now() - commitStartedAt, totalMs: Date.now() - startedAt })
     await wakeWorkerForNextJob(admin)
     return Response.json({ processed: 1, jobId: job.id })
   } catch (error) {
@@ -116,7 +145,7 @@ export async function POST(request: Request) {
     }).eq('id', job.id).eq('status', 'running')
     if (retryError) console.error('[memory.retry.failed]', { jobId: job.id, error: retryError.message })
     else await wakeWorkerForNextJob(admin)
-    console.error('[memory.job.failed]', { jobId: job.id, attempt: job.attempts, error: message })
+    console.error('[memory.job.failed]', { jobId: job.id, attempt: job.attempts, phase, totalMs: Date.now() - startedAt, retryDelaySeconds: terminal ? null : delaySeconds, error: message })
     return Response.json({ processed: 1, failed: true }, { status: 500 })
   }
 }

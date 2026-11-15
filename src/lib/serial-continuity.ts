@@ -176,7 +176,7 @@ export function applySerialDelta(previous: SerialState, delta: SerialDelta): Ser
 
 export function serialExtractionPrompt(previous: SerialState, chapter: number, content: string): string {
   const context = serialPromptState(previous, chapter)
-  return `你是小说事实编辑，只返回一个 JSON 对象，不要 Markdown。仅提取本章新增或明确兑现的事实，绝不重写全书档案。数组允许为空。\n字段严格为 characters、facts、timeline、promises、unresolved、resolvedThreads、localArcResolvedBy、futurePlans。\ncharacters 每项 {id,name,aliases:[],role,physicalState?:string,mentalState?:string,evidence:{chapter,quote}}；facts/timeline/unresolved 每项 {key,value,evidence:{chapter,quote}}；resolvedThreads 每项 {key,resolvedBy:{chapter,quote}}，只填写本章真正解决的旧线索，沿用旧 key；promises 每项 {id,dueChapter,description,evidence:{chapter,quote},resolvedBy?:{chapter,quote}}；localArcResolvedBy 为证据对象或 null；futurePlans 为新章 {chapter,objective,beats,requiredPayoffs}。\n最多 6 个角色、8 个关键事实、6 条时间点、6 个承诺、6 条悬念。key/id 必须稳定。quote 必须原样摘录本章正文，chapter 必须是 ${chapter}；旧承诺若兑现，必须原样复制旧承诺的 id、dueChapter、description、evidence，仅新增本章的 resolvedBy。不得把下章才会发生的事标为完成。仅记录影响后续连续性的关键变化；旧条目由程序保留，无需重复。futurePlans 可为空。dueChapter 必须是正整数字段，绝不能填 null、字符串或省略。新承诺只有在正文或既有计划能确定兑现章节时才进入 promises；无法确定期限的未决事项放入 unresolved，不得捏造期限。旧承诺的 dueChapter 不得更改；本章已完成的即时行动应提取为 facts，不要新增已过期的承诺。resolvedThreads 的 key 只能来自以下已存在的未决事项列表：${JSON.stringify(previous.unresolved.map(item => item.key))}。列表为空时 resolvedThreads 必须为 []。本章新出现又解决的问题只进入 facts，绝不能在 resolvedThreads 自造 key，也不要将同一事项同时写入 unresolved 和 resolvedThreads。\n[既有全书档案]\n${JSON.stringify(context)}\n[第${chapter}章正文]\n${content}`
+  return `你是小说事实编辑，只返回一个 JSON 对象，不要 Markdown。仅提取本章新增或明确兑现的事实，绝不重写全书档案。数组允许为空。\n字段严格为 characters、facts、timeline、promises、unresolved、resolvedThreads、localArcResolvedBy、futurePlans。\ncharacters 每项 {id,name,aliases:[],role,physicalState?:string,mentalState?:string,evidence:{chapter,quote}}；facts/timeline/unresolved 每项 {key,value,evidence:{chapter,quote}}；resolvedThreads 每项 {key,resolvedBy:{chapter,quote}}，只填写本章真正解决的旧线索，沿用旧 key；promises 每项 {id,dueChapter,description,evidence:{chapter,quote},resolvedBy?:{chapter,quote}}；localArcResolvedBy 为证据对象或 null；futurePlans 为新章 {chapter,objective,beats,requiredPayoffs}。\n最多 6 个角色、8 个关键事实、6 条时间点、6 个承诺、6 条悬念。key/id 必须稳定。quote 必须原样摘录本章正文，chapter 必须是 ${chapter}；旧承诺若兑现，必须原样复制旧承诺的 id、dueChapter、description、evidence，仅新增本章的 resolvedBy。不得把下章才会发生的事标为完成。仅记录影响后续连续性的关键变化；旧条目由程序保留，无需重复。futurePlans 可为空。facts/timeline 的既有 key 对应已经发生的历史事实，不得复述改写旧 value；后续新事件使用新 key。unresolved 表示未决线索的当前进展，同一 key 可凭本章证据更新；已经完全查清的旧线索改用 resolvedThreads。quote 使用足以支持条目的简短原文，避免重复整段正文。dueChapter 必须是正整数字段，绝不能填 null、字符串或省略。新承诺只有在正文或既有计划能确定兑现章节时才进入 promises；无法确定期限的未决事项放入 unresolved，不得捏造期限。旧承诺的 dueChapter 不得更改；本章已完成的即时行动应提取为 facts，不要新增已过期的承诺。resolvedThreads 的 key 只能来自以下已存在的未决事项列表：${JSON.stringify(previous.unresolved.map(item => item.key))}。列表为空时 resolvedThreads 必须为 []。本章新出现又解决的问题只进入 facts，绝不能在 resolvedThreads 自造 key，也不要将同一事项同时写入 unresolved 和 resolvedThreads。\n[既有全书档案]\n${JSON.stringify(context)}\n[第${chapter}章正文]\n${content}`
 }
 
 function explicitCommitments(content: string, chapter: number): z.infer<typeof promise>[] {
@@ -243,6 +243,24 @@ export function normalizeSerialDeltaShape(raw: unknown): unknown {
     const value = result[key]
     if (value == null || (typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length === 0)) result[key] = []
     else if (!Array.isArray(value)) result[key] = [value]
+  }
+  const hasEvidence = (item: unknown): boolean =>
+    !!item && typeof item === 'object' && 'evidence' in item &&
+    !!item.evidence && typeof item.evidence === 'object' &&
+    'chapter' in item.evidence && 'quote' in item.evidence
+  for (const key of ['characters', 'facts', 'timeline', 'unresolved']) {
+    const arr = result[key]
+    if (Array.isArray(arr)) result[key] = arr.filter(hasEvidence)
+  }
+  const promises = result.promises
+  if (Array.isArray(promises)) {
+    result.promises = promises.filter(hasEvidence).map((item: unknown) => {
+      if (item && typeof item === 'object' && 'resolvedBy' in item && (item as Record<string, unknown>).resolvedBy === null) {
+        const { resolvedBy: _, ...rest } = item as Record<string, unknown>
+        return rest
+      }
+      return item
+    })
   }
   return result
 }
@@ -311,15 +329,19 @@ export function mergeSerialState(previous: SerialState, proposed: SerialState, c
   const mergeFacts = (field: 'facts' | 'timeline' | 'unresolved') => {
     const map = new Map(next[field].map(item => [item.key, item]))
     for (const item of proposed[field]) {
+      // Resolved threads cannot be reopened by a duplicate extraction entry.
+      if (field === 'unresolved' && next.resolvedThreads.some(thread => thread.key === item.key)) continue
       const old = map.get(item.key)
       if (old && old.value === item.value) continue
       if (!evidenceInText(item.evidence, chapter, content)) { issues.push({ code: 'UNSUPPORTED_FACT', detail: `${field}: ${item.key}`, evidence: item.evidence.quote, blocking: false }); continue }
-      if (old && old.value !== item.value) { issues.push({ code: 'FACT_CONFLICT', detail: `${item.key}: ${old.value} → ${item.value}`, evidence: item.evidence.quote, blocking: true }); continue }
+      // Open questions evolve as the investigation progresses. Their current
+      // status may change with chapter evidence; established facts stay immutable.
+      if (field !== 'unresolved' && old && old.value !== item.value) { issues.push({ code: 'FACT_CONFLICT', detail: `${item.key}: ${old.value} → ${item.value}`, evidence: item.evidence.quote, blocking: true }); continue }
       map.set(item.key, item)
     }
     next[field] = [...map.values()]
   }
-  mergeFacts('facts'); mergeFacts('timeline'); mergeFacts('unresolved')
+  mergeFacts('facts'); mergeFacts('timeline')
   for (const item of proposed.resolvedThreads) {
     if (next.resolvedThreads.some(old => old.key === item.key)) continue
     const open = next.unresolved.find(point => point.key === item.key)
@@ -332,6 +354,9 @@ export function mergeSerialState(previous: SerialState, proposed: SerialState, c
     next.unresolved = next.unresolved.filter(point => point.key !== item.key)
     next.resolvedThreads.push(item)
   }
+  // Resolve against the original open question before applying status updates,
+  // so openedBy retains its original provenance when both occur in one delta.
+  mergeFacts('unresolved')
   const names = new Map<string, string>()
   for (const item of next.characters) for (const name of [item.name, ...item.aliases]) names.set(name, item.id)
   for (const item of proposed.characters) {

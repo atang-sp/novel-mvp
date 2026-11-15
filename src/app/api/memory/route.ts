@@ -1,8 +1,10 @@
 import { z } from 'zod'
 import { createClient } from '@/utils/supabase/server'
+import { getSupabaseAdmin } from '@/lib/supabase-admin'
 
 export const runtime = 'nodejs'
 const noStore = { 'Cache-Control': 'no-store' }
+const STUCK_THRESHOLD_MS = 3 * 60 * 1000
 
 const statusSchema = z.object({ storyId: z.string().uuid(), sequence: z.number().int().positive() })
 
@@ -29,7 +31,16 @@ export async function GET(request: Request) {
   if (story.last_memory_sequence >= sequence) return Response.json({ status: 'complete' }, { headers: noStore })
   const { data: failed } = await supabase.from('memory_jobs').select('sequence').eq('story_id', storyId)
     .lte('sequence', sequence).eq('status', 'failed').order('sequence').limit(1).maybeSingle()
-  return Response.json(failed ? { status: 'failed', failedSequence: failed.sequence } : { status: 'pending' }, { headers: noStore })
+  if (failed) return Response.json({ status: 'failed', failedSequence: failed.sequence }, { headers: noStore })
+  try {
+    const admin = getSupabaseAdmin()
+    const { data: stuck } = await admin.from('memory_jobs').select('sequence, locked_at').eq('story_id', storyId)
+      .lte('sequence', sequence).eq('status', 'running').order('sequence').limit(1).maybeSingle()
+    if (stuck?.locked_at && Date.now() - new Date(stuck.locked_at).getTime() > STUCK_THRESHOLD_MS) {
+      return Response.json({ status: 'stuck', stuckSequence: stuck.sequence }, { headers: noStore })
+    }
+  } catch { /* Fall through to pending if admin is unavailable. */ }
+  return Response.json({ status: 'pending' }, { headers: noStore })
 }
 
 export async function POST(request: Request) {

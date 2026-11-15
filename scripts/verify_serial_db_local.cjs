@@ -35,6 +35,7 @@ const migrations = [
   '20260927101000_cleanup_rate_limits.sql',
   '20260927102000_delete_story_and_cascade_cleanup.sql',
   '20261007152000_allow_client_story_ids.sql',
+  '20261115000000_reduce_memory_retry_latency.sql',
 ]
 ;(async () => {
   const pg = await PGlite.create({ extensions: { pgcrypto, pgtap } })
@@ -47,13 +48,24 @@ const migrations = [
       grant usage on schema auth to authenticated, service_role;
       grant execute on function auth.uid(), auth.jwt() to authenticated, service_role;
       create schema cron;
-      create table cron.job(jobid bigint, jobname text);
-      create function cron.unschedule(bigint) returns boolean language sql as $$ select true $$;
-      create function cron.schedule(text, text, text) returns bigint language sql as $$ select 1::bigint $$;`)
+      create table cron.job(jobid bigint generated always as identity primary key, jobname text unique, schedule text, command text);
+      create function cron.unschedule(bigint) returns boolean language plpgsql as $$ begin delete from cron.job where jobid=$1; return found; end $$;
+      create function cron.schedule(text, text, text) returns bigint language plpgsql as $$ declare scheduled_id bigint; begin
+        insert into cron.job(jobname,schedule,command) values($1,$2,$3)
+        on conflict(jobname) do update set schedule=excluded.schedule,command=excluded.command
+        returning jobid into scheduled_id; return scheduled_id; end $$;
+      insert into cron.job(jobname,schedule,command) values('memory-worker-every-5-minutes','*/5 * * * *','select public.invoke_memory_worker();');`)
     // The local cron shim only lets the real migrations create their functions.
     // Scheduling behavior requires the hosted Supabase database.
     for (const name of migrations) await pg.exec(fs.readFileSync(path.join(root, 'supabase/migrations', name), 'utf8'))
     console.log(`APPLIED ${migrations.length} migrations in ephemeral PostgreSQL`)
+    const memorySchedule = (await pg.query("select jobname,schedule,command from cron.job where jobname like 'memory-worker-%'")).rows
+    assert.deepEqual(memorySchedule, [{ jobname: 'memory-worker-every-minute', schedule: '* * * * *', command: 'select public.invoke_memory_worker();' }])
+    // Reapplying the scheduling migration must not create duplicate invocations.
+    await pg.exec(fs.readFileSync(path.join(root, 'supabase/migrations/20261115000000_reduce_memory_retry_latency.sql'), 'utf8'))
+    assert.equal(Number((await pg.query("select count(*) as total from cron.job where jobname like 'memory-worker-%'")).rows[0].total), 1)
+    assert.equal((await pg.query("select has_function_privilege('authenticated','public.claim_memory_job()','EXECUTE') as allowed")).rows[0].allowed, false)
+    console.log('RUNTIME memory retries run every minute without duplicate schedules or public claim privileges')
     await pg.query("insert into public.rate_limits(scope,subject_hash,window_start) values ('test','old',now()-interval '3 days'),('test','current',now())")
     assert.equal(Number((await pg.query('select public.cleanup_expired_rate_limits() as removed')).rows[0].removed), 1)
     assert.deepEqual((await pg.query("select subject_hash from public.rate_limits where scope='test'")).rows.map(row => row.subject_hash), ['current'])
@@ -363,7 +375,15 @@ const migrations = [
     console.log('RUNTIME cancellation after generation claim cannot refund; output beats stale settlement and refunds are idempotent')
 
     const timedOutJob = (await pg.query('select id from public.memory_jobs where story_id=$1 and sequence=1', [importedId])).rows[0].id
-    await pg.query("update public.memory_jobs set status='running',attempts=5,locked_at=now()-interval '11 minutes' where id=$1", [timedOutJob])
+    await pg.query("update public.memory_jobs set status='running',attempts=4,locked_at=now()-interval '2 minutes' where id=$1", [timedOutJob])
+    await pg.query('select * from public.claim_memory_job()')
+    assert.equal((await pg.query('select status from public.memory_jobs where id=$1', [timedOutJob])).rows[0].status, 'running')
+    await pg.query("update public.memory_jobs set locked_at=now()-interval '4 minutes' where id=$1", [timedOutJob])
+    await pg.query('select * from public.claim_memory_job()')
+    const reclaimedMemory = (await pg.query('select status,attempts from public.memory_jobs where id=$1', [timedOutJob])).rows[0]
+    assert.equal(reclaimedMemory.status, 'running')
+    assert.equal(reclaimedMemory.attempts, 5)
+    await pg.query("update public.memory_jobs set locked_at=now()-interval '4 minutes' where id=$1", [timedOutJob])
     await pg.query('select * from public.claim_memory_job()')
     assert.equal((await pg.query('select status from public.memory_jobs where id=$1', [timedOutJob])).rows[0].status, 'failed')
     await pg.query("update public.memory_jobs set status='retry',attempts=0,locked_at=null,last_error=null,next_attempt_at=now() where id=$1 and status='failed'", [timedOutJob])
