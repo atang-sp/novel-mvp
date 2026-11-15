@@ -62,6 +62,7 @@ if (fs.existsSync(localLib)) {
       export async function getStoryShareStatus(){const isPublic=localStorage.getItem('public')==='true';return {isPublic,reason:isPublic?'':'章节记忆更新或连续性复核尚未完成。'}}
     ` }));
   } }] });
+  const chapterRefinements = [];
   let mode = 'success', reviewMode = 'complete', refineMode = 'target-missing', reviewDelay = false, requests = 0, reviews = 0, lastRequest = {}, lastReviewText = '';
   let paragraphIssue = '缺少具体事件', paragraphQuote = '草稿片段需要修改', passageMode = 'success';
   const passageRequests = [];
@@ -156,7 +157,7 @@ if (fs.existsSync(localLib)) {
         res.end(await response.text());
         return;
       }
-      assert.match(input.originalText, /草稿片段需要修改/);
+      chapterRefinements.push(input);
       assert.equal(input.scope, 'chapter');
       assert.equal(input.storyId, '00000000-0000-4000-8000-000000000001');
       assert.equal(input.sequence, 14);
@@ -168,7 +169,8 @@ if (fs.existsSync(localLib)) {
       if (refineMode === 'target-missing') { res.statusCode = 422; res.end('{"error":"TARGET_NOT_UNIQUE"}'); }
       else {
         if (refineMode === 'success-pass') reviewMode = 'complete';
-        res.end(JSON.stringify({ content: input.originalText.replace('草稿片段需要修改。', '草稿片段已经修复。') }));
+        const updated = input.originalText.replace('草稿片段需要修改。', '草稿片段已经修复。');
+        res.end(JSON.stringify({ content: updated === input.originalText ? updated + '再次修订。' : updated }));
       }
       return;
     }
@@ -349,11 +351,14 @@ if (fs.existsSync(localLib)) {
     await page.getByRole('alert').getByText(/无法唯一定位/).waitFor();
     assert.equal(await page.locator('article').getByText('草稿片段需要修改。后续既定事实保持一致。').count(), 1);
     refineMode = 'success';
+    const beforeRefinements = chapterRefinements.length;
     await page.locator('#critic-auto-refine-btn').click();
     await page.getByText('草稿片段已经修复。后续既定事实保持一致。').waitFor();
     await page.getByRole('alert').getByText(/本次修订未解决已列出的检查项/).waitFor();
     await page.getByRole('alert').getByText(/70 → 70/).waitFor();
-    assert.equal(lastReviewText, '草稿片段已经修复。后续既定事实保持一致。');
+    assert.equal(chapterRefinements.length - beforeRefinements, 3, 'failed reviews trigger further revisions');
+    assert.match(chapterRefinements[1 + beforeRefinements].originalText, /已经修复/);
+    assert.match(lastReviewText, /再次修订。再次修订。/);
     assert.equal(await page.getByRole('status').getByText(/通过重新质检/).count(), 0);
     assert.ok((await page.locator('#critic-panel').innerText()).includes('缺少具体事件'));
     // A separate successful revision must review and approve the new text.
