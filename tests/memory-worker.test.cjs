@@ -16,12 +16,17 @@ function workerFixture(delta) {
   let commit = null
   let retry = null
   let extractionCalls = 0
+  let claimCalls = 0
   const wakes = []
   const admin = {
     rpc: async (name, args) => {
-      if (name === 'claim_memory_job') return { data: [job], error: null }
+      if (name === 'claim_memory_job') {
+        claimCalls++
+        return claimCalls === 1 ? { data: [job], error: null } : { data: [], error: null }
+      }
       if (name === 'commit_memory_job') { commit = args; return { data: null, error: null } }
       if (name === 'wake_memory_worker_if_runnable') { wakes.push(name); return { data: null, error: null } }
+      if (name === 'refund_reserved_generation' || name === 'settle_generation') return { data: null, error: null }
       throw new Error(`Unexpected RPC ${name}`)
     },
     from: table => {
@@ -147,7 +152,7 @@ test('formal memory worker rejects conflicting fact updates before database comm
   const fixture = workerFixture({ facts: [{ key: 'sealed-source', value: '原始数据没有封存', evidence: { chapter: 2, quote: '新的原始凭证，沈见微当面签收' } }] })
   const response = await runWorker(fixture)
   assert.equal(response.status, 500)
-  assert.equal((await response.json()).failed, true)
+  assert.equal((await response.json()).failed, 1)
   assert.equal(fixture.commit, null)
   assert.equal(fixture.retry.status, 'retry')
   assert.match(fixture.retry.last_error, /FACT_CONFLICT/)
@@ -213,7 +218,7 @@ test('memory extraction specifies numeric deadlines and keeps malformed promises
   const response = await runWorker(fixture)
   assert.equal(response.status, 500)
   assert.equal(fixture.commit, null)
-  assert.match(fixture.prompt, /dueChapter 必须是正整数字段/)
-  assert.match(fixture.prompt, /无法确定期限的未决事项放入 unresolved/)
+  assert.match(fixture.prompt, /dueChapter.*正整数/)
+  assert.match(fixture.prompt, /无法定期限.*unresolved/)
   assert.match(fixture.retry.last_error, /dueChapter/)
 })

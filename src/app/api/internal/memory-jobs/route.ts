@@ -1,6 +1,6 @@
-import { generateText } from 'ai'
 import { getSupabaseAdmin } from '@/lib/supabase-admin'
 import { getAiModel } from '@/lib/ai-provider'
+import { throttledGenerateText } from '@/lib/ai-throttle'
 import { applySerialDelta, auditSerialChapter, canonicalizeSerialDelta, defaultSerialState, discardUnsupportedDelta, extractThemeDirectives, inspectChapter, mergeSerialState, normalizeSerialDeltaShape, parseJsonObject, serialExtractionPrompt, SerialDeltaSchema, SerialStateSchema } from '@/lib/serial-continuity'
 import { hasEarlierParagraph } from '@/lib/paragraph-summary'
 import { appendChapterOutline, memoryLoreContext, recentOutline } from '@/lib/memory-context'
@@ -8,6 +8,8 @@ import { ZodError } from 'zod'
 
 export const runtime = 'nodejs'
 export const maxDuration = 120
+
+const LOOP_BUDGET_MS = 80_000
 
 async function wakeWorkerForNextJob(admin: ReturnType<typeof getSupabaseAdmin>) {
   try {
@@ -18,40 +20,67 @@ async function wakeWorkerForNextJob(admin: ReturnType<typeof getSupabaseAdmin>) 
   }
 }
 
-export async function POST(request: Request) {
-  const expected = process.env.CRON_SECRET
-  const authorization = request.headers.get('authorization')
-  if (!expected || authorization !== `Bearer ${expected}`) return new Response('Unauthorized', { status: 401 })
-  const startedAt = Date.now()
-  // Budget source reads too, leaving time to commit or persist a retry before
-  // the 120 second function limit.
+async function reconcileCredits(admin: ReturnType<typeof getSupabaseAdmin>) {
+  try {
+    const [{ data: pendingRefunds }, { data: staleReservations }, { data: staleRunning }] = await Promise.all([
+      admin.from('generation_requests').select('id').eq('status', 'refund_pending').limit(20),
+      admin.from('generation_requests').select('id, user_id, batch_id').eq('status', 'reserved').lt('reserved_at', new Date(Date.now() - 10 * 60 * 1000).toISOString()).limit(20),
+      admin.from('generation_requests').select('id, output_started').eq('status', 'running').lt('started_at', new Date(Date.now() - 10 * 60 * 1000).toISOString()).limit(20),
+    ])
+    for (const refund of staleReservations || []) {
+      const { data, error } = await admin.rpc('refund_reserved_generation', { p_request_id: refund.id, p_user_id: refund.user_id, p_batch_id: refund.batch_id, p_error_code: 'stale_reservation_reconciled' })
+      if (error || data === 'refund_pending') console.error('[credits.reservation-reconciliation.failed]', { requestId: refund.id, error: error?.message || 'refund_pending' })
+    }
+    for (const refund of pendingRefunds || []) {
+      const { data, error } = await admin.rpc('settle_generation', { p_request_id: refund.id, p_had_output: false, p_error_code: 'compensation_retry' })
+      if (error || data === 'refund_pending') console.error('[credits.compensation.failed]', { requestId: refund.id, error: error?.message || 'refund_pending' })
+    }
+    for (const request of staleRunning || []) {
+      const { data, error } = await admin.rpc('settle_generation', { p_request_id: request.id, p_had_output: request.output_started, p_error_code: 'stale_stream_reconciled' })
+      if (error || data === 'refund_pending') console.error('[credits.stream-reconciliation.failed]', { requestId: request.id, error: error?.message || 'refund_pending' })
+    }
+  } catch (error) {
+    console.error('[credits.reconcile.failed]', error instanceof Error ? error.message : 'unknown')
+  }
+}
+
+/**
+ * Try to fix common JSON issues programmatically before falling back to
+ * a full AI re-extraction. Handles trailing commas, unclosed brackets,
+ * and markdown fences.
+ */
+function tryRepairJson(raw: string): unknown | null {
+  let text = raw.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '')
+  const match = text.match(/\{[\s\S]*\}/)
+  if (match) text = match[0]
+  else return null
+
+  // Remove trailing commas before closing brackets/braces
+  text = text.replace(/,(\s*[}\]])/g, '$1')
+
+  // Try to fix unclosed strings (remove the last incomplete key-value)
+  try { return JSON.parse(text) } catch { /* continue */ }
+
+  // Try trimming from the end to find a valid JSON prefix
+  for (let i = text.length - 1; i > text.length - 200 && i > 0; i--) {
+    const candidate = text.slice(0, i)
+    const open = (candidate.match(/\{/g) || []).length
+    const close = (candidate.match(/\}/g) || []).length
+    if (open > close) {
+      const patched = candidate + '}'.repeat(open - close)
+      try { return JSON.parse(patched) } catch { /* continue */ }
+    }
+  }
+
+  return null
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function processOneJob(admin: ReturnType<typeof getSupabaseAdmin>, job: any, invocationStart: number) {
+  const jobStart = Date.now()
   const extractionSignal = AbortSignal.timeout(100000)
-  const admin = getSupabaseAdmin()
-  const [{ data: pendingRefunds }, { data: staleReservations }, { data: staleRunning }] = await Promise.all([
-    admin.from('generation_requests').select('id').eq('status', 'refund_pending').limit(20),
-    admin.from('generation_requests').select('id, user_id, batch_id').eq('status', 'reserved').lt('reserved_at', new Date(Date.now() - 10 * 60 * 1000).toISOString()).limit(20),
-    admin.from('generation_requests').select('id, output_started').eq('status', 'running').lt('started_at', new Date(Date.now() - 10 * 60 * 1000).toISOString()).limit(20),
-  ])
-  const refunds = pendingRefunds || []
-  for (const refund of staleReservations || []) {
-    const { data, error } = await admin.rpc('refund_reserved_generation', { p_request_id: refund.id, p_user_id: refund.user_id, p_batch_id: refund.batch_id, p_error_code: 'stale_reservation_reconciled' })
-    if (error || data === 'refund_pending') console.error('[credits.reservation-reconciliation.failed]', { requestId: refund.id, error: error?.message || 'refund_pending' })
-  }
-  for (const refund of refunds) {
-    const { data, error } = await admin.rpc('settle_generation', { p_request_id: refund.id, p_had_output: false, p_error_code: 'compensation_retry' })
-    if (error || data === 'refund_pending') console.error('[credits.compensation.failed]', { requestId: refund.id, error: error?.message || 'refund_pending' })
-  }
-  for (const request of staleRunning || []) {
-    const { data, error } = await admin.rpc('settle_generation', { p_request_id: request.id, p_had_output: request.output_started, p_error_code: 'stale_stream_reconciled' })
-    if (error || data === 'refund_pending') console.error('[credits.stream-reconciliation.failed]', { requestId: request.id, error: error?.message || 'refund_pending' })
-  }
-  const { data: jobs, error: claimError } = await admin.rpc('claim_memory_job')
-  if (claimError) return Response.json({ error: 'CLAIM_FAILED' }, { status: 500 })
-  const job = jobs?.[0]
-  if (!job) return Response.json({ processed: 0, compensationAttempts: refunds.length + (staleReservations?.length || 0) + (staleRunning?.length || 0) })
-  const claimMs = Date.now() - startedAt
   let phase = 'source'
-  console.info('[memory.job.started]', { jobId: job.id, sequence: job.sequence, attempt: job.attempts, claimMs })
+  console.info('[memory.job.started]', { jobId: job.id, sequence: job.sequence, attempt: job.attempts, offsetMs: jobStart - invocationStart })
 
   try {
     const [{ data: story, error: storyError }, { data: segment, error: segmentError }, { data: lore, error: loreError }] = await Promise.all([
@@ -61,7 +90,7 @@ export async function POST(request: Request) {
     ])
     if (storyError || segmentError || loreError || !story || !segment) throw new Error('Memory source data is missing')
     if (segment.sequence !== story.last_memory_sequence + 1) throw new Error('Out-of-order memory job')
-    
+
     const settings = story.settings as Record<string, unknown>
     const parsedState = SerialStateSchema.safeParse(settings?.serialState)
     const priorState = parsedState.success ? parsedState.data : defaultSerialState(String(settings?.opening || ''), story.premise || '')
@@ -74,21 +103,23 @@ export async function POST(request: Request) {
     const preflight = inspectChapter(segment.content, priorState, segment.sequence, priorContent ? [priorContent] : [])
     if (preflight.some(item => item.blocking)) throw new Error(`Continuity blocked: ${JSON.stringify(preflight)}`)
     if (await hasEarlierParagraph(admin, job.story_id, segment.sequence, segment.content)) throw new Error('Continuity blocked: REPEATED_PARAGRAPH')
-    
+
     const provider = await getAiModel()
     phase = 'extraction'
     const extractionStartedAt = Date.now()
     const prompt = `[近期大纲]\n${recentOutline(story.long_term_outline) || '无'}\n[用户设定卡]\n${memoryLoreContext(lore || [])}\n${serialExtractionPrompt(priorState, segment.sequence, segment.content)}${job.last_error ? `\n[上次提取失败，必须修正]\n${String(job.last_error).slice(0, 500)}` : ''}`
+    let lastRawText = ''
     const extractDelta = async (repairError?: Error) => {
-      const extraction = await generateText({
+      const extraction = await throttledGenerateText({
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         model: provider.model as any,
         system: '你是小说事实编辑。仅输出与指定字段一致的 JSON 对象，不要解释或 Markdown。先阅读既有大纲、记忆和全书档案；旧事实在没有正文证据推翻时保留。',
         prompt: repairError ? `${prompt}\n[JSON 格式校验失败，请重新提取一次]\n${repairError.message.slice(0, 2000)}\n每个新增或更新条目必须包含规定的 evidence 对象，quote 必须来自本章正文；未变化的旧条目不要重复输出。` : prompt,
         abortSignal: extractionSignal,
-        maxOutputTokens: 4500,
-        maxRetries: 0,
+        maxOutputTokens: 3000,
+        maxRetries: 1,
       })
+      lastRawText = extraction.text
       console.info('[ai.memory.finish]', { jobId: job.id, provider: provider.provider, model: provider.modelName, repair: !!repairError, elapsedMs: Date.now() - extractionStartedAt, finishReason: extraction.finishReason, usage: extraction.usage })
       return SerialDeltaSchema.parse(normalizeSerialDeltaShape(parseJsonObject(extraction.text)))
     }
@@ -96,11 +127,26 @@ export async function POST(request: Request) {
     try {
       parsedDelta = await extractDelta()
     } catch (error) {
-      // Repair malformed JSON/schema once while this invocation still has a
-      // useful budget, rather than waiting for cron to start the same work again.
-      if (!(error instanceof SyntaxError || error instanceof ZodError) || Date.now() - startedAt > 80000) throw error
-      console.warn('[memory.extraction.repair]', { jobId: job.id, elapsedMs: Date.now() - startedAt })
-      parsedDelta = await extractDelta(error)
+      if (error instanceof SyntaxError || error instanceof ZodError) {
+        // Try programmatic JSON repair on the raw AI output first
+        if (error instanceof SyntaxError && lastRawText) {
+          const repaired = tryRepairJson(lastRawText)
+          if (repaired) {
+            try {
+              parsedDelta = SerialDeltaSchema.parse(normalizeSerialDeltaShape(repaired))
+              console.info('[memory.extraction.json-repaired]', { jobId: job.id })
+            } catch { /* programmatic repair didn't produce valid schema, fall through */ }
+          }
+        }
+        // Fall back to AI re-extraction if still no valid delta and we have budget
+        if (!parsedDelta) {
+          if (Date.now() - invocationStart > LOOP_BUDGET_MS) throw error
+          console.warn('[memory.extraction.repair]', { jobId: job.id, elapsedMs: Date.now() - invocationStart })
+          parsedDelta = await extractDelta(error instanceof Error ? error : new Error(String(error)))
+        }
+      } else {
+        throw error
+      }
     }
     const extractionMs = Date.now() - extractionStartedAt
     phase = 'validation'
@@ -119,7 +165,6 @@ export async function POST(request: Request) {
     const updatedOutline = appendChapterOutline(story.long_term_outline, segment.sequence, delta.facts.map(item => item.value))
     const chapterTitle = priorState.chapterPlans.find(item => item.chapter === segment.sequence)?.objective || ''
 
-    // Single atomic commit: lore cards + chapter title + outline + job status
     phase = 'commit'
     const commitStartedAt = Date.now()
     const { error: commitError } = await admin.rpc('commit_memory_job', {
@@ -132,22 +177,55 @@ export async function POST(request: Request) {
       p_expected_sequence: segment.sequence,
     })
     if (commitError) throw new Error(`Atomic commit failed: ${commitError.message}`)
-    console.info('[memory.job.completed]', { jobId: job.id, claimMs, sourceMs: extractionStartedAt - startedAt - claimMs, extractionMs, commitMs: Date.now() - commitStartedAt, totalMs: Date.now() - startedAt })
-    await wakeWorkerForNextJob(admin)
-    return Response.json({ processed: 1, jobId: job.id })
+    console.info('[memory.job.completed]', { jobId: job.id, sourceMs: extractionStartedAt - jobStart, extractionMs, commitMs: Date.now() - commitStartedAt, totalMs: Date.now() - jobStart })
+    return true
   } catch (error) {
     const message = error instanceof Error ? error.message.slice(0, 500) : 'unknown error'
     const terminal = Number(job.attempts) >= 5
-    const delaySeconds = Math.min(3600, 30 * (2 ** Math.max(0, Number(job.attempts) - 1)))
+    const delaySeconds = Math.min(3600, 10 * (2 ** Math.max(0, Number(job.attempts) - 1)))
     const { error: retryError } = await admin.from('memory_jobs').update({
       status: terminal ? 'failed' : 'retry', locked_at: null, last_error: message,
       next_attempt_at: new Date(Date.now() + delaySeconds * 1000).toISOString(), updated_at: new Date().toISOString(),
     }).eq('id', job.id).eq('status', 'running')
     if (retryError) console.error('[memory.retry.failed]', { jobId: job.id, error: retryError.message })
-    else await wakeWorkerForNextJob(admin)
-    console.error('[memory.job.failed]', { jobId: job.id, attempt: job.attempts, phase, totalMs: Date.now() - startedAt, retryDelaySeconds: terminal ? null : delaySeconds, error: message })
-    return Response.json({ processed: 1, failed: true }, { status: 500 })
+    console.error('[memory.job.failed]', { jobId: job.id, attempt: job.attempts, phase, totalMs: Date.now() - jobStart, retryDelaySeconds: terminal ? null : delaySeconds, error: message })
+    return false
   }
+}
+
+export async function POST(request: Request) {
+  const expected = process.env.CRON_SECRET
+  const authorization = request.headers.get('authorization')
+  if (!expected || authorization !== `Bearer ${expected}`) return new Response('Unauthorized', { status: 401 })
+  const startedAt = Date.now()
+  const admin = getSupabaseAdmin()
+
+  // Run credit reconciliation in parallel with the first job claim
+  const reconcilePromise = reconcileCredits(admin)
+  const { data: firstJobs, error: claimError } = await admin.rpc('claim_memory_job')
+  if (claimError) { await reconcilePromise; return Response.json({ error: 'CLAIM_FAILED' }, { status: 500 }) }
+  await reconcilePromise
+
+  let job = firstJobs?.[0]
+  if (!job) return Response.json({ processed: 0 })
+
+  let processed = 0
+  let failed = 0
+  while (job) {
+    const ok = await processOneJob(admin, job, startedAt)
+    processed++
+    if (!ok) failed++
+
+    // Check if we have budget for another job
+    if (Date.now() - startedAt > LOOP_BUDGET_MS) break
+    const { data: nextJobs, error: nextError } = await admin.rpc('claim_memory_job')
+    if (nextError || !nextJobs?.[0]) break
+    job = nextJobs[0]
+  }
+
+  await wakeWorkerForNextJob(admin)
+  const status = failed > 0 && failed === processed ? 500 : 200
+  return Response.json({ processed, failed: failed || undefined, totalMs: Date.now() - startedAt }, { status })
 }
 
 export const GET = POST

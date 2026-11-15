@@ -1,5 +1,5 @@
--- The worker is limited to 120 seconds. Allow a full extra minute before
--- reclaiming interrupted runs instead of keeping the author waiting ten minutes.
+-- The worker is limited to 120 seconds. Reclaim interrupted runs after 150s
+-- so retries start promptly instead of waiting for the next cron tick.
 create or replace function public.claim_memory_job()
 returns setof public.memory_jobs language plpgsql security definer set search_path = '' as $$
 declare picked uuid;
@@ -10,7 +10,7 @@ begin
         next_attempt_at=case when attempts>=5 then next_attempt_at else now() end,
         last_error=case when attempts>=5 then 'Memory update timed out after five attempts' else 'Memory update timed out' end,
         updated_at=now()
-    where status='running' and locked_at < now()-interval '3 minutes';
+    where status='running' and locked_at < now()-interval '150 seconds';
   select j.id into picked from public.memory_jobs j
     where j.status in ('queued','retry') and j.next_attempt_at<=now() and j.attempts<5
       and j.sequence = (select s.last_memory_sequence + 1 from public.stories s where s.id=j.story_id)

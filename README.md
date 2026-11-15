@@ -45,7 +45,7 @@ npm run bootstrap -- --admin-email owner@example.com --invite-count 10 --credits
 - `/api/generate` 只接收结构化指令；设定、最近章节和 Lorebook 由服务端读取。
 - 每次生成以 UUID `requestId` 原子预留额度；账本不可变，重复请求不重复扣费，零输出最多退款一次。
 - `/api/gacha/start` 在任何模型请求开始前一次性预留 3 点，并签发三个受限子请求。
-- 正式保存章节后由数据库触发器在同一事务中创建唯一 `memory_jobs`；保存操作会立即唤起记忆 worker，Supabase Cron 每 5 分钟补偿未处理任务。worker 按章节顺序领取并最多重试 5 次；记忆落库通过 `commit_memory_job` RPC 一次性原子完成（Lorebook + 章节标题 + 长期大纲 + 任务状态），任一步失败整体回滚。页面会区分章节已提交、记忆更新中和记忆更新完成。
+- 正式保存章节后由数据库触发器在同一事务中创建唯一 `memory_jobs`；保存操作会立即唤起记忆 worker，Supabase Cron 每分钟补偿到期重试和未处理任务（需应用 `20261115000000_reduce_memory_retry_latency.sql`）。worker 按章节顺序领取并最多重试 5 次；记忆落库通过 `commit_memory_job` RPC 一次性原子完成（Lorebook + 章节标题 + 长期大纲 + 任务状态），任一步失败整体回滚。页面会区分章节已提交、记忆更新中和记忆更新完成。
 - 长期大纲完整保存；模型调用只选取近期大纲和有预算的连载事实、用户设定卡。修改较新的章节时，即使旧大纲在历史版本中已截断，也会保留能够恢复的前章摘要。
 - `rate_limits` 仅保留两天窗口记录，Supabase Cron 每日清理过期数据。
 - 草稿暂存使用 revision compare-and-swap；只有同一草稿的正文发生分叉时才显示版本选择界面。界面称为“当前版本”和“另一版本”；用户选择前不覆盖任何版本。正式保存会把草稿提交为章节，并自动启动记忆更新。
@@ -65,7 +65,7 @@ npm run bootstrap -- --admin-email owner@example.com --invite-count 10 --credits
    select vault.create_secret('same-random-value-as-vercel', 'memory_worker_cron_secret', 'Memory worker bearer secret');
    ```
 
-   `20260921000000_schedule_memory_worker.sql` 会安装 `pg_cron`/`pg_net`，并每 5 分钟安全调用 worker。可在 `cron.job`、`cron.job_run_details` 和 `net._http_response` 检查执行结果。
+   `20260921000000_schedule_memory_worker.sql` 会安装 `pg_cron`/`pg_net`；后续 `20261115000000_reduce_memory_retry_latency.sql` 将补偿频率改为每分钟，安全调用 worker。可在 `cron.job`、`cron.job_run_details` 和 `net._http_response` 检查执行结果。
 5. 运行 bootstrap，配置 `ADMIN_USER_IDS`，用邀请码完成一次真实注册。
 6. 在非生产项目演练生成、抽卡、断流退款、草稿冲突、18+ 分享、举报和取消公开。
 7. SSO 保持关闭，直到 nonce、重放、签名、绑定与新用户补偿场景均在目标环境验收。

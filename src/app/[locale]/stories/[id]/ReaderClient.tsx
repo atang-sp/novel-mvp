@@ -791,6 +791,11 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       } else {
         setNotice(paused.current ? t('paused') : t('generationIncomplete'))
       }
+    } catch (err) {
+      if (!paused.current) {
+        const msg = err instanceof Error ? err.message : ''
+        setNotice(msg.includes('CONTINUITY') ? t('memoryPending') : msg.includes('INSUFFICIENT') ? t('insufficientCredits') : t('generationIncomplete'))
+      }
     } finally {
       notifyCredits('settled')
       generating.current = false
