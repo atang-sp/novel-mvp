@@ -103,6 +103,15 @@ export async function saveSegment(storyId: string, content: string, promptUsed: 
       throw new Error('SAVE_SERVICE_UNAVAILABLE')
     }
     if (!receipt) throw new Error('REVIEW_REQUIRED')
+  } else {
+    const { error: receiptError } = await admin.from('story_review_receipts').upsert({
+      story_id: storyId, user_id: user.id, sequence, content_hash: hash,
+      reviewed_memory_sequence: story.last_memory_sequence, created_at: new Date().toISOString(),
+    })
+    if (receiptError) {
+      console.error('[chapter.save.receipt.direct]', receiptError.code, receiptError.message)
+      throw new Error('SAVE_SERVICE_UNAVAILABLE')
+    }
   }
 
   // RLS will ensure they can only insert into their own story
