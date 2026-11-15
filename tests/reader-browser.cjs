@@ -353,12 +353,12 @@ if (fs.existsSync(localLib)) {
     refineMode = 'success';
     const beforeRefinements = chapterRefinements.length;
     await page.locator('#critic-auto-refine-btn').click();
-    await page.getByText('草稿片段已经修复。后续既定事实保持一致。').waitFor();
-    await page.getByRole('alert').getByText(/本次修订未解决已列出的检查项/).waitFor();
+    await page.getByRole('alert').getByText(/连续三轮未进一步改善/).waitFor();
+    assert.equal(await page.locator('article').getByText('草稿片段需要修改。后续既定事实保持一致。').count(), 1);
     await page.getByRole('alert').getByText(/70 → 70/).waitFor();
     assert.equal(chapterRefinements.length - beforeRefinements, 3, 'failed reviews trigger further revisions');
-    assert.match(chapterRefinements[1 + beforeRefinements].originalText, /已经修复/);
-    assert.match(lastReviewText, /再次修订。再次修订。/);
+    assert.match(chapterRefinements[1 + beforeRefinements].originalText, /需要修改/);
+    assert.equal(lastReviewText, '草稿片段已经修复。后续既定事实保持一致。');
     assert.equal(await page.getByRole('status').getByText(/通过重新质检/).count(), 0);
     assert.ok((await page.locator('#critic-panel').innerText()).includes('缺少具体事件'));
     // A separate successful revision must review and approve the new text.
