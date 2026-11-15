@@ -19,9 +19,10 @@ if (fs.existsSync(localLib)) {
   const bundle = await esbuild.build({ stdin: { contents: `
     import React from 'react'; import {createRoot} from 'react-dom/client';
     import Reader from './src/app/[locale]/stories/[id]/ReaderClient';
+    import RefreshPageButton from './src/components/RefreshPageButton';
     const initial=JSON.parse(localStorage.getItem('chapters') || '[{"id":"one","sequence":1,"content":"第一章正文。"},{"id":"two","sequence":2,"content":"第二章正文。"}]');
     localStorage.setItem('chapters',JSON.stringify(initial));
-    createRoot(document.getElementById('root')).render(<Reader storyId="00000000-0000-4000-8000-000000000001" title="测试小说" initialSegments={initial} premise="两位成年朋友在雨夜重逢。" initAutoStart={false} initialMemoryUpdate={new URL(location.href).searchParams.get('memory') === 'failed' ? {sequence:2,status:'failed'} : null} initialIsPublic={localStorage.getItem('public') === 'true'} initialChapter={Number(new URL(location.href).searchParams.get('chapter')) || undefined}/>);
+    createRoot(document.getElementById('root')).render(<><RefreshPageButton /><Reader storyId="00000000-0000-4000-8000-000000000001" title="测试小说" initialSegments={initial} premise="两位成年朋友在雨夜重逢。" initAutoStart={false} initialMemoryUpdate={new URL(location.href).searchParams.get('memory') === 'failed' ? {sequence:2,status:'failed'} : null} initialIsPublic={localStorage.getItem('public') === 'true'} initialChapter={Number(new URL(location.href).searchParams.get('chapter')) || undefined}/></>);
   `, loader: 'tsx', resolveDir: root }, bundle: true, write: false, format: 'iife', jsx: 'automatic', alias: { '@': root + '/src' }, define: { 'process.env.NEXT_PUBLIC_SUPABASE_URL': '"http://127.0.0.1:54321"', 'process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY': '"test-key"' }, plugins: [browserIntlFixture(), { name: 'mock-save', setup(build) {
     build.onResolve({ filter: /actions$/ }, args => (args.importer.endsWith('ReaderClient.tsx') || args.importer.endsWith('StoryShareModal.tsx')) ? { path: 'save', namespace: 'fixture' } : undefined);
     build.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({ loader: 'js', contents: `
@@ -246,6 +247,10 @@ if (fs.existsSync(localLib)) {
     await page.getByRole('button', { name: '质检并保存章节' }).click();
     for (let i = 0; pendingReviews.length < 1 && i < 100; i++) await delay(50);
     assert.equal(pendingReviews.length, 1);
+    const busyUrl = page.url();
+    await page.getByRole('button', { name: '刷新', exact: true }).click();
+    await page.getByText('当前操作尚未完成，请等待完成或停止生成后再刷新。').waitFor();
+    assert.equal(page.url(), busyUrl);
     await changingDraft.fill((await changingDraft.inputValue()) + '\n复核期间的新编辑。');
     sendReview(pendingReviews.shift().res, reviewPayload());
     await page.getByText('复核期间草稿已改变，本次未保存。请重新质检当前正文。').waitFor();
@@ -334,6 +339,36 @@ if (fs.existsSync(localLib)) {
     await blockedPage.getByText(/次请求的第一段/).waitFor();
     assert.match(lastRequest.continuation, /待续正文/);
     await blockedPage.close();
+    const refreshPage = await browser.newPage();
+    await refreshPage.addInitScript(() => {
+      const key = 'novel-draft:00000000-0000-4000-8000-000000000001';
+      if (!localStorage.getItem(key)) localStorage.setItem(key, JSON.stringify({
+        id: '00000000-0000-4000-8000-000000000025', sequence: 3, prompt: '测试草稿',
+        content: '刷新前的完整草稿，应在刷新之后仍然保留。', cloudRevision: 0, deviceId: 'refresh-test', localDirty: true,
+      }));
+    });
+    await refreshPage.goto(`http://127.0.0.1:${server.address().port}?view=reader#draft`);
+    await refreshPage.getByRole('button', { name: '直接编辑草稿' }).click();
+    await refreshPage.getByRole('textbox', { name: '编辑未提交章节草稿' }).fill('这是刚刚输入的最新正文，刷新不能丢失这段修改。');
+    await Promise.all([
+      refreshPage.waitForURL(url => url.searchParams.has('_refresh')),
+      refreshPage.getByRole('button', { name: '刷新', exact: true }).click(),
+    ]);
+    assert.equal(new URL(refreshPage.url()).searchParams.get('view'), 'reader');
+    assert.equal(new URL(refreshPage.url()).hash, '#draft');
+    await refreshPage.locator('article').getByText('这是刚刚输入的最新正文，刷新不能丢失这段修改。').waitFor();
+    await refreshPage.evaluate(() => {
+      const original = Storage.prototype.setItem;
+      Storage.prototype.setItem = function(key, value) {
+        if (key.startsWith('novel-draft:')) throw new DOMException('Full', 'QuotaExceededError');
+        original.call(this, key, value);
+      };
+    });
+    const storedUrl = refreshPage.url();
+    await refreshPage.getByRole('button', { name: '刷新', exact: true }).click();
+    await refreshPage.getByText(/草稿暂存失败，为避免丢稿未刷新/).waitFor();
+    assert.equal(refreshPage.url(), storedUrl);
+    await refreshPage.close();
     assert.deepEqual(errors, []);
     console.log('PASS: reader flow, stale review isolation, edits during review, and refine failure/success. Fixture AI and persistence.');
   } finally { if (browser) await browser.close(); server.closeAllConnections(); server.close(); }
