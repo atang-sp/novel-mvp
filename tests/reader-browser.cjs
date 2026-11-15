@@ -47,7 +47,7 @@ if (fs.existsSync(localLib)) {
       export async function deleteCloudDraft(){return true}
       export async function getCloudDraft(){return null}
       export async function retryMemoryUpdate(){return {status:'complete'}}
-      export async function wakeStuckMemoryJob(){return {woken:false}}
+      export async function wakeStuckMemoryJob(){return {status:'pending'}}
       export async function getCommittedChapter(story,id,content,sequence){
         return JSON.parse(localStorage.getItem('chapters')).find(item=>item.id===id && item.content===content.trim() && item.sequence===sequence) || null;
       }
