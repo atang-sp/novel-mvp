@@ -20,6 +20,7 @@ import InlineReviewCard from './InlineReviewCard'
 import { reviewParagraphs, type EvalResult, type ParagraphComment } from '@/lib/eval-judge'
 import type { CloudDraft } from './actions'
 import { filterProse } from '@/lib/prose-filter'
+import { refinementFeedback, validateChapterRevision } from '@/lib/refine-review'
 import { findUniqueSelectedSpan, replaceSourceSpan, type SourceSpan } from '@/lib/selection-rewrite'
 import { applyCloudSave, canFastForwardDraft, cloudAsDraft, reconcileStoredDraft, sameDraftContent } from '@/lib/draft-sync'
 import { notifyCredits, watchBatchCredits } from '@/lib/credits-client'
@@ -559,33 +560,48 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
 
   const handleRefine = useCallback(async () => {
     if (!draft || isRefining || isSaving || reviewAndSaveInFlight.current || evalResult?.reviewStatus !== 'complete' || evaluatedSourceId !== draft.id || evaluatedContent !== draftText.trim()) return
-    const firstIssue = evalResult?.continuityIssues?.find(issue => issue.blocking)
-    const firstViolation = evalResult.evaluations.find(item => item.violated)
-    const feedback = (firstIssue?.detail || firstViolation?.detail || evalResult.feedback || t('refineDefaultFeedback')).slice(0, 8000)
+    const feedback = refinementFeedback(evalResult)
     const source = draftText
     setRefineMessage('')
     setRefineFailed(false)
     setIsRefining(true)
+    const controller = new AbortController()
+    const timeout = setTimeout(() => controller.abort(), 125000)
     try {
       const res = await fetch('/api/refine', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ originalText: source, feedback, issueCode: firstIssue?.code || firstViolation?.rule, evidence: firstIssue?.evidence?.slice(0, 300) }),
+        signal: controller.signal,
+        body: JSON.stringify({ scope: 'chapter', originalText: source, feedback, premise,
+          instruction: !multiStageMarker.test(draft.prompt) && !draft.prompt.startsWith('[Multi-stage') ? draft.prompt.slice(0, 4000) : '', locale }),
       })
       if (!res.ok) {
         const details = await res.json().catch(() => null) as { error?: string } | null
         throw new Error(details?.error || (res.status === 429 ? 'RATE_LIMITED' : 'REFINE_INCOMPLETE'))
       }
-      const fix = await res.json() as { old: string; replacement: string }
+      const fix = await res.json() as { content: string }
       if (liveDraft.current?.id !== draft.id || liveDraft.current.content !== source) throw new Error('SOURCE_CHANGED')
-      if (!fix.old || source.split(fix.old).length !== 2) throw new Error('TARGET_NOT_UNIQUE')
-      const refined = source.replace(fix.old, fix.replacement)
+      if (typeof fix.content !== 'string') throw new Error('REFINE_INCOMPLETE')
+      const refined = validateChapterRevision(source, fix.content)
       const filteredContent = filterProse(refined, locale as 'zh' | 'en' | 'zh-TW').filtered
-      if (!filteredContent.trim() || filteredContent === source) throw new Error('NO_CHANGE')
+      validateChapterRevision(source, filteredContent)
+      liveDraft.current = { ...draft, content: filteredContent, localDirty: true }
       setDraft(prev => prev?.id === draft.id ? { ...prev, content: filteredContent, localDirty: true } : prev)
       setCompletion('')
       setRefineMessage(t('refineApplied'))
-      void runEvaluation(filteredContent)
+      const review = await runEvaluation(filteredContent, undefined, draft)
+      if (liveDraft.current?.id !== draft.id || liveDraft.current.content !== filteredContent) {
+        setRefineFailed(true)
+        setRefineMessage(t('sourceChanged'))
+      } else if (!review || review.reviewStatus !== 'complete') {
+        setRefineFailed(true)
+        setRefineMessage(t('refineReviewIncomplete'))
+      } else if (review.needsRevision !== false) {
+        setRefineFailed(true)
+        setRefineMessage(t('refineStillNeedsRevision'))
+      } else {
+        setRefineMessage(t('refinePassed'))
+      }
     } catch (e) {
       console.error('Failed to refine draft', e)
       const code = e instanceof Error ? e.message : ''
@@ -596,9 +612,10 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         : code === 'NO_CHANGE' ? t('refineNoChange')
         : t('refineFailed'))
     } finally {
+      clearTimeout(timeout)
       setIsRefining(false)
     }
-  }, [draft, draftText, evalResult, evaluatedContent, evaluatedSourceId, isRefining, isSaving, runEvaluation, setCompletion, t, locale])
+  }, [draft, draftText, evalResult, evaluatedContent, evaluatedSourceId, isRefining, isSaving, runEvaluation, setCompletion, t, locale, premise])
 
 
   const handleExportCritic = () => {
