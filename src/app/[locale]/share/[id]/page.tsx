@@ -9,27 +9,16 @@ import PublicReaderClient from './PublicReaderClient'
 import { getTranslations } from 'next-intl/server'
 import { listChapterDirectory } from '@/lib/chapter-pages'
 
-export async function generateMetadata({ params }: { params: Promise<{ locale: string; id: string }> }): Promise<Metadata> {
-  const { locale, id } = await params
+export async function generateMetadata({ params }: { params: Promise<{ locale: string }> }): Promise<Metadata> {
+  const { locale } = await params
   const t = await getTranslations({ locale, namespace: 'PublicSharePage' })
-  let title = t('metadataTitle')
-  let description = t('metadataDescription')
-  let storyFound = false
-  try {
-    const admin = getSupabaseAdmin()
-    const { data: story } = await admin.from('stories').select('title, public_summary').eq('id', id).eq('is_public', true).maybeSingle()
-    if (story) {
-      storyFound = true
-      title = `${story.title} · ${t('metadataTitle')}`
-      description = story.public_summary || description
-    }
-  } catch { /* fall back to generic metadata */ }
+  const title = t('metadataTitle')
+  const description = t('metadataDescription')
   return {
-    title,
-    description,
-    robots: { index: storyFound, follow: false },
-    openGraph: { title, description, type: 'article' },
-    twitter: { card: 'summary_large_image', title, description },
+  title,
+  description,
+  robots: { index: false, follow: false },
+  openGraph: { title, description, type: 'article' },
   }
 }
 
