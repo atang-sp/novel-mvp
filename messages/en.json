@@ -228,7 +228,12 @@
     "copy": "Copy",
     "readerAccess": "Readers can read the full story without signing in",
     "preview": "Preview reader page",
-    "tip": "💡 When you enable public access, we create a reader link for you. Readers can read the story, but cannot edit or add to it."
+    "tip": "💡 When you enable public access, we create a reader link for you. Readers can read the story, but cannot edit or add to it.",
+    "shareTo": "Share to",
+    "shareTwitter": "Twitter/X",
+    "shareForum": "YaoGe Forum",
+    "twitterText": "I wrote \"{title}\" on YaoGe AI — check it out!",
+    "forumPostTitle": "My story share"
   },
   "StoryExportModal": {
     "title": "Export Story",
@@ -277,6 +282,11 @@
     "export": "Export full story",
     "copiedLink": "Link copied",
     "share": "Share",
+    "shareTwitter": "Twitter/X",
+    "shareForum": "YaoGe Forum",
+    "twitterText": "I just read \"{title}\" on YaoGe AI — check it out!",
+    "shareForumTag": "Share",
+    "forumPostTitle": "Story share",
     "readChapter": "Read chapter",
     "loadOlder": "Load earlier chapters",
     "loadNewer": "Load newer chapters",
@@ -643,7 +653,16 @@
     "editCard": "Edit setting card: {name}",
     "deleteCard": "Delete setting card: {name}",
     "stateMachine": "State tracker",
-    "categorySetting": "Setting"
+    "categorySetting": "Setting",
+    "sourceUser": "User created",
+    "sourceAI": "AI extracted",
+    "sourcePremise": "From initial settings",
+    "sourceEdited": "User edited",
+    "reseedLore": "Generate cards from initial settings",
+    "reseedLoading": "Generating…",
+    "reseedSuccess": "Setting cards generated from initial settings.",
+    "reseedExists": "Initial setting cards already exist.",
+    "reseedFailed": "Could not generate setting cards. Please try again later."
   },
   "Account": {
     "backToStories": "Back to my stories",

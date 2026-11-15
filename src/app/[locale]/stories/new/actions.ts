@@ -6,6 +6,7 @@ import { getStoryStarters, composeStoryPremise } from '@/lib/story-starters'
 import { buildQuickStory } from '@/lib/quick-story-presets'
 import { z } from 'zod'
 import { defaultSerialState } from '@/lib/serial-continuity'
+import { seedLoreFromPremise } from '@/lib/premise-seed'
 
 import { getTranslations } from 'next-intl/server'
 
@@ -104,6 +105,15 @@ async function createStoryRecord(formData: FormData): Promise<{ id: string } | {
     console.error('Error creating story', error)
     return { error: t('createFailed') }
   }
+
+  seedLoreFromPremise(supabase, data.id, {
+    creationMode: mode,
+    characterCards,
+    background,
+    ...(mode === 'tag' ? { tagIds: formData.getAll('tagIds').map(String) } : {}),
+    ...(mode === 'quick' ? { pairingId } : {}),
+    notes,
+  }).catch(() => {})
 
   return { id: data.id }
 }

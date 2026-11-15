@@ -228,7 +228,12 @@
     "copy": "複製",
     "readerAccess": "讀者不需登入即可閱讀全書",
     "preview": "預覽讀者頁面",
-    "tip": "💡 提示：開啟公開瀏覽後，系統會為你建立專屬讀者連結。讀者只能閱讀，無法修改或新增小說內容。"
+    "tip": "💡 提示：開啟公開瀏覽後，系統會為你建立專屬讀者連結。讀者只能閱讀，無法修改或新增小說內容。",
+    "shareTo": "分享到",
+    "shareTwitter": "推特/X",
+    "shareForum": "窈歌家園",
+    "twitterText": "我在窈歌AI創作了《{title}》，來讀讀看！",
+    "forumPostTitle": "我的故事分享"
   },
   "StoryExportModal": {
     "title": "匯出小說",
@@ -277,6 +282,11 @@
     "export": "匯出全書",
     "copiedLink": "已複製連結",
     "share": "分享",
+    "shareTwitter": "推特/X",
+    "shareForum": "窈歌家園",
+    "twitterText": "我在窈歌AI讀到了《{title}》，推薦給你！",
+    "shareForumTag": "分享",
+    "forumPostTitle": "故事分享",
     "readChapter": "閱讀章節",
     "loadOlder": "載入較早章節",
     "loadNewer": "載入較新章節",
@@ -643,7 +653,16 @@
     "editCard": "編輯設定卡：{name}",
     "deleteCard": "刪除設定卡：{name}",
     "stateMachine": "精準狀態機",
-    "categorySetting": "設定"
+    "categorySetting": "設定",
+    "sourceUser": "使用者建立",
+    "sourceAI": "AI 擷取",
+    "sourcePremise": "初始設定",
+    "sourceEdited": "使用者修改",
+    "reseedLore": "從初始設定產生卡片",
+    "reseedLoading": "正在產生…",
+    "reseedSuccess": "已從初始設定產生設定卡片。",
+    "reseedExists": "初始設定卡片已存在。",
+    "reseedFailed": "產生設定卡片失敗，請稍後重試。"
   },
   "Account": {
     "backToStories": "返回我的小說",

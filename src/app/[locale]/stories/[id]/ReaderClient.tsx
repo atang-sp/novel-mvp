@@ -1831,6 +1831,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         storyId={storyId}
         isPublic={isPublic}
         onStatusChange={setIsPublic}
+        storyTitle={title}
       />}
 
       {isLorebookOpen && <LorebookPanel storyId={storyId} onClose={() => setIsLorebookOpen(false)} />}
