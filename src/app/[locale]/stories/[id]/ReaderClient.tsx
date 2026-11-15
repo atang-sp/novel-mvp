@@ -661,8 +661,10 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     alert('修复意见已复制到剪贴板，方便使用其他工具迭代！')
   }
 
+  const applyingSuggestion = useRef(false)
   const handleApplyParagraphSuggestion = useCallback(async (comment: ParagraphComment) => {
-    if (!draft || isSaving || reviewAndSaveInFlight.current) return
+    if (!draft || isSaving || reviewAndSaveInFlight.current || applyingSuggestion.current) return
+    applyingSuggestion.current = true
     const source = draftText
     try {
       const res = await fetch('/api/refine', {
@@ -672,7 +674,9 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
           originalText: source,
           feedback: `针对第${comment.paragraph}段的修改建议：${comment.suggestion}`,
           issueCode: comment.issue,
-          evidence: comment.quote
+          evidence: comment.quote,
+          premise,
+          instruction: draft.prompt?.slice(0, 4000) || '',
         }),
       })
       if (!res.ok) {
@@ -685,7 +689,9 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       const refined = source.replace(fix.old, fix.replacement)
       const filteredContent = filterProse(refined, locale as 'zh' | 'en' | 'zh-TW').filtered
       if (!filteredContent.trim() || filteredContent === source) throw new Error('NO_CHANGE')
+      liveDraft.current = { ...draft, content: filteredContent, localDirty: true }
       setDraft(prev => prev?.id === draft.id ? { ...prev, content: filteredContent, localDirty: true } : prev)
+      setCompletion('')
       if (typeof window !== 'undefined') {
         window.setTimeout(() => void runEvaluation(filteredContent), 300)
       }
@@ -698,8 +704,10 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         : code === 'NO_CHANGE' ? t('refineNoChange')
         : t('refineFailed')
       alert(errorMsg)
+    } finally {
+      applyingSuggestion.current = false
     }
-  }, [draft, draftText, isSaving, runEvaluation, t, locale])
+  }, [draft, draftText, isSaving, runEvaluation, setCompletion, t, locale, premise])
 
 
   const handleAcceptAndSave = useCallback(async () => {
@@ -1559,7 +1567,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
                             commentIndex={cIdx}
                             isCollapsedAll={inlineCommentsCollapsed}
                             theme={theme}
-                            onApplySuggestion={handleApplyParagraphSuggestion}
+                            onApplySuggestion={!selectedChapter && draft ? handleApplyParagraphSuggestion : undefined}
                             onLocateQuote={(p) => {
                               const target = document.getElementById(`novel-paragraph-${p}`)
                               if (target) {
