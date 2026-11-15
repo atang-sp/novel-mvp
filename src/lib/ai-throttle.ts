@@ -30,7 +30,7 @@ interface QueueEntry {
 let _active = 0
 let _peakActive = 0
 let _totalAcquired = 0
-let _totalRejected = 0
+const _totalRejected = 0
 let _totalTimeout = 0
 const _queue: QueueEntry[] = []
 

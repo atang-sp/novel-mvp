@@ -40,6 +40,7 @@ const chapters = Array.from({ length: 1201 }, (_, index) => ({ id: `chapter-${in
       export async function deleteCloudDraft(){return true}
       export async function submitFeedback(){return {success:true}}
       export async function retryMemoryUpdate(){return {status:'complete'}}
+      export async function wakeStuckMemoryJob(){return {status:'pending'}}
     ` }))
   } }] })
   const calls = []

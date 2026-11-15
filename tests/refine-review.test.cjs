@@ -1,7 +1,7 @@
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const loadTS = require('./load-ts.cjs')
-const { refinementFeedback } = loadTS('src/lib/refine-review.ts')
+const { paragraphRefinementFeedback, refinementFeedback } = loadTS('src/lib/refine-review.ts')
 const original = '第一段需要补足因果和时间。\n\n第二段需要补足人物动机，结尾保持既定事实。'
 const revised = '第一段先交代事情的起因，再按正确日期推进事件。\n\n第二段补足人物采取行动的动机，结尾保持既定事实。'
 
@@ -49,6 +49,24 @@ test('explicit paragraph edits keep their unique replacement contract', async ()
   const missing = await refine({}, {text:JSON.stringify({...fix,old:'正文里不存在的引文'})})
   assert.equal(missing.status,422)
   assert.equal(missing.body.error,'TARGET_NOT_UNIQUE')
+})
+
+test('paragraph adoption accepts long editorial issues and quotes without truncating them into code fields', async () => {
+  const comment = {
+    paragraph: 52,
+    quote: '她重新核对了账本，发现日期与原始凭证不符。'.repeat(20),
+    issue: '这一段跳过了核查证据的过程，读者无法理解角色如何发现日期错误，也无法确认纠正日期的依据。'.repeat(4),
+    suggestion: '补充核对凭证和确认日期的过程，保留转述视角。',
+  }
+  assert.ok(comment.issue.length > 100)
+  assert.ok(comment.quote.length > 300)
+  const fix = {old: '第一段需要补足因果和时间。', replacement: '第一段补足因果并纠正时间。'}
+  const {status, body, params} = await refine({scope: 'passage', feedback: paragraphRefinementFeedback(comment), locale: 'zh'}, {text: JSON.stringify(fix)})
+  assert.equal(status, 200)
+  assert.deepEqual(body, fix)
+  assert.ok(params.prompt.includes(comment.issue))
+  assert.ok(params.prompt.includes(comment.quote))
+  assert.ok(params.prompt.includes(comment.suggestion))
 })
 
 test('repair filtering covers every form detected by the fixed 50-point rule', async () => {

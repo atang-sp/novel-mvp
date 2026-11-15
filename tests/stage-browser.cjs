@@ -51,6 +51,7 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
       export async function deleteCloudDraft(story,id,revision) { const cloud=JSON.parse(localStorage.getItem('cloudDraft') || 'null'); if(!cloud || cloud.id!==id || cloud.revision!==revision)return false; localStorage.removeItem('cloudDraft'); return true; }
       export async function getCloudDraft() { return JSON.parse(localStorage.getItem('cloudDraft') || 'null'); }
       export async function retryMemoryUpdate() { return { status: 'complete' }; }
+      export async function wakeStuckMemoryJob() { return { status: 'pending' }; }
       export async function getCommittedChapter(story,id,content,sequence) {
         const saved=JSON.parse(localStorage.getItem('savedChapter') || 'null');
         return saved && saved.id===id && saved.content===content.trim() && saved.sequence===sequence ? saved : null;

@@ -256,7 +256,8 @@ export function normalizeSerialDeltaShape(raw: unknown): unknown {
   if (Array.isArray(promises)) {
     result.promises = promises.filter(hasEvidence).map((item: unknown) => {
       if (item && typeof item === 'object' && 'resolvedBy' in item && (item as Record<string, unknown>).resolvedBy === null) {
-        const { resolvedBy: _, ...rest } = item as Record<string, unknown>
+        const rest = { ...item as Record<string, unknown> }
+        delete rest.resolvedBy
         return rest
       }
       return item

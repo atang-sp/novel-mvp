@@ -20,7 +20,7 @@ import InlineReviewCard from './InlineReviewCard'
 import { reviewParagraphs, type EvalResult, type ParagraphComment } from '@/lib/eval-judge'
 import type { CloudDraft } from './actions'
 import { filterProse } from '@/lib/prose-filter'
-import { compareRefinementReviews, refinementFeedback, validateChapterRevision } from '@/lib/refine-review'
+import { compareRefinementReviews, paragraphRefinementFeedback, refinementFeedback, validateChapterRevision } from '@/lib/refine-review'
 import { findUniqueSelectedSpan, replaceSourceSpan, type SourceSpan } from '@/lib/selection-rewrite'
 import { applyCloudSave, canFastForwardDraft, cloudAsDraft, reconcileStoredDraft, sameDraftContent } from '@/lib/draft-sync'
 import { notifyCredits, watchBatchCredits } from '@/lib/credits-client'
@@ -128,6 +128,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const [isRefining, setIsRefining] = useState(false)
   const [refineMessage, setRefineMessage] = useState('')
   const [refineFailed, setRefineFailed] = useState(false)
+  const [suggestionStatus, setSuggestionStatus] = useState('')
 
   useEffect(() => {
     try {
@@ -678,21 +679,21 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const applyingSuggestion = useRef(false)
   const handleApplyParagraphSuggestion = useCallback(async (comment: ParagraphComment) => {
     if (!draft || isSaving || reviewAndSaveInFlight.current || applyingSuggestion.current) {
-      if (applyingSuggestion.current) alert(t('suggestionInProgress'))
-      else if (isSaving || reviewAndSaveInFlight.current) alert(t('savingInProgress'))
-      return
+      throw new Error(t(applyingSuggestion.current ? 'suggestionInProgress' : !draft ? 'sourceChanged' : 'savingInProgress'))
     }
     applyingSuggestion.current = true
+    setSuggestionStatus('')
     const source = draftText
     try {
       const res = await fetch('/api/refine', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: AbortSignal.timeout(65000),
         body: JSON.stringify({
+          scope: 'passage',
           originalText: source,
-          feedback: `针对第${comment.paragraph}段的修改建议：${comment.suggestion}`,
-          issueCode: comment.issue,
-          evidence: comment.quote,
+          feedback: paragraphRefinementFeedback(comment),
+          locale,
           premise,
           instruction: draft.prompt?.slice(0, 4000) || '',
         }),
@@ -710,18 +711,17 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       liveDraft.current = { ...draft, content: filteredContent, localDirty: true }
       setDraft(prev => prev?.id === draft.id ? { ...prev, content: filteredContent, localDirty: true } : prev)
       setCompletion('')
-      if (typeof window !== 'undefined') {
-        window.setTimeout(() => void runEvaluation(filteredContent), 300)
-      }
+      setSuggestionStatus(t('suggestionApplied'))
+      void runEvaluation(filteredContent, undefined, draft)
     } catch (err: unknown) {
       const e = err as Error
       const code = e.message
-      const errorMsg = code === 'TARGET_NOT_UNIQUE' ? t('refineTargetNotUnique')
+      const errorMsg = code === 'TARGET_NOT_UNIQUE' ? t('refineTargetMissing')
         : code === 'SOURCE_CHANGED' ? t('sourceChanged')
         : code === 'RATE_LIMITED' || code === 'AI_CONCURRENCY_LIMITED' ? t('refineRateLimited')
         : code === 'NO_CHANGE' ? t('refineNoChange')
         : t('refineFailed')
-      alert(errorMsg)
+      throw new Error(errorMsg)
     } finally {
       applyingSuggestion.current = false
     }
@@ -1060,18 +1060,22 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   }, [paragraphCommentsList])
 
   const handleApplySavedChapterSuggestion = useCallback(async (comment: ParagraphComment) => {
-    if (!selectedChapter || isSaving || applyingSuggestion.current) return
+    if (!selectedChapter || isSaving || applyingSuggestion.current) {
+      throw new Error(t(applyingSuggestion.current ? 'suggestionInProgress' : !selectedChapter ? 'sourceChanged' : 'savingInProgress'))
+    }
     applyingSuggestion.current = true
+    setSuggestionStatus('')
     const source = selectedChapter.content || ''
     try {
       const res = await fetch('/api/refine', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: AbortSignal.timeout(65000),
         body: JSON.stringify({
+          scope: 'passage',
           originalText: source,
-          feedback: `针对第${comment.paragraph}段的修改建议：${comment.suggestion}`,
-          issueCode: comment.issue,
-          evidence: comment.quote,
+          feedback: paragraphRefinementFeedback(comment),
+          locale,
           premise,
         }),
       })
@@ -1085,23 +1089,22 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       if (!updated.trim() || updated === source) throw new Error('NO_CHANGE')
       const saved = await replaceSavedSegment(storyId, selectedChapter.id, source, updated)
       setSegments(previous => previous.map(seg => seg.id === saved.id ? { ...seg, content: saved.content } : seg))
-      setEvaluatedContent(saved.content.trim())
-      setEvaluatedSourceId(saved.id)
       setIsPublic(false)
-      window.setTimeout(() => void runEvaluation(saved.content, { id: saved.id, sequence: saved.sequence }), 300)
+      setSuggestionStatus(t('suggestionApplied'))
+      void runEvaluation(saved.content, { id: saved.id, sequence: saved.sequence })
     } catch (err: unknown) {
       const e = err as Error
       const code = e.message
-      const errorMsg = code === 'TARGET_NOT_UNIQUE' ? t('refineTargetNotUnique')
+      const errorMsg = code === 'TARGET_NOT_UNIQUE' ? t('refineTargetMissing')
         : code === 'SOURCE_CHANGED' ? t('sourceChanged')
         : code === 'RATE_LIMITED' || code === 'AI_CONCURRENCY_LIMITED' ? t('refineRateLimited')
         : code === 'NO_CHANGE' ? t('refineNoChange')
         : t('refineFailed')
-      alert(errorMsg)
+      throw new Error(errorMsg)
     } finally {
       applyingSuggestion.current = false
     }
-  }, [selectedChapter, isSaving, premise, storyId, runEvaluation, t])
+  }, [selectedChapter, isSaving, premise, storyId, runEvaluation, t, locale])
 
   const proseParagraphs = useMemo(() => reviewParagraphs(visibleText), [visibleText])
   const stageLabel = currentStage ? t(currentStage === 1 ? 'stageDaily' : currentStage === 2 ? 'stagePsychological' : 'stageResolution') : ''
@@ -1111,6 +1114,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     setEditSelection(null)
     setRewritePreview(null)
     setRewriteError('')
+    setSuggestionStatus('')
   }, [selectedId, draft?.id])
 
   const captureSelection = useCallback(() => {
@@ -1589,6 +1593,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
               </div>
             )}
           </div>
+          {suggestionStatus && <p role="status" className="mb-4 text-sm text-emerald-700 dark:text-emerald-300">{suggestionStatus}</p>}
           {selectedChapter?.title && <h2 className="mb-6 mt-0 inline-block border-b border-stone-200 pb-2 text-xl font-bold opacity-80">{selectedChapter.title}</h2>}
           <div ref={proseRef} className={`prose max-w-none prose-p:indent-8 ${
             theme === 'night' ? 'prose-invert text-stone-300' : 'prose-stone'
@@ -1653,6 +1658,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
                             commentIndex={cIdx}
                             isCollapsedAll={inlineCommentsCollapsed}
                             theme={theme}
+                            disabled={busy || isRefining || isEvaluating}
                             onApplySuggestion={!selectedChapter && draft ? handleApplyParagraphSuggestion : selectedChapter?.content ? handleApplySavedChapterSuggestion : undefined}
                             onLocateQuote={(p) => {
                               const target = document.getElementById(`novel-paragraph-${p}`)
