@@ -15,6 +15,7 @@ function workerFixture(delta) {
   let prompt = ''
   let commit = null
   let retry = null
+  let extractionCalls = 0
   const wakes = []
   const admin = {
     rpc: async (name, args) => {
@@ -39,11 +40,17 @@ function workerFixture(delta) {
     },
   }
   const { POST } = loadTS('src/app/api/internal/memory-jobs/route.ts', {
-    ai: { generateText: async ({ prompt: text }) => { prompt = text; return { text: JSON.stringify(delta) } } },
+    ai: { generateText: async ({ prompt: text }) => {
+      prompt = text
+      const response = Array.isArray(delta) ? delta[Math.min(extractionCalls, delta.length - 1)] : delta
+      extractionCalls++
+      if (response instanceof Error) throw response
+      return { text: typeof response === 'string' ? response : JSON.stringify(response) }
+    } },
     '@/lib/supabase-admin': { getSupabaseAdmin: () => admin },
     '@/lib/ai-provider': { getAiModel: async () => ({ model: {} }) },
   })
-  return { POST, state, story, lore, get prompt() { return prompt }, get commit() { return commit }, get retry() { return retry }, wakes }
+  return { POST, state, story, lore, get prompt() { return prompt }, get commit() { return commit }, get retry() { return retry }, get extractionCalls() { return extractionCalls }, wakes }
 }
 
 async function runWorker(fixture) {
@@ -145,6 +152,59 @@ test('formal memory worker rejects conflicting fact updates before database comm
   assert.equal(fixture.retry.status, 'retry')
   assert.match(fixture.retry.last_error, /FACT_CONFLICT/)
   assert.equal(fixture.wakes.length, 1)
+  assert.equal(fixture.extractionCalls, 1)
+})
+
+test('memory worker commits evidenced investigation progress on an existing open thread', async () => {
+  const fixture = workerFixture({ unresolved: [{ key: 'voucher', value: '已找到新凭证，来源仍待核对', evidence: { chapter: 2, quote: '找到了新的原始凭证' } }] })
+  fixture.state.unresolved.push({ key: 'voucher', value: '新凭证尚未找到', evidence: { chapter: 1, quote: '新凭证尚未找到' } })
+  const response = await runWorker(fixture)
+  assert.equal(response.status, 200)
+  assert.equal(fixture.retry, null)
+  const state = fixture.commit.p_lore_cards.find(card => card.name === '全书连续性档案').entity_state
+  assert.equal(state.lastReviewedChapter, 2)
+  assert.equal(state.unresolved.find(item => item.key === 'voucher').value, '已找到新凭证，来源仍待核对')
+})
+
+test('items with missing evidence are silently dropped by normalizeSerialDeltaShape', async () => {
+  const fixture = workerFixture({ unresolved: [{ key: 'voucher', value: '新凭证来源待查' }] })
+  const response = await runWorker(fixture)
+  assert.equal(response.status, 200)
+  assert.equal(fixture.extractionCalls, 1)
+  assert.equal(fixture.retry, null)
+  assert.ok(fixture.commit)
+})
+
+test('a schema type error is repaired within the same worker invocation', async () => {
+  const fixture = workerFixture([
+    { facts: [{ key: 'date', value: '11月15日', evidence: { chapter: 'two', quote: '找到了新的原始凭证' } }] },
+    { facts: [{ key: 'date', value: '11月15日', evidence: { chapter: 2, quote: '找到了新的原始凭证' } }] },
+  ])
+  const response = await runWorker(fixture)
+  assert.equal(response.status, 200)
+  assert.equal(fixture.extractionCalls, 2)
+  assert.equal(fixture.retry, null)
+  assert.match(fixture.prompt, /JSON 格式校验失败/)
+  assert.ok(fixture.commit)
+})
+
+test('invalid JSON gets one bounded repair, then returns to the durable retry queue', async () => {
+  const fixture = workerFixture('{"unresolved":[')
+  const response = await runWorker(fixture)
+  assert.equal(response.status, 500)
+  assert.equal(fixture.extractionCalls, 2)
+  assert.equal(fixture.commit, null)
+  assert.equal(fixture.retry.status, 'retry')
+})
+
+test('provider failures use durable backoff without an immediate extra model request', async () => {
+  const fixture = workerFixture(new Error('Provider unavailable'))
+  const response = await runWorker(fixture)
+  assert.equal(response.status, 500)
+  assert.equal(fixture.extractionCalls, 1)
+  assert.equal(fixture.commit, null)
+  assert.equal(fixture.retry.status, 'retry')
+  assert.equal(fixture.retry.last_error, 'Provider unavailable')
 })
 
 

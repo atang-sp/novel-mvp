@@ -196,6 +196,37 @@ export async function retryMemoryUpdate(storyId: string, sequence: number) {
   return { status: 'pending' as const }
 }
 
+export async function wakeStuckMemoryJob(storyId: string, sequence: number) {
+  if (!uuidSchema.safeParse(storyId).success || !Number.isInteger(sequence) || sequence < 1) throw new Error('参数无效。')
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) throw new Error('请先登录。')
+  const { data: story } = await supabase.from('stories').select('last_memory_sequence').eq('id', storyId).eq('user_id', user.id).single()
+  if (!story) throw new Error('小说不存在或无权访问。')
+  if (story.last_memory_sequence >= sequence) return { status: 'complete' as const }
+  const admin = getSupabaseAdmin()
+  const { data: job } = await admin.from('memory_jobs').select('id, status, locked_at, attempts')
+    .eq('story_id', storyId).lte('sequence', sequence)
+    .in('status', ['running', 'queued', 'retry', 'failed'])
+    .order('sequence').limit(1).maybeSingle()
+  if (!job) { await wakeMemoryWorker(); return { status: 'pending' as const } }
+  if (job.status === 'failed') {
+    await admin.from('memory_jobs').update({
+      status: 'retry', attempts: 0, locked_at: null, last_error: null,
+      next_attempt_at: new Date().toISOString(), updated_at: new Date().toISOString(),
+    }).eq('id', job.id)
+  } else if (job.status === 'running' && job.locked_at && Date.now() - new Date(job.locked_at).getTime() > 3 * 60 * 1000) {
+    const nextStatus = Number(job.attempts) >= 5 ? 'failed' : 'retry'
+    await admin.from('memory_jobs').update({
+      status: nextStatus, locked_at: null, last_error: 'Reclaimed by user wake',
+      next_attempt_at: new Date().toISOString(), updated_at: new Date().toISOString(),
+    }).eq('id', job.id).eq('status', 'running')
+    if (nextStatus === 'failed') return { status: 'failed' as const }
+  }
+  await wakeMemoryWorker()
+  return { status: 'pending' as const }
+}
+
 export async function getCommittedChapter(storyId: string, segmentId: string, expectedContent: string, sequence: number) {
   if (!uuidSchema.safeParse(storyId).success || !uuidSchema.safeParse(segmentId).success ||
       !Number.isInteger(sequence) || sequence < 1 || !expectedContent.trim() || expectedContent.trim().length > 50000) return null

@@ -7,6 +7,7 @@ import { getPromptProvider } from '@/lib/prompts'
 import { activeLorePrompt } from '@/lib/lore-activation'
 import { SerialStateSchema, planContext, extractThemeDirectives } from '@/lib/serial-continuity'
 import { checkChapterPlanLimit, ensureChapterPlan } from '@/lib/chapter-planning'
+import { acquireAiSlot, AiThrottleTimeoutError } from '@/lib/ai-throttle'
 
 export const maxDuration = 120
 export const runtime = 'nodejs'
@@ -142,6 +143,18 @@ export async function POST(request: Request) {
     }
   }
 
+  let releaseSlot: (() => void) | undefined
+  try {
+    releaseSlot = await acquireAiSlot()
+  } catch (error) {
+    await settle('throttle_queue_timeout')
+    if (error instanceof AiThrottleTimeoutError) {
+      console.warn('[ai.stage.throttle]', { requestId: input.requestId, error: error.message })
+      return Response.json({ error: 'SERVER_BUSY', retryable: true }, { status: 503 })
+    }
+    throw error
+  }
+
   return new Response(new ReadableStream({
     async start(controller) {
       const write = (event: { type: 'delta'; text: string } | { type: 'finish' } | { type: 'error'; message: string }) => {
@@ -182,6 +195,7 @@ export async function POST(request: Request) {
         console.error('[ai.stage.stream]', { requestId: input.requestId, error: error instanceof Error ? error.message : 'unknown' })
         write({ type: 'error', message: '生成中断，已收到的正文会保留。' })
       } finally {
+        releaseSlot?.(); releaseSlot = undefined
         try { controller.close() } catch { /* The reader disconnected. */ }
       }
     },

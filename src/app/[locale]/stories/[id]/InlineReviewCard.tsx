@@ -98,7 +98,7 @@ export default function InlineReviewCard({
         {onLocateQuote && (
           <button
             type="button"
-            onClick={() => onLocateQuote(comment.paragraph, comment.quote)}
+            onClick={(e) => { e.stopPropagation(); onLocateQuote(comment.paragraph, comment.quote) }}
             className="inline-flex items-center gap-1 text-[11px] text-stone-500 hover:text-stone-900 dark:hover:text-stone-200 hover:underline transition-colors shrink-0"
             title={t('jumpToText')}
           >

@@ -323,3 +323,44 @@ test('a closing chapter may resolve more than six existing threads', () => {
   const resolvedThreads = Array.from({ length: 7 }, (_, index) => ({ key: `thread-${index}`, resolvedBy: e(5, `线索${index}已经查清`) }))
   assert.equal(SerialDeltaSchema.parse({ resolvedThreads }).resolvedThreads.length, 7)
 })
+
+test('evidenced progress updates an open question without rewriting established facts', () => {
+  const previous = state()
+  previous.lastReviewedChapter = 1
+  previous.unresolved.push({ key: 'signature', value: '签名比对尚未完成', evidence: e(1, '签名比对尚未完成') })
+  previous.facts.push({ key: 'sealed', value: '原件已经封存', evidence: e(1, '原件已经封存') })
+  const progress = { key: 'signature', value: '比对确认非本人笔迹，仿写者仍待核实', evidence: e(2, '签名不是本人笔迹') }
+  const delta = SerialDeltaSchema.parse({ unresolved: [progress] })
+  const merged = mergeSerialState(previous, applySerialDelta(previous, delta), 2, '签名不是本人笔迹，仿写者仍待核实。')
+  assert.deepEqual(merged.issues, [])
+  assert.deepEqual(merged.state.unresolved, [progress])
+  assert.deepEqual(merged.state.facts, previous.facts)
+  assert.equal(merged.state.lastReviewedChapter, 2)
+  assert.equal(previous.unresolved[0].value, '签名比对尚未完成')
+
+  const unsupported = mergeSerialState(previous, applySerialDelta(previous, delta), 2, '比对结果尚未得出。')
+  assert.ok(unsupported.issues.some(issue => issue.code === 'UNSUPPORTED_FACT'))
+  assert.deepEqual(unsupported.state.unresolved, previous.unresolved)
+
+  const contradiction = SerialDeltaSchema.parse({ facts: [{ key: 'sealed', value: '原件未封存', evidence: e(2, '原件未封存') }] })
+  assert.ok(mergeSerialState(previous, applySerialDelta(previous, contradiction), 2, '原件未封存。').issues.some(issue => issue.code === 'FACT_CONFLICT' && issue.blocking))
+})
+
+test('resolution takes precedence over duplicate progress and preserves the opening evidence', () => {
+  const previous = state()
+  previous.lastReviewedChapter = 1
+  const open = { key: 'signature', value: '签名来源待查', evidence: e(1, '签名来源待查') }
+  previous.unresolved.push(open)
+  const delta = SerialDeltaSchema.parse({
+    unresolved: [{ key: 'signature', value: '签名来源已经查清', evidence: e(2, '签名系同事代签') }],
+    resolvedThreads: [{ key: 'signature', resolvedBy: e(2, '签名系同事代签') }],
+  })
+  const merged = mergeSerialState(previous, applySerialDelta(previous, delta), 2, '签名系同事代签。')
+  assert.deepEqual(merged.issues, [])
+  assert.deepEqual(merged.state.unresolved, [])
+  assert.deepEqual(merged.state.resolvedThreads[0].openedBy, open.evidence)
+  assert.equal(merged.state.resolvedThreads[0].value, open.value)
+
+  const later = SerialDeltaSchema.parse({ unresolved: delta.unresolved })
+  assert.deepEqual(mergeSerialState(merged.state, applySerialDelta(merged.state, later), 3, '签名系同事代签。').state.unresolved, [])
+})

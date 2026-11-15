@@ -1,9 +1,9 @@
-import { generateObject } from 'ai'
 import { z } from 'zod'
 import { createClient } from '@/utils/supabase/server'
 import { getSupabaseAdmin } from '@/lib/supabase-admin'
 import { getAiModel } from '@/lib/ai-provider'
 import { getPromptProvider } from '@/lib/prompts'
+import { throttledGenerateObject, AiThrottleTimeoutError } from '@/lib/ai-throttle'
 
 export const runtime = 'nodejs'
 export const maxDuration = 75
@@ -43,7 +43,7 @@ export async function POST(request: Request) {
       return new Response(minute.error || daily.error ? '限流服务暂不可用。' : '请求过于频繁。', { status: minute.error || daily.error ? 503 : 429 })
     }
     const provider = await getAiModel()
-    const { object } = await generateObject({
+    const result = await throttledGenerateObject({
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       model: provider.model as any,
       schema: suggestionSchema,
@@ -51,15 +51,17 @@ export async function POST(request: Request) {
       abortSignal: AbortSignal.timeout(60000),
       maxRetries: 0,
     })
+    const suggestions = (result.object as { suggestions: string[] }).suggestions
     const { data: saved, error: saveError } = await admin.rpc('finish_plot_suggestion', {
-      p_segment_id: segment.id, p_user_id: user.id, p_token: token, p_suggestions: object.suggestions, p_success: true,
+      p_segment_id: segment.id, p_user_id: user.id, p_token: token, p_suggestions: suggestions, p_success: true,
     })
     if (saveError) throw saveError
     if (!saved) return Response.json({ status: 'generating' }, { status: 202 })
-    return Response.json({ status: 'complete', suggestions: object.suggestions })
+    return Response.json({ status: 'complete', suggestions })
   } catch (error) {
     await admin.rpc('finish_plot_suggestion', { p_segment_id: segment.id, p_user_id: user.id, p_token: token, p_suggestions: [], p_success: false })
-    console.error('[ai.suggest-plot.error]', error instanceof Error ? error.message : 'unknown')
+    if (error instanceof AiThrottleTimeoutError) console.warn('[ai.suggest-plot.throttle]', error.message)
+    else console.error('[ai.suggest-plot.error]', error instanceof Error ? error.message : 'unknown')
     return Response.json({ status: 'failed' }, { status: 503 })
   }
 }

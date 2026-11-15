@@ -1,8 +1,8 @@
-import { generateText } from 'ai'
 import { z } from 'zod'
 import { createClient } from '@/utils/supabase/server'
 import { getSupabaseAdmin } from '@/lib/supabase-admin'
 import { getAiModel } from '@/lib/ai-provider'
+import { throttledGenerateText, AiThrottleTimeoutError } from '@/lib/ai-throttle'
 
 export const maxDuration = 60
 export const runtime = 'nodejs'
@@ -43,7 +43,7 @@ export async function POST(request: Request) {
 
   try {
     const provider = await getAiModel()
-    const result = await generateText({
+    const result = await throttledGenerateText({
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       model: provider.model as any,
       system: '你是小说局部精修编辑。只输出可直接替换选中文本的正文，不要标题、引号、解释或前后文。保持原文语言、人称、时态、角色姓名、事件顺序、数字与已确定事实。严格保持成年人、虚构与明确同意边界。',
@@ -55,6 +55,10 @@ export async function POST(request: Request) {
     if (!replacement || replacement.length > 4000) return Response.json({ error: 'EMPTY_RESULT' }, { status: 502 })
     return Response.json({ replacement })
   } catch (error) {
+    if (error instanceof AiThrottleTimeoutError) {
+      console.warn('[ai.selection-rewrite.throttle]', error.message)
+      return Response.json({ error: 'SERVER_BUSY' }, { status: 503 })
+    }
     console.error('[ai.selection-rewrite]', error instanceof Error ? error.message : 'unknown')
     return Response.json({ error: 'REWRITE_FAILED' }, { status: 503 })
   }

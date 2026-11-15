@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { createClient } from '@/utils/supabase/server'
 import { getSupabaseAdmin } from '@/lib/supabase-admin'
 import { getAiModel } from '@/lib/ai-provider'
+import { acquireAiSlot, AiThrottleTimeoutError } from '@/lib/ai-throttle'
 import { chapterStreamResponse } from '@/lib/chapter-stream'
 import { chapterLengths } from '@/lib/chapter-lengths'
 import { getPromptProvider } from '@/lib/prompts'
@@ -149,6 +150,18 @@ export async function POST(request: Request) {
     if (error || data === 'refund_pending' || data === 'running') console.error('[credits.settle.pending]', { requestId: input.requestId, reason, error: error?.message || String(data) })
   }
 
+  let releaseSlot: (() => void) | undefined
+  try {
+    releaseSlot = await acquireAiSlot()
+  } catch (error) {
+    await settle(false, 'throttle_queue_timeout')
+    if (error instanceof AiThrottleTimeoutError) {
+      console.warn('[ai.generate.throttle]', { requestId: input.requestId, error: error.message })
+      return Response.json({ error: 'SERVER_BUSY', retryable: true }, { status: 503 })
+    }
+    throw error
+  }
+
   try {
     const result = streamText({
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -169,16 +182,19 @@ export async function POST(request: Request) {
         }
       },
       onFinish: async ({ finishReason, usage }) => {
+        releaseSlot?.(); releaseSlot = undefined
         await settle(hasText, `finish:${finishReason}`)
         console.info('[ai.generate.finish]', { requestId: input.requestId, provider: provider.provider, finishReason, characters, usage })
       },
       onError: async ({ error }) => {
+        releaseSlot?.(); releaseSlot = undefined
         await settle(hasText, 'provider_error')
         console.error('[ai.generate.error]', { requestId: input.requestId, error: error instanceof Error ? error.message : 'unknown' })
       },
     })
     return chapterStreamResponse(result.fullStream)
   } catch (error) {
+    releaseSlot?.(); releaseSlot = undefined
     await settle(hasText, 'synchronous_error')
     console.error('[ai.generate.setup]', error instanceof Error ? error.message : 'unknown')
     return new Response(hasText ? '生成连接中断，已保留输出。' : '服务连接失败，未产生正文的额度将自动退还。', { status: 500 })
