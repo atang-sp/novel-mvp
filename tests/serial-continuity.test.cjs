@@ -224,7 +224,7 @@ test('serial chapter review requires exact evidence for the goal, every beat, an
 test('evaluation route reports model failure as incomplete and requiring revision', async () => {
   let released = 0
   const { POST } = loadTS('src/app/api/evaluate/route.ts', {
-    ai: { generateText: async () => { throw new Error('timeout') } },
+    ai: { Output: require('ai').Output, streamText: () => { throw new Error('timeout') } },
     '@/utils/supabase/server': { createClient: async () => ({ auth: { getUser: async () => ({ data: { user: { id: 'owner' } } }) } }) },
     '@/lib/ai-provider': { getAiModel: async () => ({ model: {} }) },
     '@/lib/supabase-admin': { getSupabaseAdmin: () => { throw new Error('must not write receipt') } },

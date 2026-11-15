@@ -184,6 +184,7 @@ if (fs.existsSync(localLib)) {
     await page.getByRole('button', { name: '创作第 8 章' }).click();
     await page.getByRole('button', { name: '未完成评审' }).waitFor();
     await page.getByRole('button', { name: '质检并保存章节' }).click();
+    await page.getByRole('button', { name: '质检并保存章节' }).waitFor({ timeout: 15000 });
     assert.equal(await count(), 7);
     reviewMode = 'complete';
     await saveCurrentDraft(); assert.equal(await count(), 8);

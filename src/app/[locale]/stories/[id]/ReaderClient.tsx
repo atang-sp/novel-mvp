@@ -514,7 +514,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     try {
       for (let attempt = 0; attempt < 2; attempt++) {
         const controller = new AbortController()
-        const timeout = setTimeout(() => controller.abort(), 100000)
+        const timeout = setTimeout(() => controller.abort(), 125000)
         try {
           const res = await fetch('/api/evaluate', {
             method: 'POST',
@@ -525,7 +525,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
           if (res.ok) {
             const data = await res.json() as EvalResult
             if (requestId !== evaluationRequestId.current) return null
-            if (data.reviewStatus === 'incomplete' && attempt === 0) {
+            if (data.reviewStatus === 'incomplete' && data.retryable !== false && attempt === 0) {
               console.info('[eval.retry] incomplete on first attempt, retrying')
               continue
             }
@@ -542,7 +542,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
             console.info('[eval.retry] timeout on first attempt, retrying')
             continue
           }
-          console.error('Failed to evaluate chapter', isTimeout ? 'timeout after 100s' : e)
+          console.error('Failed to evaluate chapter', isTimeout ? 'timeout after 125s' : e)
           setEvalResult(incompleteReview(isTimeout ? t('evaluateTimeout') : t('incompleteReview')))
           setEvaluatedContent(text.trim())
           setEvaluatedSourceId(sourceId)
