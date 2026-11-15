@@ -499,13 +499,27 @@ if (fs.existsSync(localLib)) {
     assert.equal(pendingAdoption.input.text,adoptionUpdated);
     assert.equal(reviewedWrites,0);
     assert.equal(await savedAdoptionPage.evaluate(() => JSON.parse(localStorage.getItem('chapters'))[1].content), adoptionSource);
+    // Changing chapters cancels the stale revision before it can write or
+    // overwrite the newly selected chapter's report.
+    await savedAdoptionPage.getByRole('button', {name: '上一章', exact: true}).click();
     sendReview(pendingAdoption.res, reviewPayload());
+    reviewDelay = false;
+    await savedAdoptionPage.getByRole('alert').getByText(/正文已发生变化/).waitFor();
+    assert.equal(reviewedWrites,0);
+    await savedAdoptionPage.getByRole('button', {name: '下一章', exact: true}).click();
+    await savedAdoptionPage.getByRole('button', {name: '一键采纳', exact: true}).waitFor();
+    reviewDelay = true;
+    await savedAdoptionPage.getByRole('button', {name: '一键采纳', exact: true}).click();
+    for (let i=0; !pendingReviews.some(isAdoptionReview) && i<100; i++) await delay(50);
+    assert.equal(pendingReviews.filter(isAdoptionReview).length,1);
+    const [currentAdoption] = pendingReviews.splice(pendingReviews.findIndex(isAdoptionReview),1);
+    sendReview(currentAdoption.res, reviewPayload());
     reviewDelay = false;
     await savedAdoptionPage.getByRole('status').getByText(/已通过复核并保存/).waitFor();
     assert.equal(await savedAdoptionPage.evaluate(() => JSON.parse(localStorage.getItem('chapters'))[1].content), adoptionUpdated);
     assert.equal(lastReviewText, adoptionUpdated);
     assert.equal(reviewedWrites, 1);
-    assert.equal(passageRequests.length, 6);
+    assert.equal(passageRequests.length, 7);
     await savedAdoptionPage.reload();
     await savedAdoptionPage.locator('#novel-paragraph-1').getByText(/草稿片段已经修复/).waitFor();
     await savedAdoptionPage.close();

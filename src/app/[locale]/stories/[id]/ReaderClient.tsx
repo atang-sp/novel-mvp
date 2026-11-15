@@ -1069,6 +1069,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     setSuggestionStatus('')
     setSuggestionError('')
     const source = selectedChapter.content || ''
+    const reviewEpoch = evaluationRequestId.current
     let reviewFeedback = ''
     try {
       const res = await fetch('/api/refine', {
@@ -1088,6 +1089,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         throw new Error(details?.error || (res.status === 429 ? 'RATE_LIMITED' : 'REFINE_INCOMPLETE'))
       }
       const fix = await res.json() as { old: string; replacement: string }
+      if (reviewEpoch !== evaluationRequestId.current) throw new Error('SOURCE_CHANGED')
       if (!fix.old || source.split(fix.old).length !== 2) throw new Error('TARGET_NOT_UNIQUE')
       const updated = source.replace(fix.old, fix.replacement)
       if (!updated.trim() || updated === source) throw new Error('NO_CHANGE')
@@ -1101,6 +1103,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       })
       if (!reviewResponse.ok) throw new Error('REVIEW_INCOMPLETE')
       const review = await reviewResponse.json() as EvalResult
+      if (reviewEpoch !== evaluationRequestId.current) throw new Error('SOURCE_CHANGED')
       reviewFeedback = typeof review.feedback === 'string' ? review.feedback.slice(0, 1000) : ''
       if (review.reviewStatus !== 'complete') throw new Error('REVIEW_INCOMPLETE')
       if (review.needsRevision !== false) throw new Error('REVIEW_NOT_PASSED')
@@ -1108,11 +1111,13 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       if (!result.ok) throw new Error(result.error)
       const saved = result.segment
       setSegments(previous => previous.map(seg => seg.id === saved.id ? { ...seg, content: saved.content } : seg))
-      setEvalResult(review)
-      setEvaluatedContent(saved.content.trim())
-      setEvaluatedSourceId(saved.id)
+      if (reviewEpoch === evaluationRequestId.current) {
+        setEvalResult(review)
+        setEvaluatedContent(saved.content.trim())
+        setEvaluatedSourceId(saved.id)
+        setSuggestionStatus(t('suggestionSaved'))
+      }
       setIsPublic(false)
-      setSuggestionStatus(t('suggestionSaved'))
     } catch (err: unknown) {
       const e = err as Error
       const code = e.message
