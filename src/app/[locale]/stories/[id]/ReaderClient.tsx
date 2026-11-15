@@ -592,61 +592,68 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
 
   const handleRefine = useCallback(async () => {
     if (!draft || isRefining || isSaving || reviewAndSaveInFlight.current || evalResult?.reviewStatus !== 'complete' || evaluatedSourceId !== draft.id || evaluatedContent !== draftText.trim()) return
-    const feedback = refinementFeedback(evalResult)
-    const source = draftText
+    const initialReview = evalResult
+    let review = initialReview
+    let source = draftText
     setRefineMessage('')
     setRefineFailed(false)
     setIsRefining(true)
-    const controller = new AbortController()
-    const timeout = setTimeout(() => controller.abort(), 125000)
     try {
-      const res = await fetch('/api/refine', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        signal: controller.signal,
-        body: JSON.stringify({ scope: 'chapter', storyId, sequence: draft.sequence, originalText: source, feedback, premise,
-          instruction: !multiStageMarker.test(draft.prompt) && !draft.prompt.startsWith('[Multi-stage') ? draft.prompt.slice(0, 4000) : '', locale }),
-      })
-      if (!res.ok) {
-        const details = await res.json().catch(() => null) as { error?: string } | null
-        throw new Error(details?.error || (res.status === 429 ? 'RATE_LIMITED' : 'REFINE_INCOMPLETE'))
-      }
-      const fix = await res.json() as { content: string }
-      if (liveDraft.current?.id !== draft.id || liveDraft.current.content !== source) throw new Error('SOURCE_CHANGED')
-      if (typeof fix.content !== 'string') throw new Error('REFINE_INCOMPLETE')
-      const refined = validateChapterRevision(source, fix.content)
-      const filteredContent = filterProse(refined, locale as 'zh' | 'en' | 'zh-TW').filtered
-      validateChapterRevision(source, filteredContent)
-      liveDraft.current = { ...draft, content: filteredContent, localDirty: true }
-      setDraft(prev => prev?.id === draft.id ? { ...prev, content: filteredContent, localDirty: true } : prev)
-      setCompletion('')
-      setRefineMessage(t('refineApplied'))
-      const review = await runEvaluation(filteredContent, undefined, draft)
-      if (liveDraft.current?.id !== draft.id || liveDraft.current.content !== filteredContent) {
-        setRefineFailed(true)
-        setRefineMessage(t('sourceChanged'))
-      } else if (!review || review.reviewStatus !== 'complete') {
-        setRefineFailed(true)
-        setRefineMessage(t('refineReviewIncomplete'))
-      } else if (review.needsRevision !== false) {
-        const comparison = compareRefinementReviews(evalResult, review)
-        setRefineFailed(true)
-        setRefineMessage(t(comparison.noProgress ? 'refineNoProgress' : 'refineStillNeedsRevision') + ' ' + t('refineComparison', { before: comparison.before, after: comparison.after, resolved: comparison.resolved, remaining: comparison.remaining }))
-      } else {
-        const comparison = compareRefinementReviews(evalResult, review)
-        setRefineMessage(t('refinePassed') + ' ' + t('refineComparison', { before: comparison.before, after: comparison.after, resolved: comparison.resolved, remaining: comparison.remaining }))
+      // Each review supplies the actual remaining findings to the next revision.
+      // Bound the number of paid AI calls and retain every completed revision.
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const res = await fetch('/api/refine', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: AbortSignal.timeout(125000),
+          body: JSON.stringify({ scope: 'chapter', storyId, sequence: draft.sequence, originalText: source,
+            feedback: refinementFeedback(review), premise,
+            instruction: !multiStageMarker.test(draft.prompt) && !draft.prompt.startsWith('[Multi-stage') ? draft.prompt.slice(0, 4000) : '', locale }),
+        })
+        if (!res.ok) {
+          const details = await res.json().catch(() => null) as { error?: string } | null
+          throw new Error(details?.error || (res.status === 429 ? 'RATE_LIMITED' : 'REFINE_INCOMPLETE'))
+        }
+        const fix = await res.json() as { content: string }
+        if (liveDraft.current?.id !== draft.id || liveDraft.current.content !== source) throw new Error('SOURCE_CHANGED')
+        if (typeof fix.content !== 'string') throw new Error('REFINE_INCOMPLETE')
+        const refined = validateChapterRevision(source, fix.content)
+        const filteredContent = filterProse(refined, locale as 'zh' | 'en' | 'zh-TW').filtered
+        validateChapterRevision(source, filteredContent)
+        liveDraft.current = { ...liveDraft.current, content: filteredContent, localDirty: true }
+        setDraft(prev => prev?.id === draft.id ? { ...prev, content: filteredContent, localDirty: true } : prev)
+        setCompletion('')
+        setRefineMessage(t('refineApplied'))
+        const nextReview = await runEvaluation(filteredContent, undefined, draft)
+        if (liveDraft.current?.id !== draft.id || liveDraft.current.content !== filteredContent) throw new Error('SOURCE_CHANGED')
+        if (!nextReview || nextReview.reviewStatus !== 'complete') {
+          setRefineFailed(true)
+          setRefineMessage(t('refineReviewIncomplete'))
+          return
+        }
+        review = nextReview
+        source = filteredContent
+        const comparison = compareRefinementReviews(initialReview, review)
+        if (review.needsRevision === false) {
+          setRefineMessage(t('refinePassed') + ' ' + t('refineComparison', { before: comparison.before, after: comparison.after, resolved: comparison.resolved, remaining: comparison.remaining }))
+          return
+        }
+        if (attempt === 2) {
+          setRefineFailed(true)
+          setRefineMessage(t(comparison.noProgress ? 'refineNoProgress' : 'refineStillNeedsRevision') + ' ' + t('refineComparison', { before: comparison.before, after: comparison.after, resolved: comparison.resolved, remaining: comparison.remaining }))
+        }
       }
     } catch (e) {
       console.error('Failed to refine draft', e)
       const code = e instanceof Error ? e.message : ''
       setRefineFailed(true)
-      setRefineMessage(code === 'TARGET_NOT_UNIQUE' ? t('refineTargetMissing')
+      setRefineMessage(source !== draftText && code !== 'SOURCE_CHANGED' ? t('refineStopped')
+        : code === 'TARGET_NOT_UNIQUE' ? t('refineTargetMissing')
         : code === 'SOURCE_CHANGED' ? t('sourceChanged')
         : code === 'RATE_LIMITED' || code === 'AI_CONCURRENCY_LIMITED' ? t('refineRateLimited')
         : code === 'NO_CHANGE' ? t('refineNoChange')
         : t('refineFailed'))
     } finally {
-      clearTimeout(timeout)
       setIsRefining(false)
     }
   }, [draft, draftText, evalResult, evaluatedContent, evaluatedSourceId, isRefining, isSaving, runEvaluation, setCompletion, t, locale, premise, storyId])

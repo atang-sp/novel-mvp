@@ -375,6 +375,7 @@
     "refineStillNeedsRevision": "整章已修訂，但複核仍發現問題，請查看最新報告；目前修訂稿已保留。",
     "refineReviewIncomplete": "整章修訂稿已保留，但重新檢查未完成，請重試檢查。",
     "refineApplied": "整章修訂已套用，正在重新檢查，尚未確認通過。",
+    "refineStopped": "自動修訂中斷，已完成的修訂稿已保留。請查看最新報告後重試。",
     "refineFailed": "本次修正未完成，請重試；原文未變更。",
     "suggestionInProgress": "上一條建議正在採納中，請稍候。",
     "suggestionApplied": "建議已採納，正在重新檢查；是否通過請查看最新報告。",
