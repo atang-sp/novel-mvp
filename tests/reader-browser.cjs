@@ -108,6 +108,8 @@ if (fs.existsSync(localLib)) {
       const input = JSON.parse(body);
       assert.match(input.originalText, /草稿片段需要修改/);
       assert.equal(input.scope, 'chapter');
+      assert.equal(input.storyId, '00000000-0000-4000-8000-000000000001');
+      assert.equal(input.sequence, 14);
       const feedback = JSON.parse(input.feedback);
       assert.equal(feedback.evaluations[0].rule, '缺乏铺垫与设定');
       assert.equal(feedback.paragraphComments[0].suggestion, '补充事件起因');
@@ -299,7 +301,8 @@ if (fs.existsSync(localLib)) {
     refineMode = 'success';
     await page.locator('#critic-auto-refine-btn').click();
     await page.getByText('草稿片段已经修复。后续既定事实保持一致。').waitFor();
-    await page.getByRole('alert').getByText(/复核仍发现问题/).waitFor();
+    await page.getByRole('alert').getByText(/本次修订未解决已列出的检查项/).waitFor();
+    await page.getByRole('alert').getByText(/70 → 70/).waitFor();
     assert.equal(lastReviewText, '草稿片段已经修复。后续既定事实保持一致。');
     assert.equal(await page.getByRole('status').getByText(/通过重新质检/).count(), 0);
     assert.ok((await page.locator('#critic-panel').innerText()).includes('缺少具体事件'));

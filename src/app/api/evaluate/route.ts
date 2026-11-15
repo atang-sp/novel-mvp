@@ -132,7 +132,7 @@ export async function POST(request: Request) {
     const fullText = await response.text
     const usage = await response.usage
     const finishReason = await response.finishReason
-    console.info('[ai.evaluate.finish]', { storyId: parsed.data.storyId, sequence: parsed.data.sequence, provider: ai.provider, model: ai.modelName, finishReason, usage, elapsedMs: Date.now() - startedAt })
+    console.info('[ai.evaluate.finish]', { storyId: parsed.data.storyId, sequence: parsed.data.sequence, contentHash: createHash('sha256').update(rawText).digest('hex'), provider: ai.provider, model: ai.modelName, finishReason, usage, elapsedMs: Date.now() - startedAt })
     if (finishReason === 'length') {
       failureCode = 'REVIEW_OUTPUT_TRUNCATED'
       throw new Error('Review output token limit reached')

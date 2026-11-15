@@ -349,6 +349,8 @@
     "loadError": "公開章節讀取失敗，請稍後再試。"
   },
   "Reader": {
+    "refineNoProgress": "本次修訂未解決已列出的檢查項，也未提高分數。修訂稿已保留，請查看最新報告；不能視為修復成功。",
+    "refineComparison": "複核：{before} → {after} 分，已消除 {resolved} 項檢查，仍有 {remaining} 項未通過。",
     "refreshBusy": "目前操作尚未完成，請等待完成或停止生成後再重新整理。",
     "refreshSaveFailed": "草稿暫存失敗，為避免遺失未重新整理。請先複製正文或解決瀏覽器儲存問題。",
     "stageDaily": "正在生成第一階段：日常鋪陳",

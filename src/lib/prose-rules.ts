@@ -20,7 +20,7 @@ export const PROSE_RULES: ProseRule[] = [
   {
     id: 'formal-buttocks',
     category: 'banned_cliche',
-    pattern: /臀(?:部|峰|肉|瓣|尖|沟|腿交界|儿)/gu,
+    pattern: /臀(?:部|峰|肉|瓣|尖|沟|腿交界|儿)?/gu,
     description: '违规词汇：必须使用“屁股”等直白词汇（拒绝委婉）',
     replacement: '屁股',
     severity: 'error',

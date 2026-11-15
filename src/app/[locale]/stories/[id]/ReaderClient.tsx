@@ -20,7 +20,7 @@ import InlineReviewCard from './InlineReviewCard'
 import { reviewParagraphs, type EvalResult, type ParagraphComment } from '@/lib/eval-judge'
 import type { CloudDraft } from './actions'
 import { filterProse } from '@/lib/prose-filter'
-import { refinementFeedback, validateChapterRevision } from '@/lib/refine-review'
+import { compareRefinementReviews, refinementFeedback, validateChapterRevision } from '@/lib/refine-review'
 import { findUniqueSelectedSpan, replaceSourceSpan, type SourceSpan } from '@/lib/selection-rewrite'
 import { applyCloudSave, canFastForwardDraft, cloudAsDraft, reconcileStoredDraft, sameDraftContent } from '@/lib/draft-sync'
 import { notifyCredits, watchBatchCredits } from '@/lib/credits-client'
@@ -590,7 +590,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         signal: controller.signal,
-        body: JSON.stringify({ scope: 'chapter', originalText: source, feedback, premise,
+        body: JSON.stringify({ scope: 'chapter', storyId, sequence: draft.sequence, originalText: source, feedback, premise,
           instruction: !multiStageMarker.test(draft.prompt) && !draft.prompt.startsWith('[Multi-stage') ? draft.prompt.slice(0, 4000) : '', locale }),
       })
       if (!res.ok) {
@@ -615,10 +615,12 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         setRefineFailed(true)
         setRefineMessage(t('refineReviewIncomplete'))
       } else if (review.needsRevision !== false) {
+        const comparison = compareRefinementReviews(evalResult, review)
         setRefineFailed(true)
-        setRefineMessage(t('refineStillNeedsRevision'))
+        setRefineMessage(t(comparison.noProgress ? 'refineNoProgress' : 'refineStillNeedsRevision') + ' ' + t('refineComparison', { before: comparison.before, after: comparison.after, resolved: comparison.resolved, remaining: comparison.remaining }))
       } else {
-        setRefineMessage(t('refinePassed'))
+        const comparison = compareRefinementReviews(evalResult, review)
+        setRefineMessage(t('refinePassed') + ' ' + t('refineComparison', { before: comparison.before, after: comparison.after, resolved: comparison.resolved, remaining: comparison.remaining }))
       }
     } catch (e) {
       console.error('Failed to refine draft', e)
@@ -633,7 +635,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       clearTimeout(timeout)
       setIsRefining(false)
     }
-  }, [draft, draftText, evalResult, evaluatedContent, evaluatedSourceId, isRefining, isSaving, runEvaluation, setCompletion, t, locale, premise])
+  }, [draft, draftText, evalResult, evaluatedContent, evaluatedSourceId, isRefining, isSaving, runEvaluation, setCompletion, t, locale, premise, storyId])
 
 
   const handleExportCritic = () => {
