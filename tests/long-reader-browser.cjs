@@ -33,6 +33,7 @@ const chapters = Array.from({ length: 1201 }, (_, index) => ({ id: `chapter-${in
       export async function toggleStoryPublic(){return {success:true,isPublic:false}}
       export async function saveSegment(){throw new Error('not used')}
       export async function replaceSavedSegment(){throw new Error('not used')}
+      export async function tryReplaceSavedSegment(){throw new Error('not used')}
       export async function getCommittedChapter(){return null}
       export async function getCloudDraft(){return null}
       export async function saveDraftToCloud(){return {success:true,conflict:false,revision:1}}

@@ -4,7 +4,7 @@ import { useCompletion } from '@ai-sdk/react'
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
-import { saveSegment, submitFeedback, saveDraftToCloud, replaceConflictedDraft, deleteCloudDraft, getCloudDraft, replaceSavedSegment, retryMemoryUpdate, wakeStuckMemoryJob, getCommittedChapter, getStoryShareStatus } from './actions'
+import { saveSegment, submitFeedback, saveDraftToCloud, replaceConflictedDraft, deleteCloudDraft, getCloudDraft, tryReplaceSavedSegment, retryMemoryUpdate, wakeStuckMemoryJob, getCommittedChapter, getStoryShareStatus } from './actions'
 import ReactMarkdown from 'react-markdown'
 import { BookOpen, ChevronLeft, ChevronRight, Loader2, Square, RotateCcw, Check, Copy, Share2, Download, Dices, Sparkles, MessageSquare, MessageSquareQuote, ThumbsUp, ThumbsDown, Flame , FoldVertical, UnfoldVertical, Save } from 'lucide-react'
 import ProgressStatus from '@/components/ProgressStatus'
@@ -129,6 +129,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const [refineMessage, setRefineMessage] = useState('')
   const [refineFailed, setRefineFailed] = useState(false)
   const [suggestionStatus, setSuggestionStatus] = useState('')
+  const [suggestionError, setSuggestionError] = useState('')
 
   useEffect(() => {
     try {
@@ -683,6 +684,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     }
     applyingSuggestion.current = true
     setSuggestionStatus('')
+    setSuggestionError('')
     const source = draftText
     try {
       const res = await fetch('/api/refine', {
@@ -1065,7 +1067,10 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     }
     applyingSuggestion.current = true
     setSuggestionStatus('')
+    setSuggestionError('')
     const source = selectedChapter.content || ''
+    const reviewEpoch = evaluationRequestId.current
+    let reviewFeedback = ''
     try {
       const res = await fetch('/api/refine', {
         method: 'POST',
@@ -1084,14 +1089,35 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         throw new Error(details?.error || (res.status === 429 ? 'RATE_LIMITED' : 'REFINE_INCOMPLETE'))
       }
       const fix = await res.json() as { old: string; replacement: string }
+      if (reviewEpoch !== evaluationRequestId.current) throw new Error('SOURCE_CHANGED')
       if (!fix.old || source.split(fix.old).length !== 2) throw new Error('TARGET_NOT_UNIQUE')
       const updated = source.replace(fix.old, fix.replacement)
       if (!updated.trim() || updated === source) throw new Error('NO_CHANGE')
-      const saved = await replaceSavedSegment(storyId, selectedChapter.id, source, updated)
+      // The database requires a receipt for these exact revised bytes, reviewed
+      // against the snapshot before this saved chapter. Review before writing.
+      setSuggestionStatus(t('suggestionReviewing'))
+      const reviewResponse = await fetch('/api/evaluate', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        signal: AbortSignal.timeout(125000),
+        body: JSON.stringify({ storyId, locale, sequence: selectedChapter.sequence, replacementSegmentId: selectedChapter.id, text: updated }),
+      })
+      if (!reviewResponse.ok) throw new Error('REVIEW_INCOMPLETE')
+      const review = await reviewResponse.json() as EvalResult
+      if (reviewEpoch !== evaluationRequestId.current) throw new Error('SOURCE_CHANGED')
+      reviewFeedback = typeof review.feedback === 'string' ? review.feedback.slice(0, 1000) : ''
+      if (review.reviewStatus !== 'complete') throw new Error('REVIEW_INCOMPLETE')
+      if (review.needsRevision !== false) throw new Error('REVIEW_NOT_PASSED')
+      const result = await tryReplaceSavedSegment(storyId, selectedChapter.id, source, updated)
+      if (!result.ok) throw new Error(result.error)
+      const saved = result.segment
       setSegments(previous => previous.map(seg => seg.id === saved.id ? { ...seg, content: saved.content } : seg))
+      if (reviewEpoch === evaluationRequestId.current) {
+        setEvalResult(review)
+        setEvaluatedContent(saved.content.trim())
+        setEvaluatedSourceId(saved.id)
+        setSuggestionStatus(t('suggestionSaved'))
+      }
       setIsPublic(false)
-      setSuggestionStatus(t('suggestionApplied'))
-      void runEvaluation(saved.content, { id: saved.id, sequence: saved.sequence })
     } catch (err: unknown) {
       const e = err as Error
       const code = e.message
@@ -1099,12 +1125,22 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         : code === 'SOURCE_CHANGED' ? t('sourceChanged')
         : code === 'RATE_LIMITED' || code === 'AI_CONCURRENCY_LIMITED' ? t('refineRateLimited')
         : code === 'NO_CHANGE' ? t('refineNoChange')
+        : code === 'REVIEW_INCOMPLETE' ? `${t('suggestionReviewIncomplete')} ${reviewFeedback}`.trim()
+        : code === 'REVIEW_NOT_PASSED' ? `${t('suggestionReviewNotPassed')} ${reviewFeedback}`.trim()
+        : code === 'REVIEW_REQUIRED' ? t('reviewRequired')
+        : code === 'CONTINUITY_CONTEXT_PENDING' ? t('contextPending')
+        : code === 'MEMORY_UPDATE_IN_PROGRESS' ? t('suggestionMemoryBusy')
+        : code === 'SAVE_PERMISSION_DENIED' ? t('savePermissionDenied')
+        : code === 'INVALID_SEGMENT' ? t('invalidSegment')
+        : code === 'SAVE_WRITE_FAILED' ? t('suggestionSaveFailed')
         : t('refineFailed')
+      setSuggestionStatus('')
+      setSuggestionError(errorMsg)
       throw new Error(errorMsg)
     } finally {
       applyingSuggestion.current = false
     }
-  }, [selectedChapter, isSaving, premise, storyId, runEvaluation, t, locale])
+  }, [selectedChapter, isSaving, premise, storyId, t, locale])
 
   const proseParagraphs = useMemo(() => reviewParagraphs(visibleText), [visibleText])
   const stageLabel = currentStage ? t(currentStage === 1 ? 'stageDaily' : currentStage === 2 ? 'stagePsychological' : 'stageResolution') : ''
@@ -1115,6 +1151,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     setRewritePreview(null)
     setRewriteError('')
     setSuggestionStatus('')
+    setSuggestionError('')
   }, [selectedId, draft?.id])
 
   const captureSelection = useCallback(() => {
@@ -1203,7 +1240,12 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         setEvalResult(review)
         setIsCriticOpen(true)
         if (review.reviewStatus !== 'complete' || review.needsRevision) throw new Error(t('reviewNotPassed'))
-        const saved = await replaceSavedSegment(storyId, selection.segmentId, selection.source, updated)
+        const result = await tryReplaceSavedSegment(storyId, selection.segmentId, selection.source, updated)
+        if (!result.ok) throw new Error(t(result.error === 'SOURCE_CHANGED' ? 'sourceChanged'
+          : result.error === 'REVIEW_REQUIRED' ? 'reviewRequired'
+          : result.error === 'CONTINUITY_CONTEXT_PENDING' ? 'contextPending'
+          : result.error === 'MEMORY_UPDATE_IN_PROGRESS' ? 'suggestionMemoryBusy' : 'suggestionSaveFailed'))
+        const saved = result.segment
         setSegments(previous => previous.map(segment => segment.id === saved.id ? { ...segment, content: saved.content } : segment))
         setEvaluatedContent(saved.content.trim())
         setEvaluatedSourceId(saved.id)
@@ -1594,6 +1636,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
             )}
           </div>
           {suggestionStatus && <p role="status" className="mb-4 text-sm text-emerald-700 dark:text-emerald-300">{suggestionStatus}</p>}
+          {suggestionError && <p role="alert" className="mb-4 text-sm text-rose-700 dark:text-rose-300">{suggestionError}</p>}
           {selectedChapter?.title && <h2 className="mb-6 mt-0 inline-block border-b border-stone-200 pb-2 text-xl font-bold opacity-80">{selectedChapter.title}</h2>}
           <div ref={proseRef} className={`prose max-w-none prose-p:indent-8 ${
             theme === 'night' ? 'prose-invert text-stone-300' : 'prose-stone'

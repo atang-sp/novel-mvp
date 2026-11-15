@@ -1,0 +1,53 @@
+const { test } = require('node:test')
+const assert = require('node:assert/strict')
+const loadTS = require('./load-ts.cjs')
+
+const story = '11111111-1111-4111-8111-111111111111'
+const segment = '22222222-2222-4222-8222-222222222222'
+const original = '她先核对原始凭证，再按照日期整理了账本。'
+const revised = '她先核对原始凭证，纠正日期后才重新整理账本。'
+
+function setup(error, options = {}) {
+  let calls = 0
+  const actions = loadTS('src/app/[locale]/stories/[id]/actions.ts', {
+    '@/utils/supabase/server': { createClient: async () => ({
+      auth: { getUser: async () => ({ data: {user: options.anonymous ? null : {id: 'owner'}} }) },
+      rpc: (name, input) => {
+        calls++
+        assert.equal(name, 'replace_story_segment')
+        assert.deepEqual(input, {p_story_id: story, p_segment_id: segment, p_expected_content: original, p_new_content: revised})
+        return {single: async () => ({error, data: error ? null : {segment_id: segment, updated_content: revised, segment_sequence: 2}})}
+      },
+    }) },
+    '@/lib/supabase-admin': { getSupabaseAdmin: () => ({}) },
+    'next/cache': { revalidatePath: () => {if (options.cacheError) throw new Error('cache unavailable')} },
+  })
+  return {actions, calls: () => calls}
+}
+
+test('saved chapter write errors remain specific across the production server action boundary', async () => {
+  for (const [message, expected] of [
+    ['review required', 'REVIEW_REQUIRED'],
+    ['previous memory snapshot missing', 'CONTINUITY_CONTEXT_PENDING'],
+    ['memory update in progress', 'MEMORY_UPDATE_IN_PROGRESS'],
+    ['chapter changed', 'SOURCE_CHANGED'],
+  ]) {
+    const {actions} = setup({code: 'P0001', message})
+    const result = await actions.tryReplaceSavedSegment(story, segment, original, revised)
+    // Plain serializable data survives the Next.js error redaction boundary.
+    assert.deepEqual(JSON.parse(JSON.stringify(result)), {ok: false, error: expected})
+  }
+})
+
+test('saved chapter replacement validates auth, handles database failures, and reports committed writes despite cache errors', async () => {
+  const anonymous = setup(null, {anonymous: true})
+  assert.deepEqual(await anonymous.actions.tryReplaceSavedSegment(story, segment, original, revised), {ok: false, error: 'SAVE_PERMISSION_DENIED'})
+  assert.equal(anonymous.calls(), 0)
+  const invalid = setup(null)
+  assert.deepEqual(await invalid.actions.tryReplaceSavedSegment('invalid', segment, original, revised), {ok: false, error: 'INVALID_SEGMENT'})
+  assert.equal(invalid.calls(), 0)
+  const failed = setup({code: 'XX000', message: 'database unavailable'})
+  assert.deepEqual(await failed.actions.tryReplaceSavedSegment(story, segment, original, revised), {ok: false, error: 'SAVE_WRITE_FAILED'})
+  const saved = setup(null, {cacheError: true})
+  assert.deepEqual(await saved.actions.tryReplaceSavedSegment(story, segment, original, revised), {ok: true, segment: {id: segment, content: revised, sequence: 2}})
+})
