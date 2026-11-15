@@ -38,6 +38,8 @@ export interface EvalResult {
   paragraphComments?: ParagraphComment[]
   needsRevision?: boolean
   reviewStatus?: 'complete' | 'incomplete'
+  retryable?: boolean
+  errorCode?: string
   literaryScores?: { prose: number; continuity: number; plotProgress: number }
   continuityIssues?: { code: string; detail: string; evidence?: string; blocking: boolean }[]
   plotEvidence?: { quote: string; resolvedPromises: { id: string; quote: string }[]; localArcPayoffQuote?: string }
@@ -120,12 +122,13 @@ export const EVAL_JUDGE_PROMPT = `你是一个极其严苛、拥有极其敏锐�
   ],
   "final_score": 100,
   "literaryScores": { "prose": 0, "continuity": 0, "plotProgress": 0 },
-  "plotEvidence": { "quote": "能证明本章剧情推进的正文原句", "resolvedPromises": [{ "id": "兑现的承诺ID", "quote": "兑现的正文原句" }], "localArcPayoffQuote": "若五章局部目标已兑现，填正文原句；否则省略" },
+  "plotEvidence": { "quote": "能证明本章剧情推进的正文原句；没有推进时填空字符串", "resolvedPromises": [], "localArcPayoffQuote": "若五章局部目标已兑现，填正文原句；否则填空字符串" },
   "planEvidence": { "objectiveQuote": "支撑本章目标的正文原句，未完成时为空字符串", "beats": [{ "beat": "计划中的节拍原文", "quote": "对应正文原句，未完成时为空字符串" }], "requiredPayoffs": [{ "payoff": "计划中的必需回收点原文", "quote": "对应正文原句，未完成时为空字符串" }] },
   "paragraphComments": [{ "paragraph": 1, "quote": "该段中的正文原句", "issue": "具体问题及其与用户设定/章节目标的冲突", "suggestion": "可执行的局部修改建议", "severity": "blocking|major|minor" }],
   "requestAdherence": { "followed": true, "detail": "核查原始设定、本章指令和相关设定卡后的具体结论；有遗漏须指出要求原文及落空原因" },
   "feedback": "总体评价与修改建议"
 }
+未兑现任何承诺时 resolvedPromises 必须为 []，只有已兑现的承诺才能加入 {"id": "原承诺ID", "quote": "正文原句"}。没有剧情推进时 plotEvidence.quote 必须为 ""，并在 feedback 中说明问题，不得编造引文。所有引文尽量短，每条不超过120字；各项说明保持简洁。
 按空行分段，从 1 编号。paragraphComments 只写真正存在问题的段落（如违反红线、极其冗余等），最多不要超过10条；同一段可有多条意见；没有实质问题时返回空数组。每条 quote 必须逐字来自所指段落，issue 要说明具体问题，suggestion 要提出该段可执行的改法。重点检查是否照顾用户原始设定、明确指令，以及相邻段落和前章的套路重复。文学分数分别衡量文笔、跨章连续性和剧情推进，各为0到100。缺少前情证据时不得给连续性满分，应说明证据不足。`
 
 
@@ -189,11 +192,19 @@ export function validateEvalEvidence(value: unknown, content: string, chapterPla
   }
   if (result.plotEvidence) {
     const evidence = result.plotEvidence
-    evidence.quote = exactSourceQuote(content, evidence.quote || '') || ''
+    // An explicitly empty quote means the chapter did not advance the plot.
+    // It is a negative review, not a failed review. Fabricated quotes still fail.
+    if (typeof evidence.quote !== 'string') throw new Error('Incomplete evaluation evidence')
+    if (evidence.quote !== '') {
+      const quote = exactSourceQuote(content, evidence.quote)
+      if (!quote?.trim()) throw new Error('Incomplete evaluation evidence')
+      evidence.quote = quote
+    }
     if (Array.isArray(evidence.resolvedPromises)) for (const item of evidence.resolvedPromises) {
       if (item?.quote) item.quote = exactSourceQuote(content, item.quote) || ''
     }
-    if (evidence.localArcPayoffQuote) evidence.localArcPayoffQuote = exactSourceQuote(content, evidence.localArcPayoffQuote) || ''
+    if (evidence.localArcPayoffQuote === '') delete evidence.localArcPayoffQuote
+    else if (evidence.localArcPayoffQuote) evidence.localArcPayoffQuote = exactSourceQuote(content, evidence.localArcPayoffQuote) || ''
   }
   if (chapterPlan) {
     const candidate = (value as { planEvidence?: Partial<PlanEvidence> }).planEvidence
@@ -233,7 +244,7 @@ export function validateEvalEvidence(value: unknown, content: string, chapterPla
       const score = result.literaryScores?.[key]
       return typeof score !== 'number' || !Number.isFinite(score) || score < 0 || score > 100
     }) ||
-    !result.plotEvidence?.quote ||
+    !result.plotEvidence || typeof result.plotEvidence.quote !== 'string' ||
     !Array.isArray(result.plotEvidence.resolvedPromises) ||
     result.plotEvidence.resolvedPromises.some(item => !item?.id || !item.quote) ||
     result.plotEvidence.localArcPayoffQuote === '') {
