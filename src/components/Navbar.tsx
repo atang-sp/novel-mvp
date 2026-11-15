@@ -25,7 +25,7 @@ export default async function Navbar() {
     <header className="sticky top-0 z-40 w-full border-b border-stone-200/70 bg-[#faf9f6]/80 backdrop-blur-md transition-all">
       <div className="mx-auto flex min-h-16 max-w-5xl items-center justify-between gap-2 px-4 py-2 sm:px-6">
         {/* Brand Logo */}
-        <Link href={user ? '/stories' : '/'} className="flex items-center gap-2.5 group">
+        <Link href={user ? '/stories' : '/'} className="flex shrink-0 items-center gap-2.5 group">
           <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-amber-600 to-stone-900 text-white shadow-sm shadow-amber-900/10 group-hover:scale-105 transition-transform">
             <Feather className="h-4.5 w-4.5" />
           </div>
