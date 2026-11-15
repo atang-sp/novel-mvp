@@ -22,3 +22,21 @@ export function validateChapterRevision(original: string, revised: string): stri
   }
   return content
 }
+
+function reviewFindings(review: EvalResult): Set<string> {
+  const findings = review.evaluations.filter(item => item.violated).map(item => 'rule:' + item.rule)
+  for (const issue of review.continuityIssues || []) if (issue.blocking) findings.push('continuity:' + issue.code + ':' + issue.detail)
+  if (review.final_score < 85) findings.push('overall-score')
+  if (review.requestAdherence?.followed === false) findings.push('request-adherence')
+  if (review.literaryScores && review.literaryScores.continuity < 70) findings.push('continuity-score')
+  if (review.literaryScores && review.literaryScores.plotProgress < 65) findings.push('plot-score')
+  return new Set(findings)
+}
+
+export function compareRefinementReviews(before: EvalResult, after: EvalResult) {
+  const previous = reviewFindings(before)
+  const remaining = reviewFindings(after)
+  const resolved = [...previous].filter(issue => !remaining.has(issue)).length
+  return { before: before.final_score, after: after.final_score, resolved, remaining: remaining.size,
+    noProgress: resolved === 0 && after.final_score <= before.final_score }
+}

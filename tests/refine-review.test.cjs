@@ -5,11 +5,15 @@ const { refinementFeedback } = loadTS('src/lib/refine-review.ts')
 const original = '第一段需要补足因果和时间。\n\n第二段需要补足人物动机，结尾保持既定事实。'
 const revised = '第一段先交代事情的起因，再按正确日期推进事件。\n\n第二段补足人物采取行动的动机，结尾保持既定事实。'
 
-async function refine(input, modelResponse) {
+async function refine(input, modelResponse, records = {}) {
   let params, released = 0
   const route = loadTS('src/app/api/refine/route.ts', {
     ai: { generateText: async value => { params = value; return { finishReason: 'stop', ...modelResponse } } },
-    '@/utils/supabase/server': { createClient: async () => ({auth:{getUser:async()=>({data:{user:{id:'owner'}}})}}) },
+    '@/utils/supabase/server': { createClient: async () => ({auth:{getUser:async()=>({data:{user:{id:'owner'}}})}, from: table => {
+      const query = {then: resolve => Promise.resolve(records[table] || {data:[],error:null}).then(resolve)}
+      for (const method of ['select','eq','lt','order','limit','single']) query[method] = () => query
+      return query
+    }}) },
     '@/lib/ai-provider': { getAiModel: async () => ({model:{}}) },
     '@/lib/ai-request-guard': { acquireAiRequestGuard: async () => ({ok:true,release:async()=>{released++}}) },
   })
@@ -45,4 +49,48 @@ test('explicit paragraph edits keep their unique replacement contract', async ()
   const missing = await refine({}, {text:JSON.stringify({...fix,old:'正文里不存在的引文'})})
   assert.equal(missing.status,422)
   assert.equal(missing.body.error,'TARGET_NOT_UNIQUE')
+})
+
+test('repair filtering covers every form detected by the fixed 50-point rule', async () => {
+  const {filterProse} = loadTS('src/lib/prose-filter.ts')
+  const {applyDirectLanguageRule, DIRECT_LANGUAGE_RULE} = loadTS('src/lib/eval-judge.ts')
+  const text = '这里记录了臀、臀部、臀峰和臀肉等用词，整章都需要按语言规范修订。'
+  assert.ok(applyDirectLanguageRule({evaluations:[]},text).evaluations.some(rule=>rule.rule===DIRECT_LANGUAGE_RULE && rule.deduction===50))
+  const filtered = filterProse(text).filtered
+  assert.equal(filtered.includes('臀'),false)
+  assert.equal(applyDirectLanguageRule({evaluations:[]},filtered).evaluations.length,0)
+  // Deterministic corrections also work when the model repeats the input.
+  const response = await refine({scope:'chapter',originalText:text}, {text})
+  assert.equal(response.status,200)
+  assert.equal(response.body.content.includes('臀'),false)
+})
+
+test('whole chapter repair uses the owned story plan, prior chapter and relevant lore', async () => {
+  const {initialSerialState} = loadTS('src/lib/serial-continuity.ts')
+  const state=initialSerialState('first','林晚','找出凭证',Array.from({length:5},(_,i)=>({chapter:i+1,objective:`调查目标${i+1}`,beats:[`处理障碍${i+1}`],requiredPayoffs:[]})))
+  const context={
+    stories:{data:{premise:'数据库保存的设定',settings:{serialState:state}},error:null},
+    story_segments:{data:[{content:'上一章明确留下了待核查的签名。'}],error:null},
+    lore_cards:{data:[{name:'全局约束',category:'rule',aliases:[],pinned:true,content:'账本已经封存，不能重新签字',entity_state:null}],error:null},
+  }
+  const input={scope:'chapter',storyId:'11111111-1111-4111-8111-111111111111',sequence:3,premise:'过期的客户端设定'}
+  const {status,params}=await refine(input,{text:revised},context)
+  assert.equal(status,200)
+  for(const text of ['数据库保存的设定','调查目标3','处理障碍3','上一章明确留下了待核查的签名','账本已经封存']) assert.ok(params.prompt.includes(text))
+  assert.ok(!params.prompt.includes('过期的客户端设定'))
+  const denied=await refine(input,{text:revised},{stories:{data:null,error:null}})
+  assert.equal(denied.status,404)
+  assert.equal(denied.params,undefined)
+  const missing=await refine(input,{text:revised},{...context,lore_cards:{data:null,error:{message:'unavailable'}}})
+  assert.equal(missing.status,503)
+  assert.equal(missing.params,undefined)
+})
+
+test('review comparison distinguishes a reworded but unresolved report from actual improvement', () => {
+  const {compareRefinementReviews}=loadTS('src/lib/refine-review.ts')
+  const before={final_score:0,evaluations:[{rule:'A',violated:true},{rule:'B',violated:true}],requestAdherence:{followed:false}}
+  const unchanged=compareRefinementReviews(before,{...before,feedback:'换了一种说法'})
+  assert.deepEqual(unchanged,{before:0,after:0,resolved:0,remaining:4,noProgress:true})
+  const improved=compareRefinementReviews(before,{final_score:50,evaluations:[{rule:'B',violated:true}],requestAdherence:{followed:true}})
+  assert.deepEqual(improved,{before:0,after:50,resolved:2,remaining:2,noProgress:false})
 })

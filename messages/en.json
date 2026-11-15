@@ -349,6 +349,8 @@
     "loadError": "Could not load the public chapters. Please try again later."
   },
   "Reader": {
+    "refineNoProgress": "This revision did not resolve the listed checks or improve the score. The revision is kept; see the latest report. This is not a successful repair.",
+    "refineComparison": "Review: {before} → {after}. Resolved checks: {resolved}; remaining: {remaining}.",
     "refreshBusy": "An operation is still running. Wait for it to finish or stop generation before refreshing.",
     "refreshSaveFailed": "Your draft could not be stored, so refresh was stopped. Copy your text or resolve browser storage issues first.",
     "stageDaily": "Generating stage 1: Everyday setup",
