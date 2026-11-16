@@ -90,7 +90,7 @@ async function processOneJob(admin: ReturnType<typeof getSupabaseAdmin>, job: an
     const [{ data: segment, error: segmentError }, { data: lore, error: loreError }, { data: earlier, error: earlierError }] = await Promise.all([
       admin.from('story_segments').select('id, content, sequence').eq('id', job.segment_id).eq('story_id', job.story_id).single(),
       // Generated cards duplicate serialState; exclude them before transferring rows.
-      admin.from('lore_cards').select('name, aliases, category, content, pinned').eq('story_id', job.story_id)
+      admin.from('lore_cards').select('name, aliases, category, content, pinned, archived').eq('story_id', job.story_id).eq('archived', false)
         .neq('name', '全书连续性档案').or('entity_state->>source.is.null,entity_state->>source.neq.memory-worker')
         .order('pinned', { ascending: false, nullsFirst: false }).order('id').limit(64),
       admin.from('story_segments').select('content').eq('story_id', job.story_id).lt('sequence', job.sequence).order('sequence', { ascending: false }).limit(1),

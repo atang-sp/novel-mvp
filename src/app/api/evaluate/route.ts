@@ -72,7 +72,7 @@ export async function POST(request: Request) {
       supabase.from('story_segments').select('content').eq('story_id', parsed.data.storyId)
         .lt('sequence', parsed.data.sequence).order('sequence', { ascending: false }).limit(1),
       supabase.from('lore_cards')
-        .select('name, aliases, category, content, entity_state, pinned').eq('story_id', parsed.data.storyId),
+        .select('name, aliases, category, content, entity_state, pinned, archived').eq('story_id', parsed.data.storyId),
     ])
     savedPremise = story.premise || ''
     if (!parsed.data.locale) {
