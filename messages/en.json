@@ -80,6 +80,12 @@
     "title": "Start a New Novel",
     "description": "Set up your character roster and story opening, and AI will generate a complete and immersive first chapter for you in milliseconds."
   },
+  "ErrorPage": {
+    "title": "Something went wrong",
+    "description": "Sorry, an unexpected error occurred while loading this page. This may be caused by a network issue or a server error.",
+    "retry": "Try again",
+    "backHome": "Return home"
+  },
   "Footer": {
     "engine": "Writing engine running smoothly",
     "continuity": "Long-form, multi-chapter continuity",
@@ -144,7 +150,9 @@
     "noOutline": "No long-term outline configured yet",
     "openInEditor": "Open in Reader",
     "noChaptersToExport": "No chapters to export yet",
-    "close": "Close"
+    "close": "Close",
+    "loading": "Loading your library…",
+    "loadingHint": "Fetching your stories, please wait."
   },
   "QuickStoryForm": {
     "title": "Quick Creation",
@@ -423,6 +431,10 @@
     "memoryFailed": "Chapter saved, but its memory update failed. You cannot continue until it is fixed.",
     "memoryPending": "Chapter saved. The story memory is updating; you can continue when it finishes.",
     "retryMemory": "Retry memory update",
+    "forceSkipMemory": "Force skip",
+    "forceSkipConfirm": "Skipping means this chapter's memory won't be extracted. Character and event tracking may be incomplete for future chapters. Are you sure?",
+    "forceSkipSuccess": "Memory update skipped. You can continue writing.",
+    "forceSkipFailed": "Force skip failed. Please try again later.",
     "reviewAndSave": "Review and save again",
     "retrySave": "Retry save",
     "resumeStage": "Continue this stage",

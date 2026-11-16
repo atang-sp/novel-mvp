@@ -80,6 +80,12 @@
     "title": "立项一部新的小说",
     "description": "设定角色阵容与故事开局，AI 将为你毫秒级生成结构完整、文笔沉浸的第一章。"
   },
+  "ErrorPage": {
+    "title": "出错了",
+    "description": "抱歉，加载此页面时发生了意料之外的错误。这可能是由于网络问题或服务端异常引起的。",
+    "retry": "重试",
+    "backHome": "返回首页"
+  },
   "Footer": {
     "engine": "创作引擎运行平稳",
     "continuity": "长篇多章连贯创作",
@@ -144,7 +150,9 @@
     "noOutline": "暂无长期大纲设定",
     "openInEditor": "前往阅读器",
     "noChaptersToExport": "尚无章节可导出",
-    "close": "关闭"
+    "close": "关闭",
+    "loading": "正在加载小说列表…",
+    "loadingHint": "正在获取你的书库数据，请稍候。"
   },
   "QuickStoryForm": {
     "title": "快速创作",
@@ -288,7 +296,7 @@
     "ctaTitle": "喜欢这部小说？用 AI 创作属于你的故事",
     "ctaDescription": "零门槛设定世界观、定制人物性格与章节走向。无需写作经验，一键开启你的网文作家之旅。",
     "ctaButton": "免费开始创作 →",
-    "chapterLabel": "CHAPTER {sequence}",
+    "chapterLabel": "第 {sequence} 章",
     "chapterNavigation": "章节翻页",
     "reportFailed": "举报提交失败，请稍后再试。"
   },
@@ -423,6 +431,10 @@
     "memoryFailed": "本章已保存，但记忆更新失败；完成前暂不能创作下一章。",
     "memoryPending": "本章已正式保存，记忆库正在更新；完成前暂不能创作下一章。",
     "retryMemory": "重试记忆更新",
+    "forceSkipMemory": "强制跳过",
+    "forceSkipConfirm": "跳过后本章记忆不会被提取，后续章节的角色/事件追踪可能不完整。确定跳过吗？",
+    "forceSkipSuccess": "已跳过记忆更新，可以继续创作。",
+    "forceSkipFailed": "强制跳过失败，请稍后再试。",
     "reviewAndSave": "重新质检并保存",
     "retrySave": "重试保存",
     "resumeStage": "继续当前阶段",
@@ -505,7 +517,7 @@
     "unknownError": "发生错误，请稍后重试。",
     "statusStreaming": "正文正在逐段送达",
     "statusWaiting": "正在等待第一段正文…",
-    "chapterLabel": "CHAPTER {sequence}",
+    "chapterLabel": "第 {sequence} 章",
     "showNotTell": "用具体描写呈现情绪"
   },
   "ProgressStatus": {
