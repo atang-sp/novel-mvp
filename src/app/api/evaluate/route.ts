@@ -9,6 +9,7 @@ import { inspectChapter, planContext, SerialStateSchema, extractThemeDirectives,
 import { acquireAiRequestGuard } from '@/lib/ai-request-guard'
 import { hasEarlierParagraph } from '@/lib/paragraph-summary'
 import { activeLorePrompt } from '@/lib/lore-activation'
+import { serialMemoryCards } from '@/lib/memory-context'
 
 export const maxDuration = 120
 export const runtime = 'nodejs'
@@ -23,6 +24,8 @@ const requestSchema = z.object({
   instruction: z.string().max(4000).optional(),
 }).refine(data => !!(data.content?.trim() || data.text?.trim()), {
   message: 'content or text must be provided'
+}).refine(data => !!data.storyId === !!data.sequence && (!data.replacementSegmentId || !!data.storyId), {
+  message: 'storyId and sequence must be supplied together; replacement requires story context'
 })
 
 export async function POST(request: Request) {
@@ -53,20 +56,24 @@ export async function POST(request: Request) {
   let serialState: SerialState | null = null
   let chapterPlan: SerialState['chapterPlans'][number] | undefined
   let reviewedMemorySequence = 0
+  let reviewedContextVersion = 0
   let outputLocale: 'zh' | 'zh-TW' | 'en' = parsed.data.locale || 'zh'
   let savedPremise = ''
   let priorChapterExcerpt = ''
   let relevantLore = '无'
   if (parsed.data.storyId && parsed.data.sequence) {
-    const [storyResult, priorResult, loreResult] = await Promise.all([
-      supabase.from('stories').select('premise, settings, last_memory_sequence').eq('id', parsed.data.storyId).eq('user_id', user.id).single(),
+    // Read the version before all dependent context reads; issuance checks it again.
+    const storyResult = await supabase.from('stories').select('premise, settings, last_memory_sequence, review_context_version').eq('id', parsed.data.storyId).eq('user_id', user.id).maybeSingle()
+    const story = storyResult.data
+    if (storyResult.error) return Response.json({ error: 'STORY_CONTEXT_UNAVAILABLE' }, { status: 503 })
+    if (!story) return Response.json({ error: 'STORY_NOT_FOUND' }, { status: 404 })
+    reviewedContextVersion = story.review_context_version
+    const [priorResult, loreResult] = await Promise.all([
       supabase.from('story_segments').select('content').eq('story_id', parsed.data.storyId)
         .lt('sequence', parsed.data.sequence).order('sequence', { ascending: false }).limit(1),
       supabase.from('lore_cards')
         .select('name, aliases, category, content, entity_state, pinned').eq('story_id', parsed.data.storyId),
     ])
-    const story = storyResult.data
-    if (!story) return Response.json({ error: 'STORY_NOT_FOUND' }, { status: 404 })
     savedPremise = story.premise || ''
     if (!parsed.data.locale) {
       const savedLocale = (story.settings as Record<string, unknown>)?.language
@@ -84,7 +91,12 @@ export async function POST(request: Request) {
     priorChapterExcerpt = prior?.[0]?.content?.slice(-1000) || ''
     const { data: loreCards, error: loreError } = loreResult
     if (loreError) return Response.json({ error: 'LORE_CONTEXT_PENDING' }, { status: 503 })
-    relevantLore = activeLorePrompt(loreCards || [], `${rawText}\n${parsed.data.instruction || ''}`, card =>
+    // A saved chapter is reviewed against its prior snapshot, never future memory cards.
+    const reviewLore = parsed.data.replacementSegmentId
+      ? [...(loreCards || []).filter(card => card.entity_state?.source !== 'memory-worker' && card.name !== '全书连续性档案'),
+        ...(stateResult.success ? serialMemoryCards(stateResult.data).map(card => ({ ...card, pinned: false })) : [])]
+      : (loreCards || []).filter(card => card.name !== '全书连续性档案')
+    relevantLore = activeLorePrompt(reviewLore, `${rawText}\n${parsed.data.instruction || ''}`, card =>
       `${card.name}（${card.category}）：${card.content}${card.entity_state ? `\n当前状态：${JSON.stringify(card.entity_state)}` : ''}`, 4000)
     if (!priorError && stateResult.success) {
       reviewedMemorySequence = parsed.data.replacementSegmentId ? parsed.data.sequence - 1 : story.last_memory_sequence
@@ -181,13 +193,14 @@ export async function POST(request: Request) {
     if (!needsRevision && contextComplete && parsed.data.storyId && parsed.data.sequence) {
       failureCode = 'REVIEW_RECEIPT_FAILED'
       const admin = getSupabaseAdmin()
-      const { error: receiptError } = await admin.from('story_review_receipts').upsert({
-        story_id: parsed.data.storyId, user_id: user.id, sequence: parsed.data.sequence,
-        content_hash: createHash('sha256').update(rawText).digest('hex'),
-        reviewed_memory_sequence: reviewedMemorySequence,
-        created_at: new Date().toISOString(),
+      const { data: issued, error: receiptError } = await admin.rpc('issue_story_review_receipt', {
+        p_story_id: parsed.data.storyId, p_user_id: user.id, p_sequence: parsed.data.sequence,
+        p_content_hash: createHash('sha256').update(rawText).digest('hex'),
+        p_reviewed_memory_sequence: reviewedMemorySequence,
+        p_context_version: reviewedContextVersion,
       })
       if (receiptError) throw new Error(`Review receipt failed: ${receiptError.message}`)
+      if (issued !== true) throw new Error('Review context changed during evaluation')
     }
 
     return Response.json({

@@ -391,6 +391,7 @@
     "suggestionSaveFailed": "修正後の本文は再レビューに合格しましたが、保存できませんでした。元の本文は保持されています。再試行してください。",
     "savingInProgress": "保存中です。しばらくしてからお試しください。",
     "refineTargetMissing": "主编返回的原文片段无法唯一定位，请手动修改或重新质检后重试。",
+    "refineTooLarge": "修正範囲が広すぎます。段落ごとに提案を適用するか、手動で編集してから再度チェックしてください。",
     "refineRateLimited": "修复请求过于频繁，请稍后重试。",
     "refineNoChange": "主编没有给出有效改动，请手动修改或重试。",
     "defaultPrompt": "继续推进剧情，刻画人物的动作、对话和心理。",
@@ -544,7 +545,11 @@
     "statusStreaming": "正文正在逐段送达",
     "statusWaiting": "正在等待第一段正文…",
     "chapterLabel": "CHAPTER {sequence}",
-    "showNotTell": "用具体描写呈现情绪"
+    "showNotTell": "用具体描写呈现情绪",
+    "forceSkipMemory": "強制スキップ",
+    "forceSkipConfirm": "スキップすると、この章のメモリは抽出されません。今後の章でキャラクターやイベントの追跡が不完全になる可能性があります。スキップしますか？",
+    "forceSkipSuccess": "メモリ更新をスキップしました。創作を続けられます。",
+    "forceSkipFailed": "強制スキップに失敗しました。しばらくしてから再試行してください。"
   },
   "ProgressStatus": {
     "generated": "生成済み",

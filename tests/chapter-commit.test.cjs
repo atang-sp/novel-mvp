@@ -83,3 +83,22 @@ test('cloud draft read errors remain distinct from an absent draft', async () =>
   assert.equal(await makeAction({ data: null, error: null })(storyId), null)
   await assert.rejects(() => makeAction({ data: null, error: { message: 'connection lost' } })(storyId), /读取云草稿失败/)
 })
+
+
+test('saved chapter edits wake the memory rebuild and remain successful when cache refresh fails', async () => {
+  let wakes = 0
+  const client = {
+    auth: { getUser: async () => ({ data: { user: { id: 'owner' } } }) },
+    rpc: () => ({ single: async () => ({ data: { segment_id: segmentId, updated_content: content, segment_sequence: 1 }, error: null }) }),
+  }
+  const { replaceSavedSegment } = loadTS('src/app/[locale]/stories/[id]/actions.ts', {
+    '@/utils/supabase/server': { createClient: async () => client },
+    '@/lib/supabase-admin': { getSupabaseAdmin: () => ({ rpc: name => {
+      assert.equal(name, 'invoke_memory_worker')
+      return { abortSignal: async () => { wakes++; return { error: null } } }
+    } }) },
+    'next/cache': { revalidatePath() { throw new Error('cache unavailable') } },
+  })
+  assert.deepEqual(await replaceSavedSegment(storyId, segmentId, '原来的章节正文足够长。', content), { id: segmentId, content, sequence: 1 })
+  assert.equal(wakes, 1)
+})

@@ -40,3 +40,11 @@ test('model memory input excludes generated cards and caps manual lore', () => {
   assert.doesNotMatch(result, /生成事实/)
   assert.ok(JSON.parse(result).length < cards.length)
 })
+
+
+test('explicitly skipped chapters remain visible in subsequent model context', () => {
+  const { defaultSerialState, SerialStateSchema } = loadTS('src/lib/serial-continuity.ts')
+  const state = defaultSerialState('我拿到凭证', '核查凭证')
+  state.memorySkippedChapters = [1, 3]
+  assert.deepEqual(serialPromptState(SerialStateSchema.parse(state), 4).memorySkippedChapters, [1, 3])
+})

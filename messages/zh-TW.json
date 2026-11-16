@@ -391,6 +391,7 @@
     "suggestionSaveFailed": "新正文已通過複核，但儲存未成功；原文仍保留，請重試。",
     "savingInProgress": "正在儲存中，請稍候再試。",
     "refineTargetMissing": "主編回傳的原文片段無法唯一定位，請手動修改或重新檢查後再試。",
+    "refineTooLarge": "本次修復涉及的原文範圍過大，請逐段採納修改建議或手動修改後重新檢查。",
     "refineRateLimited": "修正請求過於頻繁，請稍後再試。",
     "refineNoChange": "主編沒有提供有效修改，請手動修改或重試。",
     "defaultPrompt": "透過人物的動作、對話與心理推進劇情。",
@@ -544,7 +545,11 @@
     "statusStreaming": "正文正在逐段傳送",
     "statusWaiting": "正在等待第一段正文…",
     "chapterLabel": "CHAPTER {sequence}",
-    "showNotTell": "以具體描寫呈現情緒"
+    "showNotTell": "以具體描寫呈現情緒",
+    "forceSkipMemory": "強制跳過",
+    "forceSkipConfirm": "跳過後本章記憶不會被提取，後續章節的角色/事件追蹤可能不完整。確定跳過嗎？",
+    "forceSkipSuccess": "已跳過記憶更新，可以繼續創作。",
+    "forceSkipFailed": "強制跳過失敗，請稍後再試。"
   },
   "ProgressStatus": {
     "generated": "已生成",

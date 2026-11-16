@@ -45,7 +45,7 @@ test('explicit paragraph edits keep their unique replacement contract', async ()
   const fix = {old:'第一段需要补足因果和时间。',replacement:'第一段补足因果并纠正时间。'}
   const {status,body} = await refine({scope:'passage'}, {text:JSON.stringify(fix)})
   assert.equal(status,200)
-  assert.deepEqual(body,fix)
+  assert.deepEqual(body,{...fix,start:0,end:fix.old.length})
   const missing = await refine({}, {text:JSON.stringify({...fix,old:'正文里不存在的引文'})})
   assert.equal(missing.status,422)
   assert.equal(missing.body.error,'TARGET_NOT_UNIQUE')
@@ -63,7 +63,7 @@ test('paragraph adoption accepts long editorial issues and quotes without trunca
   const fix = {old: '第一段需要补足因果和时间。', replacement: '第一段补足因果并纠正时间。'}
   const {status, body, params} = await refine({scope: 'passage', feedback: paragraphRefinementFeedback(comment), locale: 'zh'}, {text: JSON.stringify(fix)})
   assert.equal(status, 200)
-  assert.deepEqual(body, fix)
+  assert.deepEqual(body, {...fix, start: 0, end: fix.old.length})
   assert.ok(params.prompt.includes(comment.issue))
   assert.ok(params.prompt.includes(comment.quote))
   assert.ok(params.prompt.includes(comment.suggestion))

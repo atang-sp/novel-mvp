@@ -147,6 +147,7 @@ export function checkNeedsRevision(evalData: Partial<EvalResult>): boolean {
   if (evalData.requestAdherence?.followed === false) return true
   if (!evalData.plotEvidence?.quote) return true
   if (evalData.continuityIssues?.some(issue => issue.blocking)) return true
+  if (evalData.paragraphComments?.some(comment => comment.severity === 'blocking')) return true
   if (evalData.literaryScores && (evalData.literaryScores.continuity < 70 || evalData.literaryScores.plotProgress < 65)) return true
   if (evalData.final_score < 85) return true
   const violations = evalData.evaluations || []

@@ -80,7 +80,7 @@ describe('internal memory worker auth', () => {
 
   test('memory worker uses atomic commit_memory_job RPC', () => {
     const route = read('src/app/api/internal/memory-jobs/route.ts')
-    assert.match(route, /commit_memory_job/, 'worker must use atomic commit RPC')
+    assert.match(route, /commit_claimed_memory_job/, 'worker must use the claim-fenced atomic commit RPC')
     // Must NOT have the old multi-step writes
     assert.doesNotMatch(route, /\.update\(\{ title: object\.chapterTitle/, 'worker must not have old title update')
     assert.doesNotMatch(route, /settle_generation.*status.*running/, 'worker must not use old separate writes')

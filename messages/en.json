@@ -391,6 +391,7 @@
     "suggestionSaveFailed": "The revised text passed review, but saving did not succeed. The original is retained; please retry.",
     "savingInProgress": "Saving is in progress. Please try again shortly.",
     "refineTargetMissing": "The returned passage could not be located uniquely. Edit it manually or review again before retrying.",
+    "refineTooLarge": "This edit affects too much of the chapter. Apply suggestions paragraph by paragraph or edit manually, then review again.",
     "refineRateLimited": "Too many revision requests. Please try again shortly.",
     "refineNoChange": "The editor returned no usable change. Edit the text manually or retry.",
     "defaultPrompt": "Move the plot forward through the characters’ actions, dialogue, and thoughts.",
@@ -544,7 +545,11 @@
     "statusStreaming": "Text is arriving",
     "statusWaiting": "Waiting for the first passage…",
     "chapterLabel": "CHAPTER {sequence}",
-    "showNotTell": "Show, don’t tell"
+    "showNotTell": "Show, don’t tell",
+    "forceSkipMemory": "Force skip",
+    "forceSkipConfirm": "Skipping means this chapter's memory won't be extracted. Character and event tracking may be incomplete for future chapters. Are you sure?",
+    "forceSkipSuccess": "Memory update skipped. You can continue writing.",
+    "forceSkipFailed": "Force skip failed. Please try again later."
   },
   "ProgressStatus": {
     "generated": "Generated",

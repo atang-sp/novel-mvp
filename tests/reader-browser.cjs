@@ -22,7 +22,7 @@ if (fs.existsSync(localLib)) {
     import RefreshPageButton from './src/components/RefreshPageButton';
     const initial=JSON.parse(localStorage.getItem('chapters') || '[{"id":"one","sequence":1,"content":"第一章正文。"},{"id":"two","sequence":2,"content":"第二章正文。"}]');
     localStorage.setItem('chapters',JSON.stringify(initial));
-    createRoot(document.getElementById('root')).render(<><RefreshPageButton /><Reader storyId="00000000-0000-4000-8000-000000000001" title="测试小说" initialSegments={initial} premise="两位成年朋友在雨夜重逢。" initAutoStart={false} initialMemoryUpdate={new URL(location.href).searchParams.get('memory') === 'failed' ? {sequence:2,status:'failed'} : null} initialIsPublic={localStorage.getItem('public') === 'true'} initialChapter={Number(new URL(location.href).searchParams.get('chapter')) || undefined}/></>);
+    createRoot(document.getElementById('root')).render(<><RefreshPageButton /><Reader storyId="00000000-0000-4000-8000-000000000001" title="测试小说" initialSegments={initial} premise="两位成年朋友在雨夜重逢。" initAutoStart={false} initialMemoryUpdate={['failed','prior'].includes(new URL(location.href).searchParams.get('memory')) ? {sequence:2,status:'failed',failedSequence:new URL(location.href).searchParams.get('memory') === 'prior' ? 1 : 2} : null} initialIsPublic={localStorage.getItem('public') === 'true'} initialChapter={Number(new URL(location.href).searchParams.get('chapter')) || undefined}/></>);
   `, loader: 'tsx', resolveDir: root }, bundle: true, write: false, format: 'iife', jsx: 'automatic', alias: { '@': root + '/src' }, define: { 'process.env.NEXT_PUBLIC_SUPABASE_URL': '"http://127.0.0.1:54321"', 'process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY': '"test-key"' }, plugins: [browserIntlFixture(), { name: 'mock-save', setup(build) {
     build.onResolve({ filter: /actions$/ }, args => (args.importer.endsWith('ReaderClient.tsx') || args.importer.endsWith('StoryShareModal.tsx')) ? { path: 'save', namespace: 'fixture' } : undefined);
     build.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({ loader: 'js', contents: `
@@ -54,6 +54,7 @@ if (fs.existsSync(localLib)) {
       export async function getCloudDraft(){return null}
       export async function retryMemoryUpdate(){return {status:'complete'}}
       export async function wakeStuckMemoryJob(){return {status:'pending'}}
+      export async function forceSkipMemory(story,sequence){window.skippedSequence=sequence;return {status:'complete'}}
       export async function getCommittedChapter(story,id,content,sequence){
         return JSON.parse(localStorage.getItem('chapters')).find(item=>item.id===id && item.content===content.trim() && item.sequence===sequence) || null;
       }
@@ -397,6 +398,37 @@ if (fs.existsSync(localLib)) {
     await blockedPage.getByText(/次请求的第一段/).waitFor();
     assert.match(lastRequest.continuation, /待续正文/);
     await blockedPage.close();
+    const priorFailurePage = await browser.newPage();
+    await priorFailurePage.addInitScript(() => localStorage.setItem('novel-draft:00000000-0000-4000-8000-000000000001', JSON.stringify({
+      id: '00000000-0000-4000-8000-000000000016', sequence: 3, prompt: '等待前章记忆',
+      content: '等待前章记忆的草稿。', cloudRevision: 0, deviceId: 'browser-test', localDirty: true,
+    })));
+    let priorMemoryPending = true;
+    await priorFailurePage.route('**/api/memory?**', route => route.fulfill({ json: { status: priorMemoryPending ? 'pending' : 'complete' } }));
+    await priorFailurePage.goto(`http://127.0.0.1:${server.address().port}?memory=prior`);
+    await priorFailurePage.getByRole('button', { name: '强制跳过', exact: true }).click();
+    const skipDialog = priorFailurePage.getByRole('dialog', { name: '强制跳过' });
+    await skipDialog.getByRole('button', { name: '取消', exact: true }).click();
+    assert.equal(await priorFailurePage.evaluate(() => window.skippedSequence), undefined);
+    await priorFailurePage.getByRole('button', { name: '强制跳过', exact: true }).click();
+    await skipDialog.getByRole('button', { name: '强制跳过', exact: true }).click();
+    await priorFailurePage.getByRole('button', { name: '记忆更新中…', exact: true }).waitFor();
+    assert.equal(await priorFailurePage.evaluate(() => window.skippedSequence), 1);
+    assert.equal(await priorFailurePage.getByRole('button', { name: '记忆更新中…', exact: true }).isDisabled(), true);
+    priorMemoryPending = false;
+    await priorFailurePage.getByRole('button', { name: '接着写本章', exact: true }).first().waitFor({ timeout: 10000 });
+    await priorFailurePage.close();
+
+    const recoveredPage = await browser.newPage();
+    await recoveredPage.addInitScript(() => localStorage.setItem('novel-draft:00000000-0000-4000-8000-000000000001', JSON.stringify({
+      id: '00000000-0000-4000-8000-000000000017', sequence: 3, prompt: '其他设备重试记忆',
+      content: '其他设备重试记忆后的草稿。', cloudRevision: 0, deviceId: 'browser-test', localDirty: true,
+    })));
+    await recoveredPage.goto(`http://127.0.0.1:${server.address().port}?memory=failed`);
+    await recoveredPage.getByRole('button', { name: '记忆更新失败', exact: true }).waitFor();
+    await recoveredPage.getByRole('button', { name: '接着写本章', exact: true }).first().waitFor({ timeout: 10000 });
+    await recoveredPage.close();
+
     const refreshPage = await browser.newPage();
     await refreshPage.addInitScript(() => {
       const key = 'novel-draft:00000000-0000-4000-8000-000000000001';

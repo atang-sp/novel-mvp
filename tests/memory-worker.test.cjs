@@ -8,13 +8,14 @@ function workerFixture(delta) {
   const state = initialSerialState('first', '林晚', '完成书面更正', plans)
   state.lastReviewedChapter = 1
   state.facts.push({ key: 'sealed-source', value: '原始数据已经封存', evidence: { chapter: 1, quote: '原始数据已经封存' } })
-  const story = { premise: '数据事故', long_term_outline: '旧大纲：原始数据已经封存', last_memory_sequence: 1, settings: { serialState: state } }
+  const story = { premise: '数据事故', long_term_outline: '旧大纲：原始数据已经封存', last_memory_sequence: 1, settings: { serialState: state }, review_context_version: 7 }
   const segment = { id: 'segment-2', sequence: 2, content: '我找到了新的原始凭证，沈见微当面签收。' }
   const lore = [{ name: '沈见微', aliases: [], category: 'character', content: '谨慎的负责人', entity_state: {} }]
-  const job = { id: 'job-2', story_id: 'story-1', segment_id: segment.id, sequence: 2, attempts: 1, last_error: null }
+  const job = { id: 'job-2', story_id: 'story-1', segment_id: segment.id, sequence: 2, attempts: 1, last_error: null, locked_at: '2026-11-16T01:00:00.123456+00:00' }
   let prompt = ''
   let commit = null
   let retry = null
+  let retryFilters = null
   let extractionCalls = 0
   let claimCalls = 0
   const wakes = []
@@ -24,7 +25,7 @@ function workerFixture(delta) {
         claimCalls++
         return claimCalls === 1 ? { data: [job], error: null } : { data: [], error: null }
       }
-      if (name === 'commit_memory_job') { commit = args; return { data: null, error: null } }
+      if (name === 'commit_claimed_memory_job') { commit = args; return { data: null, error: null } }
       if (name === 'wake_memory_worker_if_runnable') { wakes.push(name); return { data: null, error: null } }
       if (name === 'refund_reserved_generation' || name === 'settle_generation') return { data: null, error: null }
       throw new Error(`Unexpected RPC ${name}`)
@@ -39,7 +40,7 @@ function workerFixture(delta) {
           const data = table === 'generation_requests' ? [] : table === 'lore_cards' ? lore : table === 'story_segments' ? [{ content: '原始数据已经封存。' }] : null
           return Promise.resolve({ data, error: null }).then(resolve, reject)
         },
-        update(values) { retry = values; return this },
+        update(values) { retry = values; retryFilters = filters; return this },
       }
       return query
     },
@@ -55,7 +56,7 @@ function workerFixture(delta) {
     '@/lib/supabase-admin': { getSupabaseAdmin: () => admin },
     '@/lib/ai-provider': { getAiModel: async () => ({ model: {} }) },
   })
-  return { POST, state, story, lore, get prompt() { return prompt }, get commit() { return commit }, get retry() { return retry }, get extractionCalls() { return extractionCalls }, wakes }
+  return { POST, state, story, lore, get prompt() { return prompt }, get commit() { return commit }, get retry() { return retry }, get extractionCalls() { return extractionCalls }, get retryFilters() { return retryFilters }, wakes }
 }
 
 async function runWorker(fixture) {
@@ -78,6 +79,9 @@ test('formal memory worker reads prior outline and lore, then retains old facts 
   assert.match(fixture.prompt, /旧大纲：原始数据已经封存/)
   assert.match(fixture.prompt, /谨慎的负责人/)
   assert.match(fixture.prompt, /sealed-source/)
+  assert.equal(fixture.commit.p_claimed_at, '2026-11-16T01:00:00.123456+00:00')
+  assert.equal(fixture.commit.p_context_version, 7)
+  assert.equal(fixture.commit.p_content_hash, require('node:crypto').createHash('sha256').update('我找到了新的原始凭证，沈见微当面签收。').digest('hex'))
   const cards = fixture.commit.p_lore_cards
   assert.ok(Array.isArray(cards))
   const merged = cards.find(card => card.name === '全书连续性档案').entity_state
@@ -155,6 +159,7 @@ test('formal memory worker rejects conflicting fact updates before database comm
   assert.equal((await response.json()).failed, 1)
   assert.equal(fixture.commit, null)
   assert.equal(fixture.retry.status, 'retry')
+  assert.equal(fixture.retryFilters.locked_at, '2026-11-16T01:00:00.123456+00:00')
   assert.match(fixture.retry.last_error, /FACT_CONFLICT/)
   assert.equal(fixture.wakes.length, 1)
   assert.equal(fixture.extractionCalls, 1)
