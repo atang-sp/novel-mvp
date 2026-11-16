@@ -9,10 +9,16 @@ type LoreCard = {
   pinned?: boolean | null
 }
 
-export function serialMemoryCards(state: SerialState) {
+export function serialMemoryCards(state: SerialState, previous?: SerialState) {
+  // The atomic writer upserts supplied cards; unchanged cards already exist.
+  // Keep the complete state separately for audits and chapter snapshots.
+  const characters = new Map(previous?.characters.map(item => [item.id, item]))
+  const facts = new Map(previous?.facts.map(item => [item.key, item]))
   return [
-    ...state.characters.map(item => ({ name: item.name, aliases: item.aliases, category: 'character', content: item.role, entity_state: { source: 'memory-worker', identityId: item.id, physicalState: item.physicalState, mentalState: item.mentalState, evidence: item.evidence, stateEvidence: item.stateEvidence, aliasEvidence: item.aliasEvidence } })),
-    ...state.facts.map(item => ({ name: `事实:${item.key}`.slice(0, 100), aliases: [], category: 'rule', content: item.value, entity_state: { source: 'memory-worker', evidence: item.evidence } })),
+    ...state.characters.filter(item => JSON.stringify(item) !== JSON.stringify(characters.get(item.id)))
+      .map(item => ({ name: item.name, aliases: item.aliases, category: 'character', content: item.role, entity_state: { source: 'memory-worker', identityId: item.id, physicalState: item.physicalState, mentalState: item.mentalState, evidence: item.evidence, stateEvidence: item.stateEvidence, aliasEvidence: item.aliasEvidence } })),
+    ...state.facts.filter(item => JSON.stringify(item) !== JSON.stringify(facts.get(item.key)))
+      .map(item => ({ name: `事实:${item.key}`.slice(0, 100), aliases: [], category: 'rule', content: item.value, entity_state: { source: 'memory-worker', evidence: item.evidence } })),
   ]
 }
 

@@ -168,7 +168,7 @@ export async function POST(request: Request) {
       model: provider.model as any, system: prompts.getSystemPrompt(), prompt,
       temperature: input.temperature, headers: { 'x-opencode-session': `novel-mvp-story-${story.id}` },
       abortSignal: AbortSignal.any([request.signal, AbortSignal.timeout(55000)]),
-      maxOutputTokens: 8192, maxRetries: 0,
+      maxOutputTokens: chapterLengths[input.length].tokens, maxRetries: 0,
       onChunk: ({ chunk }) => {
         if (chunk.type === 'text-delta') {
           characters += chunk.text.length
