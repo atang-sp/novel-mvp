@@ -40,7 +40,7 @@ export async function POST(request: Request) {
   const [{ data: story, error: storyError }, { data: recentSegments, error: segmentsError }, { data: loreCards, error: loreError }] = await Promise.all([
     supabase.from('stories').select('id, premise, long_term_outline, settings, last_memory_sequence').eq('id', input.storyId).eq('user_id', user.id).single(),
     supabase.from('story_segments').select('sequence, title, content').eq('story_id', input.storyId).order('sequence', { ascending: false }).limit(3),
-    supabase.from('lore_cards').select('name, aliases, category, content, entity_state, pinned').eq('story_id', input.storyId),
+    supabase.from('lore_cards').select('name, aliases, category, content, entity_state, pinned, archived').eq('story_id', input.storyId),
   ])
   if (storyError || !story) return new Response('小说不存在或无权访问。', { status: 404 })
   if (segmentsError || loreError) return new Response('读取小说上下文失败。', { status: 500 })

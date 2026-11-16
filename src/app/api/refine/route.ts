@@ -55,7 +55,7 @@ export async function POST(request: Request) {
         const [prior, lore] = await Promise.all([
           supabase.from('story_segments').select('content').eq('story_id', parsed.data.storyId)
             .lt('sequence', parsed.data.sequence).order('sequence', { ascending: false }).limit(1),
-          supabase.from('lore_cards').select('name, aliases, category, content, entity_state, pinned').eq('story_id', parsed.data.storyId),
+          supabase.from('lore_cards').select('name, aliases, category, content, entity_state, pinned, archived').eq('story_id', parsed.data.storyId),
         ])
         if (prior.error || lore.error) return Response.json({ error: 'REFINE_CONTEXT_PENDING' }, { status: 503 })
         premise = story.premise || premise

@@ -41,7 +41,7 @@ export async function POST(request: Request) {
   if (segmentError) return new Response('读取章节失败。', { status: 500 })
   if (existing) return Response.json({ error: 'CHAPTER_ALREADY_SAVED' }, { status: 409 })
   const { data: loreCards, error: loreError } = await supabase.from('lore_cards')
-    .select('name, aliases, category, content, entity_state, pinned').eq('story_id', input.storyId)
+    .select('name, aliases, category, content, entity_state, pinned, archived').eq('story_id', input.storyId)
   if (loreError) return new Response('读取设定集失败。', { status: 500 })
 
   const settings = (story.settings || {}) as Record<string, unknown>
