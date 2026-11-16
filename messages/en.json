@@ -393,6 +393,7 @@
     "refineTargetMissing": "The returned passage could not be located uniquely. Edit it manually or review again before retrying.",
     "refineTooLarge": "This edit affects too much of the chapter. Apply suggestions paragraph by paragraph or edit manually, then review again.",
     "refineRateLimited": "Too many revision requests. Please try again shortly.",
+    "refineServerBusy": "The server is busy. Automatic revision stopped; the best draft has been kept. Please try again later.",
     "refineNoChange": "The editor returned no usable change. Edit the text manually or retry.",
     "defaultPrompt": "Move the plot forward through the characters’ actions, dialogue, and thoughts.",
     "paused": "Paused. Your text is saved here and you can continue when ready.",
