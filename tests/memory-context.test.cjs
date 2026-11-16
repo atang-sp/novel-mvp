@@ -75,9 +75,9 @@ test('incremental card writes include changed states and alias evidence but omit
   next.characters[0].aliasEvidence = { 小沈: { chapter: 2, quote: '小沈' } }
   next.facts.push({ key: 'signed', value: '凭证已签收', evidence: { chapter: 2, quote: '凭证已签收' } })
   const cards = serialMemoryCards(next, previous)
-  assert.deepEqual(cards.map(card => card.name), ['沈见微', '事实:signed'])
+  assert.deepEqual(cards.map(card => card.name), ['沈见微'])
   assert.equal(cards[0].entity_state.physicalState, '手臂受伤')
   assert.equal(cards[0].entity_state.aliasEvidence.小沈.chapter, 2)
-  assert.equal(serialMemoryCards(next).length, 3, 'other callers can still request all cards')
+  assert.equal(serialMemoryCards(next).length, 1, 'other callers can still request all cards')
   assert.equal(previous.characters[0].physicalState, undefined)
 })

@@ -2,6 +2,7 @@ export type ActivatableLoreCard = {
   name: string
   aliases: string[] | null
   pinned: boolean
+  archived?: boolean
 }
 
 export function isLoreCardActive(card: ActivatableLoreCard, searchText: string): boolean {
@@ -18,7 +19,7 @@ export function activeLorePrompt<T extends ActivatableLoreCard & { category: str
 ): string {
   const parts: string[] = []
   let size = 0
-  const active = cards.filter(card => card.name !== '全书连续性档案' && isLoreCardActive(card, searchText))
+  const active = cards.filter(card => !card.archived && card.name !== '全书连续性档案' && isLoreCardActive(card, searchText))
     .sort((left, right) => Number(right.pinned) - Number(left.pinned))
   for (const card of active) {
     const remaining = maxChars - size

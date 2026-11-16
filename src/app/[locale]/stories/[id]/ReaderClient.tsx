@@ -559,7 +559,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     try {
       for (let attempt = 0; attempt < 2; attempt++) {
         const controller = new AbortController()
-        const timeout = setTimeout(() => controller.abort(), 125000)
+        const timeout = setTimeout(() => controller.abort(), 130000)
         try {
           const res = await fetch('/api/evaluate', {
             method: 'POST',
@@ -587,7 +587,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
             console.info('[eval.retry] timeout on first attempt, retrying')
             continue
           }
-          console.error('Failed to evaluate chapter', isTimeout ? 'timeout after 125s' : e)
+          console.error('Failed to evaluate chapter', isTimeout ? 'timeout after 130s' : e)
           setEvalResult(incompleteReview(isTimeout ? t('evaluateTimeout') : t('incompleteReview')))
           setEvaluatedContent(text.trim())
           setEvaluatedSourceId(sourceId)
@@ -627,7 +627,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
           setRefineMessage(t('refineRound', { round, score: current.review.final_score }))
           const res = await fetch('/api/refine', {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
-            signal: AbortSignal.any([controller.signal, AbortSignal.timeout(125000)]),
+            signal: AbortSignal.any([controller.signal, AbortSignal.timeout(130000)]),
             body: JSON.stringify({ scope: 'chapter', storyId, sequence: draft.sequence,
               originalText: current.content, feedback: refinementFeedback(current.review), premise,
               instruction: !multiStageMarker.test(draft.prompt) && !draft.prompt.startsWith('[Multi-stage') ? draft.prompt.slice(0, 4000) : '', locale }),
@@ -665,8 +665,9 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       setRefineMessage(code === 'SOURCE_CHANGED' ? t('sourceChanged')
         : controller.signal.aborted ? t('refineCancelled')
         : code === 'TARGET_NOT_UNIQUE' ? t('refineTargetMissing')
-        : code === 'REVIEW_INCOMPLETE' ? t('refineStopped')
         : code === 'RATE_LIMITED' || code === 'AI_CONCURRENCY_LIMITED' ? t('refineRateLimited')
+        : code === 'SERVER_BUSY' || code === 'RATE_LIMIT_UNAVAILABLE' ? t('refineServerBusy')
+        : code === 'REVIEW_INCOMPLETE' || code === 'REFINE_INCOMPLETE' || code === 'REFINE_CONTEXT_PENDING' ? t('refineStopped')
         : t('refineStopped'))
     } finally {
       refinementController.current = null
@@ -1123,7 +1124,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       setSuggestionStatus(t('suggestionReviewing'))
       const reviewResponse = await fetch('/api/evaluate', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        signal: AbortSignal.timeout(125000),
+        signal: AbortSignal.timeout(130000),
         body: JSON.stringify({ storyId, locale, sequence: selectedChapter.sequence, replacementSegmentId: selectedChapter.id, text: updated }),
       })
       if (!reviewResponse.ok) throw new Error('REVIEW_INCOMPLETE')

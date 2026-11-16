@@ -64,6 +64,13 @@ export function isBetterRevision(best: EvalResult, candidate: EvalResult): boole
     (candidate.final_score > best.final_score || after < before)
 }
 
+// Errors from revise that indicate a transient service issue; the loop should skip
+// the round rather than abort the entire refinement session.
+const TRANSIENT_ERRORS = new Set([
+  'REFINE_INCOMPLETE', 'SERVER_BUSY', 'RATE_LIMIT_UNAVAILABLE',
+  'REFINE_CONTEXT_PENDING',
+])
+
 export async function refineUntilStable(initial: RefinementCandidate, options: {
   revise: (best: RefinementCandidate, round: number) => Promise<string>
   evaluate: (content: string) => Promise<EvalResult | null>
@@ -73,6 +80,7 @@ export async function refineUntilStable(initial: RefinementCandidate, options: {
   let best = initial
   let stalled = 0
   let rounds = 0
+  let transientFailures = 0
   while (best.review.needsRevision !== false && stalled < 3) {
     options.checkActive()
     rounds++
@@ -80,6 +88,14 @@ export async function refineUntilStable(initial: RefinementCandidate, options: {
     try { content = await options.revise(best, rounds) }
     catch (error) {
       if (error instanceof Error && error.message === 'NO_CHANGE') { stalled++; continue }
+      // Tolerate up to 2 transient failures (timeout, server busy, etc.) across
+      // the entire session instead of aborting immediately.
+      if (error instanceof Error && TRANSIENT_ERRORS.has(error.message) && transientFailures < 2) {
+        console.warn('[refine.transient]', { round: rounds, error: error.message, transientFailures: transientFailures + 1 })
+        transientFailures++
+        stalled++
+        continue
+      }
       throw error
     }
     options.checkActive()

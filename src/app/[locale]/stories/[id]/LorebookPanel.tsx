@@ -25,11 +25,16 @@ export type LoreCard = {
   content: string
   entity_state?: Record<string, unknown>
   pinned: boolean
+  archived: boolean
 }
 
 export default function LorebookPanel({ storyId, onClose }: { storyId: string, onClose: () => void }) {
   const t = useTranslations('LorebookPanel')
   const [cards, setCards] = useState<LoreCard[]>([])
+  const [filter, setFilter] = useState('all')
+  const [search, setSearch] = useState('')
+  const [showArchived, setShowArchived] = useState(false)
+  const [expanded, setExpanded] = useState<string[]>([])
   const [loading, setLoading] = useState(true)
   const [isAdding, setIsAdding] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
@@ -83,7 +88,7 @@ export default function LorebookPanel({ storyId, onClose }: { storyId: string, o
       aliases: aliases.split(',').map(s => s.trim()).filter(Boolean),
       category,
       content,
-      pinned: category === 'character' && pinned,
+      pinned,
     }
     const editedCard = editingId ? cards.find(c => c.id === editingId) : null
     const editedSource = cardSource(editedCard?.entity_state)
@@ -146,6 +151,22 @@ export default function LorebookPanel({ storyId, onClose }: { storyId: string, o
     if (error) { setCards(previous); setErrorMessage(t('deleteError')) }
   }
 
+  const toggleArchive = async (card: LoreCard) => {
+    setErrorMessage('')
+    const { error } = await supabase.from('lore_cards').update({ archived: !card.archived, ...(cardSource(card.entity_state) === 'ai' ? { entity_state: { ...card.entity_state, source: 'user-edited' } } : {}) }).eq('id', card.id).eq('story_id', storyId)
+    if (error) { setErrorMessage(t('saveError')); return }
+    setCards(items => items.map(item => item.id === card.id ? { ...item, archived: !item.archived, ...(cardSource(item.entity_state) === 'ai' ? { entity_state: { ...item.entity_state, source: 'user-edited' } } : {}) } : item))
+  }
+  const mergeCard = async (card: LoreCard, targetId: string) => {
+    if (!targetId || !window.confirm(t('mergeConfirm'))) return
+    const { error } = await supabase.rpc('merge_lore_cards', { p_source: card.id, p_target: targetId })
+    if (error) { setErrorMessage(t('saveError')); return }
+    const { data, error: loadError } = await supabase.from('lore_cards').select('*').eq('story_id', storyId).order('created_at', { ascending: false })
+    if (loadError) setErrorMessage(t('loadError'))
+    else setCards((data as LoreCard[]).filter(item => item.name !== '全书连续性档案'))
+  }
+  const visibleCards = cards.filter(card => !!card.archived === showArchived && (filter === 'all' || card.category === filter) && [card.name, card.content, ...(card.aliases || [])].join(' ').toLocaleLowerCase().includes(search.toLocaleLowerCase())).sort ( (a, b) => Number(b.pinned) - Number(a.pinned))
+
   return (
     <div className="fixed inset-y-0 right-0 z-50 w-full max-w-md bg-white shadow-2xl border-l flex flex-col">
       <div className="flex items-center justify-between p-4 border-b">
@@ -192,10 +213,10 @@ export default function LorebookPanel({ storyId, onClose }: { storyId: string, o
               <Label>{t('description')}</Label>
               <Textarea placeholder={t('descriptionPlaceholder')} className="h-24" value={content} onChange={e => setContent(e.target.value)} />
             </div>
-            {category === 'character' && <label className="flex items-center gap-2 text-sm text-stone-700">
+            <label className="flex items-center gap-2 text-sm text-stone-700">
               <input type="checkbox" checked={pinned} onChange={event => setPinned(event.target.checked)} />
               {t('pinnedHint')}
-            </label>}
+            </label>
             <div className="flex gap-2 justify-end">
               <Button variant="ghost" size="sm" onClick={cancelEditing}>{t('cancel')}</Button>
               <Button size="sm" onClick={handleSave} disabled={!name || !content}>{t('save')}</Button>
@@ -203,13 +224,21 @@ export default function LorebookPanel({ storyId, onClose }: { storyId: string, o
           </div>
         )}
 
+        <Input aria-label={t('search')} placeholder={t('search')} value={search} onChange={e => setSearch(e.target.value)} />
+        <div className="flex gap-2">
+          <select aria-label={t('category')} className="flex-1 rounded border p-2 text-sm" value={filter} onChange={e => setFilter(e.target.value)}>
+            <option value="all">{t('allCategories')}</option><option value="character">{t('categoryCharacter')}</option><option value="location">{t('categoryLocation')}</option><option value="item">{t('categoryItem')}</option><option value="rule">{t('categoryRule')}</option>
+          </select>
+          <Button variant="outline" onClick={() => setShowArchived(!showArchived)}>{showArchived ? t('showActive') : t('showArchived')}</Button>
+        </div>
         {loading ? (
           <div className="text-center text-sm text-stone-500 py-8">{t('loading')}</div>
         ) : cards.length === 0 && !isAdding ? (
           <div className="text-center text-sm text-stone-500 py-8">{t('empty')}<br/>{t('emptyHint')}</div>
         ) : (
           <div className="space-y-3">
-            {cards.map(card => (
+            {visibleCards.length === 0 && <p className="text-center text-sm text-stone-500 py-8">{t('noResults')}</p>}
+            {visibleCards.map(card => (
               <div key={card.id} className="bg-white p-3 rounded-lg border shadow-sm relative group">
                 <div className="flex items-start justify-between mb-2">
                   <div>
@@ -229,34 +258,28 @@ export default function LorebookPanel({ storyId, onClose }: { storyId: string, o
                     {card.aliases && card.aliases.length > 0 && (
                       <p className="text-xs text-stone-400 mt-0.5">{t('aliasPrefix')} {card.aliases.join(', ')}</p>
                     )}
-                    {card.category === 'character' && <button type="button" aria-pressed={!!card.pinned}
+                    <button type="button" aria-pressed={!!card.pinned}
                       aria-label={t(card.pinned ? 'unpinCard' : 'pinCard', { name: card.name })}
                       disabled={pinPending === card.id}
                       onClick={() => void handleTogglePin(card)}
                       className={`mt-2 inline-flex items-center gap-1 rounded px-2 py-1 text-xs ${card.pinned ? 'bg-amber-100 text-amber-900' : 'bg-stone-100 text-stone-600'}`}>
                       <Pin className="h-3 w-3" />{card.pinned ? t('pinned') : t('pin')}
-                    </button>}
+                    </button>
                   </div>
                   <div className="flex shrink-0 gap-1">
                     <Button variant="ghost" size="icon" aria-label={t('editCard', { name: card.name })} className="h-9 w-9 text-stone-700" onClick={() => startEditing(card)}><Pencil className="w-3.5 h-3.5" /></Button>
                     <Button variant="ghost" size="icon" aria-label={t('deleteCard', { name: card.name })} className="h-9 w-9 text-red-600" onClick={() => handleDelete(card.id)}><Trash2 className="w-3.5 h-3.5" /></Button>
                   </div>
                 </div>
-                <p className="text-sm text-stone-600 whitespace-pre-wrap">{card.content}</p>
-                
-                {card.entity_state && Object.keys(card.entity_state).length > 0 && (
-                  <div className="mt-3 pt-3 border-t border-stone-100">
-                    <h5 className="text-[11px] font-semibold text-stone-400 mb-2 uppercase tracking-wider">{t('stateMachine')}</h5>
-                    <div className="grid grid-cols-1 gap-1.5">
-                      {Object.entries(card.entity_state).map(([key, value]) => (
-                        <div key={key} className="flex flex-col bg-stone-50 rounded px-2 py-1.5">
-                          <span className="text-[10px] text-stone-400 font-mono mb-0.5">{key}</span>
-                          <span className="text-xs text-stone-700">{typeof value === 'string' ? value : JSON.stringify(value)}</span>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
+                <p className={`text-sm text-stone-600 whitespace-pre-wrap ${expanded.includes(card.id) ? '' : 'line-clamp-2'}`}>{card.content}</p>
+                <div className="mt-2 flex flex-wrap gap-2">
+                  <Button variant="ghost" size="sm" aria-expanded={expanded.includes(card.id)} onClick={() => setExpanded(items => items.includes(card.id) ? items.filter(id => id !== card.id) : [...items, card.id])}>{expanded.includes(card.id) ? t('collapse') : t('expand')}</Button>
+                  <Button variant="ghost" size="sm" onClick={() => void toggleArchive(card)}>{card.archived ? t('restore') : t('archive')}</Button>
+                  <select aria-label={t('mergeInto')} value="" onChange={e => void mergeCard(card, e.target.value)} className="max-w-40 rounded border text-xs">
+                    <option value="">{t('mergeInto')}</option>
+                    {cards.filter(other => other.id !== card.id && !other.archived).map(other => <option key={other.id} value={other.id}>{other.name}</option>)}
+                  </select>
+                </div>
               </div>
             ))}
           </div>
