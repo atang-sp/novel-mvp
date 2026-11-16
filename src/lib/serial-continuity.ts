@@ -56,22 +56,26 @@ export function serialPromptState(state: SerialState, chapter: number, maxChars 
     promises: [] as SerialState['promises'],
     unresolved: [] as { key: string; value: string }[],
   }
+  let contextChars = JSON.stringify(context).length
   const add = <K extends 'characters' | 'facts' | 'timeline' | 'promises' | 'unresolved'>(key: K, item: typeof context[K][number]) => {
-    const next = [...context[key], item]
-    const candidate = { ...context, [key]: next }
-    if (JSON.stringify(candidate).length <= maxChars) context[key] = next as typeof context[K]
+    // Account for one serialized item and its comma instead of serializing the
+    // whole growing context for every historical fact, including rejected ones.
+    const addedChars = JSON.stringify(item).length + Number(context[key].length > 0)
+    if (contextChars + addedChars > maxChars) return
+    context[key] = [...context[key], item] as typeof context[K]
+    contextChars += addedChars
   }
   const recent = <T extends { evidence: Evidence }>(items: T[]) =>
     [...items].sort((left, right) => right.evidence.chapter - left.evidence.chapter)
   // Unresolved obligations are the most important facts for the next chapter.
   for (const item of [...state.promises.filter(item => !item.resolvedBy)].sort((left, right) => left.dueChapter - right.dueChapter)) add('promises', item)
-  for (const item of recent(state.unresolved)) add('unresolved', { key: item.key.slice(0, 100), value: item.value.slice(0, 500) })
+  for (const item of recent(state.unresolved)) add('unresolved', { key: item.key, value: item.value.slice(0, 500) })
   for (const item of recent(state.characters)) add('characters', {
-    id: item.id.slice(0, 100), name: item.name.slice(0, 100), aliases: item.aliases.slice(0, 10).map(alias => alias.slice(0, 100)),
+    id: item.id, name: item.name.slice(0, 100), aliases: item.aliases.slice(0, 10).map(alias => alias.slice(0, 100)),
     role: item.role.slice(0, 500), physicalState: item.physicalState?.slice(0, 300), mentalState: item.mentalState?.slice(0, 300),
   })
-  for (const item of recent(state.facts)) add('facts', { key: item.key.slice(0, 100), value: item.value.slice(0, 500) })
-  for (const item of recent(state.timeline)) add('timeline', { key: item.key.slice(0, 100), value: item.value.slice(0, 500) })
+  for (const item of recent(state.facts)) add('facts', { key: item.key, value: item.value.slice(0, 500) })
+  for (const item of recent(state.timeline)) add('timeline', { key: item.key, value: item.value.slice(0, 500) })
   return context
 }
 
@@ -179,10 +183,9 @@ export function applySerialDelta(previous: SerialState, delta: SerialDelta): Ser
 
 export function serialExtractionPrompt(previous: SerialState, chapter: number, content: string): string {
   const context = serialPromptState(previous, chapter)
-  const unresolvedKeys = previous.unresolved.map(item => item.key)
-  return `仅输出 JSON，不要 Markdown。提取本章新增/兑现的事实，旧条目由程序保留无需重复。
+  return `仅输出 JSON，不要 Markdown。提取本章新增/兑现的事实，旧条目由程序保留无需重复。角色无变化时不输出；value/description 尽量在80字符内；quote 选能证明变化的最短完整原句（最多300字符），不复制整段；同一事件不跨数组重复记录。
 字段：characters[≤6] {id,name,aliases:[],role,physicalState?,mentalState?,evidence:{chapter,quote}}；facts[≤8]/timeline[≤6]/unresolved[≤6] {key,value,evidence}；promises[≤6] {id,dueChapter(正整数),description,evidence,resolvedBy?}；resolvedThreads {key,resolvedBy}；localArcResolvedBy: evidence|null；futurePlans[] {chapter,objective,beats,requiredPayoffs}。
-规则：evidence.chapter=${chapter}，quote 原样摘录本章正文。key/id 稳定。旧 facts/timeline 的 key 不得改写 value，新事件用新 key。旧承诺兑现时原样复制 id/dueChapter/description/evidence 仅加 resolvedBy，不得改 dueChapter。未来事不标完成。无法定期限的放 unresolved 不捏造 dueChapter。已完成即时行动提取为 facts 不新增过期承诺。resolvedThreads 的 key 只能来自：${JSON.stringify(unresolvedKeys)}${unresolvedKeys.length === 0 ? '（空→必须[]）' : ''}。同一事项不可同时写入 unresolved 和 resolvedThreads。本章新出现又解决的只进 facts。
+规则：evidence.chapter=${chapter}，quote 原样摘录本章正文。key/id 稳定。旧 facts/timeline 的 key 不得改写 value，新事件用新 key。旧承诺兑现时原样复制 id/dueChapter/description/evidence 仅加 resolvedBy，不得改 dueChapter。未来事不标完成。无法定期限的放 unresolved 不捏造 dueChapter。已完成即时行动提取为 facts 不新增过期承诺。resolvedThreads 的 key 只能原样来自[既有全书档案]中的 unresolved 数组，不能缩写或自造；该数组为空时必须[]。同一事项不可同时写入 unresolved 和 resolvedThreads。本章新出现又解决的只进 facts。
 [既有全书档案]\n${JSON.stringify(context)}\n[第${chapter}章正文]\n${content}`
 }
 

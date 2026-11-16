@@ -1,8 +1,8 @@
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const loadTS = require('./load-ts.cjs')
-const { appendChapterOutline, memoryLoreContext, recentOutline } = loadTS('src/lib/memory-context.ts')
-const { initialSerialState, serialPromptState } = loadTS('src/lib/serial-continuity.ts')
+const { appendChapterOutline, memoryLoreContext, recentOutline, serialMemoryCards } = loadTS('src/lib/memory-context.ts')
+const { defaultSerialState, initialSerialState, serialPromptState, serialExtractionPrompt } = loadTS('src/lib/serial-continuity.ts')
 
 test('long outlines keep every saved chapter while model input uses a bounded recent view', () => {
   const previous = `第1章：${'旧事实。'.repeat(1100)}\n第2章：签收记录`
@@ -47,4 +47,37 @@ test('explicitly skipped chapters remain visible in subsequent model context', (
   const state = defaultSerialState('我拿到凭证', '核查凭证')
   state.memorySkippedChapters = [1, 3]
   assert.deepEqual(serialPromptState(SerialStateSchema.parse(state), 4).memorySkippedChapters, [1, 3])
+})
+
+test('extraction does not append an unbounded second list of historical thread keys', () => {
+  const state = defaultSerialState('我核对凭证', '主角：林晚')
+  state.unresolved = Array.from({ length: 5000 }, (_, index) => ({
+    key: `thread-${index}-${'stable-key-'.repeat(12)}`, value: `待查线索${index}`, evidence: { chapter: index + 1, quote: '待查' },
+  }))
+  const context = serialPromptState(state, 5001)
+  const prompt = serialExtractionPrompt(state, 5001, '我核对了凭证。')
+  assert.ok(prompt.length < 14000)
+  assert.ok(context.unresolved[0].key.length > 100, 'stable keys cannot be shortened for extraction')
+  assert.equal(context.unresolved[0].key, state.unresolved[4999].key)
+  assert.ok(!prompt.includes(state.unresolved[0].key), 'unselected historical keys must not leak into the prompt')
+  assert.equal(state.unresolved.length, 5000, 'the full archive is retained')
+})
+
+test('incremental card writes include changed states and alias evidence but omit identical history', () => {
+  const previous = defaultSerialState('我核对凭证', '主角：林晚')
+  previous.characters.push({ id: 'shen', name: '沈见微', aliases: ['负责人'], role: '签收人', evidence: { chapter: 1, quote: '沈见微签收' } })
+  previous.facts.push({ key: 'sealed', value: '资料已封存', evidence: { chapter: 1, quote: '资料已封存' } })
+  const next = structuredClone(previous)
+  assert.deepEqual(serialMemoryCards(next, previous), [])
+  next.characters[0].physicalState = '手臂受伤'
+  next.characters[0].stateEvidence = { chapter: 2, quote: '手臂受伤' }
+  next.characters[0].aliases.push('小沈')
+  next.characters[0].aliasEvidence = { 小沈: { chapter: 2, quote: '小沈' } }
+  next.facts.push({ key: 'signed', value: '凭证已签收', evidence: { chapter: 2, quote: '凭证已签收' } })
+  const cards = serialMemoryCards(next, previous)
+  assert.deepEqual(cards.map(card => card.name), ['沈见微', '事实:signed'])
+  assert.equal(cards[0].entity_state.physicalState, '手臂受伤')
+  assert.equal(cards[0].entity_state.aliasEvidence.小沈.chapter, 2)
+  assert.equal(serialMemoryCards(next).length, 3, 'other callers can still request all cards')
+  assert.equal(previous.characters[0].physicalState, undefined)
 })

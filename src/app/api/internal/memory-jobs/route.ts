@@ -87,11 +87,15 @@ async function processOneJob(admin: ReturnType<typeof getSupabaseAdmin>, job: an
     // Capture the version before reading dependent rows, just like chapter review.
     const { data: story, error: storyError } = await admin.from('stories').select('premise, long_term_outline, last_memory_sequence, settings, review_context_version').eq('id', job.story_id).single()
     if (storyError || !story) throw new Error('Memory source data is missing')
-    const [{ data: segment, error: segmentError }, { data: lore, error: loreError }] = await Promise.all([
+    const [{ data: segment, error: segmentError }, { data: lore, error: loreError }, { data: earlier, error: earlierError }] = await Promise.all([
       admin.from('story_segments').select('id, content, sequence').eq('id', job.segment_id).eq('story_id', job.story_id).single(),
-      admin.from('lore_cards').select('name, aliases, category, content, entity_state, pinned').eq('story_id', job.story_id),
+      // Generated cards duplicate serialState; exclude them before transferring rows.
+      admin.from('lore_cards').select('name, aliases, category, content, pinned').eq('story_id', job.story_id)
+        .neq('name', '全书连续性档案').or('entity_state->>source.is.null,entity_state->>source.neq.memory-worker')
+        .order('pinned', { ascending: false, nullsFirst: false }).order('id').limit(64),
+      admin.from('story_segments').select('content').eq('story_id', job.story_id).lt('sequence', job.sequence).order('sequence', { ascending: false }).limit(1),
     ])
-    if (segmentError || loreError || !segment) throw new Error('Memory source data is missing')
+    if (segmentError || loreError || earlierError || !segment) throw new Error('Memory source data is missing')
     if (segment.sequence !== story.last_memory_sequence + 1) throw new Error('Out-of-order memory job')
 
     const settings = story.settings as Record<string, unknown>
@@ -100,8 +104,6 @@ async function processOneJob(admin: ReturnType<typeof getSupabaseAdmin>, job: an
     if (priorState.themeDirectives.length === 0 && story.premise) {
       priorState.themeDirectives = extractThemeDirectives(story.premise)
     }
-    const { data: earlier, error: earlierError } = await admin.from('story_segments').select('content').eq('story_id', job.story_id).lt('sequence', segment.sequence).order('sequence', { ascending: false }).limit(1)
-    if (earlierError) throw new Error('Earlier chapters unavailable')
     const priorContent = earlier?.[0]?.content || ''
     const preflight = inspectChapter(segment.content, priorState, segment.sequence, priorContent ? [priorContent] : [])
     if (preflight.some(item => item.blocking)) throw new Error(`Continuity blocked: ${JSON.stringify(preflight)}`)
@@ -113,17 +115,20 @@ async function processOneJob(admin: ReturnType<typeof getSupabaseAdmin>, job: an
     const prompt = `[近期大纲]\n${recentOutline(story.long_term_outline) || '无'}\n[用户设定卡]\n${memoryLoreContext(lore || [])}\n${serialExtractionPrompt(priorState, segment.sequence, segment.content)}${job.last_error ? `\n[上次提取失败，必须修正]\n${String(job.last_error).slice(0, 500)}` : ''}`
     let lastRawText = ''
     const extractDelta = async (repairError?: Error) => {
+      const callStartedAt = Date.now()
+      const callPrompt = repairError ? `${prompt}\n[JSON 格式校验失败，请重新提取一次]\n${repairError.message.slice(0, 2000)}\n每个新增或更新条目必须包含规定的 evidence 对象，quote 必须来自本章正文；未变化的旧条目不要重复输出。` : prompt
       const extraction = await throttledGenerateText({
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         model: provider.model as any,
-        system: '你是小说事实编辑。仅输出与指定字段一致的 JSON 对象，不要解释或 Markdown。先阅读既有大纲、记忆和全书档案；旧事实在没有正文证据推翻时保留。',
-        prompt: repairError ? `${prompt}\n[JSON 格式校验失败，请重新提取一次]\n${repairError.message.slice(0, 2000)}\n每个新增或更新条目必须包含规定的 evidence 对象，quote 必须来自本章正文；未变化的旧条目不要重复输出。` : prompt,
+        system: '你是小说事实编辑。仅输出本章变化的精简 JSON，不要解释或 Markdown。旧事实由程序保留，不得重复输出全书记忆；只提取有正文证据的新增事实和状态变化。',
+        prompt: callPrompt,
         abortSignal: extractionSignal,
         maxOutputTokens: 3000,
         maxRetries: 1,
       })
       lastRawText = extraction.text
-      console.info('[ai.memory.finish]', { jobId: job.id, provider: provider.provider, model: provider.modelName, repair: !!repairError, elapsedMs: Date.now() - extractionStartedAt, finishReason: extraction.finishReason, usage: extraction.usage })
+      console.info('[ai.memory.finish]', { jobId: job.id, provider: provider.provider, model: provider.modelName, repair: !!repairError, elapsedMs: Date.now() - extractionStartedAt, durationMs: Date.now() - callStartedAt, promptChars: callPrompt.length, outputChars: extraction.text.length, finishReason: extraction.finishReason, usage: extraction.usage })
+      if (extraction.finishReason === 'length') throw new Error('Memory extraction output truncated; return only concise chapter changes')
       return SerialDeltaSchema.parse(normalizeSerialDeltaShape(parseJsonObject(extraction.text)))
     }
     let parsedDelta
@@ -153,6 +158,7 @@ async function processOneJob(admin: ReturnType<typeof getSupabaseAdmin>, job: an
     }
     const extractionMs = Date.now() - extractionStartedAt
     phase = 'validation'
+    const validationStartedAt = Date.now()
     const delta = discardUnsupportedDelta(
       canonicalizeSerialDelta(parsedDelta, segment.sequence, segment.content),
       priorState, segment.sequence, segment.content)
@@ -161,7 +167,7 @@ async function processOneJob(admin: ReturnType<typeof getSupabaseAdmin>, job: an
     const chapterIssues = auditSerialChapter(merged.state, segment.sequence, segment.content, priorContent)
     if (chapterIssues.some(item => item.blocking)) throw new Error(`Book audit blocked: ${JSON.stringify(chapterIssues.filter(item => item.blocking))}`)
     const loreCards = [
-      ...serialMemoryCards(merged.state),
+      ...serialMemoryCards(merged.state, priorState),
       { name: '全书连续性档案', aliases: [], category: 'rule', content: '全书叙述人称、角色身份、时间线、承诺与逐章计划。', entity_state: merged.state },
     ]
     const updatedOutline = appendChapterOutline(story.long_term_outline, segment.sequence, delta.facts.map(item => item.value))
@@ -182,7 +188,7 @@ async function processOneJob(admin: ReturnType<typeof getSupabaseAdmin>, job: an
       p_context_version: story.review_context_version,
     })
     if (commitError) throw new Error(`Atomic commit failed: ${commitError.message}`)
-    console.info('[memory.job.completed]', { jobId: job.id, sourceMs: extractionStartedAt - jobStart, extractionMs, commitMs: Date.now() - commitStartedAt, totalMs: Date.now() - jobStart })
+    console.info('[memory.job.completed]', { jobId: job.id, sourceMs: extractionStartedAt - jobStart, extractionMs, mergeMs: commitStartedAt - validationStartedAt, commitMs: Date.now() - commitStartedAt, totalMs: Date.now() - jobStart, cardWrites: loreCards.length })
     return true
   } catch (error) {
     const message = error instanceof Error ? error.message.slice(0, 500) : 'unknown error'

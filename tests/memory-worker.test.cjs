@@ -3,7 +3,7 @@ const assert = require('node:assert/strict')
 const loadTS = require('./load-ts.cjs')
 const { initialSerialState } = loadTS('src/lib/serial-continuity.ts')
 
-function workerFixture(delta) {
+function workerFixture(delta, { finishReason = 'stop' } = {}) {
   const plans = Array.from({ length: 5 }, (_, index) => ({ chapter: index + 1, objective: `目标${index + 1}`, beats: ['核对凭证'], requiredPayoffs: [] }))
   const state = initialSerialState('first', '林晚', '完成书面更正', plans)
   state.lastReviewedChapter = 1
@@ -19,6 +19,7 @@ function workerFixture(delta) {
   let extractionCalls = 0
   let claimCalls = 0
   const wakes = []
+  const queries = []
   const admin = {
     rpc: async (name, args) => {
       if (name === 'claim_memory_job') {
@@ -32,9 +33,12 @@ function workerFixture(delta) {
     },
     from: table => {
       const filters = {}
+      const trace = { table, filters }
+      queries.push(trace)
       const query = {
-        select() { return this }, eq(key, value) { filters[key] = value; return this },
-        lt() { return this }, order() { return this }, limit() { return this },
+        select(columns) { trace.columns = columns; return this }, eq(key, value) { filters[key] = value; return this },
+        neq(key, value) { trace.exclude = [key, value]; return this }, or(value) { trace.or = value; return this },
+        lt() { return this }, order() { return this }, limit(value) { trace.limit = value; return this },
         single: async () => ({ data: table === 'stories' ? story : table === 'story_segments' ? segment : null, error: null }),
         then(resolve, reject) {
           const data = table === 'generation_requests' ? [] : table === 'lore_cards' ? lore : table === 'story_segments' ? [{ content: '原始数据已经封存。' }] : null
@@ -51,12 +55,12 @@ function workerFixture(delta) {
       const response = Array.isArray(delta) ? delta[Math.min(extractionCalls, delta.length - 1)] : delta
       extractionCalls++
       if (response instanceof Error) throw response
-      return { text: typeof response === 'string' ? response : JSON.stringify(response) }
+      return { text: typeof response === 'string' ? response : JSON.stringify(response), finishReason }
     } },
     '@/lib/supabase-admin': { getSupabaseAdmin: () => admin },
     '@/lib/ai-provider': { getAiModel: async () => ({ model: {} }) },
   })
-  return { POST, state, story, lore, get prompt() { return prompt }, get commit() { return commit }, get retry() { return retry }, get extractionCalls() { return extractionCalls }, get retryFilters() { return retryFilters }, wakes }
+  return { POST, state, story, lore, queries, get prompt() { return prompt }, get commit() { return commit }, get retry() { return retry }, get extractionCalls() { return extractionCalls }, get retryFilters() { return retryFilters }, wakes }
 }
 
 async function runWorker(fixture) {
@@ -88,7 +92,9 @@ test('formal memory worker reads prior outline and lore, then retains old facts 
   assert.equal(merged.lastReviewedChapter, 2)
   assert.ok(merged.facts.some(item => item.key === 'sealed-source' && item.value === '原始数据已经封存'))
   assert.ok(merged.facts.some(item => item.key === 'new-voucher'))
-  assert.ok(cards.some(card => card.name === '事实:sealed-source' && card.content === '原始数据已经封存'))
+  assert.ok(!cards.some(card => card.name === '事实:sealed-source'), 'unchanged cards must not be rewritten')
+  assert.ok(cards.some(card => card.name === '事实:new-voucher'))
+  assert.equal(cards.length, 2, 'only the new fact and the full state snapshot are written')
   assert.match(fixture.commit.p_updated_outline, /旧大纲：原始数据已经封存/)
   assert.match(fixture.commit.p_updated_outline, /新凭证已由沈见微签收/)
 })
@@ -226,4 +232,37 @@ test('memory extraction specifies numeric deadlines and keeps malformed promises
   assert.match(fixture.prompt, /dueChapter.*正整数/)
   assert.match(fixture.prompt, /无法定期限.*unresolved/)
   assert.match(fixture.retry.last_error, /dueChapter/)
+})
+
+test('worker fetches only a bounded set of manual cards, excluding the full archive in the database', async () => {
+  const fixture = workerFixture({})
+  assert.equal((await runWorker(fixture)).status, 200)
+  const query = fixture.queries.find(query => query.table === 'lore_cards')
+  assert.deepEqual(query.exclude, ['name', '全书连续性档案'])
+  assert.equal(query.or, 'entity_state->>source.is.null,entity_state->>source.neq.memory-worker')
+  assert.equal(query.limit, 64)
+  assert.doesNotMatch(query.columns, /entity_state/)
+  assert.equal(fixture.commit.p_lore_cards.length, 1)
+})
+
+test('worker keeps long book history in the snapshot without rewriting its fact cards', async () => {
+  const fixture = workerFixture({})
+  for (let index = 0; index < 3000; index++) {
+    fixture.state.facts.push({ key: `historical-${index}`, value: '封存资料保持不变', evidence: { chapter: 1, quote: '原始数据已经封存' } })
+    fixture.state.unresolved.push({ key: `old-thread-${index}`, value: '等待核实的旧线索', evidence: { chapter: 1, quote: '原始数据已经封存' } })
+  }
+  assert.equal((await runWorker(fixture)).status, 200)
+  assert.ok(fixture.prompt.length < 15000)
+  assert.equal(fixture.commit.p_lore_cards.length, 1)
+  const saved = fixture.commit.p_lore_cards[0].entity_state
+  assert.equal(saved.facts.length, 3001)
+  assert.equal(saved.unresolved.length, 3000)
+})
+
+test('worker never commits truncated extraction even if its JSON happens to parse', async () => {
+  const fixture = workerFixture({}, { finishReason: 'length' })
+  assert.equal((await runWorker(fixture)).status, 500)
+  assert.equal(fixture.commit, null)
+  assert.equal(fixture.retry.status, 'retry')
+  assert.match(fixture.retry.last_error, /output truncated/)
 })

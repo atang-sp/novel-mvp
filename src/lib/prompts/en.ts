@@ -45,16 +45,10 @@ Please strictly adhere to the following core creation guidelines:
   },
 
   buildGenerationPrompt({ premise, longTermOutline, loreText, priorText, instruction, continuation, variantInstruction, sequence, lengthRange, storyLength }) {
-    let finalLengthRange = lengthRange;
-    let lengthNote = '';
-    
-    if (storyLength === 'short') {
-      lengthNote = 'This is a short story, please get straight to the point and streamline the world-building.';
-      finalLengthRange = 'approx. 2000 words';
-    } else {
-      lengthNote = 'This is a long novel, please focus on detailed world-building and setup.';
-      finalLengthRange = 'approx. 5000-8000 words';
-    }
+    const lengthNote = storyLength === 'short'
+      ? 'This is a short story, please get straight to the point and streamline the world-building.'
+      : 'This is a long novel, please focus on detailed world-building and setup.';
+
     return `[Worldview & Initial Premise]\n${premise || 'None'}
 
 [Long-term Outline]\n${longTermOutline || 'None'}
@@ -69,7 +63,7 @@ ${continuation ? `[Already Generated Text for this Chapter]\n${continuation}\nCo
 
 ${variantInstruction}
 ${lengthNote}
-Write only Chapter ${sequence}. Length should be: ${finalLengthRange}. Focus on advancing one main scene. Strictly implement the creation guidelines: maintain realistic anchors, strict causal logic, the 3-stage psychological shift, and restrained cold, short sentences. Stick to the non-sexual disciplinary theme.`
+Write only Chapter ${sequence}. Length should be: ${lengthRange}. Focus on advancing one main scene. Plan your pacing so the final 20% of the budget wraps up the scene naturally. The output MUST end with a complete paragraph and a natural scene conclusion — never cut off mid-dialogue, mid-action, or mid-climax. Strictly implement the creation guidelines: maintain realistic anchors, strict causal logic, the 3-stage psychological shift, and restrained cold, short sentences. Stick to the non-sexual disciplinary theme.`
   },
 
 
@@ -79,19 +73,19 @@ Write only Chapter ${sequence}. Length should be: ${finalLengthRange}. Focus on 
 
     if (isShort) {
       if (stage === 1) {
-        stageInstruction = '[Stage 1: Setup and hidden tension]\nStreamline the world-building, jump straight to the point. Show authority and hidden guilt/fear without actual punishment. STRICT RULE: Stop immediately. No hitting or stripping allowed.';
+        stageInstruction = '[Stage 1: Setup and hidden tension]\nStreamline the world-building, jump straight to the point. Show authority and hidden guilt/fear without actual punishment. STRICT RULE: Stop immediately. No hitting or stripping allowed.\n[PACING] Wrap up this stage naturally within the word budget. End with a complete paragraph — never cut off mid-dialogue or mid-action.';
       } else if (stage === 2) {
-        stageInstruction = '[Stage 2: Confrontation and breakdown]\nLies are exposed. The protagonist tries to resist but breaks down. STRICT RULE: Still no hitting, but high pressure physical contact (e.g. holding shoulder) is allowed. Stop immediately.';
+        stageInstruction = '[Stage 2: Confrontation and breakdown]\nLies are exposed. The protagonist tries to resist but breaks down. STRICT RULE: Still no hitting, but high pressure physical contact (e.g. holding shoulder) is allowed. Stop immediately.\n[PACING] Wrap up this stage naturally within the word budget. End with a complete paragraph — never cut off mid-dialogue or mid-action.';
       } else if (stage === 3) {
-        stageInstruction = '[Stage 3: Punishment]\nExecute the punishment strictly with logical physical details, cold tone, and extreme shame. Release the built-up tension.';
+        stageInstruction = '[Stage 3: Punishment]\nExecute the punishment strictly with logical physical details, cold tone, and extreme shame. Release the built-up tension.\n[PACING] Wrap up this stage naturally within the word budget. End with a complete paragraph — never cut off mid-action or mid-dialogue.';
       }
     } else {
       if (stage === 1) {
-        stageInstruction = '[Stage 1: World-building and daily life]\nBuild a realistic setting and show the protagonist\'s daily life. As the first chapter of a long novel, STRICT RULE: No hitting or stripping allowed. Just set up the background and characters.';
+        stageInstruction = '[Stage 1: World-building and daily life]\nBuild a realistic setting and show the protagonist\'s daily life. As the first chapter of a long novel, STRICT RULE: No hitting or stripping allowed. Just set up the background and characters.\n[PACING] Wrap up this stage naturally within the word budget. End with a complete paragraph — never cut off mid-dialogue or mid-scene.';
       } else if (stage === 2) {
-        stageInstruction = '[Stage 2: Authority and tension]\nIntroduce the dominator naturally, showing absolute authority. The protagonist may feel fear or harbor illusions. STRICT RULE: No hitting. Focus on psychological pressure in daily interactions.';
+        stageInstruction = '[Stage 2: Authority and tension]\nIntroduce the dominator naturally, showing absolute authority. The protagonist may feel fear or harbor illusions. STRICT RULE: No hitting. Focus on psychological pressure in daily interactions.\n[PACING] Wrap up this stage naturally within the word budget. End with a complete paragraph — never cut off mid-dialogue or mid-action.';
       } else if (stage === 3) {
-        stageInstruction = '[Stage 3: Rules and foreshadowing]\nEstablish the rules through a small incident; lay the groundwork for a future mistake. Leave suspense. STRICT RULE: No stripping or physical punishment here. End with a sense of impending storm.';
+        stageInstruction = '[Stage 3: Rules and foreshadowing]\nEstablish the rules through a small incident; lay the groundwork for a future mistake. Leave suspense. STRICT RULE: No stripping or physical punishment here. End with a sense of impending storm.\n[PACING] Wrap up this stage naturally within the word budget. End with a complete paragraph and suspense — never cut off mid-dialogue or mid-scene.';
       }
     }
     return `[World & Characters]\n${premise}\n\n[Author Request]\n${instruction}\n\n${context ? `[Previous context]\n${context}\n\nContinue smoothly.` : ''}\n\n${stageInstruction}`;
