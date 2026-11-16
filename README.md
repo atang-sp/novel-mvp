@@ -45,7 +45,9 @@ npm run bootstrap -- --admin-email owner@example.com --invite-count 10 --credits
 - `/api/generate` 只接收结构化指令；设定、最近章节和 Lorebook 由服务端读取。
 - 每次生成以 UUID `requestId` 原子预留额度；账本不可变，重复请求不重复扣费，零输出最多退款一次。
 - `/api/gacha/start` 在任何模型请求开始前一次性预留 3 点，并签发三个受限子请求。
-- 正式保存章节后由数据库触发器在同一事务中创建唯一 `memory_jobs`；保存操作会立即唤起记忆 worker，Supabase Cron 每分钟补偿到期重试和未处理任务（需应用 `20261115000000_reduce_memory_retry_latency.sql`）。worker 按章节顺序领取并最多重试 5 次；记忆落库通过 `commit_memory_job` RPC 一次性原子完成（Lorebook + 章节标题 + 长期大纲 + 任务状态），任一步失败整体回滚。页面会区分章节已提交、记忆更新中和记忆更新完成。
+- 正式保存或改写章节后会立即唤起记忆 worker；数据库在同一事务中创建或重排唯一 `memory_jobs`，Supabase Cron 每分钟补偿未处理任务（需应用 `20261115000000_reduce_memory_retry_latency.sql`）。worker 按章节顺序领取并最多重试 5 次；通过 `commit_claimed_memory_job` 核对领取时间、正文指纹和上下文版本，再原子写入 Lorebook、章节标题、长期大纲和任务状态。过期 worker 无法提交或更改新任务的重试状态。页面会区分章节已提交、记忆更新中和记忆更新完成。
+- 质检通过凭据绑定正文与上下文版本；修改原始设定、设定卡、连续性状态或记忆进度会使旧凭据失效，评审期间发生变化也不会签发通过凭据。复核旧章使用前章快照中的记忆，逐段阻断意见会阻止保存。
+- 明确确认跳过失败记忆后，会同步推进连续性游标并保留历史快照；`memorySkippedChapters` 记录未提取的章节并传给后续模型，避免把它们当作已有事实。跳过较早章节后仍需等待其余章节的记忆处理。
 - 长期大纲完整保存；模型调用只选取近期大纲和有预算的连载事实、用户设定卡。修改较新的章节时，即使旧大纲在历史版本中已截断，也会保留能够恢复的前章摘要。
 - `rate_limits` 仅保留两天窗口记录，Supabase Cron 每日清理过期数据。
 - 草稿暂存使用 revision compare-and-swap；只有同一草稿的正文发生分叉时才显示版本选择界面。界面称为“当前版本”和“另一版本”；用户选择前不覆盖任何版本。正式保存会把草稿提交为章节，并自动启动记忆更新。
@@ -55,6 +57,7 @@ npm run bootstrap -- --admin-email owner@example.com --invite-count 10 --credits
 ## Vercel / Supabase 部署
 
 1. 新建独立 Supabase 项目，从空库执行 `supabase db push`。
+   已有项目须先应用 `20261116001000_guard_memory_claim_commit.sql` 和 `20261116002000_bind_reviews_to_context.sql`，再部署本次应用代码；迁移会使旧质检凭据失效，待保存草稿需要重新质检。
    Web 应用的构建与运行环境需使用 Node.js 22.14 或更新版本；已有 Vercel 项目也需核对 Node.js Version 设置。
 2. 在 Vercel 配置 `.env.example` 中的所有必要变量；不要设置数据库中的 API Key。
 3. 在 Vercel 设置随机的 `CRON_SECRET`，并确认生产域名。

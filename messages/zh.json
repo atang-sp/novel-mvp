@@ -391,6 +391,7 @@
     "suggestionSaveFailed": "新正文已通过复核，但保存未成功；原文仍保留，请重试。",
     "savingInProgress": "正在保存中，请稍候再试。",
     "refineTargetMissing": "主编返回的原文片段无法唯一定位，请手动修改或重新质检后重试。",
+    "refineTooLarge": "本次修复涉及的原文范围过大，请逐段采纳修改建议或手动修改后重新质检。",
     "refineRateLimited": "修复请求过于频繁，请稍后重试。",
     "refineNoChange": "主编没有给出有效改动，请手动修改或重试。",
     "defaultPrompt": "继续推进剧情，刻画人物的动作、对话和心理。",

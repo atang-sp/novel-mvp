@@ -215,13 +215,13 @@ export async function wakeStuckMemoryJob(storyId: string, sequence: number) {
     await admin.from('memory_jobs').update({
       status: 'retry', attempts: 0, locked_at: null, last_error: null,
       next_attempt_at: new Date().toISOString(), updated_at: new Date().toISOString(),
-    }).eq('id', job.id)
+    }).eq('id', job.id).eq('status', 'failed')
   } else if (job.status === 'running' && job.locked_at && Date.now() - new Date(job.locked_at).getTime() > 3 * 60 * 1000) {
     const nextStatus = Number(job.attempts) >= 5 ? 'failed' : 'retry'
     await admin.from('memory_jobs').update({
       status: nextStatus, locked_at: null, last_error: 'Reclaimed by user wake',
       next_attempt_at: new Date().toISOString(), updated_at: new Date().toISOString(),
-    }).eq('id', job.id).eq('status', 'running')
+    }).eq('id', job.id).eq('status', 'running').eq('locked_at', job.locked_at)
     if (nextStatus === 'failed') return { status: 'failed' as const }
   }
   await wakeMemoryWorker()
@@ -278,6 +278,7 @@ export async function replaceSavedSegment(storyId: string, segmentId: string, ex
   refreshSavedStory(storyId)
   try { revalidatePath(`/share/${storyId}`) }
   catch (error) { console.error('[chapter.selection-rewrite.revalidate]', error instanceof Error ? error.message : 'cache refresh failed') }
+  await wakeMemoryWorker()
   const saved = data as { segment_id: string; updated_content: string; segment_sequence: number }
   return { id: saved.segment_id, content: saved.updated_content, sequence: saved.segment_sequence }
 }

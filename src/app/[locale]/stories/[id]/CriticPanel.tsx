@@ -3,8 +3,9 @@
 import React, { useState } from 'react'
 import { AlertTriangle, CheckCircle2, XCircle, RotateCcw, ChevronDown, ChevronUp, Wand2, ShieldAlert, BookOpen, Flame, Check, ChevronRight, Copy, Save } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import type { EvalResult } from '@/lib/eval-judge'
-import { useTranslations } from 'next-intl'
+import { checkNeedsRevision, type EvalResult } from '@/lib/eval-judge'
+import { reviewReportText } from '@/lib/review-report'
+import { useLocale, useTranslations } from 'next-intl'
 
 interface CriticPanelProps {
   evalReport: EvalResult | null
@@ -46,6 +47,9 @@ export default function CriticPanel({
   theme = 'paper'
 }: CriticPanelProps) {
   const t = useTranslations('CriticPanel')
+  const tReader = useTranslations('Reader')
+  const locale = useLocale()
+  const [copyStatus, setCopyStatus] = useState<'copied' | 'copyFailed' | null>(null)
   const [showAllRules, setShowAllRules] = useState(false)
   const [isMinimized, setIsMinimized] = useState(false)
   const isNight = theme === 'night'
@@ -73,33 +77,18 @@ export default function CriticPanel({
 
   const finalScore = evalReport?.final_score ?? 0
   const isIncomplete = evalReport?.reviewStatus !== 'complete'
-  const isPassing = evalReport?.reviewStatus === 'complete' && finalScore >= 85 && !evalReport?.needsRevision
+  const isPassing = evalReport?.reviewStatus === 'complete' && !checkNeedsRevision(evalReport) && !evalReport.needsRevision
   const violations = (evalReport?.evaluations || []).filter(e => e.violated)
   const passings = (evalReport?.evaluations || []).filter(e => !e.violated)
 
 
-  const handleExport = () => {
+  const handleExport = async () => {
     if (!evalReport) return
-    let text = `# 质检报告 (分数: ${finalScore})\n\n`
-    if (evalReport.feedback) text += `## 主编评语\n${evalReport.feedback}\n\n`
-    if (violations.length) {
-      text += `## 扣分红线\n`
-      violations.forEach(v => text += `- [${translateRule(v.rule)}] -${v.deduction}分: ${v.detail}\n`)
-      text += '\n'
-    }
-    if (evalReport.paragraphComments && evalReport.paragraphComments.length > 0) {
-      text += `## 逐段修复建议\n`
-      ;[...evalReport.paragraphComments].sort((a, b) => a.paragraph - b.paragraph).forEach(c => {
-        text += `### 第 ${c.paragraph} 段 (${c.severity})\n`
-        if (c.quote) text += `> 原文: “${c.quote}”\n`
-        text += `**问题**: ${c.issue}\n`
-        text += `**修改建议**: ${c.suggestion}\n\n`
-      })
-    }
-    navigator.clipboard.writeText(text)
-    alert('修复意见已复制到剪贴板，方便使用其他工具迭代！')
+    try {
+      await navigator.clipboard.writeText(reviewReportText(evalReport, locale))
+      setCopyStatus('copied')
+    } catch { setCopyStatus('copyFailed') }
   }
-
 
   const translateRule = (rule: string) => {
     switch (rule) {
@@ -188,6 +177,8 @@ export default function CriticPanel({
       </div>
 
       {isRefining && onStopRefine && <Button variant="outline" className="mx-5 my-3" onClick={onStopRefine}>{stopRefineLabel}</Button>}
+
+      {copyStatus && <p role={copyStatus === 'copyFailed' ? 'alert' : 'status'} className="px-5 py-2 text-xs">{tReader(copyStatus)}</p>}
 
       {/* Evaluating Skeleton */}
       {isEvaluating && (

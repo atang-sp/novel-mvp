@@ -1,9 +1,10 @@
+import { createHash } from 'node:crypto'
 import { getSupabaseAdmin } from '@/lib/supabase-admin'
 import { getAiModel } from '@/lib/ai-provider'
 import { throttledGenerateText } from '@/lib/ai-throttle'
 import { applySerialDelta, auditSerialChapter, canonicalizeSerialDelta, defaultSerialState, discardUnsupportedDelta, extractThemeDirectives, inspectChapter, mergeSerialState, normalizeSerialDeltaShape, parseJsonObject, serialExtractionPrompt, SerialDeltaSchema, SerialStateSchema } from '@/lib/serial-continuity'
 import { hasEarlierParagraph } from '@/lib/paragraph-summary'
-import { appendChapterOutline, memoryLoreContext, recentOutline } from '@/lib/memory-context'
+import { appendChapterOutline, memoryLoreContext, recentOutline, serialMemoryCards } from '@/lib/memory-context'
 import { ZodError } from 'zod'
 
 export const runtime = 'nodejs'
@@ -83,12 +84,14 @@ async function processOneJob(admin: ReturnType<typeof getSupabaseAdmin>, job: an
   console.info('[memory.job.started]', { jobId: job.id, sequence: job.sequence, attempt: job.attempts, offsetMs: jobStart - invocationStart })
 
   try {
-    const [{ data: story, error: storyError }, { data: segment, error: segmentError }, { data: lore, error: loreError }] = await Promise.all([
-      admin.from('stories').select('premise, long_term_outline, last_memory_sequence, settings').eq('id', job.story_id).single(),
+    // Capture the version before reading dependent rows, just like chapter review.
+    const { data: story, error: storyError } = await admin.from('stories').select('premise, long_term_outline, last_memory_sequence, settings, review_context_version').eq('id', job.story_id).single()
+    if (storyError || !story) throw new Error('Memory source data is missing')
+    const [{ data: segment, error: segmentError }, { data: lore, error: loreError }] = await Promise.all([
       admin.from('story_segments').select('id, content, sequence').eq('id', job.segment_id).eq('story_id', job.story_id).single(),
       admin.from('lore_cards').select('name, aliases, category, content, entity_state, pinned').eq('story_id', job.story_id),
     ])
-    if (storyError || segmentError || loreError || !story || !segment) throw new Error('Memory source data is missing')
+    if (segmentError || loreError || !segment) throw new Error('Memory source data is missing')
     if (segment.sequence !== story.last_memory_sequence + 1) throw new Error('Out-of-order memory job')
 
     const settings = story.settings as Record<string, unknown>
@@ -158,8 +161,7 @@ async function processOneJob(admin: ReturnType<typeof getSupabaseAdmin>, job: an
     const chapterIssues = auditSerialChapter(merged.state, segment.sequence, segment.content, priorContent)
     if (chapterIssues.some(item => item.blocking)) throw new Error(`Book audit blocked: ${JSON.stringify(chapterIssues.filter(item => item.blocking))}`)
     const loreCards = [
-      ...merged.state.characters.map(item => ({ name: item.name, aliases: item.aliases, category: 'character', content: item.role, entity_state: { source: 'memory-worker', identityId: item.id, physicalState: item.physicalState, mentalState: item.mentalState, evidence: item.evidence, stateEvidence: item.stateEvidence, aliasEvidence: item.aliasEvidence } })),
-      ...merged.state.facts.map(item => ({ name: `事实:${item.key}`.slice(0, 100), aliases: [], category: 'rule', content: item.value, entity_state: { source: 'memory-worker', evidence: item.evidence } })),
+      ...serialMemoryCards(merged.state),
       { name: '全书连续性档案', aliases: [], category: 'rule', content: '全书叙述人称、角色身份、时间线、承诺与逐章计划。', entity_state: merged.state },
     ]
     const updatedOutline = appendChapterOutline(story.long_term_outline, segment.sequence, delta.facts.map(item => item.value))
@@ -167,7 +169,7 @@ async function processOneJob(admin: ReturnType<typeof getSupabaseAdmin>, job: an
 
     phase = 'commit'
     const commitStartedAt = Date.now()
-    const { error: commitError } = await admin.rpc('commit_memory_job', {
+    const { error: commitError } = await admin.rpc('commit_claimed_memory_job', {
       p_job_id: job.id,
       p_story_id: job.story_id,
       p_segment_id: job.segment_id,
@@ -175,6 +177,9 @@ async function processOneJob(admin: ReturnType<typeof getSupabaseAdmin>, job: an
       p_chapter_title: chapterTitle,
       p_updated_outline: updatedOutline,
       p_expected_sequence: segment.sequence,
+      p_claimed_at: job.locked_at,
+      p_content_hash: createHash('sha256').update(segment.content).digest('hex'),
+      p_context_version: story.review_context_version,
     })
     if (commitError) throw new Error(`Atomic commit failed: ${commitError.message}`)
     console.info('[memory.job.completed]', { jobId: job.id, sourceMs: extractionStartedAt - jobStart, extractionMs, commitMs: Date.now() - commitStartedAt, totalMs: Date.now() - jobStart })
@@ -186,7 +191,7 @@ async function processOneJob(admin: ReturnType<typeof getSupabaseAdmin>, job: an
     const { error: retryError } = await admin.from('memory_jobs').update({
       status: terminal ? 'failed' : 'retry', locked_at: null, last_error: message,
       next_attempt_at: new Date(Date.now() + delaySeconds * 1000).toISOString(), updated_at: new Date().toISOString(),
-    }).eq('id', job.id).eq('status', 'running')
+    }).eq('id', job.id).eq('status', 'running').eq('locked_at', job.locked_at)
     if (retryError) console.error('[memory.retry.failed]', { jobId: job.id, error: retryError.message })
     console.error('[memory.job.failed]', { jobId: job.id, attempt: job.attempts, phase, totalMs: Date.now() - jobStart, retryDelaySeconds: terminal ? null : delaySeconds, error: message })
     return false

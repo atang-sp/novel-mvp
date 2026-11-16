@@ -12,10 +12,10 @@ async function evaluate(modelResult, content = chapter, locale = 'zh', options =
   const { initialSerialState } = loadTS('src/lib/serial-continuity.ts')
   const from = name => {
     const result = { data: name === 'stories'
-      ? { premise: '', settings: { serialState: initialSerialState('first', '林晚', '完成核对', Array.from({length: 5}, (_, index) => ({...plan, chapter: index + 1, objective: index === 0 ? plan.objective : `核对第${index + 1}份材料`}))) }, last_memory_sequence: 0 }
+      ? { premise: '', settings: { serialState: initialSerialState('first', '林晚', '完成核对', Array.from({length: 5}, (_, index) => ({...plan, chapter: index + 1, objective: index === 0 ? plan.objective : `核对第${index + 1}份材料`}))) }, last_memory_sequence: 0, review_context_version: 7 }
       : [], error: null }
     const query = { then: resolve => Promise.resolve(result).then(resolve) }
-    for (const method of ['select', 'eq', 'lt', 'order', 'limit', 'single']) query[method] = () => query
+    for (const method of ['select', 'eq', 'lt', 'order', 'limit', 'single', 'maybeSingle']) query[method] = () => query
     return query
   }
   const route = loadTS('src/app/api/evaluate/route.ts', {
@@ -26,9 +26,8 @@ async function evaluate(modelResult, content = chapter, locale = 'zh', options =
     } },
     '@/utils/supabase/server': { createClient: async () => ({ auth: { getUser: async () => ({ data: { user: { id: 'owner' } } }) }, from }) },
     '@/lib/ai-provider': { getAiModel: async () => ({ model: {} }) },
-    '@/lib/supabase-admin': { getSupabaseAdmin: () => ({from: name => {
-      assert.equal(name, 'story_review_receipts')
-      return {upsert: async receipt => { options.receipt?.(receipt); return {error: null} }}
+    '@/lib/supabase-admin': { getSupabaseAdmin: () => ({rpc: async (name, args) => {
+      assert.equal(name, 'issue_story_review_receipt'); options.receipt?.(args); return {data: true, error: null}
     }}) },
     '@/lib/paragraph-summary': { hasEarlierParagraph: async () => false },
     '@/lib/ai-request-guard': { acquireAiRequestGuard: async () => ({ ok: true, release: async () => { released++ } }) },
@@ -223,5 +222,89 @@ test('a valid full review still issues a receipt for the exact reviewed content'
   const result = await evaluate(review, chapter, 'zh', {storyContext: true, receipt: value => { receipt = value }})
   assert.equal(result.reviewStatus, 'complete')
   assert.equal(result.needsRevision, false)
-  assert.equal(receipt.content_hash, require('node:crypto').createHash('sha256').update(chapter).digest('hex'))
+  assert.equal(receipt.p_content_hash, require('node:crypto').createHash('sha256').update(chapter).digest('hex'))
+})
+
+test('a blocking paragraph comment prevents approval even with a perfect score and no rule deductions', async () => {
+  const result = await evaluate({
+    final_score: 100, evaluations: evaluations(), feedback: '必须先修复此处。',
+    literaryScores: { prose: 100, continuity: 100, plotProgress: 100 },
+    plotEvidence: { quote: '我核对了原始凭证', resolvedPromises: [] },
+    paragraphComments: [{ paragraph: 1, quote: '我核对了原始凭证', issue: '证据使用前缺少必要核验', suggestion: '补充核验来源', severity: 'blocking' }],
+    requestAdherence: { followed: true, detail: '符合设定。' },
+  })
+  assert.equal(result.needsRevision, true)
+  const { checkNeedsRevision } = loadTS('src/lib/eval-judge.ts')
+  assert.equal(checkNeedsRevision({ ...result, reviewStatus: 'complete' }), true)
+  assert.equal(checkNeedsRevision({ ...result, reviewStatus: 'complete', continuityIssues: [], paragraphComments: [{ ...result.paragraphComments[0], severity: 'minor' }] }), false)
+})
+
+function contextualReview({ replacement = false, issueReceipt = true, blocking = false } = {}) {
+  const storyId = '00000000-0000-4000-8000-000000000001'
+  const segmentId = '00000000-0000-4000-8000-000000000002'
+  const { initialSerialState } = loadTS('src/lib/serial-continuity.ts')
+  const state = initialSerialState('first', '林晚', '完成调查', Array.from({ length: 5 }, (_, i) => ({ chapter: i + 1, objective: '核对原始凭证', beats: ['核对原始凭证'], requiredPayoffs: [] })))
+  state.facts.push({ key: '凭证', value: '前章保留的封存记录', evidence: { chapter: 1, quote: '封存记录' } })
+  let prompt = '', receipt = null
+  const client = {
+    auth: { getUser: async () => ({ data: { user: { id: 'owner' } } }) },
+    from(table) {
+      const data = table === 'stories' ? { premise: '核查数据', settings: { serialState: state }, last_memory_sequence: 0, review_context_version: 7 }
+        : table === 'lore_cards' ? [
+          { name: '凭证', aliases: [], category: 'rule', content: '未来第五章的结案结论', entity_state: { source: 'memory-worker' }, pinned: true },
+          { name: '核对', aliases: [], category: 'rule', content: '用户手写核验要求', entity_state: {}, pinned: true },
+        ] : table === 'serial_state_snapshots' ? { state } : { id: segmentId }
+      const q = { select() { return this }, eq() { return this }, lt() { return this }, order() { return this }, limit() { return this },
+        single: async () => ({ data, error: null }), maybeSingle: async () => ({ data, error: null }),
+        then(resolve, reject) { return Promise.resolve({ data: table === 'story_segments' ? [] : data, error: null }).then(resolve, reject) },
+      }
+      return q
+    },
+    rpc: async (name, args) => { assert.equal(name, 'issue_story_review_receipt'); receipt = args; return { data: issueReceipt, error: null } },
+  }
+  const { POST } = loadTS('src/app/api/evaluate/route.ts', {
+    ai: { Output: require('ai').Output, streamText: input => {
+      prompt = input.prompt
+      return { text: JSON.stringify({
+        final_score: 100, evaluations: evaluations(), feedback: '核验完成。',
+        literaryScores: { prose: 100, continuity: 100, plotProgress: 100 },
+        plotEvidence: { quote: '我核对了原始凭证', resolvedPromises: [] },
+        planEvidence: { objectiveQuote: '我核对了原始凭证', beats: [{ beat: '核对原始凭证', quote: '我核对了原始凭证' }], requiredPayoffs: [] },
+        paragraphComments: blocking ? [{ paragraph: 1, quote: '我核对了原始凭证', issue: '尚未核验来源', suggestion: '核验来源', severity: 'blocking' }] : [],
+        requestAdherence: { followed: true, detail: '符合设定。' },
+      }) }
+    } },
+    '@/utils/supabase/server': { createClient: async () => client },
+    '@/lib/supabase-admin': { getSupabaseAdmin: () => client },
+    '@/lib/ai-provider': { getAiModel: async () => ({ model: {} }) },
+    '@/lib/ai-request-guard': { acquireAiRequestGuard: async () => ({ ok: true, release: async () => {} }) },
+  })
+  return { run: async () => (await POST(new Request('http://localhost/api/evaluate', { method: 'POST', body: JSON.stringify({ storyId, sequence: 1, text: chapter, ...(replacement ? { replacementSegmentId: segmentId } : {}) }) }))).json(),
+    get prompt() { return prompt }, get receipt() { return receipt } }
+}
+
+test('saved chapter review uses prior snapshot lore and preserves manual cards without future memory', async () => {
+  const fixture = contextualReview({ replacement: true })
+  const result = await fixture.run()
+  assert.equal(result.reviewStatus, 'complete')
+  assert.equal(result.needsRevision, false)
+  assert.match(fixture.prompt, /前章保留的封存记录/)
+  assert.match(fixture.prompt, /用户手写核验要求/)
+  assert.doesNotMatch(fixture.prompt, /未来第五章的结案结论/)
+  assert.equal(fixture.receipt.p_context_version, 7)
+})
+
+test('a context change during review cannot issue a passing receipt', async () => {
+  const fixture = contextualReview({ issueReceipt: false })
+  const result = await fixture.run()
+  assert.equal(result.reviewStatus, 'incomplete')
+  assert.equal(result.needsRevision, true)
+})
+
+test('blocking paragraph feedback never receives a save receipt', async () => {
+  const fixture = contextualReview({ blocking: true })
+  const result = await fixture.run()
+  assert.equal(result.reviewStatus, 'complete')
+  assert.equal(result.needsRevision, true)
+  assert.equal(fixture.receipt, null)
 })

@@ -1,3 +1,4 @@
+import { refineParagraphSpan, resolveRefinePatch, refineChangeLength } from '@/lib/refine-patch'
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import { createClient } from '@/utils/supabase/server'
@@ -23,6 +24,7 @@ const requestSchema = z.object({
   locale: z.enum(['zh', 'zh-TW', 'en', 'ja']).optional(),
   issueCode: z.string().max(100).optional(),
   evidence: z.string().max(300).optional(),
+  paragraph: z.number().int().positive().optional(),
 })
 const replacementSchema = z.object({ old: z.string().min(1), replacement: z.string().min(1) })
 
@@ -38,7 +40,9 @@ export async function POST(request: Request) {
   let ai
   try { ai = await getAiModel() }
   catch { return new Response('AI 服务暂未配置。', { status: 503 }) }
-  const { originalText, feedback, issueCode, evidence } = parsed.data
+  const { originalText, feedback, issueCode, evidence, paragraph } = parsed.data
+  const target = paragraph === undefined ? null : refineParagraphSpan(originalText, paragraph)
+  if (paragraph !== undefined && !target) return Response.json({ error: 'INVALID_REQUEST' }, { status: 400 })
   try {
     if (parsed.data.scope === 'chapter') {
       let premise = parsed.data.premise || '无'
@@ -83,23 +87,37 @@ export async function POST(request: Request) {
         beforeCharacters: originalText.length, afterCharacters: content.length })
       return Response.json({ content })
     }
-    const response = await throttledGenerateText({
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      model: ai.model as any,
-      system: '你是连载小说编辑。只修复一个具体问题。仅返回 JSON 对象 {"old":"正文中唯一的一段原文","replacement":"替换文本"}，不得重写其他内容。old 应是正文里连续、唯一且尽量短的原文片段，通常不超过 1000 字；replacement 不能与 old 相同。',
-      prompt: `${parsed.data.premise ? `[原始设定]\n${parsed.data.premise}\n` : ''}${parsed.data.instruction ? `[本章创作指令]\n${parsed.data.instruction}\n` : ''}[全章正文]\n${originalText}\n[需要修复的问题]\n${feedback}\n[问题类型]\n${issueCode || '文学评价'}\n[定位证据]\n${evidence || '无'}\n请精确复制要替换的原文字串，保持其他章节事实、日期和角色身份。`,
-      temperature: 0.4,
-      abortSignal: AbortSignal.any([request.signal, AbortSignal.timeout(52000)]),
-      maxOutputTokens: 5000,
-      maxRetries: 0,
-    })
-    console.info('[ai.refine.finish]', { provider: ai.provider, model: ai.modelName, finishReason: response.finishReason, usage: response.usage })
-    const fix = replacementSchema.parse(parseJsonObject(response.text))
-    if (originalText.split(fix.old).length !== 2 || (issueCode !== 'POV_SWITCH' && fix.old.length > originalText.length * 0.45)) {
+      const abortSignal = AbortSignal.any([request.signal, AbortSignal.timeout(52000)])
+      const prompt = `${parsed.data.premise ? `[原始设定]\n${parsed.data.premise}\n` : ''}${parsed.data.instruction ? `[本章创作指令]\n${parsed.data.instruction}\n` : ''}[全章正文]\n${originalText}\n[需要修复的问题]\n${feedback}\n[问题类型]\n${issueCode || '文学评价'}\n[定位证据]\n${evidence || '无'}${target ? `\n[只能修改第${paragraph}段，old 必须来自此段]\n${originalText.slice(target.start, target.end)}` : ''}\n请精确复制要替换的原文字串，保持其他章节事实、日期和角色身份。`
+      let correction = ''
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const response = await throttledGenerateText({
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          model: ai.model as any,
+          system: '你是连载小说编辑。只修复一个具体问题。仅返回 JSON 对象 {"old":"允许修改范围内唯一的一段原文","replacement":"替换文本"}，不得重写其他内容。old 应是允许修改范围里连续、唯一且尽量短的原文片段，通常不超过 1000 字；replacement 不能与 old 相同。',
+          prompt: prompt + correction,
+          temperature: 0.2,
+          abortSignal,
+          maxOutputTokens: 5000,
+          maxRetries: 0,
+        })
+        console.info('[ai.refine.finish]', { provider: ai.provider, model: ai.modelName, finishReason: response.finishReason, usage: response.usage })
+        const fix = resolveRefinePatch(originalText, replacementSchema.parse(parseJsonObject(response.text)), paragraph)
+        if (!fix) {
+          if (attempt === 0) {
+            correction = '\n[定位校验未通过]\n上次 old 无法在允许修改的正文范围内唯一匹配。请重新逐字复制连续原文，不要概括、省略或改动标点；若有重复，请带上相邻原文以唯一定位。'
+            continue
+          }
+          return Response.json({ error: 'TARGET_NOT_UNIQUE' }, { status: 422 })
+        }
+        if (fix.old === fix.replacement) return Response.json({ error: 'NO_CHANGE' }, { status: 422 })
+        // Do not count unchanged context against the edit budget, or reject normal edits in short drafts.
+        if (issueCode !== 'POV_SWITCH' && refineChangeLength(fix) > Math.max(1000, originalText.length * 0.45)) {
+          return Response.json({ error: 'PATCH_TOO_LARGE' }, { status: 422 })
+        }
+        return Response.json(fix)
+      }
       return Response.json({ error: 'TARGET_NOT_UNIQUE' }, { status: 422 })
-    }
-    if (fix.old === fix.replacement) return Response.json({ error: 'NO_CHANGE' }, { status: 422 })
-    return Response.json(fix)
   } catch (error) {
     if (error instanceof AiThrottleTimeoutError) {
       console.warn('[ai.refine.throttle]', error.message)

@@ -148,3 +148,40 @@ export function formatFilterReport(matches: ProseMatch[]): string {
 
   return report.trim();
 }
+
+const DEDUP_PREFIX_MIN = 200;
+
+/**
+ * Strip echoed continuation from AI-generated text.
+ *
+ * When resuming a chapter the existing draft is sent as `continuation`.
+ * Some models ignore the "don't repeat" instruction and echo the full
+ * continuation before appending new content.  This function detects that
+ * overlap and returns only the genuinely new portion.
+ *
+ * @param existing  The draft content that was already present before generation.
+ * @param generated The raw text returned by the model (should be new content only).
+ * @returns The deduplicated generated text (unchanged when no echo is detected).
+ */
+export function deduplicateContinuation(existing: string, generated: string): string {
+  if (!existing || !generated) return generated;
+
+  const trimmedExisting = existing.trimEnd();
+  const trimmedGenerated = generated.trimStart();
+
+  if (trimmedExisting.length < DEDUP_PREFIX_MIN) return generated;
+  if (trimmedGenerated.length <= trimmedExisting.length) return generated;
+
+  const prefix = trimmedExisting.slice(0, DEDUP_PREFIX_MIN);
+  if (!trimmedGenerated.startsWith(prefix)) return generated;
+
+  const idx = trimmedGenerated.indexOf(trimmedExisting);
+  if (idx === -1) {
+    if (trimmedGenerated.startsWith(trimmedExisting)) {
+      return trimmedGenerated.slice(trimmedExisting.length);
+    }
+    return generated;
+  }
+
+  return trimmedGenerated.slice(idx + trimmedExisting.length);
+}

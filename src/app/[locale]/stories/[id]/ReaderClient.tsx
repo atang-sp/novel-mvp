@@ -17,11 +17,13 @@ import DraftConflictDialog from './DraftConflictDialog'
 import CriticPanel from './CriticPanel'
 import StorySettingsPanel from './StorySettingsPanel'
 import InlineReviewCard from './InlineReviewCard'
+import { reviewReportText } from '@/lib/review-report'
 import { reviewParagraphs, type EvalResult, type ParagraphComment } from '@/lib/eval-judge'
 import type { CloudDraft } from './actions'
-import { filterProse } from '@/lib/prose-filter'
+import { filterProse, deduplicateContinuation } from '@/lib/prose-filter'
 import { refineUntilStable, compareRefinementReviews, paragraphRefinementFeedback, refinementFeedback, validateChapterRevision } from '@/lib/refine-review'
 import { findUniqueSelectedSpan, replaceSourceSpan, type SourceSpan } from '@/lib/selection-rewrite'
+import { applyRefinePatch, type RefinePatch } from '@/lib/refine-patch'
 import { applyCloudSave, canFastForwardDraft, cloudAsDraft, reconcileStoredDraft, sameDraftContent } from '@/lib/draft-sync'
 import { notifyCredits, watchBatchCredits } from '@/lib/credits-client'
 import { useLocale, useTranslations } from 'next-intl'
@@ -85,6 +87,9 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const [saveRequiresReview, setSaveRequiresReview] = useState(false)
   const [notice, setNotice] = useState('')
   const [memoryUpdate, setMemoryUpdate] = useState<{ sequence: number; status: 'pending' | 'complete' | 'failed'; failedSequence?: number } | null>(initialMemoryUpdate)
+  const memoryActionInFlight = useRef(false)
+  const [skipMemoryOpen, setSkipMemoryOpen] = useState(false)
+  const skipMemoryDialog = useRef<HTMLDialogElement>(null)
   const [memoryStuck, setMemoryStuck] = useState(false)
   const memoryPendingSince = useRef<number>(initialMemoryUpdate?.status === 'pending' ? Date.now() : 0)
   const [copied, setCopied] = useState(false)
@@ -299,6 +304,8 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     }
   }, [storageKey, draftReady, draft, draftText, storyId, conflictDialog, t])
 
+  const memorySequence = memoryUpdate?.sequence
+  const memoryStatus = memoryUpdate?.status
   useEffect(() => {
     const prepareRefresh = (event: Event) => {
       if (!draftReady || isGenerating || isLoading || isSaving || isRefining || isEvaluating) {
@@ -318,34 +325,37 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   }, [draftReady, isGenerating, isLoading, isSaving, isRefining, isEvaluating, storageKey, t])
 
   useEffect(() => {
-    if (memoryUpdate?.status !== 'pending') { setMemoryStuck(false); return }
-    const sequence = memoryUpdate.sequence
+    if (!memorySequence || memoryStatus === 'complete') { setMemoryStuck(false); return }
+    const sequence = memorySequence
     if (!memoryPendingSince.current) memoryPendingSince.current = Date.now()
     let stopped = false
+    let timer: ReturnType<typeof setTimeout>
     const check = async () => {
       try {
         const url = new URL('/api/memory', window.location.origin)
         url.searchParams.set('storyId', storyId)
         url.searchParams.set('sequence', String(sequence))
-        const response = await fetch(url)
+        const response = await fetch(url, { cache: 'no-store' })
         if (!response.ok) return
         const result = await response.json() as { status?: 'pending' | 'complete' | 'failed' | 'stuck'; failedSequence?: number; stuckSequence?: number }
         if (stopped) return
-        if (result.status === 'complete' || result.status === 'failed') {
-          setMemoryUpdate(current => current?.sequence === sequence ? { sequence, status: result.status as 'complete' | 'failed', failedSequence: result.failedSequence } : current)
-          setMemoryStuck(false)
-          memoryPendingSince.current = 0
+        if (result.status === 'complete' || result.status === 'failed' || result.status === 'pending') {
+          setMemoryUpdate(current => current?.sequence === sequence ? { sequence, status: result.status as 'pending' | 'complete' | 'failed', failedSequence: result.failedSequence } : current)
+          setMemoryStuck(result.status === 'pending' && !!memoryPendingSince.current && Date.now() - memoryPendingSince.current > 180_000)
+          if (result.status !== 'pending') memoryPendingSince.current = 0
         } else if (result.status === 'stuck') {
+          setMemoryUpdate(current => current?.sequence === sequence ? { sequence, status: 'pending' } : current)
           setMemoryStuck(true)
         } else if (memoryPendingSince.current && Date.now() - memoryPendingSince.current > 180_000) {
           setMemoryStuck(true)
         }
-      } catch { /* Keep showing pending status until the next check. */ }
+      } catch { /* Retain the last confirmed state until the next check. */ }
+      finally { if (!stopped) timer = setTimeout(() => void check(), 5000) }
     }
-    void check()
-    const timer = window.setInterval(() => void check(), 5000)
-    return () => { stopped = true; window.clearInterval(timer) }
-  }, [memoryUpdate?.sequence, memoryUpdate?.status, storyId])
+    if (memoryStatus === 'pending') void check()
+    else timer = setTimeout(() => void check(), 5000)
+    return () => { stopped = true; clearTimeout(timer) }
+  }, [memorySequence, memoryStatus, storyId])
 
   const selectChapter = useCallback((chapter: Segment) => {
     evaluationRequestId.current += 1
@@ -665,29 +675,12 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   }, [draft, draftText, evalResult, evaluatedContent, evaluatedSourceId, isRefining, isSaving, runEvaluation, setCompletion, t, locale, premise, storyId])
 
 
-  const handleExportCritic = () => {
+  const handleExportCritic = async () => {
     if (!currentEvalResult) return
-    let text = `# 质检报告 (分数: ${currentEvalResult.final_score})\n\n`
-    if (currentEvalResult.feedback) text += `## 主编评语\n${currentEvalResult.feedback}\n\n`
-    if (currentEvalResult.evaluations) {
-      const violations = currentEvalResult.evaluations.filter(e => e.violated)
-      if (violations.length) {
-        text += `## 扣分红线\n`
-        violations.forEach(v => text += `- [${v.rule}] -${v.deduction}分: ${v.detail}\n`)
-        text += '\n'
-      }
-    }
-    if (currentEvalResult.paragraphComments && currentEvalResult.paragraphComments.length > 0) {
-      text += `## 逐段修复建议\n`
-      ;[...currentEvalResult.paragraphComments].sort((a, b) => a.paragraph - b.paragraph).forEach(c => {
-        text += `### 第 ${c.paragraph} 段 (${c.severity})\n`
-        if (c.quote) text += `> 原文: “${c.quote}”\n`
-        text += `**问题**: ${c.issue}\n`
-        text += `**修改建议**: ${c.suggestion}\n\n`
-      })
-    }
-    navigator.clipboard.writeText(text)
-    alert('修复意见已复制到剪贴板，方便使用其他工具迭代！')
+    try {
+      await navigator.clipboard.writeText(reviewReportText(currentEvalResult, locale))
+      setNotice(t('copied'))
+    } catch { setNotice(t('copyFailed')) }
   }
 
   const applyingSuggestion = useRef(false)
@@ -699,6 +692,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     setSuggestionStatus('')
     setSuggestionError('')
     const source = draftText
+    setIsRefining(true)
     try {
       const res = await fetch('/api/refine', {
         method: 'POST',
@@ -708,6 +702,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
           scope: 'passage',
           originalText: source,
           feedback: paragraphRefinementFeedback(comment),
+          paragraph: comment.paragraph,
           locale,
           premise,
           instruction: draft.prompt?.slice(0, 4000) || '',
@@ -717,10 +712,9 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         const details = await res.json().catch(() => null) as { error?: string } | null
         throw new Error(details?.error || (res.status === 429 ? 'RATE_LIMITED' : 'REFINE_INCOMPLETE'))
       }
-      const fix = await res.json() as { old: string; replacement: string }
+      const fix = await res.json() as RefinePatch
       if (liveDraft.current?.id !== draft.id || liveDraft.current.content !== source) throw new Error('SOURCE_CHANGED')
-      if (!fix.old || source.split(fix.old).length !== 2) throw new Error('TARGET_NOT_UNIQUE')
-      const refined = source.replace(fix.old, fix.replacement)
+      const refined = applyRefinePatch(source, fix)
       const filteredContent = filterProse(refined, locale as 'zh' | 'en' | 'zh-TW').filtered
       if (!filteredContent.trim() || filteredContent === source) throw new Error('NO_CHANGE')
       liveDraft.current = { ...draft, content: filteredContent, localDirty: true }
@@ -732,6 +726,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       const e = err as Error
       const code = e.message
       const errorMsg = code === 'TARGET_NOT_UNIQUE' ? t('refineTargetMissing')
+        : code === 'PATCH_TOO_LARGE' ? t('refineTooLarge')
         : code === 'SOURCE_CHANGED' ? t('sourceChanged')
         : code === 'RATE_LIMITED' || code === 'AI_CONCURRENCY_LIMITED' ? t('refineRateLimited')
         : code === 'NO_CHANGE' ? t('refineNoChange')
@@ -739,6 +734,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       throw new Error(errorMsg)
     } finally {
       applyingSuggestion.current = false
+      setIsRefining(false)
     }
   }, [draft, draftText, isSaving, runEvaluation, setCompletion, t, locale, premise])
 
@@ -795,7 +791,8 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     try {
       const result = await complete('', { body: { requestId: crypto.randomUUID(), storyId, instruction: prompt, length, sequence, continuation: resume ? draftText : undefined } })
       if (typeof result === 'string' && result.trim()) {
-        const rawContent = requestDraft.content + result;
+        const dedupedResult = requestDraft.content ? deduplicateContinuation(requestDraft.content, result) : result;
+        const rawContent = requestDraft.content + dedupedResult;
         const filteredContent = filterProse(rawContent, locale as 'zh' | 'en' | 'zh-TW').filtered;
         const finished = { ...requestDraft, content: filteredContent }
         setDraft(previous => ({ ...finished, cloudRevision: previous?.id === finished.id ? previous.cloudRevision : finished.cloudRevision }))
@@ -844,10 +841,12 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         setCurrentStage(stage)
         const controller = new AbortController()
         stageAbort.current = controller
+        const stagePartial = workingDraft.content.slice(offset)
+        const preStreamLength = workingDraft.content.length
         const response = await fetch('/api/generate/stage', {
           method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: controller.signal,
           body: JSON.stringify({ requestId: crypto.randomUUID(), storyId, stage,
-            context: workingDraft.content.slice(0, offset), partial: workingDraft.content.slice(offset) }),
+            context: workingDraft.content.slice(0, offset), partial: stagePartial }),
         })
         if (!response.ok) throw new Error(response.status === 402 ? t('insufficientStage', { stage }) : t('stageRequestFailed'))
         notifyCredits('reserved')
@@ -876,6 +875,14 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         buffer += decoder.decode()
         if (buffer.trim()) consumeLine(buffer)
         if (!finished) throw new Error(t('stageInterrupted'))
+        if (stagePartial) {
+          const accumulated = workingDraft.content.slice(preStreamLength)
+          const deduped = deduplicateContinuation(stagePartial, accumulated)
+          if (deduped !== accumulated) {
+            workingDraft = { ...workingDraft, content: workingDraft.content.slice(0, preStreamLength) + deduped, localDirty: true }
+            setDraft(previous => ({ ...workingDraft, cloudRevision: previous?.id === workingDraft.id ? previous.cloudRevision : workingDraft.cloudRevision }))
+          }
+        }
         stageAbort.current = null
         if (stage < 3) {
           workingDraft = { ...workingDraft, content: workingDraft.content + '\n\n', prompt: `MULTI_STAGE:${stage + 1}:${workingDraft.content.length + 2}`, localDirty: true }
@@ -1098,6 +1105,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
           scope: 'passage',
           originalText: source,
           feedback: paragraphRefinementFeedback(comment),
+          paragraph: comment.paragraph,
           locale,
           premise,
         }),
@@ -1108,8 +1116,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       }
       const fix = await res.json() as { old: string; replacement: string }
       if (reviewEpoch !== evaluationRequestId.current) throw new Error('SOURCE_CHANGED')
-      if (!fix.old || source.split(fix.old).length !== 2) throw new Error('TARGET_NOT_UNIQUE')
-      const updated = source.replace(fix.old, fix.replacement)
+      const updated = applyRefinePatch(source, fix)
       if (!updated.trim() || updated === source) throw new Error('NO_CHANGE')
       // The database requires a receipt for these exact revised bytes, reviewed
       // against the snapshot before this saved chapter. Review before writing.
@@ -1136,10 +1143,12 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         setSuggestionStatus(t('suggestionSaved'))
       }
       setIsPublic(false)
+      setMemoryUpdate({ sequence: latestSequence, status: 'pending' })
     } catch (err: unknown) {
       const e = err as Error
       const code = e.message
       const errorMsg = code === 'TARGET_NOT_UNIQUE' ? t('refineTargetMissing')
+        : code === 'PATCH_TOO_LARGE' ? t('refineTooLarge')
         : code === 'SOURCE_CHANGED' ? t('sourceChanged')
         : code === 'RATE_LIMITED' || code === 'AI_CONCURRENCY_LIMITED' ? t('refineRateLimited')
         : code === 'NO_CHANGE' ? t('refineNoChange')
@@ -1158,7 +1167,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     } finally {
       applyingSuggestion.current = false
     }
-  }, [selectedChapter, isSaving, premise, storyId, t, locale])
+  }, [selectedChapter, isSaving, premise, storyId, t, locale, latestSequence])
 
   const proseParagraphs = useMemo(() => reviewParagraphs(visibleText), [visibleText])
   const stageLabel = currentStage ? t(currentStage === 1 ? 'stageDaily' : currentStage === 2 ? 'stagePsychological' : 'stageResolution') : ''
@@ -1268,6 +1277,8 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         setEvaluatedContent(saved.content.trim())
         setEvaluatedSourceId(saved.id)
         setIsPublic(false)
+        // Editing a saved chapter rewinds and rebuilds this and all later memory.
+        setMemoryUpdate({ sequence: latestSequence, status: 'pending' })
         setNotice(t('rewriteSaved'))
       } else {
         evaluationRequestId.current += 1
@@ -1318,13 +1329,16 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   }
 
   const retryMemory = async () => {
-    if (memoryUpdate?.status !== 'failed') return
+    if (memoryUpdate?.status !== 'failed' || memoryActionInFlight.current) return
+    memoryActionInFlight.current = true
     try {
-      const result = await retryMemoryUpdate(storyId, memoryUpdate.failedSequence || memoryUpdate.sequence)
-      setMemoryUpdate({ sequence: memoryUpdate.sequence, status: result.status })
+      const target = memoryUpdate.failedSequence || memoryUpdate.sequence
+      const result = await retryMemoryUpdate(storyId, target)
+      setMemoryUpdate(current => current?.sequence === memoryUpdate.sequence
+        ? { sequence: current.sequence, status: target < current.sequence ? 'pending' : result.status } : current)
     } catch {
       setNotice(t('memoryRetryFailed'))
-    }
+    } finally { memoryActionInFlight.current = false }
   }
 
   const wakeMemory = async () => {
@@ -1349,16 +1363,24 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   }
 
   const skipMemory = async () => {
-    if (memoryUpdate?.status !== 'failed') return
-    if (!window.confirm(t('forceSkipConfirm'))) return
+    if (memoryUpdate?.status !== 'failed' || memoryActionInFlight.current) return
+    memoryActionInFlight.current = true
     try {
-      await forceSkipMemory(storyId, memoryUpdate.failedSequence || memoryUpdate.sequence)
-      setMemoryUpdate({ sequence: memoryUpdate.sequence, status: 'complete' })
-      setNotice(t('forceSkipSuccess'))
+      const target = memoryUpdate.failedSequence || memoryUpdate.sequence
+      await forceSkipMemory(storyId, target)
+      setMemoryUpdate(current => current?.sequence === memoryUpdate.sequence
+        ? { sequence: current.sequence, status: target < current.sequence ? 'pending' : 'complete' } : current)
+      setNotice(t(target < memoryUpdate.sequence ? 'memoryPending' : 'forceSkipSuccess'))
     } catch {
       setNotice(t('forceSkipFailed'))
-    }
+    } finally { memoryActionInFlight.current = false; setSkipMemoryOpen(false) }
   }
+
+  useEffect(() => {
+    const dialog = skipMemoryDialog.current
+    if (skipMemoryOpen && memoryUpdate?.status === 'failed') dialog?.showModal()
+    else dialog?.close()
+  }, [skipMemoryOpen, memoryUpdate?.status])
 
   return (
     <>
@@ -1546,7 +1568,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
           {memoryUpdate.status === 'complete' ? <Check aria-hidden="true" className="h-4 w-4" /> : <Loader2 aria-hidden="true" className={`h-4 w-4 ${memoryUpdate.status === 'pending' ? 'animate-spin' : ''}`} />}
           <span>{memoryUpdate.status === 'complete' ? t('memorySaved') : memoryUpdate.status === 'failed' ? t('memoryFailed') : memoryStuck ? t('memoryStuck') : t('memoryPending')}</span>
           {memoryUpdate.status === 'failed' && <><Button size="sm" variant="outline" onClick={() => void retryMemory()}>{t('retryMemory')}</Button>
-            <Button size="sm" variant="ghost" onClick={() => void skipMemory()}>{t('forceSkipMemory')}</Button></>}
+            <Button size="sm" variant="ghost" onClick={() => setSkipMemoryOpen(true)}>{t('forceSkipMemory')}</Button></>}
           {memoryUpdate.status === 'pending' && memoryStuck && <Button size="sm" variant="outline" onClick={() => void wakeMemory()}>{t('wakeMemory')}</Button>}
         </div>
       )}
@@ -2007,6 +2029,16 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
           </div>
         </div>
       )}
+
+      <dialog ref={skipMemoryDialog} onClose={() => setSkipMemoryOpen(false)} aria-labelledby="skip-memory-title" aria-describedby="skip-memory-description"
+        className="w-full max-w-md rounded-xl bg-white p-6 text-stone-900 shadow-xl backdrop:bg-stone-900/50">
+        <h2 id="skip-memory-title" className="font-semibold">{t('forceSkipMemory')}</h2>
+        <p id="skip-memory-description" className="mt-3 text-sm">{t('forceSkipConfirm')}</p>
+        <div className="mt-5 flex justify-end gap-2">
+          <Button variant="outline" onClick={() => setSkipMemoryOpen(false)}>{t('cancel')}</Button>
+          <Button onClick={() => void skipMemory()}>{t('forceSkipMemory')}</Button>
+        </div>
+      </dialog>
 
       <StoryExportModal
         isOpen={isExportOpen}

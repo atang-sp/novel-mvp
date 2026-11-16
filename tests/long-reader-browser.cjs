@@ -42,6 +42,7 @@ const chapters = Array.from({ length: 1201 }, (_, index) => ({ id: `chapter-${in
       export async function submitFeedback(){return {success:true}}
       export async function retryMemoryUpdate(){return {status:'complete'}}
       export async function wakeStuckMemoryJob(){return {status:'pending'}}
+      export async function forceSkipMemory(story,sequence){window.skippedSequence=sequence;return {status:'complete'}}
     ` }))
   } }] })
   const calls = []

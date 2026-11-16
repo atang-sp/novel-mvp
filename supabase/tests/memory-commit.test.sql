@@ -45,9 +45,9 @@ update public.memory_jobs
 -- Test 1: Function exists and is accessible to service_role
 -- -----------------------------------------------------------------------
 select ok(
-  has_function_privilege('service_role',
+  not has_function_privilege('service_role',
     'public.commit_memory_job(uuid,uuid,uuid,jsonb,text,text,integer)', 'EXECUTE'),
-  'service_role can execute commit_memory_job'
+  'unguarded commit_memory_job is private to the guarded wrapper'
 );
 
 -- Test 2: authenticated role cannot execute

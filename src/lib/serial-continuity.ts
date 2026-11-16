@@ -33,6 +33,7 @@ export const SerialStateSchema = z.object({
   chapterPlans: z.array(ChapterPlanSchema),
   localArc: z.object({ goal: z.string().min(1), dueChapter: z.number().int().positive(), resolvedBy: evidence.optional() }),
   lastReviewedChapter: z.number().int().nonnegative(),
+  memorySkippedChapters: z.array(z.number().int().positive()).optional(),
   themeDirectives: z.array(themeDirective).max(8).default([]),
 })
 export type SerialState = z.infer<typeof SerialStateSchema>
@@ -44,6 +45,8 @@ export function serialPromptState(state: SerialState, chapter: number, maxChars 
   const context = {
     pov: state.pov,
     protagonist: state.protagonist.slice(0, 200),
+    // User-authorized skips advance the cursor, but are not extracted facts.
+    memorySkippedChapters: state.memorySkippedChapters || [],
     localArc: { ...state.localArc, goal: state.localArc.goal.slice(0, 500) },
     chapterPlan: state.chapterPlans.find(item => item.chapter === chapter),
     themeDirectives: state.themeDirectives.map(d => ({ id: d.id, description: d.description, frequency: d.frequency })),

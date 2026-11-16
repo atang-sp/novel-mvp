@@ -36,6 +36,9 @@ const migrations = [
   '20260927102000_delete_story_and_cascade_cleanup.sql',
   '20261007152000_allow_client_story_ids.sql',
   '20261115000000_reduce_memory_retry_latency.sql',
+  '20261116000000_force_skip_memory_job.sql',
+  '20261116001000_guard_memory_claim_commit.sql',
+  '20261116002000_bind_reviews_to_context.sql',
 ]
 ;(async () => {
   const pg = await PGlite.create({ extensions: { pgcrypto, pgtap } })
@@ -185,12 +188,27 @@ const migrations = [
     console.log('RUNTIME direct state, chapter edit, and continuity card writes rejected')
     await pg.exec('reset role')
     await pg.query("select set_config('request.jwt.claims', '{\"role\":\"service_role\"}', false)")
-    const jobResult = await pg.query("update public.memory_jobs set status='running',attempts=1 where story_id=$1 and sequence=2 returning id,segment_id", [story])
+    const jobResult = await pg.query("update public.memory_jobs set status='running',attempts=1,locked_at='2026-11-16T01:00:00.123456Z' where story_id=$1 and sequence=2 returning id,segment_id", [story])
     const job = jobResult.rows[0]
     state.lastReviewedChapter = 2
     const cards = [{ name: '全书连续性档案', aliases: [], category: 'rule', content: '全书档案', entity_state: state }]
     const longOutline = `初始计划\n第1章：${'证据已整理。'.repeat(700)}\n第2章：第二章记忆`
-    await pg.query('select public.commit_memory_job($1,$2,$3,$4::jsonb,$5,$6,2)', [job.id, story, job.segment_id, JSON.stringify(cards), '核对证据', longOutline])
+    const guardedArgs = [job.id, story, job.segment_id, JSON.stringify(cards), '核对证据', longOutline,
+      '2026-11-16T01:00:00.123456Z', crypto.createHash('sha256').update(content2).digest('hex'),
+      (await pg.query('select review_context_version from public.stories where id=$1', [story])).rows[0].review_context_version]
+    const guardedSql = 'select public.commit_claimed_memory_job($1,$2,$3,$4::jsonb,$5,$6,2,$7::timestamptz,$8,$9)'
+    await rejects(guardedSql, guardedArgs.map((value, index) => index === 8 ? -1 : value), /memory context changed/)
+    await rejects(guardedSql, guardedArgs.map((value, index) => index === 6 ? '2026-11-16T00:00:00Z' : value), /memory claim expired/)
+    await rejects(guardedSql, guardedArgs.map((value, index) => index === 7 ? '0'.repeat(64) : value), /memory chapter changed/)
+    await rejects(guardedSql, guardedArgs.map((value, index) => index === 2 ? crypto.randomUUID() : value), /memory claim expired/)
+    assert.equal((await pg.query('select last_memory_sequence from public.stories where id=$1', [story])).rows[0].last_memory_sequence, 1)
+    assert.equal((await pg.query('select status from public.memory_jobs where id=$1', [job.id])).rows[0].status, 'running')
+    assert.equal((await pg.query("select has_function_privilege('service_role','public.commit_memory_job(uuid,uuid,uuid,jsonb,text,text,integer)','EXECUTE') as allowed")).rows[0].allowed, false)
+    await pg.exec('set role service_role')
+    await pg.query(guardedSql, guardedArgs)
+    await rejects(guardedSql, guardedArgs, /memory context changed/)
+    await pg.exec('reset role')
+    console.log('RUNTIME stale claims, changed content, and wrong segments cannot commit; valid worker commits once')
     assert.equal((await pg.query('select long_term_outline from public.stories where id=$1', [story])).rows[0].long_term_outline, longOutline)
     const committed = await pg.query("select s.last_memory_sequence,s.settings->'serialState'->>'lastReviewedChapter' as reviewed,j.status from public.stories s join public.memory_jobs j on j.story_id=s.id and j.sequence=2 where s.id=$1", [story])
     assert.equal(committed.rows[0].last_memory_sequence, 2)
@@ -401,6 +419,46 @@ const migrations = [
     assert.equal(manualRetry.rows[0].id, timedOutJob)
     assert.equal(manualRetry.rows[0].attempts, 1)
     console.log('RUNTIME fifth memory timeout fails and manual retry becomes runnable')
+
+    const skipStory = (await pg.query('insert into public.stories(user_id,title,settings) values($1,$2,$3::jsonb) returning id',
+      [user, '跳过失败记忆测试', JSON.stringify({ serialState: { ...state, lastReviewedChapter: 0 } })])).rows[0].id
+    const skipSegment = (await pg.query("insert into public.story_segments(story_id,sequence,content,model) values($1,1,$2,'test') returning id", [skipStory, content1])).rows[0].id
+    await rejects('select public.force_skip_memory_job($1,$2)', [skipStory, skipSegment], /no failed memory job/)
+    await pg.query("update public.memory_jobs set status='failed',attempts=5 where segment_id=$1", [skipSegment])
+    await pg.exec('set role service_role')
+    await pg.query('select public.force_skip_memory_job($1,$2)', [skipStory, skipSegment])
+    await pg.exec('reset role')
+    const skipped = (await pg.query('select last_memory_sequence,settings,review_context_version from public.stories where id=$1', [skipStory])).rows[0]
+    assert.equal(skipped.last_memory_sequence, 1)
+    assert.equal(skipped.settings.serialState.lastReviewedChapter, 1)
+    assert.deepEqual(skipped.settings.serialState.memorySkippedChapters, [1])
+    assert.deepEqual((await pg.query('select state from public.serial_state_snapshots where story_id=$1 and chapter=1', [skipStory])).rows[0].state, skipped.settings.serialState)
+    const receiptArgs = [skipStory, user, 2, crypto.createHash('sha256').update(content2).digest('hex'), 1, skipped.review_context_version]
+    const receiptSql = 'select public.issue_story_review_receipt($1,$2,$3,$4,$5,$6) as issued'
+    assert.equal((await pg.query(receiptSql, receiptArgs)).rows[0].issued, true)
+    await pg.query("select set_config('request.jwt.claims', '{\"role\":\"authenticated\"}', false)")
+    await pg.exec('set role authenticated')
+    await pg.query("insert into public.story_segments(story_id,sequence,content,model) values($1,2,$2,'test')", [skipStory, content2])
+    await pg.exec('reset role')
+    await pg.query("select set_config('request.jwt.claims', '{\"role\":\"service_role\"}', false)")
+    console.log('RUNTIME explicit skip preserves a marked snapshot and allows a newly reviewed next chapter')
+
+    await pg.query("update public.stories set title='改标题不会使评审失效' where id=$1", [skipStory])
+    assert.equal(Number((await pg.query('select count(*) as count from public.story_review_receipts where story_id=$1', [skipStory])).rows[0].count), 1)
+    await pg.query("update public.stories set premise='用户改变了原始设定' where id=$1", [skipStory])
+    assert.equal(Number((await pg.query('select count(*) as count from public.story_review_receipts where story_id=$1', [skipStory])).rows[0].count), 0)
+    assert.equal((await pg.query(receiptSql, receiptArgs)).rows[0].issued, false)
+    receiptArgs[5] = (await pg.query('select review_context_version from public.stories where id=$1', [skipStory])).rows[0].review_context_version
+    assert.equal((await pg.query(receiptSql, receiptArgs)).rows[0].issued, true)
+    await pg.query("insert into public.lore_cards(story_id,name,category,content) values($1,'新增用户设定','rule','核验来源')", [skipStory])
+    assert.equal(Number((await pg.query('select count(*) as count from public.story_review_receipts where story_id=$1', [skipStory])).rows[0].count), 0)
+    assert.equal((await pg.query(receiptSql, receiptArgs)).rows[0].issued, false)
+    receiptArgs[5] = (await pg.query('select review_context_version from public.stories where id=$1', [skipStory])).rows[0].review_context_version
+    assert.equal((await pg.query(receiptSql, receiptArgs)).rows[0].issued, true)
+    await pg.query("update public.stories set settings=jsonb_set(settings,'{language}','\"en\"') where id=$1", [skipStory])
+    assert.equal(Number((await pg.query('select count(*) as count from public.story_review_receipts where story_id=$1', [skipStory])).rows[0].count), 0)
+    assert.equal((await pg.query(receiptSql, receiptArgs)).rows[0].issued, false)
+    console.log('RUNTIME premise, lore, and state changes invalidate receipts and reject in-flight stale reviews')
 
     await pg.query("select set_config('request.jwt.claims', '{\"role\":\"authenticated\"}', false)")
     await pg.exec('set role authenticated')
