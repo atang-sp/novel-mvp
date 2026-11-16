@@ -544,7 +544,11 @@
     "statusStreaming": "正文正在逐段傳送",
     "statusWaiting": "正在等待第一段正文…",
     "chapterLabel": "CHAPTER {sequence}",
-    "showNotTell": "以具體描寫呈現情緒"
+    "showNotTell": "以具體描寫呈現情緒",
+    "forceSkipMemory": "強制跳過",
+    "forceSkipConfirm": "跳過後本章記憶不會被提取，後續章節的角色/事件追蹤可能不完整。確定跳過嗎？",
+    "forceSkipSuccess": "已跳過記憶更新，可以繼續創作。",
+    "forceSkipFailed": "強制跳過失敗，請稍後再試。"
   },
   "ProgressStatus": {
     "generated": "已生成",

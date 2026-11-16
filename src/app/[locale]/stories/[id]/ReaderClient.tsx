@@ -4,7 +4,7 @@ import { useCompletion } from '@ai-sdk/react'
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
-import { saveSegment, submitFeedback, saveDraftToCloud, replaceConflictedDraft, deleteCloudDraft, getCloudDraft, tryReplaceSavedSegment, retryMemoryUpdate, wakeStuckMemoryJob, getCommittedChapter, getStoryShareStatus } from './actions'
+import { saveSegment, submitFeedback, saveDraftToCloud, replaceConflictedDraft, deleteCloudDraft, getCloudDraft, tryReplaceSavedSegment, retryMemoryUpdate, forceSkipMemory, wakeStuckMemoryJob, getCommittedChapter, getStoryShareStatus } from './actions'
 import ReactMarkdown from 'react-markdown'
 import { BookOpen, ChevronLeft, ChevronRight, Loader2, Square, RotateCcw, Check, Copy, Share2, Download, Dices, Sparkles, MessageSquare, MessageSquareQuote, ThumbsUp, ThumbsDown, Flame , FoldVertical, UnfoldVertical, Save } from 'lucide-react'
 import ProgressStatus from '@/components/ProgressStatus'
@@ -1348,6 +1348,18 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     }
   }
 
+  const skipMemory = async () => {
+    if (memoryUpdate?.status !== 'failed') return
+    if (!window.confirm(t('forceSkipConfirm'))) return
+    try {
+      await forceSkipMemory(storyId, memoryUpdate.failedSequence || memoryUpdate.sequence)
+      setMemoryUpdate({ sequence: memoryUpdate.sequence, status: 'complete' })
+      setNotice(t('forceSkipSuccess'))
+    } catch {
+      setNotice(t('forceSkipFailed'))
+    }
+  }
+
   return (
     <>
     <button type="button" onClick={() => setIsSettingsOpen(true)}
@@ -1533,7 +1545,8 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         <div role="status" className={`flex flex-wrap items-center gap-2 text-sm ${memoryUpdate.status === 'complete' ? 'text-emerald-700' : 'text-amber-800'}`}>
           {memoryUpdate.status === 'complete' ? <Check aria-hidden="true" className="h-4 w-4" /> : <Loader2 aria-hidden="true" className={`h-4 w-4 ${memoryUpdate.status === 'pending' ? 'animate-spin' : ''}`} />}
           <span>{memoryUpdate.status === 'complete' ? t('memorySaved') : memoryUpdate.status === 'failed' ? t('memoryFailed') : memoryStuck ? t('memoryStuck') : t('memoryPending')}</span>
-          {memoryUpdate.status === 'failed' && <Button size="sm" variant="outline" onClick={() => void retryMemory()}>{t('retryMemory')}</Button>}
+          {memoryUpdate.status === 'failed' && <><Button size="sm" variant="outline" onClick={() => void retryMemory()}>{t('retryMemory')}</Button>
+            <Button size="sm" variant="ghost" onClick={() => void skipMemory()}>{t('forceSkipMemory')}</Button></>}
           {memoryUpdate.status === 'pending' && memoryStuck && <Button size="sm" variant="outline" onClick={() => void wakeMemory()}>{t('wakeMemory')}</Button>}
         </div>
       )}

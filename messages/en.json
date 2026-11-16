@@ -544,7 +544,11 @@
     "statusStreaming": "Text is arriving",
     "statusWaiting": "Waiting for the first passage…",
     "chapterLabel": "CHAPTER {sequence}",
-    "showNotTell": "Show, don’t tell"
+    "showNotTell": "Show, don’t tell",
+    "forceSkipMemory": "Force skip",
+    "forceSkipConfirm": "Skipping means this chapter's memory won't be extracted. Character and event tracking may be incomplete for future chapters. Are you sure?",
+    "forceSkipSuccess": "Memory update skipped. You can continue writing.",
+    "forceSkipFailed": "Force skip failed. Please try again later."
   },
   "ProgressStatus": {
     "generated": "Generated",

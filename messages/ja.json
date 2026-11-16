@@ -544,7 +544,11 @@
     "statusStreaming": "正文正在逐段送达",
     "statusWaiting": "正在等待第一段正文…",
     "chapterLabel": "CHAPTER {sequence}",
-    "showNotTell": "用具体描写呈现情绪"
+    "showNotTell": "用具体描写呈现情绪",
+    "forceSkipMemory": "強制スキップ",
+    "forceSkipConfirm": "スキップすると、この章のメモリは抽出されません。今後の章でキャラクターやイベントの追跡が不完全になる可能性があります。スキップしますか？",
+    "forceSkipSuccess": "メモリ更新をスキップしました。創作を続けられます。",
+    "forceSkipFailed": "強制スキップに失敗しました。しばらくしてから再試行してください。"
   },
   "ProgressStatus": {
     "generated": "生成済み",
