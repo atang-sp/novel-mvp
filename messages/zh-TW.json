@@ -80,6 +80,12 @@
     "title": "立項一部新的小說",
     "description": "設定角色陣容與故事開局，AI 將為你毫秒級生成結構完整、文筆沉浸的第一章。"
   },
+  "ErrorPage": {
+    "title": "出錯了",
+    "description": "抱歉，載入此頁面時發生了意料之外的錯誤。這可能是由於網路問題或伺服器異常引起的。",
+    "retry": "重試",
+    "backHome": "返回首頁"
+  },
   "Footer": {
     "engine": "創作引擎運作穩定",
     "continuity": "長篇多章連貫創作",
@@ -144,7 +150,9 @@
     "noOutline": "暫無長期大綱設定",
     "openInEditor": "前往閱讀器",
     "noChaptersToExport": "尚無章節可導出",
-    "close": "關閉"
+    "close": "關閉",
+    "loading": "正在載入小說列表…",
+    "loadingHint": "正在取得你的書庫資料，請稍候。"
   },
   "QuickStoryForm": {
     "title": "快速創作",
@@ -288,7 +296,7 @@
     "ctaTitle": "喜歡這部小說嗎？用 AI 創作屬於你的長篇故事",
     "ctaDescription": "輕鬆設定世界觀、人物個性與章節走向。不需要寫作經驗，一鍵展開你的網路小說創作旅程。",
     "ctaButton": "免費開始創作 →",
-    "chapterLabel": "CHAPTER {sequence}",
+    "chapterLabel": "第 {sequence} 章",
     "chapterNavigation": "章節翻頁",
     "reportFailed": "檢舉送出失敗，請稍後再試。"
   },
@@ -423,6 +431,10 @@
     "memoryFailed": "本章已保存，但記憶更新失敗；完成前暫時無法創作下一章。",
     "memoryPending": "本章已正式保存，記憶庫正在更新；完成前暫時無法創作下一章。",
     "retryMemory": "重試記憶更新",
+    "forceSkipMemory": "強制跳過",
+    "forceSkipConfirm": "跳過後本章記憶不會被提取，後續章節的角色/事件追蹤可能不完整。確定跳過嗎？",
+    "forceSkipSuccess": "已跳過記憶更新，可以繼續創作。",
+    "forceSkipFailed": "強制跳過失敗，請稍後再試。",
     "reviewAndSave": "重新複核並保存",
     "retrySave": "重試保存",
     "resumeStage": "繼續目前階段",
@@ -505,7 +517,7 @@
     "unknownError": "發生錯誤，請稍後重試。",
     "statusStreaming": "正文正在逐段傳送",
     "statusWaiting": "正在等待第一段正文…",
-    "chapterLabel": "CHAPTER {sequence}",
+    "chapterLabel": "第 {sequence} 章",
     "showNotTell": "以具體描寫呈現情緒"
   },
   "ProgressStatus": {

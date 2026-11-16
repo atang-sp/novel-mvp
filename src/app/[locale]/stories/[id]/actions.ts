@@ -185,6 +185,24 @@ export async function retryMemoryUpdate(storyId: string, sequence: number) {
   return { status: 'pending' as const }
 }
 
+export async function forceSkipMemory(storyId: string, sequence: number) {
+  if (!uuidSchema.safeParse(storyId).success || !Number.isInteger(sequence) || sequence < 1) throw new Error('章节参数无效。')
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) throw new Error('请先登录。')
+  const { data: story } = await supabase.from('stories').select('last_memory_sequence').eq('id', storyId).eq('user_id', user.id).single()
+  if (!story) throw new Error('小说不存在或无权访问。')
+  if (story.last_memory_sequence >= sequence) return { status: 'complete' as const }
+  const { data: segment } = await supabase.from('story_segments').select('id').eq('story_id', storyId).eq('sequence', sequence).maybeSingle()
+  if (!segment) throw new Error('章节尚未正式保存。')
+  const admin = getSupabaseAdmin()
+  const { error } = await admin.rpc('force_skip_memory_job', { p_story_id: storyId, p_segment_id: segment.id })
+  if (error) throw new Error('强制跳过失败，请稍后再试。')
+  await wakeMemoryWorker()
+  revalidatePath(`/stories/${storyId}`)
+  return { status: 'complete' as const }
+}
+
 export async function getCommittedChapter(storyId: string, segmentId: string, expectedContent: string, sequence: number) {
   if (!uuidSchema.safeParse(storyId).success || !uuidSchema.safeParse(segmentId).success ||
       !Number.isInteger(sequence) || sequence < 1 || !expectedContent.trim() || expectedContent.trim().length > 50000) return null

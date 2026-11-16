@@ -79,6 +79,12 @@
     "title": "新しい小説を立ち上げる",
     "description": "キャラクター陣と物語の冒頭を設定すると、AIがミリ秒単位で、構成の整った没入感のある文章の第一章を生成します。"
   },
+  "ErrorPage": {
+    "title": "エラーが発生しました",
+    "description": "申し訳ございません。ページの読み込み中に予期しないエラーが発生しました。ネットワークの問題またはサーバー側の異常が原因の可能性があります。",
+    "retry": "再試行",
+    "backHome": "ホームに戻る"
+  },
   "Footer": {
     "engine": "創作エンジンは安定稼働中",
     "continuity": "長編・多章の一貫した創作",
@@ -143,7 +149,9 @@
     "noOutline": "長期プロットはまだありません",
     "openInEditor": "リーダーで開く",
     "noChaptersToExport": "エクスポートできる章がありません",
-    "close": "閉じる"
+    "close": "閉じる",
+    "loading": "ライブラリを読み込み中…",
+    "loadingHint": "作品データを取得しています。しばらくお待ちください。"
   },
   "QuickStoryForm": {
     "title": "クイック創作",
@@ -287,7 +295,7 @@
     "ctaTitle": "この小説が好きですか？AIで自分だけの物語を創作しよう",
     "ctaDescription": "世界観の設定、キャラクターの性格や章の展開のカスタマイズも簡単。執筆経験は不要、ワンクリックであなたのWeb小説作家としての旅を始めましょう。",
     "ctaButton": "無料で創作を始める →",
-    "chapterLabel": "チャプター {sequence}",
+    "chapterLabel": "第 {sequence} 章",
     "chapterNavigation": "章ナビゲーション",
     "reportFailed": "通報の送信に失敗しました。しばらくしてからもう一度お試しください。"
   },
@@ -422,6 +430,10 @@
     "memoryFailed": "本章已保存，但记忆更新失败；完成前暂不能创作下一章。",
     "memoryPending": "本章已正式保存，记忆库正在更新；完成前暂不能创作下一章。",
     "retryMemory": "重试记忆更新",
+    "forceSkipMemory": "強制スキップ",
+    "forceSkipConfirm": "スキップすると、この章のメモリは抽出されません。今後の章でキャラクターやイベントの追跡が不完全になる可能性があります。スキップしますか？",
+    "forceSkipSuccess": "メモリ更新をスキップしました。創作を続けられます。",
+    "forceSkipFailed": "強制スキップに失敗しました。しばらくしてから再試行してください。",
     "reviewAndSave": "重新质检并保存",
     "retrySave": "重试保存",
     "resumeStage": "继续当前阶段",
@@ -502,10 +514,10 @@
     "evaluationFailed": "质检暂时失败，请稍后重试。",
     "feedbackSubmitFailed": "反馈提交失败，请稍后重试。",
     "unknownError": "发生错误，请稍后重试。",
-    "statusStreaming": "正文正在逐段送达",
-    "statusWaiting": "正在等待第一段正文…",
-    "chapterLabel": "CHAPTER {sequence}",
-    "showNotTell": "用具体描写呈现情绪"
+    "statusStreaming": "本文を段落ごとに配信中",
+    "statusWaiting": "最初の段落を待っています…",
+    "chapterLabel": "第 {sequence} 章",
+    "showNotTell": "具体的な描写で感情を表現する"
   },
   "ProgressStatus": {
     "generated": "生成済み",
