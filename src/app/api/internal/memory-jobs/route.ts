@@ -192,14 +192,21 @@ async function processOneJob(admin: ReturnType<typeof getSupabaseAdmin>, job: an
     return true
   } catch (error) {
     const message = error instanceof Error ? error.message.slice(0, 500) : 'unknown error'
-    const terminal = Number(job.attempts) >= 5
+    // Deterministic continuity conflicts (POV switch, repeated prose, fact
+    // conflicts) will fail identically on every retry: the chapter text is
+    // already committed and the extraction prompt cannot change it. Retrying
+    // five times only delays the author's "force skip" escape hatch, so mark
+    // these failed immediately while keeping transient AI/provider failures on
+    // the durable backoff queue.
+    const irrecoverable = phase === 'validation' && /Memory conflict:|Book audit blocked:/.test(message)
+    const terminal = Number(job.attempts) >= 5 || irrecoverable
     const delaySeconds = Math.min(3600, 10 * (2 ** Math.max(0, Number(job.attempts) - 1)))
     const { error: retryError } = await admin.from('memory_jobs').update({
       status: terminal ? 'failed' : 'retry', locked_at: null, last_error: message,
       next_attempt_at: new Date(Date.now() + delaySeconds * 1000).toISOString(), updated_at: new Date().toISOString(),
     }).eq('id', job.id).eq('status', 'running').eq('locked_at', job.locked_at)
     if (retryError) console.error('[memory.retry.failed]', { jobId: job.id, error: retryError.message })
-    console.error('[memory.job.failed]', { jobId: job.id, attempt: job.attempts, phase, totalMs: Date.now() - jobStart, retryDelaySeconds: terminal ? null : delaySeconds, error: message })
+    console.error('[memory.job.failed]', { jobId: job.id, attempt: job.attempts, phase, totalMs: Date.now() - jobStart, retryDelaySeconds: terminal ? null : delaySeconds, terminal, error: message })
     return false
   }
 }
