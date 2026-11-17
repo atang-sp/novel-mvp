@@ -364,3 +364,40 @@ test('resolution takes precedence over duplicate progress and preserves the open
   const later = SerialDeltaSchema.parse({ unresolved: delta.unresolved })
   assert.deepEqual(mergeSerialState(merged.state, applySerialDelta(merged.state, later), 3, '签名系同事代签。').state.unresolved, [])
 })
+
+test('evaluation retries invalid evidence once and never accepts an unverified review', async () => {
+  const { EDITORIAL_RULES } = loadTS('src/lib/eval-judge.ts')
+  const content = '我核对了凭证，并把签字材料交给同事。'
+  const valid = {
+    final_score: 100, feedback: '评审完成。',
+    evaluations: EDITORIAL_RULES.map(rule => ({ rule, violated: false, detail: '合格', deduction: 0 })),
+    literaryScores: { prose: 90, continuity: 90, plotProgress: 90 },
+    plotEvidence: { quote: '我核对了凭证', resolvedPromises: [] },
+    requestAdherence: { followed: true, detail: '已核查设定。' }, paragraphComments: [],
+  }
+  for (const recover of [true, false]) {
+    const prompts = []
+    let released = 0
+    const invalid = { ...valid, plotEvidence: { quote: '正文不存在的证据', resolvedPromises: [] } }
+    const { POST } = loadTS('src/app/api/evaluate/route.ts', {
+      ai: { Output: require('ai').Output, streamText: options => {
+        prompts.push(options.prompt)
+        const output = recover && prompts.length === 2 ? valid : invalid
+        return { text: Promise.resolve(JSON.stringify(output)), usage: Promise.resolve({}), finishReason: Promise.resolve('stop') }
+      } },
+      '@/utils/supabase/server': { createClient: async () => ({ auth: { getUser: async () => ({ data: { user: { id: 'owner' } } }) } }) },
+      '@/lib/ai-provider': { getAiModel: async () => ({ model: {} }) },
+      '@/lib/supabase-admin': { getSupabaseAdmin: () => { throw new Error('must not write receipt') } },
+      '@/lib/ai-request-guard': { acquireAiRequestGuard: async () => ({ ok: true, release: async () => { released++ } }) },
+    })
+    const response = await POST(new Request('http://localhost/api/evaluate', { method: 'POST', body: JSON.stringify({ text: content }) }))
+    const result = await response.json()
+    assert.equal(prompts.length, 2)
+    assert.match(prompts[1], /Incomplete evaluation evidence/)
+    assert.equal(result.reviewStatus, 'incomplete') // no story context was provided
+    assert.equal(result.needsRevision, true)
+    assert.equal(result.errorCode, recover ? undefined : 'REVIEW_INVALID_EVIDENCE')
+    if (recover) assert.equal(result.plotEvidence.quote, '我核对了凭证')
+    assert.equal(released, 1)
+  }
+})
