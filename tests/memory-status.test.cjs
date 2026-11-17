@@ -6,7 +6,7 @@ const storyId = '00000000-0000-4000-8000-000000000001'
 const savedContent = '第二章已经提交，并完成了凭证核验。'
 const request = () => new Request(`http://localhost/api/memory?storyId=${storyId}&sequence=2`)
 
-function route({ user = { id: 'owner' }, lastMemorySequence = 1, failedSequence = null, stuckLockedAt = null, failingTable = null } = {}) {
+function route({ user = { id: 'owner' }, lastMemorySequence = 1, failedSequence = null, stuckLockedAt = null, stuckJob = null, failingTable = null } = {}) {
   const makeClient = (isAdmin) => ({
     auth: { getUser: async () => ({ data: { user } }) },
     from(table) {
@@ -17,7 +17,9 @@ function route({ user = { id: 'owner' }, lastMemorySequence = 1, failedSequence 
           if (table === failingTable) return {data: null, error: {message: 'Database unavailable'}}
           if (table === 'stories') return {data: {last_memory_sequence: lastMemorySequence}}
           if (table === 'story_segments') return { data: { id: 'segment-2', content: savedContent } }
-          if (table === 'memory_jobs' && isAdmin) return { data: stuckLockedAt ? { sequence: 2, locked_at: stuckLockedAt } : null }
+          if (table === 'memory_jobs' && isAdmin) return { data: stuckJob || (stuckLockedAt
+            ? { sequence: 2, status: 'running', locked_at: stuckLockedAt, next_attempt_at: null }
+            : null) }
           if (table === 'memory_jobs' && failedSequence) return { data: { sequence: failedSequence } }
           return { data: null }
         },
@@ -56,6 +58,24 @@ test('stuck running job is detected when locked_at exceeds threshold', async () 
 test('recently locked running job is reported as pending', async () => {
   const oneMinuteAgo = new Date(Date.now() - 60 * 1000).toISOString()
   const pending = await route({ stuckLockedAt: oneMinuteAgo }).GET(request())
+  assert.deepEqual(await pending.json(), { status: 'pending' })
+})
+
+test('abandoned retry job whose backoff elapsed is reported as stuck', async () => {
+  const nextAttempt = new Date(Date.now() - 11 * 60 * 1000).toISOString()
+  const stuck = await route({ stuckJob: { sequence: 2, status: 'retry', locked_at: null, next_attempt_at: nextAttempt } }).GET(request())
+  assert.deepEqual(await stuck.json(), { status: 'stuck', stuckSequence: 2 })
+})
+
+test('retry job inside its live backoff window stays pending', async () => {
+  const nextAttempt = new Date(Date.now() + 5 * 60 * 1000).toISOString()
+  const pending = await route({ stuckJob: { sequence: 2, status: 'retry', locked_at: null, next_attempt_at: nextAttempt } }).GET(request())
+  assert.deepEqual(await pending.json(), { status: 'pending' })
+})
+
+test('stuck job on a later chapter does not block the pending chapter report', async () => {
+  const nextAttempt = new Date(Date.now() - 11 * 60 * 1000).toISOString()
+  const pending = await route({ stuckJob: { sequence: 3, status: 'retry', locked_at: null, next_attempt_at: nextAttempt } }).GET(request())
   assert.deepEqual(await pending.json(), { status: 'pending' })
 })
 

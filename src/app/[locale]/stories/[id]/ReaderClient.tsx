@@ -1364,11 +1364,14 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   }
 
   const skipMemory = async () => {
-    if (memoryUpdate?.status !== 'failed' || memoryActionInFlight.current) return
+    if (!memoryUpdate || memoryUpdate.status === 'complete' || memoryActionInFlight.current) return
+    const stuckPending = memoryUpdate.status === 'pending' && memoryStuck
+    if (memoryUpdate.status !== 'failed' && !stuckPending) return
     memoryActionInFlight.current = true
     try {
       const target = memoryUpdate.failedSequence || memoryUpdate.sequence
       await forceSkipMemory(storyId, target)
+      setMemoryStuck(false)
       setMemoryUpdate(current => current?.sequence === memoryUpdate.sequence
         ? { sequence: current.sequence, status: target < current.sequence ? 'pending' : 'complete' } : current)
       setNotice(t(target < memoryUpdate.sequence ? 'memoryPending' : 'forceSkipSuccess'))
@@ -1379,9 +1382,9 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
 
   useEffect(() => {
     const dialog = skipMemoryDialog.current
-    if (skipMemoryOpen && memoryUpdate?.status === 'failed') dialog?.showModal()
+    if (skipMemoryOpen && (memoryUpdate?.status === 'failed' || (memoryUpdate?.status === 'pending' && memoryStuck))) dialog?.showModal()
     else dialog?.close()
-  }, [skipMemoryOpen, memoryUpdate?.status])
+  }, [skipMemoryOpen, memoryUpdate?.status, memoryStuck])
 
   return (
     <>
@@ -1570,7 +1573,8 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
           <span>{memoryUpdate.status === 'complete' ? t('memorySaved') : memoryUpdate.status === 'failed' ? t('memoryFailed') : memoryStuck ? t('memoryStuck') : t('memoryPending')}</span>
           {memoryUpdate.status === 'failed' && <><Button size="sm" variant="outline" onClick={() => void retryMemory()}>{t('retryMemory')}</Button>
             <Button size="sm" variant="ghost" onClick={() => setSkipMemoryOpen(true)}>{t('forceSkipMemory')}</Button></>}
-          {memoryUpdate.status === 'pending' && memoryStuck && <Button size="sm" variant="outline" onClick={() => void wakeMemory()}>{t('wakeMemory')}</Button>}
+          {memoryUpdate.status === 'pending' && memoryStuck && <><Button size="sm" variant="outline" onClick={() => void wakeMemory()}>{t('wakeMemory')}</Button>
+            <Button size="sm" variant="ghost" onClick={() => setSkipMemoryOpen(true)}>{t('forceSkipMemory')}</Button></>}
         </div>
       )}
       {!busy && !draft && notice && <p role="alert" className="text-sm text-amber-800">{notice}</p>}

@@ -238,6 +238,8 @@ export async function forceSkipMemory(storyId: string, sequence: number) {
   if (story.last_memory_sequence >= sequence) return { status: 'complete' as const }
   const { data: segment } = await supabase.from('story_segments').select('id').eq('story_id', storyId).eq('sequence', sequence).maybeSingle()
   if (!segment) throw new Error('章节尚未正式保存。')
+  // force_skip_memory_job accepts queued/retry/failed jobs and cascades through
+  // later chapters, so both the failed and abandoned-pending paths use it.
   const admin = getSupabaseAdmin()
   const { error } = await admin.rpc('force_skip_memory_job', { p_story_id: storyId, p_segment_id: segment.id })
   if (error) throw new Error('强制跳过失败，请稍后再试。')

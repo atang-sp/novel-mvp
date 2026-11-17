@@ -39,6 +39,7 @@ const migrations = [
   '20261116000000_force_skip_memory_job.sql',
   '20261116001000_guard_memory_claim_commit.sql',
   '20261116002000_bind_reviews_to_context.sql',
+  '20261117000000_relax_force_skip_and_cascade.sql',
 ]
 ;(async () => {
   const pg = await PGlite.create({ extensions: { pgcrypto, pgtap } })
@@ -423,8 +424,7 @@ const migrations = [
     const skipStory = (await pg.query('insert into public.stories(user_id,title,settings) values($1,$2,$3::jsonb) returning id',
       [user, '跳过失败记忆测试', JSON.stringify({ serialState: { ...state, lastReviewedChapter: 0 } })])).rows[0].id
     const skipSegment = (await pg.query("insert into public.story_segments(story_id,sequence,content,model) values($1,1,$2,'test') returning id", [skipStory, content1])).rows[0].id
-    await rejects('select public.force_skip_memory_job($1,$2)', [skipStory, skipSegment], /no failed memory job/)
-    await pg.query("update public.memory_jobs set status='failed',attempts=5 where segment_id=$1", [skipSegment])
+    // A queued job the worker never claimed is now skippable too.
     await pg.exec('set role service_role')
     await pg.query('select public.force_skip_memory_job($1,$2)', [skipStory, skipSegment])
     await pg.exec('reset role')

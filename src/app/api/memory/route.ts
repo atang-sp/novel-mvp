@@ -4,7 +4,13 @@ import { getSupabaseAdmin } from '@/lib/supabase-admin'
 
 export const runtime = 'nodejs'
 const noStore = { 'Cache-Control': 'no-store' }
+// A job the worker has left untouched this long will not recover on its own, so
+// the reader offers a skip instead of an unbounded "pending" spinner.
 const STUCK_THRESHOLD_MS = 3 * 60 * 1000
+// Backoff grows from seconds to tens of minutes across five attempts. Once a
+// retry's next_attempt_at is this far in the past it has been abandoned by the
+// worker and can never become runnable again.
+const ABANDONED_BACKOFF_MS = 10 * 60 * 1000
 
 const statusSchema = z.object({ storyId: z.string().uuid(), sequence: z.number().int().positive() })
 
@@ -37,10 +43,20 @@ export async function GET(request: Request) {
   if (failed) return Response.json({ status: 'failed', failedSequence: failed.sequence }, { headers: noStore })
   try {
     const admin = getSupabaseAdmin()
-    const { data: stuck } = await admin.from('memory_jobs').select('sequence, locked_at').eq('story_id', storyId)
-      .lte('sequence', sequence).eq('status', 'running').order('sequence').limit(1).maybeSingle()
-    if (stuck?.locked_at && Date.now() - new Date(stuck.locked_at).getTime() > STUCK_THRESHOLD_MS) {
-      return Response.json({ status: 'stuck', stuckSequence: stuck.sequence }, { headers: noStore })
+    const { data: stuck, error: stuckError } = await admin.from('memory_jobs').select('sequence, status, locked_at, next_attempt_at').eq('story_id', storyId)
+      .lte('sequence', sequence).in('status', ['queued', 'retry', 'running']).order('sequence').limit(1).maybeSingle()
+    if (stuckError) console.error('[memory.status.stuck]', stuckError.message)
+    if (stuck) {
+      const { sequence: stuckSequence, status, locked_at, next_attempt_at } = stuck
+      const nextRun = next_attempt_at ? new Date(next_attempt_at).getTime() : 0
+      // Only consider a retry abandoned once its own backoff has elapsed and
+      // still nobody picked it up. A future next_attempt_at is a live backoff.
+      const abandoned = status !== 'running' && nextRun > 0 && Date.now() - nextRun > ABANDONED_BACKOFF_MS
+      const stuckRunning = status === 'running' && !!locked_at && Date.now() - new Date(locked_at).getTime() > STUCK_THRESHOLD_MS
+      // Only report the pending chapter itself; later chapters wait their turn.
+      if (stuckSequence === sequence && (abandoned || stuckRunning)) {
+        return Response.json({ status: 'stuck', stuckSequence }, { headers: noStore })
+      }
     }
   } catch { /* Fall through to pending if admin is unavailable. */ }
   return Response.json({ status: 'pending' }, { headers: noStore })

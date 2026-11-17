@@ -164,7 +164,9 @@ test('formal memory worker rejects conflicting fact updates before database comm
   assert.equal(response.status, 500)
   assert.equal((await response.json()).failed, 1)
   assert.equal(fixture.commit, null)
-  assert.equal(fixture.retry.status, 'retry')
+  // A fact conflict is deterministic: retrying cannot change the committed
+  // chapter text, so the job fails immediately and the author can skip it.
+  assert.equal(fixture.retry.status, 'failed')
   assert.equal(fixture.retryFilters.locked_at, '2026-11-16T01:00:00.123456+00:00')
   assert.match(fixture.retry.last_error, /FACT_CONFLICT/)
   assert.equal(fixture.wakes.length, 1)
