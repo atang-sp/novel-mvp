@@ -273,8 +273,8 @@ test('a blocking paragraph comment prevents approval even with a perfect score a
   assert.equal(checkNeedsRevision({ ...result, reviewStatus: 'complete', continuityIssues: [], paragraphComments: [{ ...result.paragraphComments[0], severity: 'minor' }] }), false)
 })
 
-function contextualReview({ replacement = false, issueReceipt = true, blocking = false, repeated = false, original = chapter,
-  text = chapter, revisionSuggestion, suggestionAssessment } = {}) {
+function contextualReview({ replacement = false, issueReceipt = true, blocking = false, repeated = false, originalRepeated = false,
+  original = chapter, text = chapter, revisionSuggestion, suggestionAssessment, modelReview } = {}) {
   const storyId = '00000000-0000-4000-8000-000000000001'
   const segmentId = '00000000-0000-4000-8000-000000000002'
   const { initialSerialState } = loadTS('src/lib/serial-continuity.ts')
@@ -308,10 +308,12 @@ function contextualReview({ replacement = false, issueReceipt = true, blocking =
         paragraphComments: blocking ? [{ paragraph: 1, quote: '我核对了原始凭证', issue: '尚未核验来源', suggestion: '核验来源', severity: 'blocking' }] : [],
         requestAdherence: { followed: true, detail: '符合设定。' },
         suggestionAssessment,
+        ...modelReview,
       }) }
     } },
     '@/utils/supabase/server': { createClient: async () => client },
-    '@/lib/paragraph-summary': { hasEarlierParagraph: async () => repeated },
+    '@/lib/paragraph-summary': { hasEarlierParagraph: async (_admin, _storyId, _sequence, content) =>
+      content === text ? repeated : content === original ? originalRepeated : false },
     '@/lib/supabase-admin': { getSupabaseAdmin: () => client },
     '@/lib/ai-provider': { getAiModel: async () => ({ model: {} }) },
     '@/lib/ai-request-guard': { acquireAiRequestGuard: async () => ({ ok: true, release: async () => {} }) },
@@ -364,7 +366,7 @@ test('a saved chapter suggestion can receive a receipt with unrelated issues sti
   assert.equal(fixture.receipt.p_context_version, 7)
 })
 
-test('suggestion review withholds receipts if it fails, lacks an assessment, or cannot rebuild continuity', async () => {
+test('suggestion review withholds receipts if it fails, lacks an assessment, or the patch breaks a chapter gate', async () => {
   for (const overrides of [
     { suggestionAssessment: { ...approved, applied: false } },
     { suggestionAssessment: { ...approved, noNewBlockingIssues: false } },
@@ -377,6 +379,39 @@ test('suggestion review withholds receipts if it fails, lacks an assessment, or 
     assert.notEqual(result.suggestionReview?.canSave, true)
     assert.equal(fixture.receipt, null)
   }
+})
+
+test('a chapter flaw the original already had does not veto suggestion adoption', async () => {
+  // The repeated paragraph exists in the original text too: the annotation is
+  // still adoptable even though the whole-chapter report keeps the finding.
+  const repeatedParagraph = '走廊尽头传来一阵脚步声，由远及近，又慢慢远了下去。'
+  const fixture = contextualReview({ replacement: true, repeated: true, originalRepeated: true,
+    original: `${original}\n\n${repeatedParagraph}`, text: `${revised}\n\n${repeatedParagraph}`,
+    revisionSuggestion: suggestion, suggestionAssessment: approved })
+  const result = await fixture.run()
+  assert.deepEqual(result.suggestionReview, { canSave: true, detail: approved.detail })
+  assert.equal(fixture.receipt.p_content_hash, require('node:crypto').createHash('sha256').update(`${revised}\n\n${repeatedParagraph}`).digest('hex'))
+})
+
+test('an introduced blocking finding vetoes adoption with an actionable reason', async () => {
+  const rejected = { applied: true, noNewBlockingIssues: true, detail: '改后段落已落实建议。' }
+  const fixture = contextualReview({ replacement: true, repeated: true, original, text: revised,
+    revisionSuggestion: suggestion, suggestionAssessment: rejected })
+  const result = await fixture.run()
+  assert.equal(result.suggestionReview.canSave, false)
+  assert.equal(result.suggestionReview.detail, '整段正文与前章重复')
+  assert.equal(fixture.receipt, null)
+})
+
+test('plan evidence demonstrates plot progress when the general quote is missing', async () => {
+  const fixture = contextualReview({ replacement: true, modelReview: {
+    plotEvidence: { quote: '', resolvedPromises: [] },
+    planEvidence: { objectiveQuote: '我核对了原始凭证', beats: [{ beat: '核对原始凭证', quote: '我核对了原始凭证' }], requiredPayoffs: [] },
+  } })
+  const result = await fixture.run()
+  assert.ok(!result.continuityIssues?.some(issue => issue.code === 'NO_PLOT_PROGRESS'))
+  assert.equal(result.plotEvidence.quote, '我核对了原始凭证')
+  assert.equal(result.needsRevision, false)
 })
 
 test('suggestion review rejects edits outside the cited paragraph and stale quotes before calling the model', async () => {
