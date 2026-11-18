@@ -36,6 +36,7 @@ export interface EvalResult {
   feedback: string
   requestAdherence?: { followed: boolean; detail: string }
   paragraphComments?: ParagraphComment[]
+  suggestionReview?: { canSave: boolean; detail: string }
   needsRevision?: boolean
   reviewStatus?: 'complete' | 'incomplete'
   retryable?: boolean

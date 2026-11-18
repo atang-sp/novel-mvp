@@ -231,7 +231,8 @@ test('a blocking paragraph comment prevents approval even with a perfect score a
   assert.equal(checkNeedsRevision({ ...result, reviewStatus: 'complete', continuityIssues: [], paragraphComments: [{ ...result.paragraphComments[0], severity: 'minor' }] }), false)
 })
 
-function contextualReview({ replacement = false, issueReceipt = true, blocking = false } = {}) {
+function contextualReview({ replacement = false, issueReceipt = true, blocking = false, repeated = false, original = chapter,
+  text = chapter, revisionSuggestion, suggestionAssessment } = {}) {
   const storyId = '00000000-0000-4000-8000-000000000001'
   const segmentId = '00000000-0000-4000-8000-000000000002'
   const { initialSerialState } = loadTS('src/lib/serial-continuity.ts')
@@ -245,7 +246,7 @@ function contextualReview({ replacement = false, issueReceipt = true, blocking =
         : table === 'lore_cards' ? [
           { name: '凭证', aliases: [], category: 'rule', content: '未来第五章的结案结论', entity_state: { source: 'memory-worker' }, pinned: true },
           { name: '核对', aliases: [], category: 'rule', content: '用户手写核验要求', entity_state: {}, pinned: true },
-        ] : table === 'serial_state_snapshots' ? { state } : { id: segmentId }
+        ] : table === 'serial_state_snapshots' ? { state } : { id: segmentId, content: original }
       const q = { select() { return this }, eq() { return this }, lt() { return this }, order() { return this }, limit() { return this },
         single: async () => ({ data, error: null }), maybeSingle: async () => ({ data, error: null }),
         then(resolve, reject) { return Promise.resolve({ data: table === 'story_segments' ? [] : data, error: null }).then(resolve, reject) },
@@ -264,14 +265,16 @@ function contextualReview({ replacement = false, issueReceipt = true, blocking =
         planEvidence: { objectiveQuote: '我核对了原始凭证', beats: [{ beat: '核对原始凭证', quote: '我核对了原始凭证' }], requiredPayoffs: [] },
         paragraphComments: blocking ? [{ paragraph: 1, quote: '我核对了原始凭证', issue: '尚未核验来源', suggestion: '核验来源', severity: 'blocking' }] : [],
         requestAdherence: { followed: true, detail: '符合设定。' },
+        suggestionAssessment,
       }) }
     } },
     '@/utils/supabase/server': { createClient: async () => client },
+    '@/lib/paragraph-summary': { hasEarlierParagraph: async () => repeated },
     '@/lib/supabase-admin': { getSupabaseAdmin: () => client },
     '@/lib/ai-provider': { getAiModel: async () => ({ model: {} }) },
     '@/lib/ai-request-guard': { acquireAiRequestGuard: async () => ({ ok: true, release: async () => {} }) },
   })
-  return { run: async () => (await POST(new Request('http://localhost/api/evaluate', { method: 'POST', body: JSON.stringify({ storyId, sequence: 1, text: chapter, ...(replacement ? { replacementSegmentId: segmentId } : {}) }) }))).json(),
+  return { run: async () => (await POST(new Request('http://localhost/api/evaluate', { method: 'POST', body: JSON.stringify({ storyId, sequence: 1, text, revisionSuggestion, ...(replacement ? { replacementSegmentId: segmentId } : {}) }) }))).json(),
     get prompt() { return prompt }, get receipt() { return receipt } }
 }
 
@@ -299,4 +302,51 @@ test('blocking paragraph feedback never receives a save receipt', async () => {
   assert.equal(result.reviewStatus, 'complete')
   assert.equal(result.needsRevision, true)
   assert.equal(fixture.receipt, null)
+})
+
+const suggestion = { paragraph: 2, quote: '找到了文件。', issue: '遗漏文件来源', suggestion: '说明在档案室找到文件' }
+const original = `${chapter}\n\n找到了文件。`
+const revised = `${chapter}\n\n在档案室找到了文件。`
+const approved = { applied: true, noNewBlockingIssues: true, detail: '改后交代了文件来源。' }
+
+test('a saved chapter suggestion can receive a receipt with unrelated issues still in the report', async () => {
+  const fixture = contextualReview({ replacement: true, blocking: true, original, text: revised,
+    revisionSuggestion: suggestion, suggestionAssessment: approved })
+  const result = await fixture.run()
+  assert.equal(result.reviewStatus, 'complete')
+  assert.equal(result.needsRevision, true)
+  assert.equal(result.paragraphComments[0].paragraph, 1)
+  assert.deepEqual(result.suggestionReview, { canSave: true, detail: approved.detail })
+  assert.match(fixture.prompt, /"before":"找到了文件。","after":"在档案室找到了文件。"/)
+  assert.equal(fixture.receipt.p_content_hash, require('node:crypto').createHash('sha256').update(revised).digest('hex'))
+  assert.equal(fixture.receipt.p_context_version, 7)
+})
+
+test('suggestion review withholds receipts if it fails, lacks an assessment, or cannot rebuild continuity', async () => {
+  for (const overrides of [
+    { suggestionAssessment: { ...approved, applied: false } },
+    { suggestionAssessment: { ...approved, noNewBlockingIssues: false } },
+    { suggestionAssessment: undefined },
+    { repeated: true },
+  ]) {
+    const fixture = contextualReview({ replacement: true, original, text: revised,
+      revisionSuggestion: suggestion, suggestionAssessment: approved, ...overrides })
+    const result = await fixture.run()
+    assert.notEqual(result.suggestionReview?.canSave, true)
+    assert.equal(fixture.receipt, null)
+  }
+})
+
+test('suggestion review rejects edits outside the cited paragraph and stale quotes before calling the model', async () => {
+  for (const [overrides, code] of [
+    [{ text: revised.replace('银行流水', '收据') }, 'INVALID_SUGGESTION_PATCH'],
+    [{ revisionSuggestion: { ...suggestion, quote: '旧稿已不同' } }, 'SOURCE_CHANGED'],
+    [{ replacement: false }, 'INVALID_REQUEST'],
+  ]) {
+    const fixture = contextualReview({ replacement: true, original, text: revised,
+      revisionSuggestion: suggestion, suggestionAssessment: approved, ...overrides })
+    assert.equal((await fixture.run()).error, code)
+    assert.equal(fixture.prompt, '')
+    assert.equal(fixture.receipt, null)
+  }
 })

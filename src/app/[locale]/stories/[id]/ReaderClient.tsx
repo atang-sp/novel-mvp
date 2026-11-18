@@ -1131,7 +1131,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         const details = await res.json().catch(() => null) as { error?: string } | null
         throw new Error(details?.error || (res.status === 429 ? 'RATE_LIMITED' : 'REFINE_INCOMPLETE'))
       }
-      const fix = await res.json() as { old: string; replacement: string }
+      const fix = await res.json() as RefinePatch
       if (reviewEpoch !== evaluationRequestId.current) throw new Error('SOURCE_CHANGED')
       const updated = applyRefinePatch(source, fix)
       if (!updated.trim() || updated === source) throw new Error('NO_CHANGE')
@@ -1141,14 +1141,19 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       const reviewResponse = await fetch('/api/evaluate', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         signal: AbortSignal.timeout(130000),
-        body: JSON.stringify({ storyId, locale, sequence: selectedChapter.sequence, replacementSegmentId: selectedChapter.id, text: updated }),
-      })
-      if (!reviewResponse.ok) throw new Error('REVIEW_INCOMPLETE')
+        body: JSON.stringify({ storyId, locale, sequence: selectedChapter.sequence, replacementSegmentId: selectedChapter.id, text: updated, revisionSuggestion: comment }),
+      }).catch(() => null)
+      if (reviewEpoch !== evaluationRequestId.current) throw new Error('SOURCE_CHANGED')
+      if (!reviewResponse?.ok) {
+        const details = await reviewResponse?.json().catch(() => null)
+        if (details?.error === 'SOURCE_CHANGED' || details?.error === 'INVALID_SUGGESTION_PATCH') throw new Error(details.error)
+        throw new Error('REVIEW_INCOMPLETE')
+      }
       const review = await reviewResponse.json() as EvalResult
       if (reviewEpoch !== evaluationRequestId.current) throw new Error('SOURCE_CHANGED')
-      reviewFeedback = typeof review.feedback === 'string' ? review.feedback.slice(0, 1000) : ''
-      if (review.reviewStatus !== 'complete') throw new Error('REVIEW_INCOMPLETE')
-      if (review.needsRevision !== false) throw new Error('REVIEW_NOT_PASSED')
+      if (review.reviewStatus !== 'complete' || !review.suggestionReview) throw new Error('REVIEW_INCOMPLETE')
+      reviewFeedback = review.suggestionReview.detail
+      if (review.suggestionReview.canSave !== true) throw new Error('REVIEW_NOT_PASSED')
       const result = await tryReplaceSavedSegment(storyId, selectedChapter.id, source, updated)
       if (!result.ok) throw new Error(result.error)
       const saved = result.segment
@@ -1157,15 +1162,17 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         setEvalResult(review)
         setEvaluatedContent(saved.content.trim())
         setEvaluatedSourceId(saved.id)
-        setSuggestionStatus(t('suggestionSaved'))
+        setSuggestionStatus(t(review.needsRevision ? 'suggestionSavedWithIssues' : 'suggestionSaved'))
       }
       setIsPublic(false)
+      setDiagnosis(null)
       setMemoryUpdate({ sequence: latestSequence, status: 'pending' })
     } catch (err: unknown) {
       const e = err as Error
       const code = e.message
       const errorMsg = code === 'TARGET_NOT_UNIQUE' ? t('refineTargetMissing')
         : code === 'PATCH_TOO_LARGE' ? t('refineTooLarge')
+        : code === 'INVALID_SUGGESTION_PATCH' ? t('refineFailed')
         : code === 'SOURCE_CHANGED' ? t('sourceChanged')
         : code === 'RATE_LIMITED' || code === 'AI_CONCURRENCY_LIMITED' ? t('refineRateLimited')
         : code === 'NO_CHANGE' ? t('refineNoChange')
