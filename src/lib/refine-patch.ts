@@ -1,24 +1,34 @@
 import { findUniqueSelectedSpan, replaceSourceSpan, type SourceSpan } from '@/lib/selection-rewrite'
+import { proseParagraphSpans } from '@/lib/prose-paragraphs'
 
 export type RefinePatch = { old: string; replacement: string; start?: number; end?: number }
+export type DraftPatch = SourceSpan & { ruleId: string; expected: string; replacement: string }
+export type DraftPatchSource = { id: string; version: number; content: string }
+
+export function applyDraftPatches(current: DraftPatchSource, source: DraftPatchSource, patches: readonly DraftPatch[]): string {
+  if (current.id !== source.id || current.version !== source.version || current.content !== source.content) throw new Error('STALE_DRAFT_PATCH')
+  const ordered = [...patches].sort((a, b) => a.start - b.start)
+  let previousEnd = 0
+  for (const patch of ordered) {
+    if (!patch.ruleId || typeof patch.replacement !== 'string' || !Number.isInteger(patch.start) || !Number.isInteger(patch.end) ||
+      patch.start < 0 || patch.end <= patch.start || patch.end > source.content.length ||
+      source.content.slice(patch.start, patch.end) !== patch.expected) throw new Error('STALE_DRAFT_PATCH')
+    if (patch.start < previousEnd) throw new Error('OVERLAPPING_DRAFT_PATCH')
+    previousEnd = patch.end
+  }
+  let content = current.content
+  for (const patch of ordered.reverse()) content = replaceSourceSpan(content, patch, patch.replacement)
+  return content
+}
 
 // Use the reviewer's blank-line paragraph numbering, preserving raw source offsets.
 export function refineParagraphSpan(source: string, paragraph: number): SourceSpan | null {
   if (!Number.isInteger(paragraph) || paragraph < 1) return null
-  let cursor = 0
-  let number = 0
-  // A CRLF is one newline; do not let the regex backtrack into two newlines.
-  for (const match of source.matchAll(/(?:\r\n|\r(?!\n)|\n)[ \t]*(?:\r\n|\r(?!\n)|\n)|$/g)) {
-    const chunk = source.slice(cursor, match.index)
-    const text = chunk.trim()
-    if (text) {
-      const start = cursor + chunk.indexOf(text)
-      number++
-      if (number === paragraph) return { start, end: start + text.length }
-    }
-    cursor = match.index! + match[0].length
-  }
-  return null
+  const span = proseParagraphSpans(source)[paragraph - 1]
+  if (!span) return null
+  const chunk = source.slice(span.start, span.end)
+  const start = span.start + chunk.length - chunk.trimStart().length
+  return { start, end: span.start + chunk.trimEnd().length }
 }
 
 function uniqueSpan(source: string, old: string): SourceSpan | null {

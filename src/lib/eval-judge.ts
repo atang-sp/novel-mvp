@@ -1,3 +1,5 @@
+import { proseMarkdownParagraphs } from './prose-paragraphs'
+
 export interface EvalItem {
   rule: string
   violated: boolean
@@ -14,7 +16,7 @@ export interface ParagraphComment {
 }
 
 export function reviewParagraphs(content: string): string[] {
-  return content.replace(/\r\n?/g, '\n').split(/\n[ \t]*\n/).map(item => item.trim()).filter(Boolean)
+  return proseMarkdownParagraphs(content).map(item => item.trim())
 }
 
 export interface PlanEvidence {
@@ -29,6 +31,8 @@ export interface EvaluationChapterPlan {
   requiredPayoffs: string[]
 }
 
+export type EvaluationPurpose = 'save' | 'critique'
+
 export interface EvalResult {
   base_score: number
   evaluations: EvalItem[]
@@ -41,6 +45,7 @@ export interface EvalResult {
   reviewStatus?: 'complete' | 'incomplete'
   retryable?: boolean
   errorCode?: string
+  saveReviewReady?: boolean
   literaryScores?: { prose: number; continuity: number; plotProgress: number }
   continuityIssues?: { code: string; detail: string; evidence?: string; blocking: boolean }[]
   plotEvidence?: { quote: string; resolvedPromises: { id: string; quote: string }[]; localArcPayoffQuote?: string }

@@ -17,6 +17,7 @@ export const maxDuration = 120
 export const runtime = 'nodejs'
 
 const requestSchema = z.object({
+  purpose: z.enum(['save', 'critique']).optional(),
   storyId: z.string().uuid().optional(),
   sequence: z.number().int().positive().optional(),
   replacementSegmentId: z.string().uuid().optional(),
@@ -38,6 +39,8 @@ const requestSchema = z.object({
   message: 'storyId and sequence must be supplied together; replacement requires story context'
 }).refine(data => !data.revisionSuggestion || !!data.replacementSegmentId, {
   message: 'suggestion review requires a saved chapter'
+}).refine(data => data.purpose !== 'save' || (!!data.storyId && !data.replacementSegmentId), {
+  message: 'save preflight requires a new chapter in story context'
 })
 
 const suggestionAssessmentSchema = z.object({
@@ -45,6 +48,13 @@ const suggestionAssessmentSchema = z.object({
   noNewBlockingIssues: z.boolean(),
   detail: z.string().trim().min(1).max(2000),
 })
+
+const preflightMessages = {
+  PREVIOUS_MEMORY_PENDING: ['等待上一章的记忆处理完成。如果处理失败，请从阅读页重试记忆更新。', '請等待上一章的記憶處理完成。若處理失敗，請從閱讀頁重試記憶更新。', 'Wait for the previous chapter’s memory update. If it failed, retry the update from the reader.', '前章の記憶更新が終わるまでお待ちください。失敗した場合は閲覧ページから再試行してください。'],
+  CHAPTER_PLAN_MISSING: ['请先生成或补齐本章计划，再重新质检。', '請先產生或補齊本章計畫，再重新檢查。', 'Generate or complete this chapter’s plan before reviewing it again.', 'この章の計画を作成してから、もう一度チェックしてください。'],
+  DETERMINISTIC_BLOCKED: ['请处理下列正文问题，再重新质检。', '請處理以下正文問題，再重新檢查。', 'Address the issues below before reviewing again.', '以下の本文の問題を修正してから、もう一度チェックしてください。'],
+  CONTINUITY_CONTEXT_PENDING: ['暂时无法读取连续性资料，请稍后手动重试。', '暫時無法讀取連續性資料，請稍後手動重試。', 'Continuity data is temporarily unavailable. Try again later.', '連続性データを一時的に読み込めません。時間をおいて再試行してください。'],
+} as const
 
 export async function POST(request: Request) {
   // Anchor the review budget to the function start: context reads plus generation
@@ -67,10 +77,18 @@ export async function POST(request: Request) {
     return Response.json({ error: 'TEXT_TOO_SHORT', message: '文字过短，无需质检。' }, { status: 400 })
   }
 
-  const guard = await acquireAiRequestGuard(user.id, 'evaluate')
-  if (!guard.ok) return Response.json({ error: guard.error, retryable: guard.status === 503 }, { status: guard.status })
+  const savePreflight = parsed.data.purpose === 'save'
+  let guard: Extract<Awaited<ReturnType<typeof acquireAiRequestGuard>>, { ok: true }> | undefined
+  if (!savePreflight) {
+    const acquired = await acquireAiRequestGuard(user.id, 'evaluate')
+    if (!acquired.ok) return Response.json({ error: acquired.error, retryable: acquired.status === 503 }, { status: acquired.status })
+    guard = acquired
+  }
 
   let failureCode = 'REVIEW_PROVIDER_ERROR'
+  let modelCalls = 0
+  let resultCode = 'NOT_COMPLETED'
+  let blockingRuleIds: string[] = []
   const startedAt = Date.now()
   try {
   let continuityIssues: ContinuityIssue[] = []
@@ -80,6 +98,14 @@ export async function POST(request: Request) {
   let reviewedMemorySequence = 0
   let reviewedContextVersion = 0
   let outputLocale: 'zh' | 'zh-TW' | 'en' | 'ja' = parsed.data.locale || 'zh'
+  const preflightFailure = (code: keyof typeof preflightMessages, issues: ContinuityIssue[] = []) => {
+    resultCode = code
+    blockingRuleIds = issues.map(issue => issue.code)
+    const language = outputLocale === 'zh-TW' ? 1 : outputLocale === 'en' ? 2 : outputLocale === 'ja' ? 3 : 0
+    return Response.json({ reviewStatus: 'incomplete', errorCode: code, retryable: false, base_score: 100,
+      evaluations: [], final_score: 0, feedback: preflightMessages[code][language],
+      continuityIssues: issues, needsRevision: true })
+  }
   let savedPremise = ''
   let priorChapterExcerpt = ''
   let revisionOriginal = ''
@@ -89,11 +115,15 @@ export async function POST(request: Request) {
     // Read the version before all dependent context reads; issuance checks it again.
     const storyResult = await supabase.from('stories').select('premise, settings, last_memory_sequence, review_context_version').eq('id', parsed.data.storyId).eq('user_id', user.id).maybeSingle()
     const story = storyResult.data
-    if (storyResult.error) return Response.json({ error: 'STORY_CONTEXT_UNAVAILABLE' }, { status: 503 })
-    if (!story) return Response.json({ error: 'STORY_NOT_FOUND' }, { status: 404 })
+    if (storyResult.error) return savePreflight ? preflightFailure('CONTINUITY_CONTEXT_PENDING')
+      : Response.json({ error: 'STORY_CONTEXT_UNAVAILABLE' }, { status: 503 })
+    if (!story) {
+      resultCode = 'STORY_NOT_FOUND'
+      return Response.json({ error: resultCode }, { status: 404 })
+    }
     reviewedContextVersion = story.review_context_version
     const [priorResult, loreResult] = await Promise.all([
-      supabase.from('story_segments').select('content').eq('story_id', parsed.data.storyId)
+      supabase.from('story_segments').select('sequence, content').eq('story_id', parsed.data.storyId)
         .lt('sequence', parsed.data.sequence).order('sequence', { ascending: false }).limit(1),
       supabase.from('lore_cards')
         .select('name, aliases, category, content, entity_state, pinned, archived').eq('story_id', parsed.data.storyId),
@@ -130,15 +160,22 @@ export async function POST(request: Request) {
     const stateResult = SerialStateSchema.safeParse(rawState)
     const { data: prior, error: priorError } = priorResult
     priorChapterExcerpt = prior?.[0]?.content?.slice(-1000) || ''
+    if (savePreflight) {
+      if (priorError) return preflightFailure('CONTINUITY_CONTEXT_PENDING')
+      const previousSequence = parsed.data.sequence - 1
+      if (!stateResult.success || story.last_memory_sequence !== previousSequence ||
+        stateResult.data.lastReviewedChapter !== previousSequence ||
+        (prior?.[0]?.sequence ?? 0) !== previousSequence ||
+        (previousSequence > 0 && !prior?.[0]?.content?.trim())) return preflightFailure('PREVIOUS_MEMORY_PENDING')
+      if (!stateResult.data.chapterPlans.some(plan => plan.chapter === parsed.data.sequence)) return preflightFailure('CHAPTER_PLAN_MISSING')
+    }
     const { data: loreCards, error: loreError } = loreResult
-    if (loreError) return Response.json({ error: 'LORE_CONTEXT_PENDING' }, { status: 503 })
+    if (loreError && !savePreflight) return Response.json({ error: 'LORE_CONTEXT_PENDING' }, { status: 503 })
     // A saved chapter is reviewed against its prior snapshot, never future memory cards.
     const reviewLore = parsed.data.replacementSegmentId
       ? [...(loreCards || []).filter(card => card.entity_state?.source !== 'memory-worker' && card.name !== '全书连续性档案'),
         ...(stateResult.success ? serialMemoryCards(stateResult.data).map(card => ({ ...card, pinned: false })) : [])]
       : (loreCards || []).filter(card => card.name !== '全书连续性档案')
-    relevantLore = activeLorePrompt(reviewLore, `${rawText}\n${parsed.data.instruction || ''}`, card =>
-      `${card.name}（${card.category}）：${card.content}${card.entity_state ? `\n当前状态：${JSON.stringify(card.entity_state)}` : ''}`, 4000)
     if (!priorError && stateResult.success) {
       reviewedMemorySequence = parsed.data.replacementSegmentId ? parsed.data.sequence - 1 : story.last_memory_sequence
       serialState = stateResult.data
@@ -146,19 +183,40 @@ export async function POST(request: Request) {
       serialState.themeDirectives = []
       chapterPlan = stateResult.data.chapterPlans.find(plan => plan.chapter === parsed.data.sequence)
       continuityIssues = inspectChapter(rawText, stateResult.data, parsed.data.sequence, (prior || []).map(item => item.content))
+      if (savePreflight) {
+        const blocking = continuityIssues.filter(issue => issue.blocking)
+        if (blocking.length) return preflightFailure('DETERMINISTIC_BLOCKED', blocking)
+      }
       try {
-        if (await hasEarlierParagraph(getSupabaseAdmin(), parsed.data.storyId, parsed.data.sequence, rawText))
-          continuityIssues.push({ code: 'REPEATED_PARAGRAPH', detail: '整段正文与前章重复', blocking: true })
-      } catch { return Response.json({ error: 'CONTINUITY_CONTEXT_PENDING' }, { status: 503 }) }
+        if (await hasEarlierParagraph(getSupabaseAdmin(), parsed.data.storyId, parsed.data.sequence, rawText)) {
+          const issue = { code: 'REPEATED_PARAGRAPH', detail: '整段正文与前章重复', blocking: true }
+          if (savePreflight) return preflightFailure('DETERMINISTIC_BLOCKED', [issue])
+          continuityIssues.push(issue)
+        }
+      } catch { return savePreflight ? preflightFailure('CONTINUITY_CONTEXT_PENDING') : Response.json({ error: 'CONTINUITY_CONTEXT_PENDING' }, { status: 503 }) }
       contextComplete = !!chapterPlan && (parsed.data.replacementSegmentId ? true : story.last_memory_sequence === parsed.data.sequence - 1)
     }
+    if (loreError) return savePreflight ? preflightFailure('CONTINUITY_CONTEXT_PENDING')
+      : Response.json({ error: 'LORE_CONTEXT_PENDING' }, { status: 503 })
+    relevantLore = activeLorePrompt(reviewLore, `${rawText}\n${parsed.data.instruction || ''}`, card =>
+      `${card.name}（${card.category}）：${card.content}${card.entity_state ? `\n当前状态：${JSON.stringify(card.entity_state)}` : ''}`, 4000)
+  }
+
+  if (!guard) {
+    const acquired = await acquireAiRequestGuard(user.id, 'evaluate')
+    if (!acquired.ok) {
+      resultCode = acquired.error
+      return Response.json({ error: acquired.error, retryable: acquired.status === 503 }, { status: acquired.status })
+    }
+    guard = acquired
   }
 
   let ai
   try {
     ai = await getAiModel()
-  } catch (error) {
-    console.error('[eval.config]', error instanceof Error ? error.message : 'AI provider config error')
+  } catch {
+    resultCode = 'REVIEW_PROVIDER_CONFIG'
+    console.error('[eval.config]', { code: resultCode })
     return new Response('AI 质检服务暂未配置。', { status: 503 })
   }
 
@@ -183,7 +241,7 @@ export async function POST(request: Request) {
       try { releaseSlot = await acquireAiSlot() }
       catch (error) {
         if (error instanceof AiThrottleTimeoutError) {
-          console.warn('[ai.evaluate.throttle]', { storyId: parsed.data.storyId, sequence: parsed.data.sequence, error: error.message })
+          console.warn('[ai.evaluate.throttle]', { code: 'AI_THROTTLE_TIMEOUT' })
           throw new Error('AI throttle queue timeout')
         }
         throw error
@@ -195,6 +253,7 @@ export async function POST(request: Request) {
           failureCode = 'REVIEW_TIMEOUT'
           throw new Error('Review timeout')
         }
+        modelCalls++
         const response = streamText({
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           model: ai.model as any,
@@ -209,7 +268,7 @@ export async function POST(request: Request) {
         const fullText = await response.text
         const usage = await response.usage
         const finishReason = await response.finishReason
-        console.info('[ai.evaluate.finish]', { storyId: parsed.data.storyId, sequence: parsed.data.sequence, contentHash: createHash('sha256').update(rawText).digest('hex'), provider: ai.provider, model: ai.modelName, attempt, finishReason, usage, elapsedMs: Date.now() - startedAt })
+        console.info('[ai.evaluate.finish]', { provider: ai.provider, model: ai.modelName, attempt, finishReason, usage, elapsedMs: Date.now() - startedAt })
         if (finishReason === 'length') {
           failureCode = 'REVIEW_OUTPUT_TRUNCATED'
           throw new Error('Review output token limit reached')
@@ -241,7 +300,7 @@ export async function POST(request: Request) {
           break
         } catch (error) {
           const reason = failureCode === 'REVIEW_INVALID_JSON' ? 'Invalid JSON' : error instanceof Error ? error.message : 'Invalid review'
-          console.warn('[eval.validation]', { storyId: parsed.data.storyId, sequence: parsed.data.sequence, attempt, code: failureCode, reason })
+          console.warn('[eval.validation]', { attempt, code: failureCode })
           if (attempt === 2 || request.signal.aborted) throw error
           correction = `\n\n[上一次评审未通过格式或证据校验]\n失败类别：${reason}。请重新独立检查并输出完整 JSON；逐条核对规则名称、计划条目和段落编号，引文必须从对应正文逐字复制，无法证明的计划项填写空引文。不要编造证据。`
         }
@@ -292,15 +351,18 @@ export async function POST(request: Request) {
       if (issued !== true) throw new Error('Review context changed during evaluation')
     }
 
+    resultCode = reviewStatus === 'incomplete' ? 'MISSING_CONTEXT' : needsRevision ? 'NEEDS_REVISION' : 'COMPLETE'
     return Response.json({
       ...evalResult,
       suggestionReview,
       needsRevision,
       retryable: false,
+      saveReviewReady: (savePreflight && canSave && contextComplete) || undefined,
     })
   } catch (error) {
     if (error instanceof Error && (['TimeoutError', 'AbortError'].includes(error.name) || /timeout|timed out/i.test(error.message))) failureCode = 'REVIEW_TIMEOUT'
-    console.error('[eval.run]', { code: failureCode, elapsedMs: Date.now() - startedAt, reason: error instanceof Error ? error.message : 'unknown error' })
+    resultCode = failureCode
+    console.error('[eval.run]', { code: failureCode, elapsedMs: Date.now() - startedAt })
     const messages: Record<string, [string, string, string]> = {
       REVIEW_TIMEOUT: ['评审超时，请稍后重试。', '複核逾時，請稍後重試。', 'The review timed out. Please try again.'],
       REVIEW_OUTPUT_TRUNCATED: ['评审输出过长被截断，请重试。', '複核輸出過長被截斷，請重試。', 'The review output was truncated. Please try again.'],
@@ -324,6 +386,7 @@ export async function POST(request: Request) {
     }, { status: 200 })
   }
   } finally {
-    await guard.release()
+    await guard?.release()
+    console.info('[eval.result]', { purpose: parsed.data.purpose || 'legacy', code: resultCode, blockingRuleIds, modelCalls, elapsedMs: Date.now() - routeStartedAt })
   }
 }

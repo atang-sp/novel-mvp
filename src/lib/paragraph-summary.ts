@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto'
 import type { getSupabaseAdmin } from '@/lib/supabase-admin'
+import { normalizeProseNewlines } from './prose-paragraphs'
 
 export function paragraphHashes(content: string): string[] {
-  return [...new Set(content.replace(/\r\n?/g, '\n').split(/\n[ \t]*\n/)
+  return [...new Set(normalizeProseNewlines(content).split(/\n[ \t]*\n/)
     .map(item => item.replace(/^[ \t\n]+|[ \t\n]+$/g, ''))
     .filter(item => [...item].length >= 45)
     .map(item => createHash('sha256').update(item).digest('hex')))]

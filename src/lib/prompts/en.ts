@@ -57,9 +57,9 @@ Please strictly adhere to the following core creation guidelines:
 
 [Recent Chapters]\n${priorText}
 
-[Author's Instruction for this Chapter]\n${instruction}
-
 ${continuation ? `[Already Generated Text for this Chapter]\n${continuation}\nContinue writing from the breakpoint without repeating the existing text.` : ''}
+
+[Author's Instruction for this Chapter — HIGHEST PRIORITY, must override per-chapter plan]\n${instruction}\nThe above instruction is the primary directive for this chapter. If it conflicts with the per-chapter plan, the author's instruction takes precedence; the plan serves only as reference.
 
 ${variantInstruction}
 ${lengthNote}

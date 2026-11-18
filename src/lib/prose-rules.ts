@@ -12,7 +12,7 @@ export interface ProseRule {
   description: string;
   replacement?: string | null;
   severity: 'error' | 'warning';
-  locales: ('zh' | 'en' | 'zh-TW')[];
+  locales: ('zh' | 'en' | 'zh-TW' | 'ja')[];
 }
 
 export const PROSE_RULES: ProseRule[] = [
@@ -21,7 +21,7 @@ export const PROSE_RULES: ProseRule[] = [
     id: 'formal-buttocks',
     category: 'banned_cliche',
     pattern: /臀(?:部|峰|肉|瓣|尖|沟|腿交界|儿)?/gu,
-    description: '违规词汇：必须使用“屁股”等直白词汇（拒绝委婉）',
+    description: '视作品风格考虑更口语的词汇。',
     replacement: '屁股',
     severity: 'error',
     locales: ['zh', 'zh-TW']
@@ -30,8 +30,8 @@ export const PROSE_RULES: ProseRule[] = [
     id: 'formal-undress',
     category: 'banned_cliche',
     pattern: /褪去(?:衣物|长裤|裤子)/gu,
-    description: '违规词汇：必须使用“脱下”等直白动作',
-    replacement: '脱下',
+    description: '视语境考虑更直白的动作描述。',
+    replacement: null,
     severity: 'warning',
     locales: ['zh', 'zh-TW']
   },
@@ -40,8 +40,8 @@ export const PROSE_RULES: ProseRule[] = [
   {
     id: 'cedar-scent',
     category: 'banned_cliche',
-    pattern: /[，,]?[^，,。.!！?？\n]*(?:雪松的冷香|雪松味道|淡淡的雪松)[^，,。.!！?？\n]*[，,。.!！?？]?/gu,
-    description: '禁用陈词滥调：雪松的冷香',
+    pattern: /(?:雪松的冷香|雪松味道|淡淡的雪松)/gu,
+    description: '可斟酌的表达：雪松的冷香',
     replacement: '',
     severity: 'error',
     locales: ['zh', 'zh-TW']
@@ -50,7 +50,7 @@ export const PROSE_RULES: ProseRule[] = [
     id: 'ritual-simile',
     category: 'banned_cliche',
     pattern: /(?:像|如同|仿佛)某种仪式/gu,
-    description: '禁用陈词滥调：像某种仪式',
+    description: '可斟酌的表达：像某种仪式',
     replacement: '',
     severity: 'error',
     locales: ['zh', 'zh-TW']
@@ -59,7 +59,7 @@ export const PROSE_RULES: ProseRule[] = [
     id: 'verdict-simile',
     category: 'banned_cliche',
     pattern: /像[^，,。.]*判决书/gu,
-    description: '禁用陈词滥调：像...判决书',
+    description: '可斟酌的表达：像...判决书',
     replacement: '',
     severity: 'error',
     locales: ['zh', 'zh-TW']
@@ -68,7 +68,7 @@ export const PROSE_RULES: ProseRule[] = [
     id: 'death-god',
     category: 'banned_cliche',
     pattern: /宛如死神降临/gu,
-    description: '禁用陈词滥调：宛如死神降临',
+    description: '可斟酌的表达：宛如死神降临',
     replacement: '',
     severity: 'error',
     locales: ['zh', 'zh-TW']
@@ -77,7 +77,7 @@ export const PROSE_RULES: ProseRule[] = [
     id: 'air-frozen',
     category: 'banned_cliche',
     pattern: /空气(?:仿佛|似乎|好像)凝固/gu,
-    description: '禁用陈词滥调：空气仿佛凝固',
+    description: '可斟酌的表达：空气仿佛凝固',
     replacement: '',
     severity: 'error',
     locales: ['zh', 'zh-TW']
@@ -179,8 +179,8 @@ export const PROSE_RULES: ProseRule[] = [
   {
     id: 'chapter-header-num',
     category: 'content_violation',
-    pattern: /^\s*第\s*\d+\s*章[^\n]*/gmu,
-    description: '违规内容：数字章节头',
+    pattern: /^[ \t]*第[ \t]*\d+[ \t]*章[^\r\n]*/gmu,
+    description: '检查版式：数字章节头',
     replacement: '',
     severity: 'error',
     locales: ['zh', 'zh-TW']
@@ -188,8 +188,8 @@ export const PROSE_RULES: ProseRule[] = [
   {
     id: 'chapter-header-cn',
     category: 'content_violation',
-    pattern: /^\s*第[一二三四五六七八九十百千]+章[^\n]*/gmu,
-    description: '违规内容：中文数字章节头',
+    pattern: /^[ \t]*第[一二三四五六七八九十百千]+章[^\r\n]*/gmu,
+    description: '检查版式：中文数字章节头',
     replacement: '',
     severity: 'error',
     locales: ['zh', 'zh-TW']
@@ -197,8 +197,8 @@ export const PROSE_RULES: ProseRule[] = [
   {
     id: 'chapter-header-md',
     category: 'content_violation',
-    pattern: /^#{1,3}\s*第.+章[^\n]*/gmu,
-    description: '违规内容：Markdown章节头',
+    pattern: /^#{1,3}[ \t]*第.+章[^\r\n]*/gmu,
+    description: '检查版式：Markdown章节头',
     replacement: '',
     severity: 'error',
     locales: ['zh', 'zh-TW']
@@ -208,29 +208,29 @@ export const PROSE_RULES: ProseRule[] = [
   {
     id: 'md-separator',
     category: 'format_violation',
-    pattern: /^\s*(?:---+|\*\*\*+|___+)\s*$/gmu,
-    description: '违规格式：Markdown分隔线',
+    pattern: /^[ \t]*(?:---+|\*\*\*+|___+)[ \t]*$/gmu,
+    description: '检查版式：Markdown分隔线',
     replacement: '',
     severity: 'error',
-    locales: ['zh', 'en', 'zh-TW']
+    locales: ['zh', 'en', 'zh-TW', 'ja']
   },
   {
     id: 'md-header-prefix',
     category: 'format_violation',
-    pattern: /^#{1,3}\s+/gmu,
-    description: '违规格式：Markdown标题前缀',
+    pattern: /^#{1,3}[ \t]+/gmu,
+    description: '检查版式：Markdown标题前缀',
     replacement: '',
     severity: 'error',
-    locales: ['zh', 'en', 'zh-TW']
+    locales: ['zh', 'en', 'zh-TW', 'ja']
   },
   {
     id: 'md-bold',
     category: 'format_violation',
     pattern: /\*\*([^*]+)\*\*/gu,
-    description: '违规格式：加粗',
+    description: '检查版式：加粗',
     replacement: '$1',
     severity: 'error',
-    locales: ['zh', 'en', 'zh-TW']
+    locales: ['zh', 'en', 'zh-TW', 'ja']
   },
 
   // physical_impossibility
@@ -238,7 +238,7 @@ export const PROSE_RULES: ProseRule[] = [
     id: 'knee-desk',
     category: 'physical_impossibility',
     pattern: /膝盖(?:顶|抵)着桌沿/gu,
-    description: '物理不可能：膝盖顶着桌沿',
+    description: '核对动作：膝盖顶着桌沿',
     replacement: '大腿抵着桌沿',
     severity: 'warning',
     locales: ['zh', 'zh-TW']
@@ -247,7 +247,7 @@ export const PROSE_RULES: ProseRule[] = [
     id: 'fist-palm',
     category: 'physical_impossibility',
     pattern: /攥(?:着)?拳打手心/gu,
-    description: '物理不可能：攥拳打手心',
+    description: '核对动作：攥拳打手心',
     replacement: '紧紧攥着拳头',
     severity: 'warning',
     locales: ['zh', 'zh-TW']
