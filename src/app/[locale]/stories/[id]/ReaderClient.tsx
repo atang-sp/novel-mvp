@@ -625,13 +625,20 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         checkActive,
         revise: async (current, round) => {
           setRefineMessage(t('refineRound', { round, score: current.review.final_score }))
-          const res = await fetch('/api/refine', {
-            method: 'POST', headers: { 'Content-Type': 'application/json' },
-            signal: AbortSignal.any([controller.signal, AbortSignal.timeout(130000)]),
-            body: JSON.stringify({ scope: 'chapter', storyId, sequence: draft.sequence,
-              originalText: current.content, feedback: refinementFeedback(current.review), premise,
-              instruction: !multiStageMarker.test(draft.prompt) && !draft.prompt.startsWith('[Multi-stage') ? draft.prompt.slice(0, 4000) : '', locale }),
-          })
+          let res: Response
+          try {
+            res = await fetch('/api/refine', {
+              method: 'POST', headers: { 'Content-Type': 'application/json' },
+              signal: AbortSignal.any([controller.signal, AbortSignal.timeout(130000)]),
+              body: JSON.stringify({ scope: 'chapter', storyId, sequence: draft.sequence,
+                originalText: current.content, feedback: refinementFeedback(current.review), premise,
+                instruction: !multiStageMarker.test(draft.prompt) && !draft.prompt.startsWith('[Multi-stage') ? draft.prompt.slice(0, 4000) : '', locale }),
+            })
+          } catch (e) {
+            if (controller.signal.aborted) throw e
+            console.warn('[refine.network]', { round, error: e instanceof Error ? `${e.name}: ${e.message}` : String(e) })
+            throw new Error('REFINE_TIMEOUT')
+          }
           if (!res.ok) {
             const details = await res.json().catch(() => null) as { error?: string } | null
             throw new Error(details?.error || (res.status === 429 ? 'RATE_LIMITED' : 'REFINE_INCOMPLETE'))
@@ -656,7 +663,11 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       })
       const comparison = compareRefinementReviews(initialReview, result.best.review)
       setRefineFailed(result.best.review.needsRevision !== false)
-      setRefineMessage(t(result.best.review.needsRevision === false ? 'refinePassed' : 'refineStable') + ' ' + t('refineComparison', { before: comparison.before, after: comparison.after, resolved: comparison.resolved, remaining: comparison.remaining }))
+      // A session cut short by service flakiness (but with the best draft kept) must
+      // tell the user to retry rather than claim the loop reached a stable state.
+      setRefineMessage(result.best.review.needsRevision === false ? t('refinePassed')
+        : result.transientFailures > 0 ? t('refineStopped')
+        : t('refineStable') + ' ' + t('refineComparison', { before: comparison.before, after: comparison.after, resolved: comparison.resolved, remaining: comparison.remaining }))
     } catch (e) {
       console.error('Failed to refine draft', e)
       const code = e instanceof Error ? e.message : ''
@@ -667,7 +678,8 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         : code === 'TARGET_NOT_UNIQUE' ? t('refineTargetMissing')
         : code === 'RATE_LIMITED' || code === 'AI_CONCURRENCY_LIMITED' ? t('refineRateLimited')
         : code === 'SERVER_BUSY' || code === 'RATE_LIMIT_UNAVAILABLE' ? t('refineServerBusy')
-        : code === 'REVIEW_INCOMPLETE' || code === 'REFINE_INCOMPLETE' || code === 'REFINE_CONTEXT_PENDING' ? t('refineStopped')
+        : code === 'REVIEW_INCOMPLETE' ? t('refineReviewIncomplete')
+        : code === 'REFINE_INCOMPLETE' || code === 'REFINE_CONTEXT_PENDING' || code === 'REFINE_TIMEOUT' ? t('refineStopped')
         : t('refineStopped'))
     } finally {
       refinementController.current = null

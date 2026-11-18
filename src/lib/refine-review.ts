@@ -64,12 +64,16 @@ export function isBetterRevision(best: EvalResult, candidate: EvalResult): boole
     (candidate.final_score > best.final_score || after < before)
 }
 
-// Errors from revise that indicate a transient service issue; the loop should skip
-// the round rather than abort the entire refinement session.
+// Errors from revise or evaluate that indicate a transient service issue; the loop
+// should skip the round rather than abort the entire refinement session.
 const TRANSIENT_ERRORS = new Set([
   'REFINE_INCOMPLETE', 'SERVER_BUSY', 'RATE_LIMIT_UNAVAILABLE',
-  'REFINE_CONTEXT_PENDING',
+  'REFINE_CONTEXT_PENDING', 'REVIEW_INCOMPLETE', 'REFINE_TIMEOUT',
 ])
+
+// A session runs several rounds with two AI calls each, so a handful of transient
+// failures (timeout, server busy, provider hiccup) must not end it.
+const MAX_TRANSIENT_FAILURES = 4
 
 export async function refineUntilStable(initial: RefinementCandidate, options: {
   revise: (best: RefinementCandidate, round: number) => Promise<string>
@@ -81,6 +85,7 @@ export async function refineUntilStable(initial: RefinementCandidate, options: {
   let stalled = 0
   let rounds = 0
   let transientFailures = 0
+  let reviewFailStreak = 0
   while (best.review.needsRevision !== false && stalled < 3) {
     options.checkActive()
     rounds++
@@ -88,10 +93,8 @@ export async function refineUntilStable(initial: RefinementCandidate, options: {
     try { content = await options.revise(best, rounds) }
     catch (error) {
       if (error instanceof Error && error.message === 'NO_CHANGE') { stalled++; continue }
-      // Tolerate up to 2 transient failures (timeout, server busy, etc.) across
-      // the entire session instead of aborting immediately.
-      if (error instanceof Error && TRANSIENT_ERRORS.has(error.message) && transientFailures < 2) {
-        console.warn('[refine.transient]', { round: rounds, error: error.message, transientFailures: transientFailures + 1 })
+      if (error instanceof Error && TRANSIENT_ERRORS.has(error.message) && transientFailures < MAX_TRANSIENT_FAILURES) {
+        console.warn('[refine.transient]', { stage: 'revise', round: rounds, error: error.message, transientFailures: transientFailures + 1 })
         transientFailures++
         stalled++
         continue
@@ -99,14 +102,39 @@ export async function refineUntilStable(initial: RefinementCandidate, options: {
       throw error
     }
     options.checkActive()
-    const review = await options.evaluate(content)
+    // Evaluation runs an AI judge too; a timeout or provider hiccup there must not
+    // abort the session. Skip the comparison for this round and keep the best.
+    let review: EvalResult | null = null
+    try { review = await options.evaluate(content) }
+    catch (error) {
+      if (error instanceof Error && TRANSIENT_ERRORS.has(error.message) && transientFailures < MAX_TRANSIENT_FAILURES) {
+        console.warn('[refine.transient]', { stage: 'evaluate', round: rounds, error: error.message, transientFailures: transientFailures + 1 })
+        transientFailures++
+        stalled++
+        reviewFailStreak++
+        if (reviewFailStreak >= 3) throw new Error('REVIEW_INCOMPLETE')
+        continue
+      }
+      throw error
+    }
+    if (!review || review.reviewStatus !== 'complete') {
+      if (review?.retryable !== false && transientFailures < MAX_TRANSIENT_FAILURES) {
+        console.warn('[refine.transient]', { stage: 'evaluate', round: rounds, error: review?.errorCode || 'REVIEW_INCOMPLETE', transientFailures: transientFailures + 1 })
+        transientFailures++
+        stalled++
+        reviewFailStreak++
+        if (reviewFailStreak >= 3) throw new Error('REVIEW_INCOMPLETE')
+        continue
+      }
+      throw new Error('REVIEW_INCOMPLETE')
+    }
+    reviewFailStreak = 0
     options.checkActive()
-    if (!review || review.reviewStatus !== 'complete') throw new Error('REVIEW_INCOMPLETE')
     if (isBetterRevision(best.review, review)) {
       best = { content, review }
       stalled = 0
       options.onBest(best)
     } else stalled++
   }
-  return { best, rounds, stalled }
+  return { best, rounds, stalled, transientFailures }
 }
