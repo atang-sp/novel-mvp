@@ -7,6 +7,7 @@ import { getAiModel } from '@/lib/ai-provider'
 import { EDITORIAL_RULES, EVAL_JUDGE_PROMPT, applyDirectLanguageRule, checkNeedsRevision, missingPlanEvidenceIssues, reviewParagraphs, validateEvalEvidence } from '@/lib/eval-judge'
 import { inspectChapter, planContext, SerialStateSchema, extractThemeDirectives, type ContinuityIssue, type SerialState } from '@/lib/serial-continuity'
 import { acquireAiRequestGuard } from '@/lib/ai-request-guard'
+import { acquireAiSlot, AiThrottleTimeoutError } from '@/lib/ai-throttle'
 import { hasEarlierParagraph } from '@/lib/paragraph-summary'
 import { activeLorePrompt } from '@/lib/lore-activation'
 import { serialMemoryCards } from '@/lib/memory-context'
@@ -29,6 +30,9 @@ const requestSchema = z.object({
 })
 
 export async function POST(request: Request) {
+  // Anchor the review budget to the function start: context reads plus generation
+  // must fit inside the route's 120-second limit.
+  const routeStartedAt = Date.now()
   const supabase = await createClient()
   const { data: { user }, error: authError } = await supabase.auth.getUser()
   if (authError || !user) {
@@ -130,61 +134,75 @@ export async function POST(request: Request) {
         : '所有面向使用者的说明、评语与规则细节都请使用简体中文。rule 字段必须保留提示中指定的标准中文规则名称。证据引文须逐字引用正文，并保留原文语言。'
     const reviewPrompt = `请对以下小说文本进行严格质检打分，并给出剧情推进及承诺兑现的正文原句证据。不得把未发生的情节算作已完成。尤其检查正文是否采纳用户设定和本章指令，是否用同样的冲突、训话、动作或句式反复填充。\n\n[用户保存的原始设定]\n${savedPremise || '无'}\n\n[用户本章指令]\n${parsed.data.instruction || '无单独指令'}\n\n[相关设定卡]\n${relevantLore}\n\n${serialState && serialState.themeDirectives.length ? `[题材核心指令——requestAdherence 必须逐项核查]\n${serialState.themeDirectives.map(d => `- [${d.id}] ${d.description}（频率: ${d.frequency === 'every' ? '每章必须' : d.frequency === 'most' ? '大多数章' : '弧线级'}）`).join('\n')}\n如果本章正文缺少上述任何「每章必须」指令所要求的内容，requestAdherence.followed 必须为 false，detail 中须指出缺失了哪条指令。\n\n` : ''}[上一章结尾，供检查跨章重复]\n${priorChapterExcerpt || '无'}\n\n[全书约束及本章计划]\n${serialState && chapterPlan ? planContext(serialState, parsed.data.sequence!, 4000) : '无'}\n\n[本章正文（段落编号仅供定位，不属于正文）]\n${reviewParagraphs(rawText).map((paragraph, index) => `[P${index + 1}] ${paragraph}`).join('\n\n')}\n\n必须填写 literaryScores、plotEvidence、paragraphComments 和 requestAdherence。requestAdherence 要逐项核查原始设定、本章指令和相关设定卡，任何明确要求被忽略或违背时 followed 必须为 false，并在 detail 写出具体要求。对具体问题给出逐段 CR 式意见：段落号、原文引句、具体原因、可执行改法。原始设定或本章指令被忽略时，指出对应段落以及被忽略的要求。没有段落问题时 paragraphComments 返回 []。plotEvidence.quote 直接复制正文中的剧情推进原句，没有剧情推进时必须填空字符串并说明问题；resolvedPromises 对每个已兑现的到期承诺填写原 ID 和兑现原句。不得用概述代替引文。${chapterPlan ? `\n\n本章计划存在时必须额外填写 planEvidence：objectiveQuote 是证明目标推进或完成的正文原句；beats 必须按原顺序逐项列出这些节拍，并为每项提供正文引文；requiredPayoffs 必须逐项列出全部必需回收点并提供正文引文。beat/payoff 字段必须与计划文字完全一致。若目标、节拍或回收点没有完成，对应 quote 必须填空字符串，不得编造证据；仍须逐项列出。\n计划目标：${chapterPlan.objective}\n计划节拍：${JSON.stringify(chapterPlan.beats)}\n必需回收点：${JSON.stringify(chapterPlan.requiredPayoffs)}` : ''}`
     // Leave time to return a response within the route's 120-second limit.
-    const deadline = Date.now() + 105000
+    const deadline = routeStartedAt + 100000
     let modelReview: ReturnType<typeof validateEvalEvidence> | undefined
     let correction = ''
     for (let attempt = 1; attempt <= 2; attempt++) {
-      const remaining = deadline - Date.now()
-      if (remaining <= 0) {
-        failureCode = 'REVIEW_TIMEOUT'
-        throw new Error('Review timeout')
-      }
       failureCode = 'REVIEW_PROVIDER_ERROR'
-      const response = streamText({
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        model: ai.model as any,
-        output: Output.json(),
-        system: `${EVAL_JUDGE_PROMPT}\n\n${languageInstruction}`,
-        prompt: reviewPrompt + correction,
-        temperature: 0.1,
-        maxOutputTokens: 8000,
-        abortSignal: AbortSignal.any([request.signal, AbortSignal.timeout(remaining)]),
-        maxRetries: 0,
-      })
-      const fullText = await response.text
-      const usage = await response.usage
-      const finishReason = await response.finishReason
-      console.info('[ai.evaluate.finish]', { storyId: parsed.data.storyId, sequence: parsed.data.sequence, contentHash: createHash('sha256').update(rawText).digest('hex'), provider: ai.provider, model: ai.modelName, attempt, finishReason, usage, elapsedMs: Date.now() - startedAt })
-      if (finishReason === 'length') {
-        failureCode = 'REVIEW_OUTPUT_TRUNCATED'
-        throw new Error('Review output token limit reached')
+      let releaseSlot: (() => void) | undefined
+      try { releaseSlot = await acquireAiSlot() }
+      catch (error) {
+        if (error instanceof AiThrottleTimeoutError) {
+          console.warn('[ai.evaluate.throttle]', { storyId: parsed.data.storyId, sequence: parsed.data.sequence, error: error.message })
+          throw new Error('AI throttle queue timeout')
+        }
+        throw error
       }
-      if (finishReason === 'content-filter' || !fullText.trim()) {
-        failureCode = 'REVIEW_EMPTY_OUTPUT'
-        throw new Error('No review output returned')
-      }
-      let clean = fullText.trim()
-      if (clean.startsWith('```json')) clean = clean.substring(7)
-      if (clean.startsWith('```')) clean = clean.substring(3)
-      if (clean.endsWith('```')) clean = clean.substring(0, clean.length - 3)
-
       try {
-        failureCode = 'REVIEW_INVALID_JSON'
-        const parsedReview: unknown = JSON.parse(clean.trim())
-        failureCode = 'REVIEW_INVALID_EVIDENCE'
-        const checked = validateEvalEvidence(parsedReview, rawText, chapterPlan)
-        const reviewedRules = new Set(checked.evaluations.map(item => item.rule))
-        if (checked.evaluations.length !== EDITORIAL_RULES.length ||
-          EDITORIAL_RULES.some(rule => !reviewedRules.has(rule))) throw new Error('Incomplete editorial rules')
-        if (!checked.requestAdherence || !Array.isArray(checked.paragraphComments) ||
-          ((checked.evaluations.some(item => item.violated) || !checked.requestAdherence.followed) && checked.paragraphComments.length === 0)) throw new Error('Missing paragraph review')
-        modelReview = checked
-        break
-      } catch (error) {
-        const reason = failureCode === 'REVIEW_INVALID_JSON' ? 'Invalid JSON' : error instanceof Error ? error.message : 'Invalid review'
-        console.warn('[eval.validation]', { storyId: parsed.data.storyId, sequence: parsed.data.sequence, attempt, code: failureCode, reason })
-        if (attempt === 2 || request.signal.aborted) throw error
-        correction = `\n\n[上一次评审未通过格式或证据校验]\n失败类别：${reason}。请重新独立检查并输出完整 JSON；逐条核对规则名称、计划条目和段落编号，引文必须从对应正文逐字复制，无法证明的计划项填写空引文。不要编造证据。`
+        // The remaining budget is computed after queueing so the total stays bounded.
+        const remaining = deadline - Date.now()
+        if (remaining <= 0) {
+          failureCode = 'REVIEW_TIMEOUT'
+          throw new Error('Review timeout')
+        }
+        const response = streamText({
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          model: ai.model as any,
+          output: Output.json(),
+          system: `${EVAL_JUDGE_PROMPT}\n\n${languageInstruction}`,
+          prompt: reviewPrompt + correction,
+          temperature: 0.1,
+          maxOutputTokens: 8000,
+          abortSignal: AbortSignal.any([request.signal, AbortSignal.timeout(remaining)]),
+          maxRetries: 0,
+        })
+        const fullText = await response.text
+        const usage = await response.usage
+        const finishReason = await response.finishReason
+        console.info('[ai.evaluate.finish]', { storyId: parsed.data.storyId, sequence: parsed.data.sequence, contentHash: createHash('sha256').update(rawText).digest('hex'), provider: ai.provider, model: ai.modelName, attempt, finishReason, usage, elapsedMs: Date.now() - startedAt })
+        if (finishReason === 'length') {
+          failureCode = 'REVIEW_OUTPUT_TRUNCATED'
+          throw new Error('Review output token limit reached')
+        }
+        if (finishReason === 'content-filter' || !fullText.trim()) {
+          failureCode = 'REVIEW_EMPTY_OUTPUT'
+          throw new Error('No review output returned')
+        }
+        let clean = fullText.trim()
+        if (clean.startsWith('```json')) clean = clean.substring(7)
+        if (clean.startsWith('```')) clean = clean.substring(3)
+        if (clean.endsWith('```')) clean = clean.substring(0, clean.length - 3)
+
+        try {
+          failureCode = 'REVIEW_INVALID_JSON'
+          const parsedReview: unknown = JSON.parse(clean.trim())
+          failureCode = 'REVIEW_INVALID_EVIDENCE'
+          const checked = validateEvalEvidence(parsedReview, rawText, chapterPlan)
+          const reviewedRules = new Set(checked.evaluations.map(item => item.rule))
+          if (checked.evaluations.length !== EDITORIAL_RULES.length ||
+            EDITORIAL_RULES.some(rule => !reviewedRules.has(rule))) throw new Error('Incomplete editorial rules')
+          if (!checked.requestAdherence || !Array.isArray(checked.paragraphComments) ||
+            ((checked.evaluations.some(item => item.violated) || !checked.requestAdherence.followed) && checked.paragraphComments.length === 0)) throw new Error('Missing paragraph review')
+          modelReview = checked
+          break
+        } catch (error) {
+          const reason = failureCode === 'REVIEW_INVALID_JSON' ? 'Invalid JSON' : error instanceof Error ? error.message : 'Invalid review'
+          console.warn('[eval.validation]', { storyId: parsed.data.storyId, sequence: parsed.data.sequence, attempt, code: failureCode, reason })
+          if (attempt === 2 || request.signal.aborted) throw error
+          correction = `\n\n[上一次评审未通过格式或证据校验]\n失败类别：${reason}。请重新独立检查并输出完整 JSON；逐条核对规则名称、计划条目和段落编号，引文必须从对应正文逐字复制，无法证明的计划项填写空引文。不要编造证据。`
+        }
+      } finally {
+        releaseSlot?.()
       }
     }
     if (!modelReview) throw new Error('Review validation failed')

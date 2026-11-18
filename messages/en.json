@@ -708,6 +708,8 @@
     "reseedFailed": "Could not generate setting cards. Please try again later."
   },
   "Account": {
+    "manageUsers": "User management",
+    "manageUsersDescription": "View users and remaining credits, and manage accounts",
     "backToStories": "Back to my stories",
     "noEmail": "No email set",
     "provider": "Sign-in method",
@@ -804,6 +806,7 @@
     "readFailed": "Could not load invitation codes. Please try again."
   },
   "AdminUsers": {
+    "balanceUnavailable": "Balance unavailable",
     "back": "Back to admin",
     "title": "Registered users",
     "total": "{count} users",

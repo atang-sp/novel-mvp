@@ -18,8 +18,8 @@ export type SerializedUser = {
   banned_until: string | null
   invite_code: string
   provider: string
-  credits: number
-  total_consumed: number
+  credits: number | null
+  total_consumed: number | null
 }
 
 function formatDate(value: string | null | undefined, locale: string) {
@@ -127,8 +127,8 @@ export function UserTable({ users }: { users: SerializedUser[] }) {
                     <div className="mt-1 text-stone-400">{u.provider}</div>
                   </td>
                   <td className="px-5 py-4 text-right whitespace-nowrap">
-                    <div className="font-semibold text-stone-900">{t('remaining', { count: u.credits.toLocaleString(locale) })}</div>
-                    <div className="mt-1 text-xs text-stone-500">{t('consumed', { count: u.total_consumed.toLocaleString(locale) })}</div>
+                    <div className="font-semibold text-stone-900">{u.credits === null ? t('balanceUnavailable') : t('remaining', { count: u.credits.toLocaleString(locale) })}</div>
+                    <div className="mt-1 text-xs text-stone-500">{u.total_consumed === null ? '—' : t('consumed', { count: u.total_consumed.toLocaleString(locale) })}</div>
                   </td>
                   <td className="px-5 py-4">
                     <div className="flex flex-col gap-1.5">

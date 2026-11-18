@@ -708,6 +708,8 @@
     "reseedFailed": "設定カードの生成に失敗しました。しばらくしてから再試行してください。"
   },
   "Account": {
+    "manageUsers": "ユーザー管理",
+    "manageUsersDescription": "ユーザーや残りクレジットの確認、アカウント管理",
     "backToStories": "マイ小説に戻る",
     "noEmail": "メールアドレス未設定",
     "provider": "ログイン方法",
@@ -804,6 +806,7 @@
     "readFailed": "招待コードの読み込みに失敗しました。しばらくしてから再試行してください。"
   },
   "AdminUsers": {
+    "balanceUnavailable": "残高を取得できません",
     "back": "管理画面に戻る",
     "title": "登録ユーザー",
     "total": "全 {count} 名のユーザー",

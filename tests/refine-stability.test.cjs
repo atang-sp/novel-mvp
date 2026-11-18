@@ -47,5 +47,43 @@ test('incomplete review and cancellation cannot replace the best draft',async()=
   assert.equal(f.best(),initial)
   f.options.checkActive=()=>{throw new Error('cancelled')}
   await assert.rejects(refineUntilStable(initial,f.options),/cancelled/)
-  assert.equal(f.calls(),1)
+  assert.equal(f.calls(),3)
+})
+test('isolated review failures are skipped instead of aborting the session',async()=>{
+  let calls=0,best=initial
+  const results=[null,review(82),review(90),review(100,true)]
+  const result=await refineUntilStable(initial,{checkActive:()=>{},
+    revise:async current=>{calls++;assert.equal(current,best);return 'revision '+calls},
+    evaluate:async()=>results[calls-1]||null,
+    onBest:current=>{best=current}})
+  assert.equal(calls,4)
+  assert.equal(best.content,'revision 4')
+  assert.equal(best.review.needsRevision,false)
+})
+test('transient errors thrown by evaluate are tolerated',async()=>{
+  let calls=0,best=initial
+  const result=await refineUntilStable(initial,{checkActive:()=>{},
+    revise:async()=>{calls++;return 'revision '+calls},
+    evaluate:async()=>{if(calls===1)throw new Error('REVIEW_INCOMPLETE');return review(100,true)},
+    onBest:current=>{best=current}})
+  assert.equal(calls,2)
+  assert.equal(best.review.needsRevision,false)
+})
+test('revise transient failures keep the loop alive until improvement',async()=>{
+  let calls=0,best=initial
+  const result=await refineUntilStable(initial,{checkActive:()=>{},
+    revise:async()=>{calls++;if(calls===2)throw new Error('REFINE_TIMEOUT');if(calls===3)throw new Error('SERVER_BUSY');return 'revision '+calls},
+    evaluate:async()=>calls===1?review(70):review(100,true),
+    onBest:current=>{best=current}})
+  assert.equal(calls,4)
+  assert.equal(best.review.needsRevision,false)
+})
+test('exhausting the transient budget aborts with the precise error',async()=>{
+  let calls=0,evalCalls=0,best=initial
+  const scores=[50,60,70,80,90]
+  await assert.rejects(refineUntilStable(initial,{checkActive:()=>{},
+    revise:async current=>{calls++;assert.equal(current,best);if(calls%2===0)throw new Error('SERVER_BUSY');return 'revision '+calls},
+    evaluate:async()=>review(scores[evalCalls++]),
+    onBest:current=>{best=current}}),/SERVER_BUSY/)
+  assert.equal(calls,10)
 })

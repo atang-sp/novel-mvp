@@ -708,6 +708,8 @@
     "reseedFailed": "產生設定卡片失敗，請稍後重試。"
   },
   "Account": {
+    "manageUsers": "使用者管理",
+    "manageUsersDescription": "查看所有使用者、剩餘額度並進行管理",
     "backToStories": "返回我的小說",
     "noEmail": "未設定電子郵件",
     "provider": "登入方式",
@@ -804,6 +806,7 @@
     "readFailed": "邀請碼讀取失敗，請稍後再試。"
   },
   "AdminUsers": {
+    "balanceUnavailable": "額度暫時無法取得",
     "back": "返回後台",
     "title": "註冊使用者",
     "total": "共 {count} 位使用者",
