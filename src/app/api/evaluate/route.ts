@@ -101,6 +101,7 @@ export async function POST(request: Request) {
   let modelCalls = 0
   let resultCode = 'NOT_COMPLETED'
   let blockingRuleIds: string[] = []
+  let suggestionIntroducedBlocking: ContinuityIssue | null = null
   const startedAt = Date.now()
   try {
   let continuityIssues: ContinuityIssue[] = []
@@ -206,6 +207,21 @@ export async function POST(request: Request) {
           continuityIssues.push(issue)
         }
       } catch { return savePreflight ? preflightFailure('CONTINUITY_CONTEXT_PENDING') : Response.json({ error: 'CONTINUITY_CONTEXT_PENDING' }, { status: 503 }) }
+      // For suggestion reviews, diff the blocking deterministic findings of the
+      // modified text against the original: a chapter flaw the original already
+      // had must not veto the annotation, but one the patch introduced does.
+      if (revisionSuggestion && revisionOriginal) {
+        const originalIssues = inspectChapter(revisionOriginal, stateResult.data, parsed.data.sequence, (prior || []).map(item => item.content))
+        try {
+          if (await hasEarlierParagraph(getSupabaseAdmin(), parsed.data.storyId, parsed.data.sequence, revisionOriginal)) {
+            originalIssues.push({ code: 'REPEATED_PARAGRAPH', detail: '整段正文与前章重复', blocking: true })
+          }
+        } catch { /* the model's comparative verdict stays the gate when the original check is unavailable */ }
+        const issueKey = (issue: ContinuityIssue) => `${issue.code}|${issue.detail}`
+        const originalBlocking = new Set(originalIssues.filter(issue => issue.blocking).map(issueKey))
+        suggestionIntroducedBlocking = continuityIssues.filter(issue => issue.blocking)
+          .find(issue => !originalBlocking.has(issueKey(issue))) || null
+      }
       contextComplete = !!chapterPlan && (parsed.data.replacementSegmentId ? true : story.last_memory_sequence === parsed.data.sequence - 1)
     }
     if (loreError) return savePreflight ? preflightFailure('CONTINUITY_CONTEXT_PENDING')
@@ -349,6 +365,13 @@ export async function POST(request: Request) {
     evalResult.final_score = Math.max(0, literaryAvg - deductions)
     const evidence = evalResult.plotEvidence
     if (!evidence) throw new Error('Missing plot evidence')
+    // A fulfilled chapter plan is itself plot progression: the judge sometimes
+    // quotes every plan beat yet still leaves the general plot quote empty,
+    // which used to trip the NO_PLOT_PROGRESS gate on clearly advancing
+    // chapters. Fall back to a validated plan quote before declaring the
+    // chapter static; quotes here are already verified verbatim.
+    const planProgressQuote = evalResult.planEvidence?.objectiveQuote || evalResult.planEvidence?.beats.find(item => item.quote)?.quote
+    if (!evidence.quote && planProgressQuote) evidence.quote = planProgressQuote
     if (!evidence.quote) continuityIssues.push({ code: 'NO_PLOT_PROGRESS', detail: outputLocale === 'en' ? 'No story evidence of plot progress was found.' : outputLocale === 'zh-TW' ? '正文缺少劇情推進的證據。' : '正文缺少剧情推进的证据。', blocking: true })
     if (chapterPlan && evalResult.planEvidence) continuityIssues.push(...missingPlanEvidenceIssues(chapterPlan, evalResult.planEvidence, outputLocale === 'ja' ? 'en' : outputLocale))
     if (serialState && parsed.data.sequence) {
@@ -362,10 +385,16 @@ export async function POST(request: Request) {
     evalResult.continuityIssues = continuityIssues
     evalResult.reviewStatus = reviewStatus
     const needsRevision = checkNeedsRevision(evalResult)
-    const blockingContinuity = continuityIssues.find(issue => issue.blocking)
+    // The suggestion adoption gate judges the change itself: did the revised
+    // paragraph implement the annotation, without introducing or worsening
+    // blocking issues? Chapter-level findings (plot progress, overdue
+    // promises) stay in the report for the next full review but must not veto
+    // incremental fixes — otherwise no annotation could ever be adopted on a
+    // chapter that already has one. Blocking findings the patch itself
+    // introduced (checked deterministically against the original) still veto.
     const suggestionReview = suggestionAssessment && {
-      canSave: suggestionAssessment.applied && suggestionAssessment.noNewBlockingIssues && !blockingContinuity,
-      detail: blockingContinuity?.detail || suggestionAssessment.detail,
+      canSave: suggestionAssessment.applied && suggestionAssessment.noNewBlockingIssues && !suggestionIntroducedBlocking,
+      detail: suggestionIntroducedBlocking?.detail || suggestionAssessment.detail,
     }
     const canSave = suggestionReview?.canSave ?? !needsRevision
     if (canSave && contextComplete && parsed.data.storyId && parsed.data.sequence) {
