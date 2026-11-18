@@ -91,12 +91,14 @@ if (fs.existsSync(localLib)) {
     final_score: score, base_score: 100, evaluations: [], feedback, reviewStatus: 'complete', needsRevision: false,
     literaryScores: { prose: 88, continuity: 90, plotProgress: 85 }, plotEvidence: { quote: '正文证据', resolvedPromises: [] },
   });
+  const approvedSuggestion = { canSave: true, detail: '已补充事件起因。' };
   const revisionReceipts = new Set(), reviewInputs = new WeakMap();
   const revisionKey = input => JSON.stringify([input.storyId, input.replacementSegmentId, input.sequence, input.text.trim()]);
   let reviewedWrites = 0;
   const sendReview = (res, result) => {
     const input = reviewInputs.get(res);
-    if (input?.replacementSegmentId && result.reviewStatus === 'complete' && result.needsRevision === false) revisionReceipts.add(revisionKey(input));
+    if (input?.replacementSegmentId && result.reviewStatus === 'complete' &&
+      (input.revisionSuggestion ? result.suggestionReview?.canSave : result.needsRevision === false)) revisionReceipts.add(revisionKey(input));
     res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(result));
   };
   const server = http.createServer(async (req, res) => {
@@ -141,9 +143,11 @@ if (fs.existsSync(localLib)) {
       lastReviewText = JSON.parse(body).text;
       reviewInputs.set(res, JSON.parse(body));
       if (reviewDelay) { pendingReviews.push({ res, input: JSON.parse(body) }); return; }
-      sendReview(res, reviewMode === 'complete' ? reviewPayload()
+      const isSuggestion = !!reviewInputs.get(res).revisionSuggestion;
+      sendReview(res, reviewMode === 'complete' ? { ...reviewPayload(), ...(isSuggestion ? { suggestionReview: approvedSuggestion } : {}) }
         : reviewMode === 'needs-revision' ? {
           ...reviewPayload(70, '问题片段需要修改'), needsRevision: true,
+          ...(isSuggestion ? { suggestionReview: { canSave: false, detail: '改后仍未交代事件起因。' } } : {}),
           evaluations: [{ rule: '缺乏铺垫与设定', violated: true, detail: '草稿片段需要修改', deduction: 30 }],
           paragraphComments: [{ paragraph: 1, quote: paragraphQuote, issue: paragraphIssue, suggestion: '补充事件起因', severity: 'major' }],
           requestAdherence: { followed: false, detail: '草稿没有落实具体要求。' },
@@ -512,7 +516,7 @@ if (fs.existsSync(localLib)) {
     // Rejecting or incomplete review must retain the original and make no write.
     passageMode = 'review-fails';
     await savedAdoptionPage.getByRole('button', {name: '一键采纳', exact: true}).click();
-    await savedAdoptionPage.locator('[data-cr-paragraph="1"]').getByRole('alert').getByText(/仍未通过质检/).waitFor();
+    await savedAdoptionPage.locator('[data-cr-paragraph="1"]').getByRole('alert').getByText(/改后仍未交代事件起因/).waitFor();
     assert.equal(reviewedWrites, 0);
     assert.equal(await savedAdoptionPage.evaluate(() => JSON.parse(localStorage.getItem('chapters'))[1].content), adoptionSource);
     passageMode = 'review-incomplete';
@@ -536,6 +540,8 @@ if (fs.existsSync(localLib)) {
     assert.equal(pendingAdoption.input.replacementSegmentId,'two');
     assert.equal(pendingAdoption.input.sequence,2);
     assert.equal(pendingAdoption.input.text,adoptionUpdated);
+    assert.equal(pendingAdoption.input.revisionSuggestion.paragraph,1);
+    assert.equal(pendingAdoption.input.revisionSuggestion.suggestion,'补充事件起因');
     assert.equal(reviewedWrites,0);
     assert.equal(await savedAdoptionPage.evaluate(() => JSON.parse(localStorage.getItem('chapters'))[1].content), adoptionSource);
     // Changing chapters cancels the stale revision before it can write or
@@ -552,9 +558,13 @@ if (fs.existsSync(localLib)) {
     for (let i=0; !pendingReviews.some(isAdoptionReview) && i<100; i++) await delay(50);
     assert.equal(pendingReviews.filter(isAdoptionReview).length,1);
     const [currentAdoption] = pendingReviews.splice(pendingReviews.findIndex(isAdoptionReview),1);
-    sendReview(currentAdoption.res, reviewPayload());
+    sendReview(currentAdoption.res, {
+      ...reviewPayload(58, '第二段仍需交代时间。'), needsRevision: true, suggestionReview: approvedSuggestion,
+      paragraphComments: [{ paragraph: 2, quote: '后续既定事实', issue: '缺少时间交代', suggestion: '补充日期', severity: 'blocking' }],
+    });
     reviewDelay = false;
-    await savedAdoptionPage.getByRole('status').getByText(/已通过复核并保存/).waitFor();
+    await savedAdoptionPage.getByRole('status').getByText(/建议已采纳并保存.*整章仍有待处理的问题/).waitFor();
+    await savedAdoptionPage.locator('[data-cr-paragraph="2"]').getByText('补充日期').waitFor();
     assert.equal(await savedAdoptionPage.evaluate(() => JSON.parse(localStorage.getItem('chapters'))[1].content), adoptionUpdated);
     assert.equal(lastReviewText, adoptionUpdated);
     assert.equal(reviewedWrites, 1);
