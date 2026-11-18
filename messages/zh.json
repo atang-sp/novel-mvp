@@ -577,7 +577,8 @@
     "diagnosisMemoryPending": "记忆尚未更新完成，线索结果可能不完整。",
     "diagnosisEmpty": "未发现上述两类问题；这不代表系列不存在其他问题。",
     "diagnosisFailed": "诊断失败，请重试。",
-    "continueRevision": "调整要求并重新生成"
+    "continueRevision": "调整要求并重新生成",
+    "versionArchiveUnavailable": "历史版本归档暂不可用，为保护原文，本次未保存。请联系管理员完成数据库迁移后重试。"
   },
   "ProgressStatus": {
     "generated": "已生成",

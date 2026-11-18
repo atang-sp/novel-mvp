@@ -12,6 +12,7 @@ function setup(error, options = {}) {
   const actions = loadTS('src/app/[locale]/stories/[id]/actions.ts', {
     '@/utils/supabase/server': { createClient: async () => ({
       auth: { getUser: async () => ({ data: {user: options.anonymous ? null : {id: 'owner'}} }) },
+      from: () => ({ select: () => ({ limit: async () => ({ error: options.archiveError ? { code: 'PGRST205' } : null }) }) }),
       rpc: (name, input) => {
         calls++
         assert.equal(name, 'replace_story_segment')
@@ -50,4 +51,10 @@ test('saved chapter replacement validates auth, handles database failures, and r
   assert.deepEqual(await failed.actions.tryReplaceSavedSegment(story, segment, original, revised), {ok: false, error: 'SAVE_WRITE_FAILED'})
   const saved = setup(null, {cacheError: true})
   assert.deepEqual(await saved.actions.tryReplaceSavedSegment(story, segment, original, revised), {ok: true, segment: {id: segment, content: revised, sequence: 2}})
+})
+
+ test('saved chapter is not written when version archive is unavailable', async () => {
+  const {actions, calls} = setup(null, {archiveError: true})
+  assert.deepEqual(await actions.tryReplaceSavedSegment(story, segment, original, revised), {ok:false, error:'VERSION_ARCHIVE_UNAVAILABLE'})
+  assert.equal(calls(), 0)
 })

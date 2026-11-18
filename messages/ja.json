@@ -577,7 +577,8 @@
     "diagnosisMemoryPending": "記憶の更新が未完了のため、伏線の結果は不完全な場合があります。",
     "diagnosisEmpty": "この2種類の問題は見つかりませんでした。他の問題がないことを保証するものではありません。",
     "diagnosisFailed": "診断に失敗しました。再試行してください。",
-    "continueRevision": "指示を変えて再生成"
+    "continueRevision": "指示を変えて再生成",
+    "versionArchiveUnavailable": "履歴の保存機能を利用できないため、章は保存されませんでした。管理者にデータベース移行を依頼してから再試行してください。"
   },
   "ProgressStatus": {
     "generated": "生成済み",

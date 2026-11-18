@@ -88,6 +88,7 @@ test('cloud draft read errors remain distinct from an absent draft', async () =>
 test('saved chapter edits wake the memory rebuild and remain successful when cache refresh fails', async () => {
   let wakes = 0
   const client = {
+    from: () => ({ select: () => ({ limit: async () => ({ error: null }) }) }),
     auth: { getUser: async () => ({ data: { user: { id: 'owner' } } }) },
     rpc: () => ({ single: async () => ({ data: { segment_id: segmentId, updated_content: content, segment_sequence: 1 }, error: null }) }),
   }
