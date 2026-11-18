@@ -4,6 +4,11 @@ import { useRouter, useSearchParams } from 'next/navigation'
 import { useState, useCallback } from 'react'
 import { Search, X } from 'lucide-react'
 import { useTranslations } from 'next-intl'
+import {
+  Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
+} from '@/components/ui/select'
+import { Input } from '@/components/ui/input'
+import { Button } from '@/components/ui/button'
 
 export function UserSearch() {
   const t = useTranslations('AdminUsers')
@@ -30,30 +35,52 @@ export function UserSearch() {
     router.push(`?${params.toString()}`)
   }, [searchParams, router])
 
+  const handleStatusChange = useCallback((value: string | null) => {
+    if (!value) return
+    const params = new URLSearchParams(searchParams.toString())
+    if (value === 'all') {
+      params.delete('status')
+    } else {
+      params.set('status', value)
+    }
+    params.delete('page')
+    router.push(`?${params.toString()}`)
+  }, [searchParams, router])
+
+  const currentStatus = searchParams.get('status') || 'all'
+
   return (
-    <div className="flex items-center gap-2">
-      <div className="relative flex-1 max-w-md">
-        <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-stone-400" />
-        <input
+    <div className="flex items-center gap-2 flex-wrap">
+      <div className="relative flex-1 min-w-[200px] max-w-md">
+        <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
+        <Input
           type="text"
           value={query}
           onChange={e => setQuery(e.target.value)}
           onKeyDown={e => { if (e.key === 'Enter') handleSearch() }}
           placeholder={t('searchPlaceholder')}
-          className="w-full pl-9 pr-9 py-2 border border-stone-200 rounded-lg text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all"
+          className="pl-9 pr-9"
         />
         {query && (
-          <button onClick={handleClear} className="absolute right-3 top-1/2 -translate-y-1/2 text-stone-400 hover:text-stone-700">
+          <button onClick={handleClear} className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground">
             <X className="w-4 h-4" />
           </button>
         )}
       </div>
-      <button
-        onClick={handleSearch}
-        className="px-4 py-2 bg-stone-900 text-white rounded-lg text-sm font-medium hover:bg-stone-800 transition-colors"
-      >
+      <Button onClick={handleSearch} size="default">
         <Search className="w-4 h-4" />
-      </button>
+      </Button>
+      <Select value={currentStatus} onValueChange={handleStatusChange}>
+        <SelectTrigger className="w-[140px]">
+          <SelectValue placeholder={t('filterStatus')} />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value="all">{t('filterAll')}</SelectItem>
+          <SelectItem value="verified">{t('filterVerified')}</SelectItem>
+          <SelectItem value="banned">{t('filterBanned')}</SelectItem>
+          <SelectItem value="unverified">{t('filterUnverified')}</SelectItem>
+        </SelectContent>
+      </Select>
     </div>
   )
 }

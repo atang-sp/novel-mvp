@@ -46,3 +46,12 @@ test('all three modes generate replacement text without modifying the chapter', 
   assert.ok(calls[1].prompt.includes('补充感官'))
   assert.ok(calls[2].prompt.includes('Show Not Tell'))
 })
+
+test('custom revision forwards the requested change and preservation constraints; empty input is rejected', async () => {
+  const { route, calls } = setup()
+  const req = instruction => new Request('http://localhost/api/rewrite-selection', { method: 'POST', body: JSON.stringify({ storyId, selectedText: '他很害怕。', before: '', after: '', mode: 'custom', instruction }) })
+  assert.equal((await route.POST(req('  '))).status, 400)
+  assert.equal(calls.length, 0)
+  assert.equal((await route.POST(req('调整动机，保留最后一句'))).status, 200)
+  assert.match(calls[0].prompt, /调整动机，保留最后一句/)
+})

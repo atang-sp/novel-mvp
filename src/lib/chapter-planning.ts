@@ -1,6 +1,6 @@
 import { generateText } from 'ai'
 import { getAiModel } from '@/lib/ai-provider'
-import { GeneratedChapterPlanSchema, SerialStateSchema, parseJsonObject, type SerialState } from '@/lib/serial-continuity'
+import { GeneratedChapterPlanSchema, SerialStateSchema, parseJsonObject, themeDirectiveContentKeywords, type SerialState } from '@/lib/serial-continuity'
 import type { getSupabaseAdmin } from '@/lib/supabase-admin'
 import { recentOutline } from '@/lib/memory-context'
 import { serialPromptState } from '@/lib/serial-continuity'
@@ -54,18 +54,32 @@ export async function ensureChapterPlan(input: PlanInput): Promise<PlanResult> {
       })),
       outline: recentOutline(input.outline),
     }
-    const result = await generateText({
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      model: ai.model as any,
-      system: '你是连载小说的剧情策划。只返回一个 JSON 对象，不要 Markdown 或解释。计划必须承接已发生事实，不得把尚未兑现的承诺标记为已兑现。',
-      prompt: `请为第${input.sequence}章生成一个可由正文核验的专属计划。给出 objective、2 至 5 个 beats，以及 0 至 6 个 requiredPayoffs。每个节拍和回收点都必须能在本章正文中通过明确事件或原句验证。不要复写旧章目标。${current.themeDirectives.length ? `\n\n【题材核心指令——必须遵守，违反将导致章节重写】\n${current.themeDirectives.map(d => `- [${d.id}] ${d.description}（频率: ${d.frequency === 'every' ? '每章必须出现' : d.frequency === 'most' ? '大多数章' : '弧线级'}）`).join('\n')}\n上述指令是本书的题材根基。频率为「每章必须出现」的指令，其对应的具体情节或后果必须出现在 beats 中至少一项。如果 beats 中没有任何一项与核心指令相关，计划将被驳回。` : ''}\n\n故事设定：\n${input.premise.slice(0, 6000)}\n\n既有全书状态：\n${JSON.stringify(context)}`,
-      temperature: 0.2,
-      abortSignal: AbortSignal.any([input.signal || new AbortController().signal, AbortSignal.timeout(30000)]),
-      maxOutputTokens: 1200,
-      maxRetries: 0,
-    })
-    console.info('[ai.chapter-plan.finish]', { storyId: input.storyId, sequence: input.sequence, provider: ai.provider, model: ai.modelName, finishReason: result.finishReason, usage: result.usage })
-    generatedPlan = GeneratedChapterPlanSchema.parse({ ...parseJsonObject(result.text) as object, chapter: input.sequence })
+    const everyDirectives = current.themeDirectives.filter(d => d.frequency === 'every')
+    const basePrompt = `请为第${input.sequence}章生成一个可由正文核验的专属计划。给出 objective、2 至 5 个 beats，以及 0 至 6 个 requiredPayoffs。每个节拍和回收点都必须能在本章正文中通过明确事件或原句验证。不要复写旧章目标。${current.themeDirectives.length ? `\n\n【题材核心指令——必须遵守，违反将导致章节重写】\n${current.themeDirectives.map(d => `- [${d.id}] ${d.description}（频率: ${d.frequency === 'every' ? '每章必须出现' : d.frequency === 'most' ? '大多数章' : '弧线级'}）`).join('\n')}\n上述指令是本书的题材根基。频率为「每章必须出现」的指令，其对应的具体情节或后果必须出现在 beats 中至少一项。如果 beats 中没有任何一项与核心指令相关，计划将被驳回。` : ''}\n\n故事设定：\n${input.premise.slice(0, 6000)}\n\n既有全书状态：\n${JSON.stringify(context)}`
+    let missedIds: string[] = []
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      const result = await generateText({
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        model: ai.model as any,
+        system: '你是连载小说的剧情策划。只返回一个 JSON 对象，不要 Markdown 或解释。计划必须承接已发生事实，不得把尚未兑现的承诺标记为已兑现。',
+        prompt: attempt === 1 ? basePrompt : `${basePrompt}\n\n【上一次生成的计划被驳回】原因：beats 中没有任何一项与以下核心指令相关：${missedIds.join('、')}。请务必在 beats 中加入至少一项与上述指令直接相关的具体情节。`,
+        temperature: attempt === 1 ? 0.2 : 0.4,
+        abortSignal: AbortSignal.any([input.signal || new AbortController().signal, AbortSignal.timeout(30000)]),
+        maxOutputTokens: 1200,
+        maxRetries: 0,
+      })
+      console.info('[ai.chapter-plan.finish]', { storyId: input.storyId, sequence: input.sequence, attempt, provider: ai.provider, model: ai.modelName, finishReason: result.finishReason, usage: result.usage })
+      generatedPlan = GeneratedChapterPlanSchema.parse({ ...parseJsonObject(result.text) as object, chapter: input.sequence })
+      const beatText = [generatedPlan.objective, ...generatedPlan.beats, ...generatedPlan.requiredPayoffs].join(' ')
+      missedIds = everyDirectives
+        .filter(d => { const kws = themeDirectiveContentKeywords(d.id); return kws.length > 0 && !kws.some(kw => beatText.includes(kw)) })
+        .map(d => d.id)
+      if (missedIds.length === 0) break
+      console.warn('[chapter.plan.directive-miss]', { storyId: input.storyId, chapter: input.sequence, attempt, missed: missedIds })
+      if (attempt === 2) {
+        console.warn('[chapter.plan.directive-miss.exhausted]', { storyId: input.storyId, chapter: input.sequence, missed: missedIds })
+      }
+    }
   } catch (error) {
     console.error('[chapter.plan.generate]', error instanceof Error ? error.message : 'unknown')
     return { ok: false, error: 'CHAPTER_PLAN_UNAVAILABLE' }

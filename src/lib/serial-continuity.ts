@@ -281,30 +281,29 @@ export function initialSerialState(pov: 'first' | 'third', protagonist: string, 
   return SerialStateSchema.parse({ version: 1, pov, protagonist, characters: [], facts: [], timeline: [], promises: [], unresolved: [], chapterPlans: plans, localArc: { goal: localGoal, dueChapter: 5 }, lastReviewedChapter: 0 })
 }
 
+// Do not infer chapter-wide obligations from isolated premise keywords.
 export function extractThemeDirectives(premise: string): ThemeDirective[] {
-  const directives: ThemeDirective[] = []
-  const seen = new Set<string>()
-  const add = (id: string, description: string, frequency: ThemeDirective['frequency'] = 'most') => {
-    if (seen.has(id)) return
-    seen.add(id)
-    directives.push({ id, description, frequency })
+  void premise
+  return []
+}
+
+export function themeDirectiveContentKeywords(id: string): string[] {
+  switch (id) {
+    case 'discipline-scene':
+      return ['惩', '罚', '打屁股', '光屁股', '挨打', '管教', '训诫',
+              '体罚', '木尺', '戒尺', '藤条', '余痛', '红肿', '伤痕',
+              '反思', 'discipline', 'punish', 'spank']
+    case 'shame-tension':
+      return ['羞', '难堪', '屈辱', '无地自容', '恐惧', '心虚', 'shame']
+    case 'exposure-detail':
+      return ['脱', '光着', '裸', '暴露', 'bare', 'strip']
+    case 'resistance-arc':
+      return ['挣扎', '抗拒', '不肯', '死死', '攥', 'resist']
+    case 'contract-premise':
+      return ['规矩', '契约', '约定', '违规', '事由', 'rule', 'contract']
+    default:
+      return []
   }
-  if (/训诫|管教|惩戒|惩罚|家法|体罚|戒尺|藤条|打屁股|discipline|punishment|spank/i.test(premise)) {
-    add('discipline-scene', '每章须包含实质性的训诫/管教/惩戒情节或其直接后果（余痛、反思、伤痕处理等），不得整章回避核心题材', 'every')
-  }
-  if (/羞耻|羞辱|难堪|屈辱|无地自容|shame|humiliat/i.test(premise)) {
-    add('shame-tension', '保持羞耻感与心理张力的描写，即便非惩戒章节也应有心理余波或恐惧预期')
-  }
-  if (/脱|光|裸|bare|strip|naked/i.test(premise)) {
-    add('exposure-detail', '涉及惩戒场景时必须包含明确的暴露与脱衣细节，不得隔衣或跳过')
-  }
-  if (/挣扎|抗拒|拉锯|reluctan|resist|struggle/i.test(premise)) {
-    add('resistance-arc', '受罚者须经历从抗拒到被迫屈服的心理弧线，不得直接顺从')
-  }
-  if (/契约|规矩|约定|contract|agreement|rule/i.test(premise)) {
-    add('contract-premise', '惩戒必须以契约/规矩为前提，每次惩戒前须交代违规事由')
-  }
-  return directives
 }
 
 export function defaultSerialState(opening: string, premise: string): SerialState {
@@ -497,6 +496,12 @@ export function inspectChapter(content: string, previous: SerialState, chapter: 
   const previousParagraphs = new Set(priorContents.flatMap(text => narrative(text).split(/\n\s*\n/).map(p => p.trim()).filter(p => p.length >= 45)))
   for (const paragraph of paragraphs) if (previousParagraphs.has(paragraph)) { issues.push({ code: 'REPEATED_PARAGRAPH', detail: '整段正文与前章重复', evidence: paragraph.slice(0, 100), blocking: false }); break }
   if (!previous.chapterPlans.some(plan => plan.chapter === chapter)) issues.push({ code: 'MISSING_CHAPTER_PLAN', detail: `第${chapter}章没有逐章计划`, blocking: false })
+  for (const directive of previous.themeDirectives.filter(d => d.frequency === 'every')) {
+    const keywords = themeDirectiveContentKeywords(directive.id)
+    if (keywords.length > 0 && !keywords.some(kw => content.includes(kw))) {
+      issues.push({ code: 'MISSING_THEME_DIRECTIVE', detail: directive.description, blocking: false })
+    }
+  }
   return issues
 }
 

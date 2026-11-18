@@ -39,22 +39,14 @@ async function evaluate(modelResult, content = chapter, locale = 'zh', options =
   return response.json()
 }
 
-test('formal body diction incurs one deterministic 50 point deduction and blocks approval', async () => {
-  const content = `${chapter}\n\n她把“臀部”写进了报告，正文又用了臀这个字。`
-  const result = await evaluate({
-    base_score: 100, final_score: 100, evaluations: evaluations(), feedback: '已经通过。',
+test('body wording alone does not cause a fixed deduction', async () => {
+  const content = `${chapter}\n\n她把“臀部”写进了报告。`
+  const result = await evaluate({ base_score: 100, final_score: 100, evaluations: evaluations(), feedback: '已经通过。',
     literaryScores: { prose: 100, continuity: 100, plotProgress: 100 },
-    plotEvidence: { quote: '我核对了原始凭证', resolvedPromises: [] },
-    paragraphComments: [],
-    requestAdherence: { followed: true, detail: '没有遗漏要求。' },
-  }, content)
-  assert.equal(result.final_score, 50)
-  assert.equal(result.needsRevision, true)
-  assert.equal(result.requestAdherence.followed, false)
-  const rule = result.evaluations.find(item => item.rule === '书面化身体用词')
-  assert.equal(rule.deduction, 50)
-  assert.equal(result.paragraphComments.at(-1).paragraph, 2)
-  assert.equal(result.paragraphComments.at(-1).quote, '臀部')
+    plotEvidence: { quote: '我核对了原始凭证', resolvedPromises: [] }, paragraphComments: [],
+    requestAdherence: { followed: true, detail: '没有遗漏要求。' } }, content)
+  assert.equal(result.final_score, 100)
+  assert.equal(result.requestAdherence.followed, true)
 })
 
 test('direct everyday wording does not receive the formal diction deduction', async () => {

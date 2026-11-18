@@ -19,7 +19,7 @@ type Balance = {
   total_consumed: number
 }
 
-export default async function AdminUsersPage({ searchParams }: { searchParams: Promise<{ q?: string; page?: string }> }) {
+export default async function AdminUsersPage({ searchParams }: { searchParams: Promise<{ q?: string; page?: string; status?: string }> }) {
   const locale = await getLocale()
   const t = await getTranslations('AdminUsers')
   const supabase = await createClient()
@@ -31,18 +31,18 @@ export default async function AdminUsersPage({ searchParams }: { searchParams: P
 
   const params = await searchParams
   const searchQuery = (params.q || '').trim().toLowerCase()
+  const statusFilter = params.status || ''
   const currentPage = Math.max(1, parseInt(params.page || '1', 10) || 1)
   const perPage = 50
 
   const adminSupabase = getSupabaseAdmin()
 
-  // Auth's list endpoint is paginated and has no search parameter. Search all
-  // pages before paginating matches so users outside the current page are reachable.
-  const firstResult = await adminSupabase.auth.admin.listUsers({ page: searchQuery ? 1 : currentPage, perPage })
+  const needsFullScan = !!searchQuery || !!statusFilter
+  const firstResult = await adminSupabase.auth.admin.listUsers({ page: needsFullScan ? 1 : currentPage, perPage })
   let usersError = firstResult.error
   let allUsers: User[] = firstResult.data?.users ?? []
   const totalUsers = firstResult.data && 'total' in firstResult.data ? (firstResult.data.total || allUsers.length) : allUsers.length
-  if (searchQuery && !usersError) {
+  if (needsFullScan && !usersError) {
     for (let page = 2; page <= Math.ceil(totalUsers / perPage); page++) {
       const result = await adminSupabase.auth.admin.listUsers({ page, perPage })
       if (result.error) { usersError = result.error; break }
@@ -51,16 +51,27 @@ export default async function AdminUsersPage({ searchParams }: { searchParams: P
   }
   if (usersError) console.error('Failed to get users', usersError)
 
-  const filteredUsers = searchQuery
-    ? allUsers.filter(u =>
-        (u.email || '').toLowerCase().includes(searchQuery)
-        || u.id.toLowerCase().includes(searchQuery)
-        || (u.user_metadata?.full_name || '').toString().toLowerCase().includes(searchQuery)
-        || (u.user_metadata?.name || '').toString().toLowerCase().includes(searchQuery)
-      )
-    : allUsers
-  const totalPages = Math.max(1, Math.ceil((searchQuery ? filteredUsers.length : totalUsers) / perPage))
-  const pageUsers = searchQuery ? filteredUsers.slice((currentPage - 1) * perPage, currentPage * perPage) : filteredUsers
+  let filteredUsers = allUsers
+
+  if (searchQuery) {
+    filteredUsers = filteredUsers.filter(u =>
+      (u.email || '').toLowerCase().includes(searchQuery)
+      || u.id.toLowerCase().includes(searchQuery)
+      || (u.user_metadata?.full_name || '').toString().toLowerCase().includes(searchQuery)
+      || (u.user_metadata?.name || '').toString().toLowerCase().includes(searchQuery)
+    )
+  }
+
+  if (statusFilter === 'verified') {
+    filteredUsers = filteredUsers.filter(u => !!u.email_confirmed_at)
+  } else if (statusFilter === 'banned') {
+    filteredUsers = filteredUsers.filter(u => !!u.banned_until && new Date(u.banned_until) > new Date())
+  } else if (statusFilter === 'unverified') {
+    filteredUsers = filteredUsers.filter(u => !u.email_confirmed_at)
+  }
+
+  const totalPages = Math.max(1, Math.ceil((needsFullScan ? filteredUsers.length : totalUsers) / perPage))
+  const pageUsers = needsFullScan ? filteredUsers.slice((currentPage - 1) * perPage, currentPage * perPage) : filteredUsers
   const balancesResult = pageUsers.length
     ? await adminSupabase.from('user_balances').select('user_id, credits, total_consumed').in('user_id', pageUsers.map(u => u.id))
     : { data: [], error: null }
@@ -85,20 +96,23 @@ export default async function AdminUsersPage({ searchParams }: { searchParams: P
     }
   })
 
+  const qParam = searchQuery ? `&q=${encodeURIComponent(searchQuery)}` : ''
+  const statusParam = statusFilter ? `&status=${encodeURIComponent(statusFilter)}` : ''
+
   return (
-    <div className="min-h-screen bg-stone-50 py-12 px-4 sm:px-6">
+    <div className="min-h-screen bg-stone-50 dark:bg-stone-950 py-8 px-4 sm:px-6">
       <div className="max-w-6xl mx-auto space-y-6">
         <div className="flex items-center gap-4">
           <Link
             href="/admin"
-            className="p-2 rounded-lg border border-stone-200 bg-white text-stone-600 hover:bg-stone-50 transition-colors"
+            className="p-2 rounded-lg border bg-background text-muted-foreground hover:bg-muted transition-colors"
             title={t('back')}
           >
             <ArrowLeft className="w-5 h-5" />
           </Link>
           <div className="flex-1">
-            <h1 className="text-2xl font-bold text-stone-900 tracking-tight">{t('title')}</h1>
-            <p className="mt-1 text-sm text-stone-500">{t('total', { count: totalUsers.toLocaleString(locale) })}</p>
+            <h1 className="text-2xl font-bold text-foreground tracking-tight">{t('title')}</h1>
+            <p className="mt-1 text-sm text-muted-foreground">{t('total', { count: totalUsers.toLocaleString(locale) })}</p>
           </div>
           <ExportCsvButton href="/api/admin/export/users" />
         </div>
@@ -107,10 +121,15 @@ export default async function AdminUsersPage({ searchParams }: { searchParams: P
           <UserSearch />
         </Suspense>
 
-        <div className="bg-white rounded-2xl border border-stone-200 shadow-sm overflow-hidden">
-          <div className="px-6 py-5 border-b border-stone-200 flex items-center gap-2">
+        <div className="bg-white dark:bg-stone-900 rounded-2xl border shadow-sm overflow-hidden">
+          <div className="px-6 py-4 border-b flex items-center gap-2">
             <Users className="w-5 h-5 text-blue-600" />
-            <h2 className="text-lg font-medium text-stone-900">{t('details')}</h2>
+            <h2 className="text-base font-medium text-foreground">{t('details')}</h2>
+            {(searchQuery || statusFilter) && (
+              <span className="ml-auto text-xs text-muted-foreground">
+                {filteredUsers.length} / {totalUsers}
+              </span>
+            )}
           </div>
 
           {usersError ? (
@@ -118,9 +137,9 @@ export default async function AdminUsersPage({ searchParams }: { searchParams: P
               {t('loadError', { code: usersError.code || 'unknown' })}
             </div>
           ) : serializedUsers.length === 0 ? (
-            <div className="px-6 py-10 text-center text-sm text-stone-500">{searchQuery ? t('noResults') : t('empty')}</div>
+            <div className="px-6 py-10 text-center text-sm text-muted-foreground">{searchQuery || statusFilter ? t('noResults') : t('empty')}</div>
           ) : (
-            <UserTable key={`${searchQuery}:${currentPage}`} users={serializedUsers} />
+            <UserTable key={`${searchQuery}:${statusFilter}:${currentPage}`} users={serializedUsers} />
           )}
         </div>
 
@@ -128,19 +147,19 @@ export default async function AdminUsersPage({ searchParams }: { searchParams: P
           <div className="flex items-center justify-center gap-2">
             {currentPage > 1 && (
               <Link
-                href={`/admin/users?page=${currentPage - 1}${searchQuery ? `&q=${encodeURIComponent(searchQuery)}` : ''}`}
-                className="px-4 py-2 border border-stone-200 rounded-lg text-sm font-medium text-stone-700 bg-white hover:bg-stone-50 transition-colors"
+                href={`/admin/users?page=${currentPage - 1}${qParam}${statusParam}`}
+                className="px-4 py-2 border rounded-lg text-sm font-medium bg-background hover:bg-muted transition-colors"
               >
                 {t('prevPage')}
               </Link>
             )}
-            <span className="text-sm text-stone-500">
+            <span className="text-sm text-muted-foreground">
               {t('pageInfo', { current: currentPage.toLocaleString(locale), total: totalPages.toLocaleString(locale) })}
             </span>
             {currentPage < totalPages && (
               <Link
-                href={`/admin/users?page=${currentPage + 1}${searchQuery ? `&q=${encodeURIComponent(searchQuery)}` : ''}`}
-                className="px-4 py-2 border border-stone-200 rounded-lg text-sm font-medium text-stone-700 bg-white hover:bg-stone-50 transition-colors"
+                href={`/admin/users?page=${currentPage + 1}${qParam}${statusParam}`}
+                className="px-4 py-2 border rounded-lg text-sm font-medium bg-background hover:bg-muted transition-colors"
               >
                 {t('nextPage')}
               </Link>

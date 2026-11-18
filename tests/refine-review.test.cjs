@@ -12,9 +12,11 @@ async function refine(input, modelResponse, records = {}) {
     '@/utils/supabase/server': { createClient: async () => ({auth:{getUser:async()=>({data:{user:{id:'owner'}}})}, from: table => {
       const query = {then: resolve => Promise.resolve(records[table] || {data:[],error:null}).then(resolve)}
       for (const method of ['select','eq','lt','order','limit','single']) query[method] = () => query
+      query.maybeSingle = async () => ({data: records.segment || null, error:null})
       return query
     }}) },
     '@/lib/ai-provider': { getAiModel: async () => ({model:{}}) },
+    '@/lib/supabase-admin': { getSupabaseAdmin: () => ({ from: () => { const q = { select: () => q, eq: () => q, maybeSingle: async () => ({ data: records.snapshot ? {state:records.snapshot} : null }) }; return q } }) },
     '@/lib/ai-request-guard': { acquireAiRequestGuard: async () => ({ok:true,release:async()=>{released++}}) },
   })
   const response = await route.POST(new Request('http://localhost/api/refine', {method:'POST',body:JSON.stringify({originalText:original, feedback:'修复全部问题', ...input})}))
@@ -28,7 +30,7 @@ test('whole chapter refinement receives every finding, including feedback beyond
   assert.equal(status,200)
   assert.deepEqual(body,{content:revised})
   for (const text of ['规则甲','规则乙','第一项问题','第二项问题','段落一意见','段落二意见','必须保留承诺','已保存的人物设定','本章揭开旧信']) assert.ok(params.prompt.includes(text))
-  assert.match(params.system,/当前章节全文/)
+  assert.match(params.system,/小说修订编辑/)
   assert.ok(!params.system.includes('只修复一个具体问题'))
 })
 
@@ -69,18 +71,13 @@ test('paragraph adoption accepts long editorial issues and quotes without trunca
   assert.ok(params.prompt.includes(comment.suggestion))
 })
 
-test('repair filtering covers every form detected by the fixed 50-point rule', async () => {
-  const {filterProse} = loadTS('src/lib/prose-filter.ts')
-  const {applyDirectLanguageRule, DIRECT_LANGUAGE_RULE} = loadTS('src/lib/eval-judge.ts')
-  const text = '这里记录了臀、臀部、臀峰和臀肉等用词，整章都需要按语言规范修订。'
-  assert.ok(applyDirectLanguageRule({evaluations:[]},text).evaluations.some(rule=>rule.rule===DIRECT_LANGUAGE_RULE && rule.deduction===50))
-  const filtered = filterProse(text).filtered
-  assert.equal(filtered.includes('臀'),false)
-  assert.equal(applyDirectLanguageRule({evaluations:[]},filtered).evaluations.length,0)
-  // Deterministic corrections also work when the model repeats the input.
-  const response = await refine({scope:'chapter',originalText:text}, {text})
-  assert.equal(response.status,200)
-  assert.equal(response.body.content.includes('臀'),false)
+test('whole chapter revision preserves model wording and receives the user request', async () => {
+  const text = '这里记录了臀部的检查结果，以及医生建议的后续治疗。'
+  const changed = '这里详细记录了臀部的检查结果，以及医生建议的后续治疗计划。'
+  const {status, body, params} = await refine({scope:'chapter', originalText:text, revisionInstruction:'保留医学用词，明确治疗计划'}, {text:changed})
+  assert.equal(status,200)
+  assert.equal(body.content,changed)
+  assert.match(params.prompt,/保留医学用词，明确治疗计划/)
 })
 
 test('whole chapter repair uses the owned story plan, prior chapter and relevant lore', async () => {
@@ -111,4 +108,20 @@ test('review comparison distinguishes a reworded but unresolved report from actu
   assert.deepEqual(unchanged,{before:0,after:0,resolved:0,remaining:4,noProgress:true})
   const improved=compareRefinementReviews(before,{final_score:50,evaluations:[{rule:'B',violated:true}],requestAdherence:{followed:true}})
   assert.deepEqual(improved,{before:0,after:50,resolved:2,remaining:2,noProgress:false})
+})
+
+test('saved chapter revision uses its prior snapshot and excludes future worker lore', async () => {
+  const {initialSerialState} = loadTS('src/lib/serial-continuity.ts')
+  const plans = Array.from({length:5},(_,i)=>({chapter:i+1,objective:`历史目标${i+1}`,beats:[`节拍${i+1}`],requiredPayoffs:[]}))
+  const snapshot = initialSerialState('first','林晚','调查',plans)
+  const current = {...snapshot, chapterPlans: plans.map(p => ({...p, objective:'未来目标'}))}
+  const records = { stories:{data:{premise:'设定',settings:{serialState:current}},error:null}, segment:{id:'old'}, snapshot,
+    story_segments:{data:[{content:'上一章'}],error:null}, lore_cards:{data:[{name:'未来角色',category:'character',aliases:[],pinned:true,content:'未来秘密',entity_state:{source:'memory-worker'}}],error:null} }
+  const input={scope:'chapter',storyId:'11111111-1111-4111-8111-111111111111',sequence:3,replacementSegmentId:'22222222-2222-4222-8222-222222222222'}
+  const result=await refine(input,{text:revised},records)
+  assert.equal(result.status,200)
+  assert.match(result.params.prompt,/历史目标3/)
+  assert.doesNotMatch(result.params.prompt,/未来目标|未来秘密/)
+  const missing=await refine(input,{text:revised},{...records,snapshot:null})
+  assert.equal(missing.status,503)
 })
