@@ -645,7 +645,9 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     try {
       for (let attempt = 0; attempt < 2; attempt++) {
         const controller = new AbortController()
-        const timeout = setTimeout(() => controller.abort(), 130000)
+        // The server budget is REVIEW_BUDGET_MS (220s) plus context overhead;
+        // this abort only guards against the server disappearing entirely.
+        const timeout = setTimeout(() => controller.abort(), 250000)
         try {
           const res = await fetch('/api/evaluate', {
             method: 'POST',
@@ -656,7 +658,11 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
           if (res.ok) {
             const data = await res.json() as EvalResult
             if (stale()) return null
-            if (data.reviewStatus === 'incomplete' && data.retryable !== false && attempt === 0) {
+            // Slow failures (timeout / queue) already consumed minutes; auto-
+            // retrying identical oversized calls doubles the wait for nothing.
+            // The retry button stays available in the critic panel.
+            const slowFailure = data.errorCode === 'REVIEW_TIMEOUT' || data.errorCode === 'REVIEW_THROTTLED'
+            if (data.reviewStatus === 'incomplete' && data.retryable !== false && !slowFailure && attempt === 0) {
               console.info('[eval.retry] incomplete on first attempt, retrying')
               continue
             }
@@ -674,7 +680,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
             console.info('[eval.retry] timeout on first attempt, retrying')
             continue
           }
-          console.error('Failed to evaluate chapter', isTimeout ? 'timeout after 130s' : e)
+          console.error('Failed to evaluate chapter', isTimeout ? 'timeout after 250s' : e)
           setEvalResult(incompleteReview(isTimeout ? t('evaluateTimeout') : t('incompleteReview')))
           setEvaluatedContent(evaluatedText)
           setEvaluatedSourceId(sourceId)
@@ -1254,7 +1260,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       setSuggestionStatus(t('suggestionReviewing'))
       const reviewResponse = await fetch('/api/evaluate', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        signal: AbortSignal.timeout(130000),
+        signal: AbortSignal.timeout(250000),
         body: JSON.stringify({ storyId, locale, sequence: selectedChapter.sequence, replacementSegmentId: selectedChapter.id, text: updated, revisionSuggestion: comment }),
       }).catch(() => null)
       if (reviewEpoch !== evaluationRequestId.current) throw new Error('SOURCE_CHANGED')
@@ -1440,6 +1446,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     try {
       const updated = replaceSourceSpan(preview.selection.source, preview.selection.span, preview.replacement)
       const response = await fetch('/api/evaluate', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        signal: AbortSignal.timeout(250000),
         body: JSON.stringify({ storyId, locale, sequence: selectedChapter.sequence, replacementSegmentId: preview.selection.segmentId, text: updated, instruction: preview.instruction, revisionScope: preview.selection.span.start === 0 && preview.selection.span.end === preview.selection.source.length ? 'chapter' : 'selection', revisionSelection: preview.selection.span.end - preview.selection.span.start <= 2000 ? preview.selection.text : undefined }) })
       if (!response.ok) throw new Error(t('reviewFailed'))
       const review = await response.json() as EvalResult

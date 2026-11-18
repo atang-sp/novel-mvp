@@ -25,6 +25,7 @@ interface QueueEntry {
   resolve: () => void
   reject: (reason: Error) => void
   enqueuedAt: number
+  timeoutMs: number
 }
 
 let _active = 0
@@ -41,8 +42,10 @@ export class AiThrottleTimeoutError extends Error {
   }
 }
 
-/** 获取一个执行槽位。返回 release 函数。如果排队超时则抛出 AiThrottleTimeoutError。 */
-export async function acquireAiSlot(): Promise<() => void> {
+/** 获取一个执行槽位。返回 release 函数。如果排队超时则抛出 AiThrottleTimeoutError。
+ *  timeoutMs 可指定本次排队等待上限（例如把剩余函数预算扣掉最小生成时间后的值），
+ *  缺省仍为全局 QUEUE_TIMEOUT_MS。 */
+export async function acquireAiSlot(timeoutMs: number = QUEUE_TIMEOUT_MS): Promise<() => void> {
   if (_active < MAX_CONCURRENT) {
     _active++
     _totalAcquired++
@@ -68,6 +71,7 @@ export async function acquireAiSlot(): Promise<() => void> {
       },
       reject,
       enqueuedAt: Date.now(),
+      timeoutMs,
     }
     _queue.push(entry)
 
@@ -76,10 +80,10 @@ export async function acquireAiSlot(): Promise<() => void> {
       if (idx >= 0) {
         _queue.splice(idx, 1)
         _totalTimeout++
-        console.warn('[ai.throttle.timeout]', { waitMs: QUEUE_TIMEOUT_MS, active: _active, queue: _queue.length, totalTimeout: _totalTimeout })
-        entry.reject(new AiThrottleTimeoutError(QUEUE_TIMEOUT_MS, _queue.length))
+        console.warn('[ai.throttle.timeout]', { waitMs: timeoutMs, active: _active, queue: _queue.length, totalTimeout: _totalTimeout })
+        entry.reject(new AiThrottleTimeoutError(timeoutMs, _queue.length))
       }
-    }, QUEUE_TIMEOUT_MS)
+    }, timeoutMs)
 
     if (typeof timer === 'object' && 'unref' in timer) timer.unref()
   })
@@ -98,7 +102,7 @@ function createRelease(): () => void {
 function drainQueue() {
   while (_queue.length > 0 && _active < MAX_CONCURRENT) {
     const next = _queue.shift()!
-    if (Date.now() - next.enqueuedAt > QUEUE_TIMEOUT_MS) {
+    if (Date.now() - next.enqueuedAt > next.timeoutMs) {
       _totalTimeout++
       next.reject(new AiThrottleTimeoutError(Date.now() - next.enqueuedAt, _queue.length))
       continue

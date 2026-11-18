@@ -151,7 +151,7 @@ test('failed or missing review cannot pass; legal first-person chapter has no de
 
 test('a 100-point model score with false plot evidence cannot pass', () => {
   const result = { final_score: 100, evaluations: [], feedback: '好', literaryScores: { prose: 100, continuity: 100, plotProgress: 100 }, plotEvidence: { quote: '已经兑现所有承诺', resolvedPromises: [] } }
-  assert.throws(() => validateEvalEvidence(result, '我核对了凭证。'), /Incomplete evaluation evidence/)
+  assert.throws(() => validateEvalEvidence(result, '我核对了凭证。'), /Plot evidence quote not found in source/)
   assert.equal(checkNeedsRevision({ ...result, plotEvidence: undefined }), true)
   const valid = { ...result, plotEvidence: { quote: '我核对了凭证', resolvedPromises: [] } }
   assert.equal(validateEvalEvidence(valid, '我核对了凭证。').final_score, 100)
@@ -164,7 +164,7 @@ test('a 100-point model score with false plot evidence cannot pass', () => {
   assert.throws(() => validateEvalEvidence({ ...valid, plotEvidence: { quote: '我核对了凭证', resolvedPromises: [], localArcPayoffQuote: '并未出现的目标兑现' } }, '我核对了凭证。'), /Incomplete evaluation evidence/)
 })
 
-test('paragraph comments must point to an exact quote in the numbered paragraph', () => {
+test('paragraph comments point to a quote in the numbered paragraph; unverifiable ones drop', () => {
   const content = '第一段写了特定事件。\n\n第二段写了另一件事。'
   const base = {
     final_score: 90, evaluations: [], feedback: '第二段需要具体化。',
@@ -172,9 +172,13 @@ test('paragraph comments must point to an exact quote in the numbered paragraph'
     plotEvidence: { quote: '第一段写了特定事件', resolvedPromises: [] },
   }
   const comment = { paragraph: 2, quote: '第二段写了另一件事', issue: '事件没有结果', suggestion: '写出结果', severity: 'major' }
-  assert.equal(validateEvalEvidence({ ...base, paragraphComments: [comment] }, content).paragraphComments[0].paragraph, 2)
-  assert.throws(() => validateEvalEvidence({ ...base, paragraphComments: [{ ...comment, paragraph: 1 }] }, content), /Invalid paragraph review evidence/)
-  assert.throws(() => validateEvalEvidence({ ...base, paragraphComments: [{ ...comment, quote: '正文没有的内容' }] }, content), /Invalid paragraph review evidence/)
+  const reviewed = validateEvalEvidence({ ...base, paragraphComments: [comment] }, content)
+  assert.equal(reviewed.paragraphComments[0].paragraph, 2)
+  // A comment pointing at the wrong paragraph, or quoting text the paragraph
+  // does not contain, is advisory and unverifiable: it is dropped rather than
+  // rejecting the whole review. Plot evidence stays the strict gate.
+  assert.deepEqual(validateEvalEvidence({ ...base, paragraphComments: [{ ...comment, paragraph: 1 }] }, content).paragraphComments, [])
+  assert.deepEqual(validateEvalEvidence({ ...base, paragraphComments: [{ ...comment, quote: '正文没有的内容' }] }, content).paragraphComments, [])
 })
 
 test('a missed user requirement blocks approval even with a high score', () => {
@@ -393,7 +397,7 @@ test('evaluation retries invalid evidence once and never accepts an unverified r
     const response = await POST(new Request('http://localhost/api/evaluate', { method: 'POST', body: JSON.stringify({ text: content }) }))
     const result = await response.json()
     assert.equal(prompts.length, 2)
-    assert.match(prompts[1], /Incomplete evaluation evidence/)
+    assert.match(prompts[1], /Plot evidence quote not found in source/)
     assert.equal(result.reviewStatus, 'incomplete') // no story context was provided
     assert.equal(result.needsRevision, true)
     assert.equal(result.errorCode, recover ? undefined : 'REVIEW_INVALID_EVIDENCE')
