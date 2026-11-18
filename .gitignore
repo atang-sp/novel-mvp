@@ -38,6 +38,9 @@ yarn-error.log*
 *.tsbuildinfo
 next-env.d.ts
 
+# dependency audit report (CI gate input)
+audit-report.json
+
 # local browser verification artifacts
 .test-artifacts/
 .worktrees/

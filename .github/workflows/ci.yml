@@ -31,7 +31,10 @@ jobs:
       - run: npx tsc --noEmit
       - run: npm run lint
       - run: npm run build
-      - run: npm audit --omit=dev --audit-level=high
+      - name: Audit production dependencies
+        run: |
+          npm audit --omit=dev --audit-level=high --json > audit-report.json || true
+          node scripts/audit-gate.cjs audit-report.json
       - run: npx playwright install --with-deps chromium
       - run: npm run test:ui
       - run: npm run test:p0-ui
