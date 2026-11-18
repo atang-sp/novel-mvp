@@ -577,7 +577,8 @@
     "diagnosisMemoryPending": "記憶尚未更新完成，線索結果可能不完整。",
     "diagnosisEmpty": "未發現上述兩類問題；這不代表系列沒有其他問題。",
     "diagnosisFailed": "診斷失敗，請重試。",
-    "continueRevision": "調整要求並重新產生"
+    "continueRevision": "調整要求並重新產生",
+    "versionArchiveUnavailable": "歷史版本歸檔暫不可用，為保護原文，本次未儲存。請聯絡管理員完成資料庫遷移後重試。"
   },
   "ProgressStatus": {
     "generated": "已生成",

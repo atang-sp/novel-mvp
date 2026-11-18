@@ -269,6 +269,10 @@ export async function replaceSavedSegment(storyId: string, segmentId: string, ex
     || !expectedContent || expectedContent.length > 50000 || !newContent.trim() || newContent.length > 50000) {
     throw new Error('INVALID_SEGMENT')
   }
+  // The archive trigger is installed with this table. Refuse application writes
+  // when the migration is unavailable instead of saving without a recoverable copy.
+  const { error: archiveError } = await supabase.from('story_segment_versions').select('id').limit(0)
+  if (archiveError) throw new Error('VERSION_ARCHIVE_UNAVAILABLE')
   const { data, error } = await supabase.rpc('replace_story_segment', {
     p_story_id: storyId, p_segment_id: segmentId,
     p_expected_content: expectedContent, p_new_content: newContent,

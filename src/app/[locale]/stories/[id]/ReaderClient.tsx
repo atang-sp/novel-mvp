@@ -1174,6 +1174,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         : code === 'REVIEW_REQUIRED' ? t('reviewRequired')
         : code === 'CONTINUITY_CONTEXT_PENDING' ? t('contextPending')
         : code === 'MEMORY_UPDATE_IN_PROGRESS' ? t('suggestionMemoryBusy')
+        : code === 'VERSION_ARCHIVE_UNAVAILABLE' ? t('versionArchiveUnavailable')
         : code === 'SAVE_PERMISSION_DENIED' ? t('savePermissionDenied')
         : code === 'INVALID_SEGMENT' ? t('invalidSegment')
         : code === 'SAVE_WRITE_FAILED' ? t('suggestionSaveFailed')
@@ -1300,7 +1301,8 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         if (!result.ok) throw new Error(t(result.error === 'SOURCE_CHANGED' ? 'sourceChanged'
           : result.error === 'REVIEW_REQUIRED' ? 'reviewRequired'
           : result.error === 'CONTINUITY_CONTEXT_PENDING' ? 'contextPending'
-          : result.error === 'MEMORY_UPDATE_IN_PROGRESS' ? 'suggestionMemoryBusy' : 'suggestionSaveFailed'))
+          : result.error === 'MEMORY_UPDATE_IN_PROGRESS' ? 'suggestionMemoryBusy'
+          : result.error === 'VERSION_ARCHIVE_UNAVAILABLE' ? 'versionArchiveUnavailable' : 'suggestionSaveFailed'))
         const saved = result.segment
         setSegments(previous => previous.map(segment => segment.id === saved.id ? { ...segment, content: saved.content } : segment))
         setEvaluatedContent(saved.content.trim())
@@ -1323,7 +1325,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       setEditSelection(null)
       setRewriteStatus(t('replaced'))
     } catch (error) {
-      setRewriteError(error instanceof Error && [t('reviewFailed'), t('reviewNotPassed'), t('sourceChanged'), t('reviewRequired'), t('contextPending'), t('suggestionMemoryBusy'), t('suggestionSaveFailed')].includes(error.message) ? error.message : t('replaceFailed'))
+      setRewriteError(error instanceof Error && [t('reviewFailed'), t('reviewNotPassed'), t('sourceChanged'), t('reviewRequired'), t('contextPending'), t('suggestionMemoryBusy'), t('versionArchiveUnavailable'), t('suggestionSaveFailed')].includes(error.message) ? error.message : t('replaceFailed'))
     } finally { setRewriteBusy(false) }
   }
   const discardDraft = async () => {

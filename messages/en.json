@@ -577,7 +577,8 @@
     "diagnosisMemoryPending": "Memory is still updating; thread results may be incomplete.",
     "diagnosisEmpty": "Neither type was found; other problems may still exist.",
     "diagnosisFailed": "Diagnosis failed; try again.",
-    "continueRevision": "Adjust instructions and regenerate"
+    "continueRevision": "Adjust instructions and regenerate",
+    "versionArchiveUnavailable": "Version history is unavailable, so the chapter was not saved. Ask an administrator to apply the database migration and retry."
   },
   "ProgressStatus": {
     "generated": "Generated",
