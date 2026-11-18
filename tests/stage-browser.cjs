@@ -63,6 +63,8 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
       }
       export async function submitFeedback() { return { success: true }; }
       export async function toggleStoryPublic() { return { success: true, isPublic: false }; }
+      export async function getChapterVersions(){return []}
+      export async function getSeriesDiagnosis(){return {findings:[],truncated:false,memoryPending:false}}
       export async function getStoryShareStatus() { return { isPublic: false, reason: '章节记忆更新尚未完成。' }; }
     ` }))
   } }] })
@@ -169,6 +171,11 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
       await page.getByRole('toolbar', { name: '划线改写工具栏' }).waitFor()
       await page.getByRole('button', { name: label, exact: true }).click()
       await page.getByRole('region', { name: '局部改写预览' }).waitFor()
+      const beforeReview = await page.evaluate(() => JSON.parse(localStorage.getItem('savedChapter')).content)
+      assert.equal(await page.getByRole('button', { name: '替换选中内容' }).isDisabled(), true)
+      await page.getByRole('button', { name: '评审修订稿' }).click()
+      await page.getByText('评审已完成，符合当前保存门禁。').waitFor()
+      assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('savedChapter')).content), beforeReview)
       await page.getByRole('button', { name: '替换选中内容' }).click()
       await page.getByText('选中片段已替换。').waitFor()
       assert.match(await page.evaluate(() => JSON.parse(localStorage.getItem('savedChapter')).content), new RegExp(`${mode}${rewriteModes.length}改写后的动作`))

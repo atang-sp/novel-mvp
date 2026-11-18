@@ -60,6 +60,8 @@ if (fs.existsSync(localLib)) {
       }
       export async function submitFeedback(){return {success:true}}
       export async function toggleStoryPublic(story,input){const isPublic=typeof input==='boolean'?input:input.isPublic;localStorage.setItem('public',String(isPublic));return {success:true,isPublic}}
+      export async function getChapterVersions(){return []}
+      export async function getSeriesDiagnosis(){return {findings:[],truncated:false,memoryPending:false}}
       export async function getStoryShareStatus(){const isPublic=localStorage.getItem('public')==='true';return {isPublic,reason:isPublic?'':'章节记忆更新或连续性复核尚未完成。'}}
     ` }));
   } }] });
