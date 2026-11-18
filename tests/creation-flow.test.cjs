@@ -57,6 +57,27 @@ test('advanced creation persists edited character, opening and world setting', a
   assert.match(saved().premise, /自定义世界观/)
 })
 
+test('tag creation includes presets, custom category text, and notes', async () => {
+  const { createStoryForGeneration, saved } = creator()
+  const data = form({ creationMode: 'tag', customTag_world: '海边城市', notes: '加入一场对话' })
+  data.append('tagIds', 'modern_corp')
+  assert.deepEqual(await createStoryForGeneration(data), { id: 'story-1' })
+  assert.match(saved().premise, /现代都市背景/)
+  assert.match(saved().premise, /海边城市/)
+  assert.match(saved().premise, /加入一场对话/)
+})
+
+test('advanced creation saves free-form instructions and rejects whitespace-only input', async () => {
+  const { createStoryForGeneration, saved } = creator()
+  const data = form({ creationMode: 'advanced', title: '未命名故事', premise: '角色甲和乙在自定义城市相遇。', storyLength: 'short' })
+  assert.deepEqual(await createStoryForGeneration(data), { id: 'story-1' })
+  assert.match(saved().premise, /角色甲和乙在自定义城市相遇。/)
+  assert.equal(saved().settings.characterCards, '')
+  assert.equal(saved().settings.opening, '')
+  assert.equal(saved().settings.storyLength, 'short')
+  assert.deepEqual(await createStoryForGeneration(form({ creationMode: 'advanced', title: '未命名故事', premise: '   ' })), { error: 'missingPrompt' })
+})
+
 test('both first chapter links start the three stage reader', () => {
   const library = fs.readFileSync('src/app/[locale]/stories/StoryCard.tsx', 'utf8')
   const advanced = fs.readFileSync('src/app/[locale]/stories/new/AdvancedStoryForm.tsx', 'utf8')
