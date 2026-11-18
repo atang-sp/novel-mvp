@@ -61,6 +61,7 @@ async function createStoryRecord(formData: FormData): Promise<{ id: string } | {
     characterCards = ''
     opening = ''
   }
+  if (mode === 'advanced' && ![background, characterCards, opening].some(value => value.trim())) return { error: t('missingPrompt') }
   const premise = composeStoryPremise(background, characterCards, opening, language)
   if (title.length > 200 || !['long', 'short'].includes(storyLength)) return { error: t('missingFields') }
   if (!title || !premise) return { error: t('missingFields') }

@@ -25,6 +25,7 @@
       "invalidMode": "請選擇有效的創作方式。",
       "invalidQuickOptions": "請選擇有效的角色組合、風格和開場。",
       "missingFields": "請填寫標題，並選擇開場或補充角色、背景設定。",
+      "missingPrompt": "請輸入創作要求。",
       "premiseTooLong": "設定內容過長，請控制在 40000 字元以內。",
       "termsSaveFailed": "成人內容條款確認保存失敗，請重試。",
       "createFailed": "創建失敗，請稍後重試。你填寫的內容已保留。",
@@ -68,15 +69,15 @@
   },
   "StorySetupForm": {
     "quickMode": "概念拼圖創作",
-    "quickModeDesc": "挑選羈絆範本、文風與開場，自動組合出第一章。",
+    "quickModeDesc": "選擇預設標籤或填寫自訂內容，組合你的故事設定。",
     "advancedMode": "角色卡池抽卡",
-    "advancedModeDesc": "抽取預設人物卡片，自動生成專屬劇情。",
+    "advancedModeDesc": "自由描述人物關係、背景、文風和情節。",
     "currentSelection": "目前選擇",
     "newRelease": "全新推出",
     "modeSelection": "選擇創作方式",
     "quickTab": "快速創作",
     "advancedTab": "進階創作",
-    "tagTab": "標籤導覽"
+    "tagTab": "快速捏臉"
   },
   "NewStoryPage": {
     "backToLibrary": "返回我的書庫",
@@ -157,7 +158,7 @@
     "style": "文風",
     "scenario": "開場場景",
     "bookTitle": "書名（選填）",
-    "titlePlaceholder": "留白時使用場景標題",
+    "titlePlaceholder": "留空使用預設書名",
     "notes": "補充偏好（選填）",
     "notesPlaceholder": "寫下想修改的劇情、設定和界線",
     "createError": "建立小說失敗，請重試。",
@@ -173,11 +174,11 @@
     "characterHelp": "滑動挑選想互動的預設角色。AI 會依照角色個性與弱點進行創作。",
     "stepOpening": "第二步：挑選開場事件",
     "background": "世界觀與劇情設定（選填）",
-    "backgroundPlaceholder": "地點、人物關係、故事界線與想發生的事",
+    "backgroundPlaceholder": "寫下人物關係、世界觀、文風、故事邊界和想要發生的情節。",
     "characterCard": "角色卡（可直接修改範本）",
     "opening": "開場要求（可直接修改範本）",
-    "title": "自訂專屬書名（選填）",
-    "titlePlaceholder": "若不填，預設為：{character}的{opening}",
+    "title": "書名（選填）",
+    "titlePlaceholder": "留空使用預設書名",
     "showPrompt": "展開查看傳送給 AI 的完整指令",
     "createError": "建立小說失敗，請稍後重試。",
     "creating": "正在建立小說，完成後將進入三階段生成…",
@@ -185,7 +186,11 @@
     "lengthLong": "長篇小說 (注重世界觀和細緻鋪墊)",
     "lengthShort": "短篇小說 (精簡設定，直奔主題)",
     "costHint": "第一章分三階段生成，每階段先預留 1 點額度，最多預留 3 點；有輸出後結算消耗，沒有輸出則退還。中斷時正文會保存在草稿中。",
-    "defaultTitle": "《與{character}的{opening}》"
+    "defaultTitle": "未命名故事",
+    "heading": "進階創作",
+    "description": "自由描述人物關係、背景、文風和情節。",
+    "prompt": "創作要求",
+    "requiredPrompt": "請輸入創作要求。"
   },
   "LoginForm": {
     "welcome": "歡迎回到窈歌AI",
@@ -1076,8 +1081,8 @@
     "cancel": "取消"
   },
   "TagWizard": {
-    "title": "標籤精靈創作",
-    "description": "選擇故事背景、成年角色與衝突，組合你的創作偏好。",
+    "title": "快速捏臉",
+    "description": "選擇預設標籤或填寫自訂內容，組合你的故事設定。",
     "notesPlaceholder": "補充人名、背景或本章劇情要求。",
     "multi": "可複選",
     "single": "請選擇一項",
