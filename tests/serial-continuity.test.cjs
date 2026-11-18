@@ -1,7 +1,7 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const loadTS = require('./load-ts.cjs')
-const { initialSerialState, defaultSerialState, inspectChapter, mergeSerialState, canonicalizeSerialDelta, auditSerialBook, reconcileExplicitCommitments, applySerialDelta, SerialDeltaSchema } = loadTS('src/lib/serial-continuity.ts')
+const { initialSerialState, defaultSerialState, inspectChapter, mergeSerialState, canonicalizeSerialDelta, auditSerialBook, reconcileExplicitCommitments, applySerialDelta, SerialDeltaSchema, themeDirectiveContentKeywords } = loadTS('src/lib/serial-continuity.ts')
 const { checkNeedsRevision, validateEvalEvidence } = loadTS('src/lib/eval-judge.ts')
 const chapters = [
   '我翻开报表，发现原始数据有误。我决定核对凭证。',
@@ -400,4 +400,43 @@ test('evaluation retries invalid evidence once and never accepts an unverified r
     if (recover) assert.equal(result.plotEvidence.quote, '我核对了凭证')
     assert.equal(released, 1)
   }
+})
+
+test('themeDirectiveContentKeywords returns keywords for known directive IDs', () => {
+  const discipline = themeDirectiveContentKeywords('discipline-scene')
+  assert.ok(discipline.length > 0)
+  assert.ok(discipline.includes('惩'))
+  assert.ok(discipline.includes('管教'))
+  const shame = themeDirectiveContentKeywords('shame-tension')
+  assert.ok(shame.includes('羞'))
+  const exposure = themeDirectiveContentKeywords('exposure-detail')
+  assert.ok(exposure.includes('脱'))
+  assert.deepEqual(themeDirectiveContentKeywords('unknown-directive'), [])
+})
+
+test('inspectChapter flags missing every-frequency theme directive content', () => {
+  const s = state()
+  s.themeDirectives = [
+    { id: 'discipline-scene', description: '每章须包含训诫情节', frequency: 'every' },
+    { id: 'shame-tension', description: '保持羞耻感描写', frequency: 'most' },
+  ]
+  const noSP = '我在办公室整理文件，核对了报表。同事送来一杯咖啡。'
+  const issues = inspectChapter(noSP, s, 1)
+  assert.ok(issues.some(i => i.code === 'MISSING_THEME_DIRECTIVE'))
+  const missedDirective = issues.find(i => i.code === 'MISSING_THEME_DIRECTIVE')
+  assert.equal(missedDirective.blocking, false)
+  assert.ok(missedDirective.detail.includes('训诫'))
+
+  const withSP = '我因为迟到受到了惩罚。管教的规矩不能违反。'
+  const noIssues = inspectChapter(withSP, s, 1)
+  assert.ok(!noIssues.some(i => i.code === 'MISSING_THEME_DIRECTIVE'))
+})
+
+test('inspectChapter does not flag most-frequency directives', () => {
+  const s = state()
+  s.themeDirectives = [
+    { id: 'shame-tension', description: '保持羞耻感描写', frequency: 'most' },
+  ]
+  const noShame = '我在办公室整理文件。'
+  assert.ok(!inspectChapter(noShame, s, 1).some(i => i.code === 'MISSING_THEME_DIRECTIVE'))
 })

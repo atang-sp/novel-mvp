@@ -40,6 +40,7 @@ const migrations = [
   '20261116001000_guard_memory_claim_commit.sql',
   '20261116002000_bind_reviews_to_context.sql',
   '20261117000000_relax_force_skip_and_cascade.sql',
+  '20261118000000_chapter_revision_versions.sql',
 ]
 ;(async () => {
   const pg = await PGlite.create({ extensions: { pgcrypto, pgtap } })
