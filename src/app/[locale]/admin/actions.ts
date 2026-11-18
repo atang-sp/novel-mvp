@@ -98,7 +98,7 @@ export async function grantCredits(userId: string, amount: number, locale: strin
   }
 
   const adminSupabase = getSupabaseAdmin()
-  const referenceKey = `admin:${user!.id}:${Date.now()}`
+  const referenceKey = `admin:${user!.id}:${crypto.randomUUID()}`
 
   const { error } = await adminSupabase.rpc('service_grant_credit', {
     p_user_id: userId,

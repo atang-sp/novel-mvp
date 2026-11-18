@@ -708,6 +708,8 @@
     "reseedFailed": "生成设定卡片失败，请稍后重试。"
   },
   "Account": {
+    "manageUsers": "用户管理",
+    "manageUsersDescription": "查看所有用户、剩余额度并进行管理",
     "backToStories": "返回我的小说",
     "noEmail": "未设置邮箱",
     "provider": "登录方式",
@@ -804,6 +806,7 @@
     "readFailed": "邀请码读取失败，请稍后重试。"
   },
   "AdminUsers": {
+    "balanceUnavailable": "额度暂不可用",
     "back": "返回后台",
     "title": "注册用户",
     "total": "共 {count} 位用户",

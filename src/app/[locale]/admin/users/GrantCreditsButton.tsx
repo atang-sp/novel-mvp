@@ -68,7 +68,7 @@ export function GrantCreditsButton({ userId, userEmail }: { userId: string; user
         />
         <button
           onClick={handleGrant}
-          disabled={busy || !Number.isInteger(amount) || amount < 1}
+          disabled={busy || result === 'success' || !Number.isInteger(amount) || amount < 1 || amount > 100000}
           className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-700 transition-colors disabled:opacity-50"
         >
           {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}

@@ -3,6 +3,7 @@ import { redirect } from 'next/navigation'
 import { Link } from '@/i18n/routing'
 import { ArrowLeft, CreditCard, Sparkles, User } from 'lucide-react'
 import { getLocale, getTranslations } from 'next-intl/server'
+import { isAdminUser } from '@/lib/admin-auth'
 
 export const dynamic = 'force-dynamic'
 
@@ -126,6 +127,13 @@ export default async function AccountPage({
           </div>
         </div>
       </div>
+
+      {isAdminUser(user) && (
+        <Link href="/admin/users" className="block rounded-2xl border border-blue-200 bg-blue-50 p-5 hover:bg-blue-100 transition-colors">
+          <span className="font-semibold text-blue-900">{t('manageUsers')}</span>
+          <span className="mt-1 block text-sm text-blue-700">{t('manageUsersDescription')}</span>
+        </Link>
+      )}
 
       {/* Credit Transactions */}
       <div className="rounded-2xl border border-stone-200/80 bg-white shadow-xs overflow-hidden">

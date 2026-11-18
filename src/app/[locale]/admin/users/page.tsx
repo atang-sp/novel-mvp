@@ -9,6 +9,7 @@ import { UserSearch } from './UserSearch'
 import { UserTable, type SerializedUser } from './UserTable'
 import { ExportCsvButton } from '../ExportCsvButton'
 import { Suspense } from 'react'
+import type { User } from '@supabase/supabase-js'
 
 export const dynamic = 'force-dynamic'
 
@@ -35,27 +36,20 @@ export default async function AdminUsersPage({ searchParams }: { searchParams: P
 
   const adminSupabase = getSupabaseAdmin()
 
-  const [usersResult, balancesResult] = await Promise.all([
-    adminSupabase.auth.admin.listUsers({ page: currentPage, perPage }),
-    adminSupabase
-      .from('user_balances')
-      .select('user_id, credits, total_consumed'),
-  ])
-
-  if (usersResult.error) {
-    console.error('Failed to get users', usersResult.error)
+  // Auth's list endpoint is paginated and has no search parameter. Search all
+  // pages before paginating matches so users outside the current page are reachable.
+  const firstResult = await adminSupabase.auth.admin.listUsers({ page: searchQuery ? 1 : currentPage, perPage })
+  let usersError = firstResult.error
+  let allUsers: User[] = firstResult.data?.users ?? []
+  const totalUsers = firstResult.data && 'total' in firstResult.data ? (firstResult.data.total || allUsers.length) : allUsers.length
+  if (searchQuery && !usersError) {
+    for (let page = 2; page <= Math.ceil(totalUsers / perPage); page++) {
+      const result = await adminSupabase.auth.admin.listUsers({ page, perPage })
+      if (result.error) { usersError = result.error; break }
+      allUsers = allUsers.concat(result.data.users)
+    }
   }
-  if (balancesResult.error) {
-    console.error('Failed to get user balances', balancesResult.error)
-  }
-
-  const allUsers = usersResult.data?.users ?? []
-  const totalUsers = usersResult.error
-    ? allUsers.length
-    : usersResult.data.total || allUsers.length
-  const totalPages = Math.max(1, Math.ceil(totalUsers / perPage))
-  const balances = (balancesResult.data ?? []) as Balance[]
-  const balanceByUser = new Map(balances.map((balance) => [balance.user_id, balance]))
+  if (usersError) console.error('Failed to get users', usersError)
 
   const filteredUsers = searchQuery
     ? allUsers.filter(u =>
@@ -65,8 +59,16 @@ export default async function AdminUsersPage({ searchParams }: { searchParams: P
         || (u.user_metadata?.name || '').toString().toLowerCase().includes(searchQuery)
       )
     : allUsers
+  const totalPages = Math.max(1, Math.ceil((searchQuery ? filteredUsers.length : totalUsers) / perPage))
+  const pageUsers = searchQuery ? filteredUsers.slice((currentPage - 1) * perPage, currentPage * perPage) : filteredUsers
+  const balancesResult = pageUsers.length
+    ? await adminSupabase.from('user_balances').select('user_id, credits, total_consumed').in('user_id', pageUsers.map(u => u.id))
+    : { data: [], error: null }
+  if (balancesResult.error) console.error('Failed to get user balances', balancesResult.error)
+  const balances = (balancesResult.data ?? []) as Balance[]
+  const balanceByUser = new Map(balances.map((balance) => [balance.user_id, balance]))
 
-  const serializedUsers: SerializedUser[] = filteredUsers.map(u => {
+  const serializedUsers: SerializedUser[] = pageUsers.map(u => {
     const balance = balanceByUser.get(u.id)
     return {
       id: u.id,
@@ -78,8 +80,8 @@ export default async function AdminUsersPage({ searchParams }: { searchParams: P
       banned_until: u.banned_until ?? null,
       invite_code: u.user_metadata?.invite_code ? String(u.user_metadata.invite_code) : '',
       provider: String(u.app_metadata?.provider || u.identities?.[0]?.provider || 'email'),
-      credits: balance?.credits ?? 0,
-      total_consumed: balance?.total_consumed ?? 0,
+      credits: balance?.credits ?? null,
+      total_consumed: balance?.total_consumed ?? null,
     }
   })
 
@@ -111,22 +113,22 @@ export default async function AdminUsersPage({ searchParams }: { searchParams: P
             <h2 className="text-lg font-medium text-stone-900">{t('details')}</h2>
           </div>
 
-          {usersResult.error ? (
+          {usersError ? (
             <div className="m-6 rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
-              {t('loadError', { code: usersResult.error.code || 'unknown' })}
+              {t('loadError', { code: usersError.code || 'unknown' })}
             </div>
           ) : serializedUsers.length === 0 ? (
             <div className="px-6 py-10 text-center text-sm text-stone-500">{searchQuery ? t('noResults') : t('empty')}</div>
           ) : (
-            <UserTable users={serializedUsers} />
+            <UserTable key={`${searchQuery}:${currentPage}`} users={serializedUsers} />
           )}
         </div>
 
-        {!searchQuery && totalPages > 1 && (
+        {totalPages > 1 && (
           <div className="flex items-center justify-center gap-2">
             {currentPage > 1 && (
               <Link
-                href={`/admin/users?page=${currentPage - 1}`}
+                href={`/admin/users?page=${currentPage - 1}${searchQuery ? `&q=${encodeURIComponent(searchQuery)}` : ''}`}
                 className="px-4 py-2 border border-stone-200 rounded-lg text-sm font-medium text-stone-700 bg-white hover:bg-stone-50 transition-colors"
               >
                 {t('prevPage')}
@@ -137,7 +139,7 @@ export default async function AdminUsersPage({ searchParams }: { searchParams: P
             </span>
             {currentPage < totalPages && (
               <Link
-                href={`/admin/users?page=${currentPage + 1}`}
+                href={`/admin/users?page=${currentPage + 1}${searchQuery ? `&q=${encodeURIComponent(searchQuery)}` : ''}`}
                 className="px-4 py-2 border border-stone-200 rounded-lg text-sm font-medium text-stone-700 bg-white hover:bg-stone-50 transition-colors"
               >
                 {t('nextPage')}
