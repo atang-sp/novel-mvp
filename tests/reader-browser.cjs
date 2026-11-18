@@ -87,6 +87,7 @@ if (fs.existsSync(localLib)) {
     } },
   });
   const pendingReviews = [];
+  const reviewRequests = [];
   const reviewPayload = (score = 90, feedback = '通过') => ({
     final_score: score, base_score: 100, evaluations: [], feedback, reviewStatus: 'complete', needsRevision: false,
     literaryScores: { prose: 88, continuity: 90, plotProgress: 85 }, plotEvidence: { quote: '正文证据', resolvedPromises: [] },
@@ -97,6 +98,9 @@ if (fs.existsSync(localLib)) {
   let reviewedWrites = 0;
   const sendReview = (res, result) => {
     const input = reviewInputs.get(res);
+    if (input?.purpose === 'save' && result.reviewStatus === 'complete' && result.needsRevision === false) {
+      result = { ...result, saveReviewReady: true };
+    }
     if (input?.replacementSegmentId && result.reviewStatus === 'complete' &&
       (input.revisionSuggestion ? result.suggestionReview?.canSave : result.needsRevision === false)) revisionReceipts.add(revisionKey(input));
     res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(result));
@@ -104,6 +108,12 @@ if (fs.existsSync(localLib)) {
   const server = http.createServer(async (req, res) => {
     if (req.url === '/bundle.js') { res.setHeader('Content-Type', 'text/javascript'); res.end(bundle.outputFiles[0].text); return; }
     if (req.url === '/styles.css') { res.setHeader('Content-Type', 'text/css'); const css = path.join(root, '.next/static/css/app/layout.css'); res.end(fs.existsSync(css) ? fs.readFileSync(css) : ''); return; }
+    if (req.url === '/api/gacha/start') {
+      let body = ''; for await (const chunk of req) body += chunk;
+      const { batchId, requests } = JSON.parse(body);
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify({ batchId, requests })); return;
+    }
     if (req.url === '/api/generate') {
       const thisMode = mode, number = ++requests;
       if (thisMode === 'insufficient') { res.writeHead(402, { 'Content-Type': 'application/json' }); res.end('{"error":"INSUFFICIENT_CREDITS"}'); return; }
@@ -112,6 +122,14 @@ if (fs.existsSync(localLib)) {
       async function* source() {
         await delay(200);
         if (thisMode === 'empty') { yield { type: 'finish', finishReason: 'stop' }; return; }
+        if (thisMode === 'rule-echo') {
+          yield { type: 'text-delta', text: lastRequest.continuation + '\n\n雪松的冷香中，空气仿佛凝固。  \r\n她打开旧账簿。\\\n硬换行后继续。' };
+          yield { type: 'finish', finishReason: 'stop' }; return;
+        }
+        if (thisMode === 'rule-gacha') {
+          yield { type: 'text-delta', text: '雪松的冷香中，空气仿佛凝固。\n\n她核对了抽屉里的回执。' };
+          yield { type: 'finish', finishReason: 'stop' }; return;
+        }
         yield { type: 'text-delta', text: `第${number}次请求的第一段。雨落在车站的屋檐上，两位老朋友隔着水雾认出了彼此。\n\n` };
         await delay(thisMode === 'slow' ? 3000 : 700);
         if (res.destroyed) return;
@@ -140,9 +158,18 @@ if (fs.existsSync(localLib)) {
     if (req.url === '/api/evaluate') {
       reviews++;
       let body = ''; for await (const chunk of req) body += chunk;
-      lastReviewText = JSON.parse(body).text;
-      reviewInputs.set(res, JSON.parse(body));
-      if (reviewDelay) { pendingReviews.push({ res, input: JSON.parse(body) }); return; }
+      const input = JSON.parse(body);
+      lastReviewText = input.text;
+      reviewRequests.push(input);
+      reviewInputs.set(res, input);
+      if (reviewDelay) { pendingReviews.push({ res, input }); return; }
+      if (reviewMode === 'preflight') {
+        sendReview(res, input.purpose === 'save' ? {
+          ...reviewPayload(0, '请先生成或补齐本章计划，再重新质检。'),
+          reviewStatus: 'incomplete', needsRevision: true, retryable: false, errorCode: 'CHAPTER_PLAN_MISSING',
+        } : reviewPayload(90, '独立点评已返回。'));
+        return;
+      }
       const isSuggestion = !!reviewInputs.get(res).revisionSuggestion;
       sendReview(res, reviewMode === 'complete' ? { ...reviewPayload(), ...(isSuggestion ? { suggestionReview: approvedSuggestion } : {}) }
         : reviewMode === 'needs-revision' ? {
@@ -485,6 +512,35 @@ if (fs.existsSync(localLib)) {
     }, adoptionSource);
     await adoptionPage.goto(`http://127.0.0.1:${server.address().port}`);
     await adoptionPage.locator('#critic-toggle-btn').click();
+    const manualReplacement = adoptionPage.getByRole('button', {name: '预览手动替换', exact: true});
+    const patchPreview = adoptionPage.getByRole('region', {name: '预览草稿替换'});
+    await manualReplacement.click();
+    assert.equal(await patchPreview.getByRole('blockquote').innerText(), paragraphQuote);
+    const beforeManualReviews = reviews;
+    const beforeManualRefinements = passageRequests.length;
+    const replacement = paragraphQuote.replace('草稿片段需要修改。', '作者确认的新句。');
+    await patchPreview.locator('textarea').fill(replacement);
+    await patchPreview.getByRole('button', {name: '替换选中内容'}).click();
+    await adoptionPage.locator('#novel-paragraph-1').getByText(replacement, {exact: true}).waitFor();
+    await adoptionPage.getByText('草稿替换已应用。需要保存时，请质检当前正文。').waitFor();
+    assert.equal(reviews, beforeManualReviews);
+    assert.equal(passageRequests.length, beforeManualRefinements);
+    await adoptionPage.getByRole('button', {name: '撤销上次草稿修改'}).click();
+    await adoptionPage.locator('#novel-paragraph-1').getByText(paragraphQuote, {exact: true}).waitFor();
+    assert.equal(reviews, beforeManualReviews);
+    await adoptionPage.locator('#critic-re-eval-btn').click();
+    await manualReplacement.click();
+    await patchPreview.locator('textarea').fill(replacement);
+    await adoptionPage.getByRole('button', {name: '直接编辑草稿'}).click();
+    const adoptionEditor = adoptionPage.getByRole('textbox', {name: '编辑未提交章节草稿'});
+    await adoptionEditor.fill(adoptionSource + '\n新输入');
+    await adoptionEditor.fill(adoptionSource);
+    await patchPreview.getByRole('button', {name: '替换选中内容'}).click();
+    await adoptionPage.getByRole('alert').getByText(/请重新定位后再试/).waitFor();
+    assert.equal(await adoptionEditor.inputValue(), adoptionSource);
+    await patchPreview.getByRole('button', {name: '取消'}).click();
+    await adoptionPage.getByRole('button', {name: '完成编辑 · 请重新质检'}).click();
+    await adoptionPage.locator('#critic-re-eval-btn').click();
     await adoptionPage.getByRole('button', {name: '一键采纳', exact: true}).click();
     const applyingButton = adoptionPage.getByRole('button', {name: '正在采纳…', exact: true});
     await applyingButton.waitFor();
@@ -572,7 +628,61 @@ if (fs.existsSync(localLib)) {
     await savedAdoptionPage.reload();
     await savedAdoptionPage.locator('#novel-paragraph-1').getByText(/草稿片段已经修复/).waitFor();
     await savedAdoptionPage.close();
+
+    const rulePage = await browser.newPage();
+    rulePage.on('pageerror', error => errors.push(error.stack || error.message));
+    const previous = '前情里的凭证已经查明，作者选择保留这一整段作为续写的上下文。'.repeat(7);
+    await rulePage.addInitScript(content => {
+      localStorage.setItem('novel-draft:00000000-0000-4000-8000-000000000001', JSON.stringify({
+        id: '00000000-0000-4000-8000-000000000030', sequence: 3, prompt: '续写规则测试',
+        content, cloudRevision: 0, deviceId: 'rule-test', localDirty: true,
+      }));
+    }, previous);
+    await rulePage.goto(`http://127.0.0.1:${server.address().port}`);
+    mode = 'rule-echo';
+    reviewMode = 'preflight';
+    const beforePreflight = reviewRequests.length;
+    await rulePage.getByRole('button', {name: '接着写本章', exact: true}).first().click();
+    const newParagraph = rulePage.locator('#novel-paragraph-2');
+    await newParagraph.getByText(/雪松的冷香中，空气仿佛凝固。/).waitFor();
+    assert.equal(await newParagraph.locator('br').count(), 2, 'both Markdown hard break forms render');
+    assert.equal(await rulePage.locator('#novel-paragraph-1').innerText(), previous);
+    await rulePage.getByText('请先生成或补齐本章计划，再重新质检。', {exact: true}).first().waitFor();
+    await delay(250);
+    assert.equal(reviewRequests.length, beforePreflight + 1);
+    assert.equal(reviewRequests.at(-1).purpose, 'save');
+    assert.equal(reviewRequests.at(-1).instruction, '续写规则测试');
+    assert.equal(reviewRequests.at(-1).text, previous + '\n\n雪松的冷香中，空气仿佛凝固。  \r\n她打开旧账簿。\\\n硬换行后继续。');
+    await rulePage.locator('#critic-re-eval-btn').click();
+    await rulePage.locator('#critic-panel').getByText(/独立点评已返回/).waitFor();
+    assert.equal(reviewRequests.at(-1).purpose, 'critique');
+    await rulePage.getByRole('button', {name: '撤销上次草稿修改'}).click();
+    await rulePage.getByText('已撤销上次草稿修改。').waitFor();
+    assert.equal(await rulePage.locator('#novel-paragraph-1').innerText(), previous + previous);
+    await rulePage.close();
+
+    const gachaPage = await browser.newPage();
+    gachaPage.on('pageerror', error => errors.push(error.stack || error.message));
+    await gachaPage.route('**/rest/v1/generation_requests?**', route => route.fulfill({json: Array(3).fill({status: 'succeeded'})}));
+    await gachaPage.goto(`http://127.0.0.1:${server.address().port}`);
+    mode = 'rule-gacha';
+    reviewMode = 'complete';
+    const gachaReviewStart = reviewRequests.length;
+    await gachaPage.getByRole('button', {name: '抽卡（消耗 3 点）'}).click();
+    await gachaPage.getByRole('button', {name: '就选这个'}).first().click();
+    await gachaPage.locator('[data-paragraph="1"]').getByText('雪松的冷香中，空气仿佛凝固。', {exact: true}).waitFor();
+    await gachaPage.waitForFunction(() => {
+      const id = '00000000-0000-4000-8000-000000000001';
+      const draft = JSON.parse(localStorage.getItem('novel-draft:' + id) || 'null');
+      const review = JSON.parse(localStorage.getItem('novel_eval_' + id) || 'null');
+      return draft && review?.sourceId === draft.id;
+    });
+    assert.equal(reviewRequests.length, gachaReviewStart + 1);
+    assert.equal(reviewRequests.at(-1).purpose, 'save');
+    assert.equal(reviewRequests.at(-1).sequence, 3);
+    assert.equal(reviewRequests.at(-1).instruction, lastRequest.instruction);
+    await gachaPage.close();
     assert.deepEqual(errors, []);
-    console.log('PASS: reader flow, stale review isolation, edits during review, refine failure/success, and long-comment adoption for drafts and saved chapters. Fixture AI and persistence.');
+    console.log('PASS: reader flow, stale review isolation, edits during review, local patches and undo, save preflight, Markdown/echo preservation, and draft/saved suggestion adoption. Fixture AI and persistence.');
   } finally { if (browser) await browser.close(); server.closeAllConnections(); server.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

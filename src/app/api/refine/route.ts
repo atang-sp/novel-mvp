@@ -1,5 +1,4 @@
 import { refineParagraphSpan, resolveRefinePatch, refineChangeLength } from '@/lib/refine-patch'
-import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import { createClient } from '@/utils/supabase/server'
 import { getAiModel } from '@/lib/ai-provider'
@@ -100,10 +99,7 @@ export async function POST(request: Request) {
       const candidate = response.text
       const content = candidate.trim()
       validateChapterRevision(originalText, content)
-      console.info('[ai.refine.applied]', { storyId: parsed.data.storyId, sequence: parsed.data.sequence,
-        beforeHash: createHash('sha256').update(originalText).digest('hex'),
-        afterHash: createHash('sha256').update(content).digest('hex'),
-        beforeCharacters: originalText.length, afterCharacters: content.length })
+      console.info('[ai.refine.applied]', { beforeCharacters: originalText.length, afterCharacters: content.length })
       return Response.json({ content })
     }
       const abortSignal = AbortSignal.any([request.signal, AbortSignal.timeout(52000)])
@@ -139,11 +135,11 @@ export async function POST(request: Request) {
       return Response.json({ error: 'TARGET_NOT_UNIQUE' }, { status: 422 })
   } catch (error) {
     if (error instanceof AiThrottleTimeoutError) {
-      console.warn('[ai.refine.throttle]', error.message)
+      console.warn('[ai.refine.throttle]', { code: 'SERVER_BUSY' })
       return Response.json({ error: 'SERVER_BUSY', retryable: true }, { status: 503 })
     }
-    console.error('[ai.refine]', error instanceof Error ? error.message : 'unknown')
     if (error instanceof Error && error.message === 'NO_CHANGE') return Response.json({ error: 'NO_CHANGE' }, { status: 422 })
+    console.error('[ai.refine]', { code: 'REFINE_INCOMPLETE' })
     return Response.json({ error: 'REFINE_INCOMPLETE' }, { status: 503 })
   }
   } finally {

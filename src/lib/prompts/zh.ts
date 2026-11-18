@@ -66,9 +66,9 @@ export const zhPromptProvider: PromptProvider = {
 
 [最近章节]\n${priorText}
 
-[作者本章要求]\n${instruction}
-
 ${continuation ? `[本章已生成正文]\n${continuation}\n从断点续写，不重复已有文字。` : ''}
+
+[作者本章要求——最高优先级，必须优先于逐章计划执行]\n${instruction}\n上述要求是本章创作的首要指令。如果与逐章计划存在冲突，以作者要求为准，计划仅作参考。
 
 ${variantInstruction}
 ${lengthNote}

@@ -2,6 +2,10 @@ const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const loadTS = require('./load-ts.cjs')
 
+// Shrink the review clock so the mid-generation abort test finishes quickly.
+process.env.REVIEW_BUDGET_MS = '1500'
+process.env.MIN_GENERATION_MS = '200'
+
 const { EDITORIAL_RULES } = loadTS('src/lib/eval-judge.ts')
 const chapter = '我核对了原始凭证，确认报表里的金额与银行流水一致。'
 const evaluations = () => EDITORIAL_RULES.map(rule => ({ rule, violated: false, detail: '符合要求', deduction: 0 }))
@@ -21,6 +25,14 @@ async function evaluate(modelResult, content = chapter, locale = 'zh', options =
   const route = loadTS('src/app/api/evaluate/route.ts', {
     ai: { Output: require('ai').Output, streamText: params => {
       options.capture?.(params)
+      if (options.error && options.abortBeforeError) {
+        // Simulate a mid-generation abort: the model stream dies when the
+        // route's own deadline signal fires, exactly like production.
+        return {
+          text: new Promise((_, reject) => params.abortSignal.addEventListener('abort', () => reject(options.error))),
+          usage: new Promise(() => {}), finishReason: new Promise(() => {}),
+        }
+      }
       if (options.error) throw options.error
       return { text: Promise.resolve(options.raw ?? JSON.stringify(modelResult)), usage: Promise.resolve({}), finishReason: Promise.resolve(options.finishReason || 'stop') }
     } },
@@ -165,9 +177,39 @@ test('fabricated evidence remains a failed review with a precise reason', async 
   assert.equal(result.needsRevision, true)
 })
 
+test('an unverifiable paragraph quote is dropped without failing the review', async () => {
+  const review = validReview()
+  review.paragraphComments = [
+    { paragraph: 1, quote: '我核对了原始凭证', issue: '铺垫单薄', suggestion: '补充核对前的具体原因', severity: 'major' },
+    { paragraph: 1, quote: '这段引文从未在正文出现', issue: '疑似改写引文', suggestion: '逐字复制原文再提交', severity: 'minor' },
+  ]
+  const result = await evaluate(review)
+  assert.equal(result.errorCode, undefined)
+  assert.equal(result.paragraphComments.length, 1)
+  assert.equal(result.paragraphComments[0].quote, '我核对了原始凭证')
+  assert.equal(result.needsRevision, true)
+})
+
+test('unverifiable paragraph quotes are dropped and verifiable ones survive', async () => {
+  const review = validReview()
+  review.paragraphComments = [
+    { paragraph: 1, quote: '我核对了原始凭证', issue: '铺垫单薄', suggestion: '补充核对前的具体原因', severity: 'major' },
+    { paragraph: 1, quote: '这段引文从未在正文出现', issue: '疑似改写引文', suggestion: '逐字复制原文再提交', severity: 'minor' },
+    { paragraph: 1, quote: '另一条编造的引文', issue: '编造引文', suggestion: '逐字复制原文再提交', severity: 'minor' },
+  ]
+  const result = await evaluate(review)
+  assert.equal(result.errorCode, undefined)
+  assert.equal(result.paragraphComments.length, 1)
+  assert.equal(result.paragraphComments[0].quote, '我核对了原始凭证')
+  assert.equal(result.needsRevision, true)
+})
+
 test('review failures distinguish timeout, truncation, JSON, and empty output', async () => {
   for (const [options, expected] of [
-    [{ error: new DOMException('deadline exceeded', 'TimeoutError') }, 'REVIEW_TIMEOUT'],
+    // The route's own deadline aborts a hanging model stream: a review timeout.
+    [{ error: new DOMException('deadline exceeded', 'TimeoutError'), abortBeforeError: true }, 'REVIEW_TIMEOUT'],
+    // A provider-side timeout is a provider failure, not a review timeout.
+    [{ error: new Error('upstream request timed out') }, 'REVIEW_PROVIDER_ERROR'],
     [{ raw: '{"feedback":', finishReason: 'length' }, 'REVIEW_OUTPUT_TRUNCATED'],
     [{ raw: 'not JSON' }, 'REVIEW_INVALID_JSON'],
     [{ raw: '' }, 'REVIEW_EMPTY_OUTPUT'],

@@ -71,6 +71,7 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
   const requests = []
   const rewriteModes = []
   let stageTwoAttempts = 0
+  let echoStageThreeAttempts = 0
   let suggestionCalls = 0
   let suggestionMode = 'normal'
   const server = http.createServer(async (req, res) => {
@@ -84,9 +85,16 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
       if (input.stage === 2) {
         stageTwoAttempts++
         if (stageTwoAttempts === 1) { event({ type: 'delta', text: '对峙前半。' }); await new Promise(resolve => setTimeout(resolve, 250)); event({ type: 'error', message: '阶段连接中断' }) }
+        else if (input.partial.includes('分段回显旧稿')) { event({ type: 'delta', text: input.partial + '\n\n对峙后半。' }); event({ type: 'finish' }) }
         else { event({ type: 'delta', text: '对峙后半。' }); event({ type: 'finish' }) }
       }
-      if (input.stage === 3) { await new Promise(resolve => setTimeout(resolve, 3800)); event({ type: 'delta', text: '清算。' }); event({ type: 'finish' }) }
+      if (input.stage === 3) {
+        if (input.context.includes('分段回显旧稿') && ++echoStageThreeAttempts === 1) {
+          event({ type: 'delta', text: '清算前半。' }); event({ type: 'error', message: '阶段连接中断' })
+        } else {
+          await new Promise(resolve => setTimeout(resolve, 3800)); event({ type: 'delta', text: '清算。' }); event({ type: 'finish' })
+        }
+      }
       res.end(); return
     }
     if (req.url === '/api/rewrite-selection') {
@@ -97,7 +105,11 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
     }
     if (req.url === '/api/suggest-plot') { suggestionCalls++; res.setHeader('Content-Type', 'application/json'); if (suggestionMode === 'failed') { res.writeHead(503); res.end('{\"status\":\"failed\"}'); } else if (suggestionCalls === 1) { res.writeHead(202); res.end('{\"status\":\"generating\"}'); } else res.end('{\"status\":\"complete\",\"suggestions\":[\"下一步核对证据\",\"询问负责人\",\"追查回执\"]}'); return }
     if (req.url.startsWith('/api/memory?')) { res.setHeader('Content-Type', 'application/json'); res.end('{"status":"complete"}'); return }
-    if (req.url === '/api/evaluate') { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify({ final_score: 90, base_score: 100, evaluations: [], feedback: '通过', reviewStatus: 'complete', needsRevision: false })); return }
+    if (req.url === '/api/evaluate') {
+      let body = ''; for await (const chunk of req) body += chunk
+      res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify({ final_score: 90, base_score: 100, evaluations: [], feedback: '通过', reviewStatus: 'complete', needsRevision: false, saveReviewReady: JSON.parse(body).purpose === 'save' }))
+      return
+    }
     res.setHeader('Content-Type', 'text/html'); res.end('<html lang="zh-CN"><meta charset="utf-8"><style>[role="toolbar"]{position:fixed;background:white;z-index:40}</style><div id="root"></div><script src="/bundle.js"></script></html>')
   })
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
@@ -181,6 +193,29 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
       assert.match(await page.evaluate(() => JSON.parse(localStorage.getItem('savedChapter')).content), new RegExp(`${mode}${rewriteModes.length}改写后的动作`))
     }
     assert.deepEqual(rewriteModes, ['sensory', 'pressure', 'sensory', 'show'])
+
+    const echoContext = await browser.newContext()
+    const earlyStage = '早先完成的阶段。\n\n'
+    const stagePartial = '分段回显旧稿保留已经核对的凭证和原来的叙事顺序。'.repeat(10)
+    await echoContext.addInitScript(({ earlyStage, stagePartial }) => {
+      localStorage.setItem('novel-draft:00000000-0000-4000-8000-000000000001', JSON.stringify({
+        id: '00000000-0000-4000-8000-000000000015', sequence: 1, cloudRevision: 0, deviceId: 'echo-fixture',
+        prompt: `MULTI_STAGE:2:${earlyStage.length}`, content: earlyStage + stagePartial, localDirty: true,
+      }))
+    }, { earlyStage, stagePartial })
+    const echoPage = await echoContext.newPage()
+    await echoPage.goto(`http://127.0.0.1:${server.address().port}`)
+    await echoPage.getByRole('button', { name: '继续当前阶段' }).first().click()
+    await echoPage.getByRole('alert').filter({ hasText: '阶段连接中断' }).waitFor()
+    assert.equal(requests.at(-1).context, earlyStage + stagePartial + '\n\n对峙后半。\n\n')
+    await echoPage.getByRole('button', { name: '撤销上次草稿修改' }).click()
+    await echoPage.getByText('已撤销上次草稿修改。').waitFor()
+    await echoPage.getByRole('button', { name: '继续当前阶段' }).first().click()
+    await echoPage.getByRole('button', { name: '质检并保存章节' }).waitFor({ timeout: 10000 })
+    assert.equal(requests.at(-1).context, earlyStage + stagePartial + stagePartial + '\n\n对峙后半。\n\n')
+    assert.equal(requests.at(-1).partial, '清算前半。')
+    await echoContext.close()
+
     const libraryContext = await browser.newContext()
     const libraryPage = await libraryContext.newPage()
     const beforeLibrary = requests.length

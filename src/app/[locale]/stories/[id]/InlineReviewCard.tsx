@@ -12,6 +12,7 @@ interface InlineReviewCardProps {
   theme?: 'paper' | 'eye' | 'night'
   onLocateQuote?: (paragraph: number, quote: string) => void
   onApplySuggestion?: (comment: ParagraphComment) => Promise<void>
+  onPreviewReplacement?: (comment: ParagraphComment) => void
   disabled?: boolean
 }
 
@@ -22,6 +23,7 @@ export default function InlineReviewCard({
   isCollapsedAll,
   onLocateQuote,
   onApplySuggestion,
+  onPreviewReplacement,
   disabled = false,
 }: InlineReviewCardProps) {
   const t = useTranslations('CriticPanel')
@@ -139,29 +141,37 @@ export default function InlineReviewCard({
                 <Lightbulb className="w-3.5 h-3.5 text-amber-500 shrink-0" />
                 <span>{t('suggestedRevision')}</span>
               </div>
-              {onApplySuggestion && (
-                <button
-                  type="button"
-                  onClick={async () => {
-                    setIsApplying(true)
-                    setApplyError('')
-                    try {
-                      await onApplySuggestion(comment)
-                    } catch (error) {
-                      setApplyError(error instanceof Error ? error.message : t('applyFailed'))
-                    } finally {
-                      setIsApplying(false)
-                    }
-                  }}
+              <div className="flex flex-wrap justify-end gap-2">
+                {onPreviewReplacement && <button type="button"
                   disabled={disabled || isApplying}
-                  aria-busy={isApplying}
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium bg-stone-900 text-stone-50 hover:bg-stone-800 dark:bg-stone-100 dark:text-stone-900 dark:hover:bg-stone-200 transition-colors disabled:opacity-50"
-                  title={t('applySuggestion')}
-                >
-                  {isApplying ? <Loader2 className="w-3 h-3 animate-spin" /> : <Sparkles className="w-3 h-3" />}
-                  <span>{t(isApplying ? 'applyingSuggestion' : 'applySuggestion')}</span>
-                </button>
-              )}
+                  onClick={() => onPreviewReplacement(comment)}
+                  className="rounded border border-current px-2 py-0.5 text-[11px] font-medium disabled:opacity-50">
+                  {t('previewReplacement')}
+                </button>}
+                {onApplySuggestion && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      setIsApplying(true)
+                      setApplyError('')
+                      try {
+                        await onApplySuggestion(comment)
+                      } catch (error) {
+                        setApplyError(error instanceof Error ? error.message : t('applyFailed'))
+                      } finally {
+                        setIsApplying(false)
+                      }
+                    }}
+                    disabled={disabled || isApplying}
+                    aria-busy={isApplying}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium bg-stone-900 text-stone-50 hover:bg-stone-800 dark:bg-stone-100 dark:text-stone-900 dark:hover:bg-stone-200 transition-colors disabled:opacity-50"
+                    title={t('applySuggestion')}
+                  >
+                    {isApplying ? <Loader2 className="w-3 h-3 animate-spin" /> : <Sparkles className="w-3 h-3" />}
+                    <span>{t(isApplying ? 'applyingSuggestion' : 'applySuggestion')}</span>
+                  </button>
+                )}
+              </div>
             </div>
             <div className="text-stone-700 dark:text-stone-300 leading-relaxed pl-5">
               {comment.suggestion}
