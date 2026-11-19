@@ -394,6 +394,15 @@ if (fs.existsSync(localLib)) {
     for (let i = 0; pendingReviews.length < 1 && i < 100; i++) await delay(50);
     assert.equal(pendingReviews.length, 1);
     assert.equal(pendingReviews[0].input.sequence, 12);
+    sendReview(pendingReviews.shift().res, {
+      ...reviewPayload(92, '当前章节的复核'), rubricIncomplete: true, needsRevision: true,
+      paragraphComments: [{ paragraph: 1, quote: '正文证据', issue: '可以交代道具来源', suggestion: '补一处简短的动作', severity: 'major' }],
+    });
+    await page.locator('#critic-panel').getByText('评审意见已生成', { exact: true }).waitFor();
+    await page.locator('#critic-panel').getByText('可以交代道具来源').waitFor();
+    assert.equal(await page.locator('#critic-panel').getByText('92/100', { exact: true }).count(), 0);
+    await page.locator('#critic-re-eval-btn').click();
+    for (let i = 0; pendingReviews.length < 1 && i < 100; i++) await delay(50);
     sendReview(pendingReviews.shift().res, reviewPayload(92, '当前章节的复核'));
     await page.locator('#critic-panel').getByText('当前章节的复核').waitFor();
     assert.equal(await page.locator('#critic-re-eval-btn').count(), 0, 'completed review must not offer another generation for unchanged text');

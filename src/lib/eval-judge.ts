@@ -46,6 +46,7 @@ export interface EvalResult {
   retryable?: boolean
   errorCode?: string
   saveReviewReady?: boolean
+  rubricIncomplete?: boolean
   literaryScores?: { prose: number; continuity: number; plotProgress: number }
   continuityIssues?: { code: string; detail: string; evidence?: string; blocking: boolean }[]
   plotEvidence?: { quote: string; resolvedPromises: { id: string; quote: string }[]; localArcPayoffQuote?: string }
@@ -66,7 +67,7 @@ export const EVAL_JUDGE_PROMPT = `你是小说编辑。依据作品设定、题�
 export const REVISION_PROMPT = `你是小说修订编辑。结合用户明确要求、作品设定和有证据的评审意见修改，保留无需修改的内容。主观建议由作者决定，不要机械增加细节。输出完整正文。`
 
 export function checkNeedsRevision(evalData: Partial<EvalResult>): boolean {
-  if (evalData.reviewStatus === 'incomplete' || evalData.final_score == null || !Number.isFinite(evalData.final_score)) return true
+  if (evalData.reviewStatus === 'incomplete' || evalData.rubricIncomplete || evalData.final_score == null || !Number.isFinite(evalData.final_score)) return true
   if (evalData.requestAdherence?.followed === false) return true
   if (!evalData.plotEvidence?.quote) return true
   if (evalData.continuityIssues?.some(issue => issue.blocking)) return true
@@ -106,7 +107,7 @@ export function paragraphQuote(paragraph: string, quote: string): string | null 
   return chars.slice(positions[start], positions[start + sought.length - 1] + 1).join('')
 }
 
-export function validateEvalEvidence(value: unknown, content: string, chapterPlan?: EvaluationChapterPlan, priorEnding = ''): EvalResult {
+export function validateEvalEvidence(value: unknown, content: string, chapterPlan?: EvaluationChapterPlan, priorEnding = '', allowPartialRubric = false): EvalResult {
   if (!value || typeof value !== 'object') throw new Error('Evaluation is not an object')
   const result = value as EvalResult
   if (result.requestAdherence !== undefined && (typeof result.requestAdherence?.followed !== 'boolean' ||
@@ -225,11 +226,14 @@ export function validateEvalEvidence(value: unknown, content: string, chapterPla
     }
   }
   const problems: string[] = []
-  if (!Number.isFinite(result.final_score) || result.final_score < 0 || result.final_score > 100) problems.push('final_score')
-  if (!Array.isArray(result.evaluations)) problems.push('evaluations')
-  else if (result.evaluations.some(item => !item || typeof item.rule !== 'string' || !item.rule.trim() ||
-      typeof item.violated !== 'boolean' || typeof item.detail !== 'string' || !item.detail.trim() ||
-      typeof item.deduction !== 'number' || !Number.isFinite(item.deduction) || Math.abs(item.deduction) > 100)) problems.push('evaluations item')
+  if (!allowPartialRubric && (!Number.isFinite(result.final_score) || result.final_score < 0 || result.final_score > 100)) problems.push('final_score')
+  const validEvaluation = (item: EvalItem) => !!item && typeof item.rule === 'string' && !!item.rule.trim() &&
+    typeof item.violated === 'boolean' && typeof item.detail === 'string' && !!item.detail.trim() &&
+    typeof item.deduction === 'number' && Number.isFinite(item.deduction) && Math.abs(item.deduction) <= 100
+  if (allowPartialRubric) {
+    result.evaluations = Array.isArray(result.evaluations) ? result.evaluations.filter(validEvaluation) : []
+  } else if (!Array.isArray(result.evaluations)) problems.push('evaluations')
+  else if (!result.evaluations.every(validEvaluation)) problems.push('evaluations item')
   if (!result.literaryScores || (['prose', 'continuity', 'plotProgress'] as const).some(key => {
     const score = result.literaryScores?.[key]
     return typeof score !== 'number' || !Number.isFinite(score) || score < 0 || score > 100

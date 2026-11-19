@@ -643,6 +643,8 @@
     "loading": "主编正在逐字逐句审阅，核查人体工学与物理动作常识…",
     "noReport": "暂无当前正文的逐段意见，请点击“生成逐段意见”。",
     "passed": "本章质检通过（{score} 分）",
+    "partialScoring": "评审意见已生成",
+    "partialScoringDescription": "有评分项未通过校验，暂不显示总分。你仍可查看逐段意见。",
     "incomplete": "未完成评审",
     "violations": "存在扣分红线（{score} 分）",
     "passedDescription": "动作符合现实，克制冷静，因果逻辑严密。",

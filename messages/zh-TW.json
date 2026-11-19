@@ -643,6 +643,8 @@
     "loading": "主編正在逐字審閱，檢查動作合理性與情節邏輯…",
     "noReport": "目前正文沒有逐段意見，請點選「產生逐段意見」。",
     "passed": "本章檢查通過（{score} 分）",
+    "partialScoring": "評審意見已產生",
+    "partialScoringDescription": "有評分項目未通過驗證，暫不顯示總分。你仍可查看逐段意見。",
     "incomplete": "複核未完成",
     "violations": "發現扣分項目（{score} 分）",
     "passedDescription": "動作合理克制，因果邏輯清楚。",

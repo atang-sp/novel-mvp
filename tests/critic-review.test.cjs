@@ -375,6 +375,26 @@ test('saved chapter review uses prior snapshot lore and preserves manual cards w
   assert.doesNotMatch(fixture.prompt, /修订前正文/)
 })
 
+test('saved chapter critiques retain verified comments when the rubric is malformed', async () => {
+  const rules = evaluations()
+  rules[0] = { ...rules[0], detail: '' }
+  const note = { paragraph: 1, quote: '我核对了原始凭证', issue: '缺少核对动机', suggestion: '交代核对原因', severity: 'major' }
+  const modelReview = { evaluations: rules, paragraphComments: [note] }
+  const saved = contextualReview({ replacement: true, modelReview })
+  const critique = await saved.run()
+  assert.equal(critique.reviewStatus, 'complete')
+  assert.equal(critique.rubricIncomplete, true)
+  assert.equal(critique.evaluations.length, 4)
+  assert.deepEqual(critique.paragraphComments, [note])
+  assert.equal(saved.receipt, null)
+
+  const revision = contextualReview({ replacement: true, text: chapter + '凭证已封存。', modelReview })
+  const revisionResult = await revision.run()
+  assert.equal(revisionResult.reviewStatus, 'incomplete')
+  assert.equal(revisionResult.errorCode, 'REVIEW_INVALID_EVIDENCE')
+  assert.equal(revision.receipt, null)
+})
+
 test('a context change during review cannot issue a passing receipt', async () => {
   const fixture = contextualReview({ issueReceipt: false })
   const result = await fixture.run()

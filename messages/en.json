@@ -643,6 +643,8 @@
     "loading": "The editor is reviewing the chapter for physical plausibility, movement, and consistency…",
     "noReport": "No paragraph comments are available for this text. Select Generate paragraph comments.",
     "passed": "Chapter passed review ({score})",
+    "partialScoring": "Review notes are ready",
+    "partialScoringDescription": "Some scoring items could not be verified. The total is unavailable, and the paragraph notes are ready to read.",
     "incomplete": "Review incomplete",
     "violations": "Issues found ({score})",
     "passedDescription": "The actions are plausible, restrained, and logically consistent.",

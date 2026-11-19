@@ -77,6 +77,7 @@ export default function CriticPanel({
 
   const finalScore = evalReport?.final_score ?? 0
   const isIncomplete = evalReport?.reviewStatus !== 'complete'
+  const rubricIncomplete = evalReport?.rubricIncomplete === true
   const isPassing = evalReport?.reviewStatus === 'complete' && !checkNeedsRevision(evalReport) && !evalReport.needsRevision
   const violations = (evalReport?.evaluations || []).filter(e => e.violated)
   const passings = (evalReport?.evaluations || []).filter(e => !e.violated)
@@ -145,7 +146,7 @@ export default function CriticPanel({
               导出
             </Button>
           )}
-          {(!evalReport || evalReport.reviewStatus === 'incomplete') && <Button
+          {(!evalReport || isIncomplete || rubricIncomplete) && <Button
             id="critic-re-eval-btn"
             variant="ghost"
             size="sm"
@@ -226,14 +227,14 @@ export default function CriticPanel({
                 ) : (
                   <>
                     <AlertTriangle className="w-4 h-4 text-rose-500" />
-                    <span className="text-rose-700 dark:text-rose-400">{isIncomplete ? t('incomplete') : violations.length ? t('violations', { score: finalScore }) : t('reviewNeedsRevision', { score: finalScore })}</span>
+                    <span className="text-rose-700 dark:text-rose-400">{isIncomplete ? t('incomplete') : rubricIncomplete ? t('partialScoring') : violations.length ? t('violations', { score: finalScore }) : t('reviewNeedsRevision', { score: finalScore })}</span>
                   </>
                 )}
               </div>
               <p className="text-xs text-stone-600 dark:text-stone-400">
                 {isPassing
                   ? violations.length ? t('passedWithNotes', { count: violations.length }) : t('passedDescription')
-                  : isIncomplete ? evalReport.feedback : violations.length ? t('violationDescription', { count: violations.length }) : t('reviewNeedsRevisionDescription')}
+                  : isIncomplete ? evalReport.feedback : rubricIncomplete ? t('partialScoringDescription') : violations.length ? t('violationDescription', { count: violations.length }) : t('reviewNeedsRevisionDescription')}
               </p>
             </div>
 
@@ -244,7 +245,7 @@ export default function CriticPanel({
                   isPassing ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'
                 }`}
               >
-                {isIncomplete ? '—' : finalScore}
+                {isIncomplete || rubricIncomplete ? '—' : finalScore}
                 <span className="text-xs font-normal text-stone-400 ml-0.5">/100</span>
               </div>
             </div>

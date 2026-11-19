@@ -294,10 +294,18 @@ export async function POST(request: Request) {
           failureCode = 'REVIEW_INVALID_JSON'
           const parsedReview: unknown = JSON.parse(clean.trim())
           failureCode = 'REVIEW_INVALID_EVIDENCE'
-          const checked = validateEvalEvidence(parsedReview, rawText, chapterPlan, priorChapterExcerpt)
-          const reviewedRules = new Set(checked.evaluations.map(item => item.rule))
-          if (checked.evaluations.length !== EDITORIAL_RULES.length ||
-            EDITORIAL_RULES.some(rule => !reviewedRules.has(rule))) throw new Error('Incomplete editorial rules')
+          const checked = validateEvalEvidence(parsedReview, rawText, chapterPlan, priorChapterExcerpt, reviewingSavedText)
+          const reviewedRules = new Map(checked.evaluations.map(item => [item.rule, item]))
+          const rubricComplete = checked.evaluations.length === EDITORIAL_RULES.length &&
+            EDITORIAL_RULES.every(rule => reviewedRules.has(rule))
+          if (!rubricComplete && !reviewingSavedText) throw new Error('Incomplete editorial rules')
+          checked.rubricIncomplete = !rubricComplete || undefined
+          if (!rubricComplete) {
+            checked.evaluations = EDITORIAL_RULES.flatMap(rule => {
+              const item = reviewedRules.get(rule)
+              return item ? [item] : []
+            })
+          }
           modelReview = checked
           break
         } catch (error) {
@@ -359,7 +367,7 @@ export async function POST(request: Request) {
       if (issued !== true) throw new Error('Review context changed during evaluation')
     }
 
-    resultCode = reviewStatus === 'incomplete' ? 'MISSING_CONTEXT' : needsRevision ? 'NEEDS_REVISION' : 'COMPLETE'
+    resultCode = reviewStatus === 'incomplete' ? 'MISSING_CONTEXT' : evalResult.rubricIncomplete ? 'PARTIAL_RUBRIC' : needsRevision ? 'NEEDS_REVISION' : 'COMPLETE'
     return Response.json({
       ...evalResult,
       needsRevision,
