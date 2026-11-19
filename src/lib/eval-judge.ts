@@ -110,11 +110,19 @@ export function validateEvalEvidence(value: unknown, content: string, chapterPla
   const result = value as EvalResult
   if (result.requestAdherence !== undefined && (typeof result.requestAdherence?.followed !== 'boolean' ||
     typeof result.requestAdherence.detail !== 'string' || !result.requestAdherence.detail.trim() ||
-    result.requestAdherence.detail.length > 2000)) throw new Error('Invalid request adherence review')
+    result.requestAdherence.detail.length > 2000)) {
+    // A malformed adherence block is treated as "not assessed" instead of
+    // failing the review; the model is simply not flagging non-adherence.
+    console.warn('[eval.request-adherence-drop]')
+    delete result.requestAdherence
+  }
   if (result.paragraphComments !== undefined) {
     const paragraphs = reviewParagraphs(content)
-    if (!Array.isArray(result.paragraphComments)) throw new Error('Paragraph review is not an array')
-    if (result.paragraphComments.length > 200) throw new Error('Paragraph review exceeds 200 comments')
+    if (!Array.isArray(result.paragraphComments)) {
+      console.warn('[eval.paragraph-comments-not-array]')
+      result.paragraphComments = []
+    }
+    if (result.paragraphComments.length > 200) result.paragraphComments = result.paragraphComments.slice(0, 200)
     const kept: ParagraphComment[] = []
     let invalid = 0
     for (const item of result.paragraphComments) {
@@ -143,49 +151,71 @@ export function validateEvalEvidence(value: unknown, content: string, chapterPla
       console.error('[eval.paragraph-quotes-unverified]', { dropped: invalid })
     }
     result.paragraphComments = kept
+  } else {
+    // An omitted section is "no findings", not a failed review.
+    result.paragraphComments = []
   }
   if (result.plotEvidence) {
     const evidence = result.plotEvidence
     // An explicitly empty quote means the chapter did not advance the plot.
-    // It is a negative review, not a failed review. Fabricated quotes still fail.
-    if (typeof evidence.quote !== 'string') throw new Error('Plot evidence quote is missing')
-    if (evidence.quote !== '') {
+    // It is a negative review, not a failed review. A quote that cannot be
+    // located verbatim is unverifiable evidence, treated the same way: the
+    // route reports the missing progression instead of rejecting the review.
+    if (typeof evidence.quote !== 'string' || !evidence.quote.trim()) evidence.quote = ''
+    else if (evidence.quote !== '') {
       const quote = exactSourceQuote(content, evidence.quote)
-      if (!quote?.trim()) throw new Error('Plot evidence quote not found in source')
-      evidence.quote = quote
+      if (!quote?.trim()) {
+        console.warn('[eval.plot-quote-drop]', { quote: evidence.quote.slice(0, 40) })
+        evidence.quote = ''
+      } else evidence.quote = quote
     }
-    if (Array.isArray(evidence.resolvedPromises)) for (const item of evidence.resolvedPromises) {
-      if (item?.quote) item.quote = exactSourceQuote(content, item.quote) || ''
+    if (Array.isArray(evidence.resolvedPromises)) {
+      // Only fulfilled promises with verbatim quotes may be listed; anything
+      // else drops so the route's overdue gate judges the promise on merit.
+      const keptPromises: { id: string; quote: string }[] = []
+      for (const item of evidence.resolvedPromises) {
+        if (!item?.id || typeof item.quote !== 'string' || !item.quote.trim()) continue
+        const quote = exactSourceQuote(content, item.quote)
+        if (!quote) continue
+        keptPromises.push({ id: item.id, quote })
+      }
+      if (keptPromises.length !== evidence.resolvedPromises.length) {
+        console.warn('[eval.resolved-promise-drop]', { dropped: evidence.resolvedPromises.length - keptPromises.length })
+      }
+      evidence.resolvedPromises = keptPromises
     }
     if (evidence.localArcPayoffQuote === '') delete evidence.localArcPayoffQuote
-    else if (evidence.localArcPayoffQuote) evidence.localArcPayoffQuote = exactSourceQuote(content, evidence.localArcPayoffQuote) || ''
+    else if (evidence.localArcPayoffQuote) {
+      const quote = exactSourceQuote(content, evidence.localArcPayoffQuote)
+      if (quote) evidence.localArcPayoffQuote = quote
+      else delete evidence.localArcPayoffQuote
+    }
   }
   if (chapterPlan) {
     const candidate = (value as { planEvidence?: Partial<PlanEvidence> }).planEvidence
     if (!candidate || typeof candidate !== 'object') throw new Error('Missing chapter plan evidence')
-    const checkQuote = (quote: unknown): string | null => typeof quote !== 'string' ? null :
-      quote === '' ? '' : !quote.trim() ? null : exactSourceQuote(content, quote)
-    const objectiveQuote = checkQuote(candidate.objectiveQuote)
-    const beats = Array.isArray(candidate.beats) ? candidate.beats : []
-    const requiredPayoffs = Array.isArray(candidate.requiredPayoffs) ? candidate.requiredPayoffs : []
-    const checkedBeats = beats.map(item => ({
-      beat: item?.beat,
-      quote: checkQuote(item?.quote),
-    }))
-    const checkedPayoffs = requiredPayoffs.map(item => ({
-      payoff: item?.payoff,
-      quote: checkQuote(item?.quote),
-    }))
-    if (objectiveQuote === null || checkedBeats.length !== chapterPlan.beats.length ||
-      checkedBeats.some((item, index) => item.beat !== chapterPlan.beats[index] || item.quote === null) ||
-      checkedPayoffs.length !== chapterPlan.requiredPayoffs.length ||
-      checkedPayoffs.some((item, index) => item.payoff !== chapterPlan.requiredPayoffs[index] || item.quote === null)) {
-      throw new Error('Incomplete chapter plan evidence')
+    // Rebuild the plan evidence from the canonical plan: a paraphrased or
+    // reordered label must not invalidate the review, and a quote only counts
+    // when it verifies verbatim against the source. Plan items without a
+    // verified quote report as unfulfilled, which the continuity gate blocks
+    // on merit instead of failing the whole review.
+    const healed = (quote: unknown): string => {
+      if (typeof quote !== 'string' || !quote.trim()) return ''
+      return exactSourceQuote(content, quote) || ''
+    }
+    const asItems = (items: unknown, labelKey: 'beat' | 'payoff'): { label: unknown; quote: unknown }[] =>
+      Array.isArray(items) ? items.map(item => ({ label: (item as Record<string, unknown>)?.[labelKey], quote: (item as Record<string, unknown>)?.quote })) : []
+    const modelBeats = asItems(candidate.beats, 'beat')
+    const modelPayoffs = asItems(candidate.requiredPayoffs, 'payoff')
+    const quoteFor = (canonical: string, index: number, items: { label: unknown; quote: unknown }[]): string => {
+      const at = items[index]
+      const entry = at?.label === canonical ? at : items.find(item => item.label === canonical)
+      return entry ? healed(entry.quote) : ''
     }
     result.planEvidence = {
-      objectiveQuote,
-      beats: checkedBeats as PlanEvidence['beats'],
-      requiredPayoffs: checkedPayoffs as PlanEvidence['requiredPayoffs'],
+      objectiveQuote: healed(candidate.objectiveQuote),
+      beats: chapterPlan.beats.map((beat, index) => ({ beat, quote: quoteFor(beat, index, modelBeats) })),
+      requiredPayoffs: chapterPlan.requiredPayoffs.map((payoff, index) => ({ payoff, quote: quoteFor(payoff, index, modelPayoffs) })),
     }
   }
   const problems: string[] = []

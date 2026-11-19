@@ -169,12 +169,39 @@ test('no plot progress is a negative editorial finding, not a failed AI call', a
   assert.equal(result.evaluations.length, EDITORIAL_RULES.length)
 })
 
-test('fabricated evidence remains a failed review with a precise reason', async () => {
+test('unverifiable review evidence degrades to honest findings instead of failing the review', async () => {
+  // A fabricated plot quote is treated as "no verified progression": the
+  // validator blanks it, the route reports NO_PLOT_PROGRESS (and falls back to
+  // plan evidence), and the review still completes.
   const review = validReview()
   review.plotEvidence.quote = '正文未出现的凭证已经送达'
   const result = await evaluate(review)
-  assert.equal(result.errorCode, 'REVIEW_INVALID_EVIDENCE')
+  assert.equal(result.errorCode, undefined)
+  assert.equal(result.plotEvidence.quote, '')
+  assert.ok(result.continuityIssues.some(issue => issue.code === 'NO_PLOT_PROGRESS'))
   assert.equal(result.needsRevision, true)
+})
+
+test('resolved promise entries without verbatim quotes drop instead of failing the review', async () => {
+  const review = validReview()
+  review.plotEvidence.resolvedPromises = [
+    { id: 'ch1-promise-chen-report', quote: '我核对了原始凭证' },
+    { id: 'ch1-promise-shen-format', quote: '正文里没有这句承诺兑现' },
+    { id: 'ch1-promise-zhouye-appeal', quote: '' },
+  ]
+  const result = await evaluate(review)
+  assert.equal(result.errorCode, undefined)
+  assert.deepEqual(result.plotEvidence.resolvedPromises, [{ id: 'ch1-promise-chen-report', quote: '我核对了原始凭证' }])
+})
+
+test('malformed adherence and paragraph sections degrade to neutral defaults', async () => {
+  const review = validReview()
+  review.requestAdherence = { followed: 'yes', detail: '' }
+  review.paragraphComments = '不是数组'
+  const result = await evaluate(review)
+  assert.equal(result.errorCode, undefined)
+  assert.equal(result.requestAdherence, undefined)
+  assert.deepEqual(result.paragraphComments, [])
 })
 
 test('an unverifiable paragraph quote is dropped without failing the review', async () => {
