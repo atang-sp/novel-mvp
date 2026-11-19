@@ -103,6 +103,8 @@
     "title": "切換語言"
   },
   "StoriesPage": {
+    "loading": "正在載入你的小說…",
+    "loadingHint": "正在讀取故事列表與最近更新。",
     "loadErrorTitle": "暫時無法載入小說",
     "loadError": "小說清單暫時無法使用，請稍後再試。",
     "errorCode": "錯誤代碼：{code}",
@@ -398,10 +400,7 @@
     "draftRuleDate": "核對這處日期與前後敘事是否一致。",
     "draftRuleStyle": "結合上下文核對這一處表達或格式。",
     "suggestionApplied": "建議已採納，正在重新檢查；是否通過請查看最新報告。",
-    "suggestionReviewing": "正在複核修改並自動儲存，完成後可查看最新質檢報告。",
     "suggestionSaved": "建議已採納，新正文已通過複核並儲存。",
-    "suggestionSavedWithIssues": "這條建議已採納並儲存。整章仍有待處理的問題，可查看最新審查報告。",
-    "suggestionReviewIncomplete": "修改已產生，但複核未完成，尚未儲存。請重試。",
     "suggestionMemoryBusy": "章節記憶正在更新，暫時無法儲存修改，請稍後重試。",
     "suggestionSaveFailed": "新正文已通過複核，但儲存未成功；原文仍保留，請重試。",
     "savingInProgress": "正在儲存中，請稍候再試。",
