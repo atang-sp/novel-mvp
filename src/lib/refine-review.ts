@@ -6,6 +6,7 @@ export function paragraphRefinementFeedback(comment: ParagraphComment): string {
   return JSON.stringify({
     paragraph: comment.paragraph,
     quote: comment.quote,
+    ...(comment.priorQuote ? { priorQuote: comment.priorQuote } : {}),
     issue: comment.issue,
     suggestion: comment.suggestion,
   })

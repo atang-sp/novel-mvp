@@ -8,6 +8,7 @@ import { activeLorePrompt } from '@/lib/lore-activation'
 import { acquireAiRequestGuard } from '@/lib/ai-request-guard'
 import { validateChapterRevision } from '@/lib/refine-review'
 import { throttledGenerateText, AiThrottleTimeoutError } from '@/lib/ai-throttle'
+import { chapterEnding, chapterHandoffPrompt } from '@/lib/chapter-handoff'
 
 export const maxDuration = 120
 export const runtime = 'nodejs'
@@ -80,7 +81,7 @@ export async function POST(request: Request) {
           : lore.data || []
         const cards = activeLorePrompt(reviewLore, originalText + (parsed.data.instruction || '') + (parsed.data.revisionInstruction || ''),
           card => `${card.name}（${card.category}）：${card.content}\n当前状态：${JSON.stringify(card.entity_state)}`, 4000)
-        context = `[全书约束及本章计划]\n${plan}\n[相关设定卡]\n${cards}\n[上一章结尾]\n${prior.data?.[0]?.content?.slice(-1000) || '无'}`
+        context = `[全书约束及本章计划]\n${plan}\n[相关设定卡]\n${cards}${chapterHandoffPrompt(chapterEnding(prior.data?.[0]?.content))}`
       }
       const response = await throttledGenerateText({
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -102,8 +103,25 @@ export async function POST(request: Request) {
       console.info('[ai.refine.applied]', { beforeCharacters: originalText.length, afterCharacters: content.length })
       return Response.json({ content })
     }
+      const { storyId, replacementSegmentId, sequence } = parsed.data
+      let premise = parsed.data.premise
+      let handoff = ''
+      if (replacementSegmentId) {
+        if (!storyId || !sequence || !target) return Response.json({ error: 'INVALID_REQUEST' }, { status: 400 })
+        const [story, segment, prior] = await Promise.all([
+          supabase.from('stories').select('premise').eq('id', storyId).eq('user_id', user.id).maybeSingle(),
+          supabase.from('story_segments').select('content').eq('story_id', storyId).eq('id', replacementSegmentId).eq('sequence', sequence).maybeSingle(),
+          sequence > 1 ? supabase.from('story_segments').select('content').eq('story_id', storyId).eq('sequence', sequence - 1).maybeSingle() : null,
+        ])
+        if (story.error || segment.error || prior?.error || (sequence > 1 && !prior?.data?.content?.trim())) {
+          return Response.json({ error: 'REFINE_CONTEXT_PENDING' }, { status: 503 })
+        }
+        if (!story.data || segment.data?.content !== originalText) return Response.json({ error: 'SOURCE_CHANGED' }, { status: 409 })
+        premise = story.data.premise
+        handoff = chapterHandoffPrompt(chapterEnding(prior?.data?.content))
+      }
       const abortSignal = AbortSignal.any([request.signal, AbortSignal.timeout(52000)])
-      const prompt = `${parsed.data.premise ? `[原始设定]\n${parsed.data.premise}\n` : ''}${parsed.data.instruction ? `[本章创作指令]\n${parsed.data.instruction}\n` : ''}[全章正文]\n${originalText}\n[需要修复的问题]\n${feedback}\n[问题类型]\n${issueCode || '文学评价'}\n[定位证据]\n${evidence || '无'}${target ? `\n[只能修改第${paragraph}段，old 必须来自此段]\n${originalText.slice(target.start, target.end)}` : ''}\n请精确复制要替换的原文字串，保持其他章节事实、日期和角色身份。`
+      const prompt = `${premise ? `[原始设定]\n${premise}\n` : ''}${parsed.data.instruction ? `[本章创作指令]\n${parsed.data.instruction}\n` : ''}${handoff}[全章正文]\n${originalText}\n[需要修复的问题]\n${feedback}\n[问题类型]\n${issueCode || '文学评价'}\n[定位证据]\n${evidence || '无'}${target ? `\n[只能修改第${paragraph}段，old 必须来自此段]\n${originalText.slice(target.start, target.end)}` : ''}\n请精确复制要替换的原文字串，保持其他章节事实、日期和角色身份。`
       let correction = ''
       for (let attempt = 0; attempt < 2; attempt++) {
         const response = await throttledGenerateText({

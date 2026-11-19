@@ -11,6 +11,7 @@ import { activeLorePrompt } from '@/lib/lore-activation'
 import { SerialStateSchema, planContext, extractThemeDirectives } from '@/lib/serial-continuity'
 import { checkChapterPlanLimit, ensureChapterPlan } from '@/lib/chapter-planning'
 import { recentOutline } from '@/lib/memory-context'
+import { chapterEnding, chapterHandoffPrompt } from '@/lib/chapter-handoff'
 
 export const maxDuration = 60
 export const runtime = 'nodejs'
@@ -121,7 +122,8 @@ export async function POST(request: Request) {
     : ''
 
   const orderedSegments = [...(recentSegments || [])].reverse()
-  const priorText = orderedSegments.map(segment => prompts.formatChapterSegment(segment.sequence, segment.title, segment.content.slice(-4000))).join('\n\n') || '无'
+  const previousChapter = orderedSegments.at(-1)
+  const priorText = orderedSegments.slice(0, -1).map(segment => prompts.formatChapterSegment(segment.sequence, segment.title, chapterEnding(segment.content))).join('\n\n') || '无'
   const searchText = `${input.instruction}\n${input.continuation || ''}\n${orderedSegments.at(-1)?.content || ''}`.toLowerCase()
   const loreText = activeLorePrompt(loreCards || [], searchText, card =>
     `${card.pinned ? `[全局常驻角色：${card.name}。即使只出现代词，也应保持身份与性格；不要擅自改名。]\n` : ''}${prompts.formatLoreCard(card.name, card.category, card.content, card.entity_state)}`)
@@ -137,7 +139,7 @@ export async function POST(request: Request) {
     sequence: input.sequence,
     lengthRange: chapterLengths[input.length].range,
     storyLength: (settings.storyLength as 'long' | 'short') || 'long'
-  })
+  }) + chapterHandoffPrompt(chapterEnding(previousChapter?.content))
 
   let characters = 0
   let hasText = false

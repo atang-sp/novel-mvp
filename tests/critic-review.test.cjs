@@ -301,24 +301,27 @@ test('a blocking paragraph comment prevents approval even with a perfect score a
 })
 
 function contextualReview({ replacement = false, issueReceipt = true, blocking = false,
-  original = chapter, text = chapter, revisionSuggestion, modelReview } = {}) {
+  original = chapter, text = chapter, modelReview, sequence = 1, purpose, priorEnding = '', planOnlyInLiveState = false, missingPlan = false } = {}) {
   const storyId = '00000000-0000-4000-8000-000000000001'
   const segmentId = '00000000-0000-4000-8000-000000000002'
   const { initialSerialState } = loadTS('src/lib/serial-continuity.ts')
   const state = initialSerialState('first', '林晚', '完成调查', Array.from({ length: 5 }, (_, i) => ({ chapter: i + 1, objective: '核对原始凭证', beats: ['核对原始凭证'], requiredPayoffs: [] })))
+  state.lastReviewedChapter = sequence - 1
+  const snapshot = planOnlyInLiveState || missingPlan ? { ...state, chapterPlans: [] } : state
+  if (missingPlan) state.chapterPlans = []
   state.facts.push({ key: '凭证', value: '前章保留的封存记录', evidence: { chapter: 1, quote: '封存记录' } })
   let prompt = '', receipt = null
   const client = {
     auth: { getUser: async () => ({ data: { user: { id: 'owner' } } }) },
     from(table) {
-      const data = table === 'stories' ? { premise: '核查数据', settings: { serialState: state }, last_memory_sequence: 0, review_context_version: 7 }
+      const data = table === 'stories' ? { premise: '核查数据', settings: { serialState: state }, last_memory_sequence: sequence - 1, review_context_version: 7 }
         : table === 'lore_cards' ? [
           { name: '凭证', aliases: [], category: 'rule', content: '未来第五章的结案结论', entity_state: { source: 'memory-worker' }, pinned: true },
           { name: '核对', aliases: [], category: 'rule', content: '用户手写核验要求', entity_state: {}, pinned: true },
-        ] : table === 'serial_state_snapshots' ? { state } : { id: segmentId, content: original }
+        ] : table === 'serial_state_snapshots' ? { state: snapshot } : { id: segmentId, content: original }
       const q = { select() { return this }, eq() { return this }, lt() { return this }, order() { return this }, limit() { return this },
         single: async () => ({ data, error: null }), maybeSingle: async () => ({ data, error: null }),
-        then(resolve, reject) { return Promise.resolve({ data: table === 'story_segments' ? [] : data, error: null }).then(resolve, reject) },
+        then(resolve, reject) { return Promise.resolve({ data: table === 'story_segments' ? (priorEnding ? [{ sequence: sequence - 1, content: priorEnding }] : []) : data, error: null }).then(resolve, reject) },
       }
       return q
     },
@@ -343,7 +346,7 @@ function contextualReview({ replacement = false, issueReceipt = true, blocking =
     '@/lib/ai-provider': { getAiModel: async () => ({ model: {} }) },
     '@/lib/ai-request-guard': { acquireAiRequestGuard: async () => ({ ok: true, release: async () => {} }) },
   })
-  return { run: async () => (await POST(new Request('http://localhost/api/evaluate', { method: 'POST', body: JSON.stringify({ storyId, sequence: 1, text, revisionSuggestion, ...(replacement ? { replacementSegmentId: segmentId } : {}) }) }))).json(),
+  return { run: async () => (await POST(new Request('http://localhost/api/evaluate', { method: 'POST', body: JSON.stringify({ storyId, sequence, text, purpose, ...(replacement ? { replacementSegmentId: segmentId } : {}) }) }))).json(),
     get prompt() { return prompt }, get receipt() { return receipt } }
 }
 
@@ -355,7 +358,8 @@ test('saved chapter review uses prior snapshot lore and preserves manual cards w
   assert.match(fixture.prompt, /前章保留的封存记录/)
   assert.match(fixture.prompt, /用户手写核验要求/)
   assert.doesNotMatch(fixture.prompt, /未来第五章的结案结论/)
-  assert.equal(fixture.receipt.p_context_version, 7)
+  assert.equal(fixture.receipt, null)
+  assert.doesNotMatch(fixture.prompt, /修订前正文/)
 })
 
 test('a context change during review cannot issue a passing receipt', async () => {
@@ -373,40 +377,45 @@ test('blocking paragraph feedback never receives a save receipt', async () => {
   assert.equal(fixture.receipt, null)
 })
 
-const suggestion = { paragraph: 2, quote: '找到了文件。', issue: '遗漏文件来源', suggestion: '说明在档案室找到文件' }
-const original = `${chapter}\n\n找到了文件。`
-const revised = `${chapter}\n\n在档案室找到了文件。`
-
-test('an annotation adoption always receives a receipt for its reviewed bytes', async () => {
-  // The adoption is user-approved: even when the whole-chapter review keeps
-  // blocking findings (a blocking paragraph comment here), the patched bytes
-  // are stamped so the fenced write can proceed and the next iteration works
-  // from the fresh report.
-  const fixture = contextualReview({ replacement: true, blocking: true, original, text: revised,
-    revisionSuggestion: suggestion })
+test('a saved revision can use a chapter plan created after its prior snapshot', async () => {
+  const fixture = contextualReview({ replacement: true, text: chapter + '她将凭证封存。', sequence: 2,
+    priorEnding: '前一晚她确认了封条。', planOnlyInLiveState: true })
   const result = await fixture.run()
   assert.equal(result.reviewStatus, 'complete')
-  assert.equal(result.needsRevision, true)
-  assert.equal(result.paragraphComments[0].paragraph, 1)
-  assert.equal(result.suggestionReview, undefined)
-  assert.match(fixture.prompt, /"before":"找到了文件。","after":"在档案室找到了文件。"/)
-  assert.equal(fixture.receipt.p_content_hash, require('node:crypto').createHash('sha256').update(revised).digest('hex'))
+  assert.equal(result.needsRevision, false)
   assert.equal(fixture.receipt.p_context_version, 7)
+  assert.equal(fixture.receipt.p_reviewed_memory_sequence, 1)
 })
 
-test('adoption still refuses to write when the review context changed mid-flight', async () => {
-  const fixture = contextualReview({ replacement: true, original, text: revised,
-    revisionSuggestion: suggestion, issueReceipt: false })
-  const result = await fixture.run()
-  assert.equal(result.reviewStatus, 'incomplete')
-  assert.equal(result.errorCode, 'REVIEW_RECEIPT_FAILED')
-})
-
-test('plain saved-chapter reviews without adoption still require a passing verdict for a receipt', async () => {
-  const fixture = contextualReview({ replacement: true, blocking: true })
-  const result = await fixture.run()
-  assert.equal(result.needsRevision, true)
+test('reviewing the saved text does not require a missing historical plan or issue a receipt', async () => {
+  const fixture = contextualReview({ replacement: true, sequence: 2,
+    priorEnding: '前一晚她确认了封条。', missingPlan: true })
+  assert.equal((await fixture.run()).reviewStatus, 'complete')
   assert.equal(fixture.receipt, null)
+})
+
+test('cross-chapter continuity feedback blocks saving only with quotes from both chapters', async () => {
+  const priorEnding = '陈恪把木尺收进抽屉。'
+  const quote = '木尺还搁在桌上。'
+  const text = `${chapter}\n\n${quote}`
+  const comment = { paragraph: 2, quote, priorQuote: priorEnding, issue: '木尺的位置变化缺少交代。', suggestion: '先写陈恪从抽屉里取出木尺。', severity: 'blocking' }
+  for (const [notes, blocks] of [
+    [[comment], true],
+    [[{ ...comment, priorQuote: '陈恪把木尺锁进柜子。' }], false],
+    [[{ ...comment, quote: '木尺还搁在，桌上' }], false],
+    [[], false],
+  ]) {
+    const candidate = notes.length ? text : text.replace(quote, '陈恪从抽屉里取出木尺，把它搁在桌上。')
+    const fixture = contextualReview({ sequence: 2, purpose: 'save', priorEnding, text: candidate, modelReview: { paragraphComments: notes } })
+    const result = await fixture.run()
+    assert.equal(result.reviewStatus, 'complete')
+    assert.equal(result.needsRevision, blocks)
+    assert.equal(result.paragraphComments.length, Number(blocks))
+    assert.match(fixture.prompt, /陈恪把木尺收进抽屉/)
+    assert.match(fixture.prompt, /priorQuote/)
+    assert.equal(fixture.receipt === null, blocks)
+    assert.equal(result.saveReviewReady, blocks ? undefined : true)
+  }
 })
 
 test('plan evidence demonstrates plot progress when the general quote is missing', async () => {
@@ -418,18 +427,4 @@ test('plan evidence demonstrates plot progress when the general quote is missing
   assert.ok(!result.continuityIssues?.some(issue => issue.code === 'NO_PLOT_PROGRESS'))
   assert.equal(result.plotEvidence.quote, '我核对了原始凭证')
   assert.equal(result.needsRevision, false)
-})
-
-test('suggestion review rejects edits outside the cited paragraph and stale quotes before calling the model', async () => {
-  for (const [overrides, code] of [
-    [{ text: revised.replace('银行流水', '收据') }, 'INVALID_SUGGESTION_PATCH'],
-    [{ revisionSuggestion: { ...suggestion, quote: '旧稿已不同' } }, 'SOURCE_CHANGED'],
-    [{ replacement: false }, 'INVALID_REQUEST'],
-  ]) {
-    const fixture = contextualReview({ replacement: true, original, text: revised,
-      revisionSuggestion: suggestion, ...overrides })
-    assert.equal((await fixture.run()).error, code)
-    assert.equal(fixture.prompt, '')
-    assert.equal(fixture.receipt, null)
-  }
 })
