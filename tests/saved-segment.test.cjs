@@ -58,3 +58,57 @@ test('saved chapter replacement validates auth, handles database failures, and r
   assert.deepEqual(await actions.tryReplaceSavedSegment(story, segment, original, revised), {ok:false, error:'VERSION_ARCHIVE_UNAVAILABLE'})
   assert.equal(calls(), 0)
 })
+
+test('a saved annotation writes its verified paragraph without an editorial review', async () => {
+  const before = '门外的脚步声停了。\n\n木尺还搁在桌上。\n\n陈恪翻开账簿。'
+  const after = before.replace('木尺还搁在桌上。', '陈恪从抽屉里取出木尺，搁在桌上。')
+  const anchor = { paragraph: 2, quote: '木尺还搁在桌上。' }
+  const calls = []
+  let stored = before
+  let contextUnchanged = true
+  const client = {
+    auth: { getUser: async () => ({ data: { user: { id: 'owner' } } }) },
+    from(table) {
+      const query = { select: () => query, eq: () => query, limit: async () => ({ error: null }),
+        maybeSingle: async () => ({ data: table === 'stories' ? { review_context_version: 7 } : { content: stored, sequence: 8 } }) }
+      return query
+    },
+    rpc(name, args) {
+      calls.push(name)
+      assert.equal(name, 'replace_story_segment')
+      assert.equal(args.p_expected_content, before)
+      assert.equal(args.p_new_content, after)
+      stored = after
+      return { single: async () => ({ data: { segment_id: segment, updated_content: stored, segment_sequence: 8 } }) }
+    },
+  }
+  const { tryReplaceSavedSegment } = loadTS('src/app/[locale]/stories/[id]/actions.ts', {
+    '@/utils/supabase/server': { createClient: async () => client },
+    '@/lib/supabase-admin': { getSupabaseAdmin: () => ({ rpc(name, args) {
+      calls.push(name)
+      if (name === 'invoke_memory_worker') return { abortSignal: async () => ({ error: null }) }
+      assert.equal(name, 'issue_story_review_receipt')
+      assert.equal(args.p_reviewed_memory_sequence, 7)
+      assert.equal(args.p_content_hash, require('node:crypto').createHash('sha256').update(after).digest('hex'))
+      assert.equal(args.p_context_version, 7)
+      return { data: contextUnchanged }
+    } }) },
+    'next/cache': { revalidatePath() {} },
+  })
+  assert.deepEqual(await tryReplaceSavedSegment(story, segment, before, after.replace('账簿', '文件夹'), anchor),
+    { ok: false, error: 'INVALID_SUGGESTION_PATCH' })
+  assert.deepEqual(await tryReplaceSavedSegment(story, segment, before, after, { ...anchor, quote: '旧批注' }),
+    { ok: false, error: 'SOURCE_CHANGED' })
+  assert.deepEqual(calls, [])
+  contextUnchanged = false
+  assert.deepEqual(await tryReplaceSavedSegment(story, segment, before, after, anchor),
+    { ok: false, error: 'CONTINUITY_CONTEXT_PENDING' })
+  assert.deepEqual(calls.splice(0), ['issue_story_review_receipt'])
+  contextUnchanged = true
+  assert.deepEqual(await tryReplaceSavedSegment(story, segment, before, after, anchor),
+    { ok: true, segment: { id: segment, content: after, sequence: 8 } })
+  assert.deepEqual(calls.splice(0), ['issue_story_review_receipt', 'replace_story_segment', 'invoke_memory_worker'])
+  assert.deepEqual(await tryReplaceSavedSegment(story, segment, before, after, anchor),
+    { ok: false, error: 'SOURCE_CHANGED' })
+  assert.deepEqual(calls, [])
+})

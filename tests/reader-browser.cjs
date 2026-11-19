@@ -36,11 +36,11 @@ if (fs.existsSync(localLib)) {
         if(window.failAfterSave){window.failAfterSave=false;throw new Error('lost save acknowledgement')}
         return saved;
       }
-      export async function replaceSavedSegment(story,id,expectedContent,newContent){
+      export async function replaceSavedSegment(story,id,expectedContent,newContent,adoption){
         const all=JSON.parse(localStorage.getItem('chapters'));
         const chapter=all.find(item=>item.id===id);
         if(!chapter||chapter.content!==expectedContent)throw new Error('SOURCE_CHANGED');
-        const response=await fetch('/fixture/replace-saved',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({story,id,sequence:chapter.sequence,newContent})});
+        const response=await fetch('/fixture/replace-saved',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({story,id,sequence:chapter.sequence,newContent,adoption})});
         if(!response.ok)throw new Error((await response.json()).error);
         chapter.content=newContent;localStorage.setItem('chapters',JSON.stringify(all));return chapter;
       }
@@ -69,17 +69,28 @@ if (fs.existsSync(localLib)) {
   let mode = 'success', reviewMode = 'complete', refineMode = 'target-missing', reviewDelay = false, requests = 0, reviews = 0, lastRequest = {}, lastReviewText = '';
   let paragraphIssue = '缺少具体事件', paragraphQuote = '草稿片段需要修改', passageMode = 'success';
   const passageRequests = [];
+  let passageInput;
   // Exercise the real request validation and replacement contract for button clicks.
   const passageRoute = require('./load-ts.cjs')('src/app/api/refine/route.ts', {
-    '@/utils/supabase/server': { createClient: async () => ({ auth: { getUser: async () => ({data: {user: {id: 'owner'}}}) } }) },
+    '@/utils/supabase/server': { createClient: async () => ({
+      auth: { getUser: async () => ({data: {user: {id: 'owner'}}}) },
+      from(table) {
+        const filters = {};
+        const query = { select: () => query, eq(key,value) { filters[key] = value; return query; }, async maybeSingle() {
+          return { data: table === 'stories' ? { premise: '测试原始设定' }
+            : filters.id ? { content: passageInput.originalText } : { content: '第一章正文。' } };
+        } };
+        return query;
+      },
+    }) },
     '@/lib/ai-provider': { getAiModel: async () => ({model: {}}) },
     '@/lib/ai-request-guard': { acquireAiRequestGuard: async () => ({ok: true, release: async () => {}}) },
     ai: { generateText: async params => {
       assert.ok(params.prompt.includes(paragraphIssue));
       assert.ok(params.prompt.includes(paragraphQuote));
+      if (passageInput.replacementSegmentId) assert.ok(params.prompt.includes('第一章正文。'));
       await delay(300);
       if (passageMode === 'success') reviewMode = 'complete';
-      else if (passageMode === 'review-incomplete') reviewMode = 'incomplete';
       return { finishReason: 'stop', text: JSON.stringify({
         old: passageMode === 'target-missing' ? '不存在的正文片段' : '草稿片段需要修改。', replacement: '草稿片段已经修复。',
       }) };
@@ -99,10 +110,8 @@ if (fs.existsSync(localLib)) {
     if (input?.purpose === 'save' && result.reviewStatus === 'complete' && result.needsRevision === false) {
       result = { ...result, saveReviewReady: true };
     }
-    // Suggestion adoptions are user-approved: a completed review always stamps
-    // the receipt; plain saved-chapter reviews need a passing verdict.
     if (input?.replacementSegmentId && result.reviewStatus === 'complete' &&
-      (input.revisionSuggestion || result.needsRevision === false)) revisionReceipts.add(revisionKey(input));
+      result.needsRevision === false) revisionReceipts.add(revisionKey(input));
     res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(result));
   };
   const server = http.createServer(async (req, res) => {
@@ -149,7 +158,7 @@ if (fs.existsSync(localLib)) {
     if (req.url === '/fixture/replace-saved') {
       let body = ''; for await (const chunk of req) body += chunk;
       const input = JSON.parse(body);
-      const approved = revisionReceipts.has(revisionKey({storyId:input.story,replacementSegmentId:input.id,sequence:input.sequence,text:input.newContent}));
+      const approved = input.adoption?.paragraph === 1 && input.adoption.quote === paragraphQuote || revisionReceipts.has(revisionKey({storyId:input.story,replacementSegmentId:input.id,sequence:input.sequence,text:input.newContent}));
       res.setHeader('Content-Type', 'application/json');
       if (!approved) { res.statusCode=422; res.end('{"error":"REVIEW_REQUIRED"}'); return; }
       reviewedWrites++;
@@ -183,6 +192,7 @@ if (fs.existsSync(localLib)) {
       let body = ''; for await (const chunk of req) body += chunk;
       const input = JSON.parse(body);
       if (input.scope === 'passage' || input.evidence) {
+        passageInput = input;
         passageRequests.push(input);
         const response = await passageRoute.POST(new Request('http://localhost/api/refine', {method: 'POST', body}));
         res.writeHead(response.status, Object.fromEntries(response.headers));
@@ -557,68 +567,44 @@ if (fs.existsSync(localLib)) {
     await adoptionPage.close();
 
     reviewMode = 'needs-revision';
+    const savedChapterId = '00000000-0000-4000-8000-000000000032';
     const savedAdoptionPage = await browser.newPage();
     savedAdoptionPage.on('pageerror', error => errors.push(error.stack || error.message));
-    await savedAdoptionPage.addInitScript(source => {
+    await savedAdoptionPage.addInitScript(({source, chapterId}) => {
       if (!localStorage.getItem('chapters')) localStorage.setItem('chapters', JSON.stringify([
-        {id: 'one', sequence: 1, content: '第一章正文。'}, {id: 'two', sequence: 2, content: source},
+        {id: 'one', sequence: 1, content: '第一章正文。'}, {id: chapterId, sequence: 2, content: source},
       ]));
-    }, adoptionSource);
+    }, {source: adoptionSource, chapterId: savedChapterId});
     await savedAdoptionPage.goto(`http://127.0.0.1:${server.address().port}`);
     await savedAdoptionPage.locator('#critic-toggle-btn').click();
     await savedAdoptionPage.getByRole('button', {name: '一键采纳', exact: true}).waitFor();
-    // An incomplete review must retain the original and make no write; a
-    // completed review saves even when the fresh report keeps findings.
-    passageMode = 'review-incomplete';
-    await savedAdoptionPage.getByRole('button', {name: '一键采纳', exact: true}).click();
-    await savedAdoptionPage.locator('[data-cr-paragraph="1"]').getByRole('alert').getByText(/复核未完成/).waitFor();
-    assert.equal(reviewedWrites, 0);
     // A structured action failure must reach the UI instead of a generic error.
-    passageMode = 'success';
     await savedAdoptionPage.evaluate(() => { window.failReviewedSave = 'MEMORY_UPDATE_IN_PROGRESS'; });
     await savedAdoptionPage.getByRole('button', {name: '一键采纳', exact: true}).click();
     await savedAdoptionPage.locator('[data-cr-paragraph="1"]').getByRole('alert').getByText(/章节记忆正在更新/).waitFor();
     assert.equal(reviewedWrites, 0);
-    // Delay review: the original must remain unchanged until the receipt exists.
+    assert.equal(await savedAdoptionPage.evaluate(() => JSON.parse(localStorage.getItem('chapters'))[1].content), adoptionSource);
+    // Delaying or failing the post-save review must not hold up the write.
     reviewDelay = true;
     await savedAdoptionPage.getByRole('button', {name: '一键采纳', exact: true}).click();
-    await savedAdoptionPage.getByRole('status').getByText(/正在复核/).waitFor();
-    const isAdoptionReview = item => item.input.replacementSegmentId === 'two' && item.input.text === adoptionUpdated;
+    await savedAdoptionPage.getByRole('status').getByText(/建议已采纳并保存/).waitFor();
+    assert.equal(reviewedWrites, 1);
+    assert.equal(await savedAdoptionPage.evaluate(() => JSON.parse(localStorage.getItem('chapters'))[1].content), adoptionUpdated);
+    const isAdoptionReview = item => item.input.replacementSegmentId === savedChapterId && item.input.text === adoptionUpdated;
     for (let i=0; !pendingReviews.some(isAdoptionReview) && i<100; i++) await delay(50);
     assert.equal(pendingReviews.filter(isAdoptionReview).length,1);
     const [pendingAdoption] = pendingReviews.splice(pendingReviews.findIndex(isAdoptionReview),1);
-    assert.equal(pendingAdoption.input.replacementSegmentId,'two');
+    assert.equal(pendingAdoption.input.purpose, 'critique');
     assert.equal(pendingAdoption.input.sequence,2);
-    assert.equal(pendingAdoption.input.text,adoptionUpdated);
-    assert.equal(pendingAdoption.input.revisionSuggestion.paragraph,1);
-    assert.equal(pendingAdoption.input.revisionSuggestion.suggestion,'补充事件起因');
-    assert.equal(reviewedWrites,0);
-    assert.equal(await savedAdoptionPage.evaluate(() => JSON.parse(localStorage.getItem('chapters'))[1].content), adoptionSource);
-    // Changing chapters cancels the stale revision before it can write or
-    // overwrite the newly selected chapter's report.
-    await savedAdoptionPage.getByRole('button', {name: '上一章', exact: true}).click();
-    sendReview(pendingAdoption.res, reviewPayload());
+    assert.equal(pendingAdoption.input.revisionSuggestion,undefined);
+    assert.equal(passageRequests.at(-1).replacementSegmentId,savedChapterId);
+    assert.equal(passageRequests.at(-1).sequence,2);
     reviewDelay = false;
-    await savedAdoptionPage.getByRole('alert').getByText(/正文已发生变化/).waitFor();
-    assert.equal(reviewedWrites,0);
-    await savedAdoptionPage.getByRole('button', {name: '下一章', exact: true}).click();
-    await savedAdoptionPage.getByRole('button', {name: '一键采纳', exact: true}).waitFor();
-    reviewDelay = true;
-    await savedAdoptionPage.getByRole('button', {name: '一键采纳', exact: true}).click();
-    for (let i=0; !pendingReviews.some(isAdoptionReview) && i<100; i++) await delay(50);
-    assert.equal(pendingReviews.filter(isAdoptionReview).length,1);
-    const [currentAdoption] = pendingReviews.splice(pendingReviews.findIndex(isAdoptionReview),1);
-    sendReview(currentAdoption.res, {
-      ...reviewPayload(58, '第二段仍需交代时间。'), needsRevision: true,
-      paragraphComments: [{ paragraph: 2, quote: '后续既定事实', issue: '缺少时间交代', suggestion: '补充日期', severity: 'blocking' }],
-    });
-    reviewDelay = false;
-    await savedAdoptionPage.getByRole('status').getByText(/建议已采纳并保存.*整章仍有待处理的问题/).waitFor();
-    await savedAdoptionPage.locator('[data-cr-paragraph="2"]').getByText('补充日期').waitFor();
-    assert.equal(await savedAdoptionPage.evaluate(() => JSON.parse(localStorage.getItem('chapters'))[1].content), adoptionUpdated);
-    assert.equal(lastReviewText, adoptionUpdated);
-    assert.equal(reviewedWrites, 1);
-    assert.equal(passageRequests.length, 6);
+    sendReview(pendingAdoption.res, { ...reviewPayload(0), reviewStatus: 'incomplete', needsRevision: true, retryable: false });
+    await savedAdoptionPage.getByRole('button', {name: '未完成评审', exact: true}).waitFor();
+    assert.equal(await savedAdoptionPage.locator('#novel-paragraph-1').innerText(), adoptionUpdated.split('\n\n')[0]);
+    assert.equal(reviewedWrites,1);
+    assert.equal(passageRequests.length,4);
     await savedAdoptionPage.reload();
     await savedAdoptionPage.locator('#novel-paragraph-1').getByText(/草稿片段已经修复/).waitFor();
     await savedAdoptionPage.close();

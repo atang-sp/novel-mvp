@@ -13,6 +13,7 @@ export interface ParagraphComment {
   issue: string
   suggestion: string
   severity: 'blocking' | 'major' | 'minor'
+  priorQuote?: string
 }
 
 export function reviewParagraphs(content: string): string[] {
@@ -105,7 +106,7 @@ export function paragraphQuote(paragraph: string, quote: string): string | null 
   return chars.slice(positions[start], positions[start + sought.length - 1] + 1).join('')
 }
 
-export function validateEvalEvidence(value: unknown, content: string, chapterPlan?: EvaluationChapterPlan): EvalResult {
+export function validateEvalEvidence(value: unknown, content: string, chapterPlan?: EvaluationChapterPlan, priorEnding = ''): EvalResult {
   if (!value || typeof value !== 'object') throw new Error('Evaluation is not an object')
   const result = value as EvalResult
   if (result.requestAdherence !== undefined && (typeof result.requestAdherence?.followed !== 'boolean' ||
@@ -132,6 +133,11 @@ export function validateEvalEvidence(value: unknown, content: string, chapterPla
           typeof item.suggestion !== 'string' || !item.suggestion.trim() || item.suggestion.length > 2000 ||
           !['blocking', 'major', 'minor'].includes(item.severity)) { invalid++; continue }
       const paragraph = paragraphs[item.paragraph - 1]
+      // Cross-chapter findings must anchor both sides to canonical prose.
+      if (item.priorQuote !== undefined && (typeof item.priorQuote !== 'string' || !item.priorQuote.trim() ||
+        item.priorQuote.length > 300 || !priorEnding.includes(item.priorQuote) || !paragraph?.includes(item.quote))) {
+        invalid++; continue
+      }
       // Paragraph comments are advisory CR notes. Long chapters (100+
       // paragraphs) make exact quote attribution error-prone; rejecting the
       // whole review for one unverifiable quote turned into repeated review

@@ -1243,7 +1243,9 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
           feedback: paragraphRefinementFeedback(comment),
           paragraph: comment.paragraph,
           locale,
-          premise,
+          storyId,
+          replacementSegmentId: selectedChapter.id,
+          sequence: selectedChapter.sequence,
         }),
       })
       if (!res.ok) {
@@ -1254,34 +1256,15 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       if (reviewEpoch !== evaluationRequestId.current) throw new Error('SOURCE_CHANGED')
       const updated = applyRefinePatch(source, fix)
       if (!updated.trim() || updated === source) throw new Error('NO_CHANGE')
-      // The database requires a receipt for these exact revised bytes, reviewed
-      // against the snapshot before this saved chapter. Review before writing.
-      setSuggestionStatus(t('suggestionReviewing'))
-      const reviewResponse = await fetch('/api/evaluate', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        signal: AbortSignal.timeout(250000),
-        body: JSON.stringify({ storyId, locale, sequence: selectedChapter.sequence, replacementSegmentId: selectedChapter.id, text: updated, revisionSuggestion: comment }),
-      }).catch(() => null)
-      if (reviewEpoch !== evaluationRequestId.current) throw new Error('SOURCE_CHANGED')
-      if (!reviewResponse?.ok) {
-        const details = await reviewResponse?.json().catch(() => null)
-        if (details?.error === 'SOURCE_CHANGED' || details?.error === 'INVALID_SUGGESTION_PATCH') throw new Error(details.error)
-        throw new Error('REVIEW_INCOMPLETE')
-      }
-      const review = await reviewResponse.json() as EvalResult
-      if (reviewEpoch !== evaluationRequestId.current) throw new Error('SOURCE_CHANGED')
-      // The adoption is user-approved: the review refreshes the report for the
-      // next iteration and stamps the receipt, but its verdict never blocks.
-      if (review.reviewStatus !== 'complete') throw new Error('REVIEW_INCOMPLETE')
-      const result = await tryReplaceSavedSegment(storyId, selectedChapter.id, source, updated)
+      const result = await tryReplaceSavedSegment(storyId, selectedChapter.id, source, updated, {
+        paragraph: comment.paragraph, quote: comment.quote,
+      })
       if (!result.ok) throw new Error(result.error)
       const saved = result.segment
       setSegments(previous => previous.map(seg => seg.id === saved.id ? { ...seg, content: saved.content } : seg))
       if (reviewEpoch === evaluationRequestId.current) {
-        setEvalResult(review)
-        setEvaluatedContent(saved.content.trim())
-        setEvaluatedSourceId(saved.id)
-        setSuggestionStatus(t(review.needsRevision ? 'suggestionSavedWithIssues' : 'suggestionSaved'))
+        setSuggestionStatus(t('suggestionSaved'))
+        void runEvaluation(saved.content, saved)
       }
       setIsPublic(false)
       setDiagnosis(null)
@@ -1295,9 +1278,8 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         : code === 'SOURCE_CHANGED' ? t('sourceChanged')
         : code === 'RATE_LIMITED' || code === 'AI_CONCURRENCY_LIMITED' ? t('refineRateLimited')
         : code === 'NO_CHANGE' ? t('refineNoChange')
-        : code === 'REVIEW_INCOMPLETE' ? t('suggestionReviewIncomplete')
         : code === 'REVIEW_REQUIRED' ? t('reviewRequired')
-        : code === 'CONTINUITY_CONTEXT_PENDING' ? t('contextPending')
+        : code === 'CONTINUITY_CONTEXT_PENDING' || code === 'REFINE_CONTEXT_PENDING' ? t('suggestionContextUnavailable')
         : code === 'MEMORY_UPDATE_IN_PROGRESS' ? t('suggestionMemoryBusy')
         : code === 'VERSION_ARCHIVE_UNAVAILABLE' ? t('versionArchiveUnavailable')
         : code === 'SAVE_PERMISSION_DENIED' ? t('savePermissionDenied')
@@ -1310,7 +1292,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     } finally {
       applyingSuggestion.current = false
     }
-  }, [selectedChapter, isSaving, premise, storyId, t, locale, latestSequence])
+  }, [selectedChapter, isSaving, storyId, t, locale, latestSequence, runEvaluation])
 
   const proseParagraphs = useMemo(() => proseMarkdownParagraphs(visibleText), [visibleText])
 

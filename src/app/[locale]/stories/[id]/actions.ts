@@ -11,6 +11,7 @@ import { defaultSerialState } from '@/lib/serial-continuity'
 import { getLocalizedMessage } from '@/lib/localized-message'
 import { hasEarlierParagraph } from '@/lib/paragraph-summary'
 import { savedSegmentErrorCodes, savedSegmentFailure, type SavedSegmentErrorCode } from '@/lib/saved-segment'
+import { refineParagraphSpan } from '@/lib/refine-patch'
 
 const supportedLocales = new Set(['zh', 'zh-TW', 'en'])
 const localized = (locale: string) => supportedLocales.has(locale) ? locale : 'zh'
@@ -261,7 +262,9 @@ export async function getCommittedChapter(storyId: string, segmentId: string, ex
   return data?.content === expectedContent.trim() && data.sequence === sequence ? data : null
 }
 
-export async function replaceSavedSegment(storyId: string, segmentId: string, expectedContent: string, newContent: string) {
+const adoptionSchema = z.object({ paragraph: z.number().int().positive(), quote: z.string().trim().min(1).max(3000) })
+
+export async function replaceSavedSegment(storyId: string, segmentId: string, expectedContent: string, newContent: string, adoption?: z.infer<typeof adoptionSchema>) {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) throw new Error('SAVE_PERMISSION_DENIED')
@@ -273,13 +276,49 @@ export async function replaceSavedSegment(storyId: string, segmentId: string, ex
   // when the migration is unavailable instead of saving without a recoverable copy.
   const { error: archiveError } = await supabase.from('story_segment_versions').select('id').limit(0)
   if (archiveError) throw new Error('VERSION_ARCHIVE_UNAVAILABLE')
+  if (adoption !== undefined) {
+    const anchor = adoptionSchema.safeParse(adoption)
+    if (!anchor.success) throw new Error('INVALID_SUGGESTION_PATCH')
+    const original = expectedContent.trim()
+    const span = refineParagraphSpan(original, anchor.data.paragraph)
+    if (!span || !original.slice(span.start, span.end).replace(/\r\n?/g, '\n').includes(anchor.data.quote.replace(/\r\n?/g, '\n'))) {
+      throw new Error('SOURCE_CHANGED')
+    }
+    const prefix = original.slice(0, span.start)
+    const suffix = original.slice(span.end)
+    newContent = newContent.trim()
+    if (newContent === original || !newContent.startsWith(prefix) || !newContent.endsWith(suffix) ||
+      !newContent.slice(prefix.length, newContent.length - suffix.length).trim()) {
+      throw new Error('INVALID_SUGGESTION_PATCH')
+    }
+    const story = await supabase.from('stories').select('review_context_version').eq('id', storyId).eq('user_id', user.id).maybeSingle()
+    if (story.error) throw new Error('SAVE_WRITE_FAILED')
+    if (!story.data) throw new Error('SAVE_PERMISSION_DENIED')
+    const segment = await supabase.from('story_segments').select('content, sequence').eq('id', segmentId).eq('story_id', storyId).maybeSingle()
+    if (segment.error) throw new Error('SAVE_WRITE_FAILED')
+    if (segment.data?.content !== expectedContent) throw new Error('SOURCE_CHANGED')
+    const { data: issued, error: receiptError } = await getSupabaseAdmin().rpc('issue_story_review_receipt', {
+      p_story_id: storyId,
+      p_user_id: user.id,
+      p_sequence: segment.data.sequence,
+      p_content_hash: createHash('sha256').update(newContent).digest('hex'),
+      p_reviewed_memory_sequence: segment.data.sequence - 1,
+      p_context_version: story.data.review_context_version,
+    })
+    if (receiptError) {
+      console.error('[chapter.adoption.receipt]', { code: receiptError.code })
+      throw new Error('SAVE_WRITE_FAILED')
+    }
+    if (issued !== true) throw new Error('CONTINUITY_CONTEXT_PENDING')
+  }
   const { data, error } = await supabase.rpc('replace_story_segment', {
     p_story_id: storyId, p_segment_id: segmentId,
     p_expected_content: expectedContent, p_new_content: newContent,
   }).single()
   if (error || !data) {
     console.error('[chapter.selection-rewrite.save]', { code: error?.code, message: error?.message || 'no row returned' })
-    throw new Error(savedSegmentFailure(error))
+    const code = savedSegmentFailure(error)
+    throw new Error(adoption && code === 'REVIEW_REQUIRED' ? 'CONTINUITY_CONTEXT_PENDING' : code)
   }
   refreshSavedStory(storyId)
   try { revalidatePath(`/share/${storyId}`) }
@@ -291,12 +330,12 @@ export async function replaceSavedSegment(storyId: string, segmentId: string, ex
 
 // Expected write failures must cross the Server Action boundary as data.
 // Next.js intentionally redacts thrown error messages in production.
-export async function tryReplaceSavedSegment(storyId: string, segmentId: string, expectedContent: string, newContent: string): Promise<
+export async function tryReplaceSavedSegment(storyId: string, segmentId: string, expectedContent: string, newContent: string, adoption?: z.infer<typeof adoptionSchema>): Promise<
   { ok: true; segment: { id: string; content: string; sequence: number } } |
   { ok: false; error: SavedSegmentErrorCode }
 > {
   try {
-    return { ok: true, segment: await replaceSavedSegment(storyId, segmentId, expectedContent, newContent) }
+    return { ok: true, segment: await replaceSavedSegment(storyId, segmentId, expectedContent, newContent, adoption) }
   } catch (error) {
     const code = error instanceof Error ? error.message : ''
     return { ok: false, error: savedSegmentErrorCodes.includes(code as SavedSegmentErrorCode) ? code as SavedSegmentErrorCode : 'SAVE_WRITE_FAILED' }
