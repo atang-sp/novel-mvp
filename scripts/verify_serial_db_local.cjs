@@ -41,6 +41,7 @@ const migrations = [
   '20261116002000_bind_reviews_to_context.sql',
   '20261117000000_relax_force_skip_and_cascade.sql',
   '20261118000000_chapter_revision_versions.sql',
+  '20261120000000_allow_edits_during_memory_rebuild.sql',
 ]
 ;(async () => {
   const pg = await PGlite.create({ extensions: { pgcrypto, pgtap } })
@@ -290,6 +291,9 @@ const migrations = [
     assert.equal(rewoundOutline.last_memory_sequence, 1)
     console.log('RUNTIME saved edit keeps earlier outline and discards summaries from the edited chapter onward')
     await pg.exec('reset role')
+    const editedChapterClaim = (await pg.query(
+      `update public.memory_jobs set status='running', attempts=1, locked_at=now()
+        where story_id=$1 and sequence=2 returning id`, [story])).rows[0].id
     const noMarkerOutline = `${priorOutline}\n${'旧的第一章摘要。'.repeat(500)}`
     await pg.query('update public.stories set long_term_outline=$2 where id=$1', [story, noMarkerOutline])
     const revisedAgain = `${revisedSecond} 再次核对材料。`
@@ -300,6 +304,10 @@ const migrations = [
     assert.equal((await pg.query('select long_term_outline from public.stories where id=$1', [story])).rows[0].long_term_outline, noMarkerOutline)
     console.log('RUNTIME editing beyond an older truncated outline keeps the earlier summaries')
     await pg.exec('reset role')
+    const resetEditedChapter = (await pg.query('select status, attempts, locked_at from public.memory_jobs where id=$1', [editedChapterClaim])).rows[0]
+    assert.deepEqual(resetEditedChapter, { status: 'retry', attempts: 0, locked_at: null })
+    assert.equal((await pg.query('select content from public.story_segment_versions where segment_id=$1 and content=$2', [secondSegment.id, revisedSecond])).rows[0].content, revisedSecond)
+    console.log('RUNTIME editing a chapter with an active memory claim archives the previous revision and queues its new text')
     await pg.query("select set_config('request.jwt.claims', '{\"role\":\"service_role\"}', false)")
     const beforeBalance = (await pg.query('select credits from public.user_balances where user_id=$1', [user])).rows[0].credits
     let chapters, trialState, snapshots
@@ -358,6 +366,14 @@ const migrations = [
     await pg.query("insert into public.lore_cards(story_id,name,category,content,entity_state) values($1,'后章旧卡','rule','过期','{\"source\":\"memory-worker\"}'::jsonb),($1,'用户手工卡','rule','保留','{}'::jsonb)", [loreStory])
     const loreSegment = (await pg.query('select id,content from public.story_segments where story_id=$1 and sequence=2', [loreStory])).rows[0]
     const loreRevised = `${loreSegment.content} 这一段被重新核实。`
+    // A downstream job is reading the previous version of the story.
+    await pg.query("update public.stories set last_memory_sequence=3, settings=jsonb_set(settings,'{serialState}',$2::jsonb) where id=$1",
+      [loreStory, JSON.stringify(loreSnapshots[3])])
+    const laterSegment = (await pg.query('select id,content from public.story_segments where story_id=$1 and sequence=4', [loreStory])).rows[0]
+    const laterClaim = (await pg.query(
+      `insert into public.memory_jobs(story_id,segment_id,sequence,status,attempts,locked_at)
+        values($1,$2,4,'running',1,now()) returning id,locked_at::text`, [loreStory, laterSegment.id])).rows[0]
+    const oldContext = (await pg.query('select review_context_version from public.stories where id=$1', [loreStory])).rows[0].review_context_version
     await pg.query("insert into public.story_review_receipts(story_id,user_id,sequence,content_hash,reviewed_memory_sequence) values($1,$2,2,encode(sha256(convert_to($3,'UTF8')),'hex'),1)", [loreStory, user, loreRevised])
     await pg.query("select set_config('request.jwt.claims', '{\"role\":\"authenticated\"}', false)")
     await pg.exec('set role authenticated')
@@ -368,7 +384,16 @@ const migrations = [
     assert.equal(retainedLore.rows.find(row => row.name === '前章角色').content, '调查员')
     assert.equal((await pg.query('select last_memory_sequence from public.stories where id=$1', [loreStory])).rows[0].last_memory_sequence, 1)
     assert.equal(Number((await pg.query('select count(*) as count from public.memory_jobs where story_id=$1', [loreStory])).rows[0].count), 4)
-    console.log('RUNTIME editing a later chapter restores prior character/fact cards, keeps manual cards, and queues later chapters')
+    const resetLaterChapter = (await pg.query('select status, attempts, locked_at from public.memory_jobs where id=$1', [laterClaim.id])).rows[0]
+    assert.deepEqual(resetLaterChapter, { status: 'retry', attempts: 0, locked_at: null })
+    const guardedLaterCommit = "select public.commit_claimed_memory_job($1,$2,$3,'[]'::jsonb,'','',4,$4::timestamptz,$5,$6)"
+    const staleArgs = [laterClaim.id, loreStory, laterSegment.id, laterClaim.locked_at, crypto.createHash('sha256').update(laterSegment.content).digest('hex')]
+    const newContext = (await pg.query('select review_context_version from public.stories where id=$1', [loreStory])).rows[0].review_context_version
+    assert.notEqual(newContext, oldContext)
+    await rejects(guardedLaterCommit, [...staleArgs, oldContext], /memory context changed/)
+    await rejects(guardedLaterCommit, [...staleArgs, newContext], /memory claim expired/)
+    assert.equal((await pg.query('select content from public.story_segments where id=$1', [loreSegment.id])).rows[0].content, loreRevised)
+    console.log('RUNTIME saved edits restore prior lore, requeue downstream jobs, and fence their stale claims')
     await pg.query("select set_config('request.jwt.claims', '{\"role\":\"service_role\"}', false)")
     const legacy = await pg.query("insert into public.stories(user_id,title,settings,last_memory_sequence,is_public,public_summary,adults_confirmed,consent_confirmed) values($1,'旧故事','{}'::jsonb,2,true,'旧故事简介',true,true) returning id", [user])
     const legacyId = legacy.rows[0].id
