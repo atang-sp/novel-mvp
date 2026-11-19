@@ -7,7 +7,7 @@ export function reviewReportText(report: EvalResult, locale = 'zh'): string {
     : locale === 'zh-TW'
       ? ['質檢報告', '評審狀態', '主編評語', '扣分明細', '逐段修復建議', '設定與指令', '連續性問題', '章節計畫', '問題', '修改建議']
       : ['质检报告', '评审状态', '主编评语', '扣分明细', '逐段修复建议', '设定与指令', '连续性问题', '章节计划', '问题', '修改建议']
-  const lines = [`# ${labels[0]} (${report.reviewStatus === 'complete' ? report.final_score : '—'}/100)`, '',
+  const lines = [`# ${labels[0]} (${report.reviewStatus === 'complete' && !report.rubricIncomplete ? report.final_score : '—'}/100)`, '',
     `${labels[1]}: ${report.reviewStatus || 'incomplete'}`, '', `## ${labels[2]}`, report.feedback, '']
   if (report.requestAdherence) lines.push(`## ${labels[5]}`, `${report.requestAdherence.followed ? '✓' : '✗'} ${report.requestAdherence.detail}`, '')
   if (report.continuityIssues?.length) {

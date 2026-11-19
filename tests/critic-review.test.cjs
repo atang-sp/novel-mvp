@@ -115,6 +115,19 @@ test('editorial review rejects a missing or malformed rule instead of reporting 
   }
 })
 
+test('inconsistent deductions keep the verified report and use the rule verdict for scoring', async () => {
+  const review = validReview()
+  review.evaluations[0] = { ...review.evaluations[0], deduction: 15 }
+  review.evaluations[1] = { ...review.evaluations[1], violated: true, detail: '动机描写需要补充', deduction: 0 }
+  review.paragraphComments = [{ paragraph: 1, quote: '我核对了原始凭证', issue: '动机描写需要补充', suggestion: '交代核对动机', severity: 'major' }]
+  review.planEvidence = { objectiveQuote: '我核对了原始凭证', beats: [{ beat: '检查原始凭证', quote: '我核对了原始凭证' }], requiredPayoffs: [] }
+  const result = await evaluate(review, chapter, 'zh', { storyContext: true })
+  assert.equal(result.reviewStatus, 'complete')
+  assert.equal(result.evaluations[0].deduction, 0)
+  assert.equal(result.evaluations[1].violated, true)
+  assert.equal(result.paragraphComments.length, 1)
+})
+
 test('final_score reflects the average of literaryScores when sub-scores are not 100', async () => {
   const result = await evaluate({
     base_score: 100, final_score: 100, evaluations: evaluations(), feedback: '文笔良好。',
@@ -360,6 +373,26 @@ test('saved chapter review uses prior snapshot lore and preserves manual cards w
   assert.doesNotMatch(fixture.prompt, /未来第五章的结案结论/)
   assert.equal(fixture.receipt, null)
   assert.doesNotMatch(fixture.prompt, /修订前正文/)
+})
+
+test('saved chapter critiques retain verified comments when the rubric is malformed', async () => {
+  const rules = evaluations()
+  rules[0] = { ...rules[0], detail: '' }
+  const note = { paragraph: 1, quote: '我核对了原始凭证', issue: '缺少核对动机', suggestion: '交代核对原因', severity: 'major' }
+  const modelReview = { evaluations: rules, paragraphComments: [note] }
+  const saved = contextualReview({ replacement: true, modelReview })
+  const critique = await saved.run()
+  assert.equal(critique.reviewStatus, 'complete')
+  assert.equal(critique.rubricIncomplete, true)
+  assert.equal(critique.evaluations.length, 4)
+  assert.deepEqual(critique.paragraphComments, [note])
+  assert.equal(saved.receipt, null)
+
+  const revision = contextualReview({ replacement: true, text: chapter + '凭证已封存。', modelReview })
+  const revisionResult = await revision.run()
+  assert.equal(revisionResult.reviewStatus, 'incomplete')
+  assert.equal(revisionResult.errorCode, 'REVIEW_INVALID_EVIDENCE')
+  assert.equal(revision.receipt, null)
 })
 
 test('a context change during review cannot issue a passing receipt', async () => {
