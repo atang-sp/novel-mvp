@@ -44,6 +44,36 @@ type DraftPatchUndo = { after: DraftPatchSource; before: Pick<Draft, 'content' |
 const multiStageMarker = /^MULTI_STAGE:([123]):(\d+)$/
 const incompleteReview = (message: string): EvalResult => ({ base_score: 100, evaluations: [], final_score: 0, feedback: message, needsRevision: true, reviewStatus: 'incomplete' })
 
+type ChapterReviewResponse = { result: EvalResult } | { error: string }
+
+async function requestChapterReview(body: string, isCurrent: () => boolean, signal?: AbortSignal): Promise<ChapterReviewResponse | null> {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const timeout = AbortSignal.timeout(250000)
+    try {
+      const response = await fetch('/api/evaluate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
+        body,
+      })
+      if (!response.ok) {
+        const data = await response.json().catch(() => null) as { error?: string } | null
+        return { error: data?.error || String(response.status) }
+      }
+      const result = await response.json() as EvalResult
+      const serverAlreadyRetried = ['REVIEW_TIMEOUT', 'REVIEW_THROTTLED', 'REVIEW_INVALID_JSON', 'REVIEW_INVALID_EVIDENCE'].includes(result.errorCode || '')
+      if (result.reviewStatus === 'incomplete' && result.retryable === true && !serverAlreadyRetried && attempt === 0 && isCurrent()) continue
+      return { result }
+    } catch {
+      if (signal?.aborted) return null
+      return { error: timeout.aborted ? 'REVIEW_TIMEOUT' : 'REVIEW_CONNECTION_FAILED' }
+    }
+  }
+  return null
+}
+
+type PendingChapterReview = { requestId: number; signal?: AbortSignal; response: Promise<ChapterReviewResponse | null> }
+
 export default function ReaderClient({ storyId, title, initialSegments, initialChapterCount, initialLatestSequence, initialCloudDraft, premise, initialOutline = '', initAutoStart, initMultiStage, initialChapter, initialIsPublic = false, initialMemoryUpdate = null }: {
   storyId: string
   title: string
@@ -157,7 +187,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       const cached = localStorage.getItem(`novel_eval_${storyId}`)
       if (cached) {
         const parsed = JSON.parse(cached)
-        if (parsed.content && parsed.result) {
+        if (parsed.content && parsed.result?.reviewStatus === 'complete') {
           setEvaluatedContent(parsed.content)
           setEvaluatedSourceId(parsed.sourceId || null)
           setEvalResult(parsed.result)
@@ -169,7 +199,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   }, [storyId])
 
   useEffect(() => {
-    if (evaluatedContent && evalResult) {
+    if (evaluatedContent && evalResult?.reviewStatus === 'complete') {
       try {
         localStorage.setItem(`novel_eval_${storyId}`, JSON.stringify({
           content: evaluatedContent,
@@ -181,6 +211,8 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   }, [evaluatedContent, evaluatedSourceId, evalResult, storyId])
   const [isCriticOpen, setIsCriticOpen] = useState(false)
   const evaluationRequestId = useRef(0)
+  useEffect(() => () => { evaluationRequestId.current++ }, [])
+  const evaluationQueue = useRef({ tail: Promise.resolve<unknown>(null), pending: new Map<string, PendingChapterReview>() })
   const reviewAndSaveInFlight = useRef(false)
   const generating = useRef(false)
   const paused = useRef(false)
@@ -642,54 +674,48 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       instruction: !saved && !multiStageMarker.test(draftTarget?.prompt || draft?.prompt || '') && (draftTarget?.prompt || draft?.prompt) !== '[Multi-stage auto generation]'
         ? (draftTarget?.prompt || draft?.prompt || '').slice(0, 4000) : '',
       ...(saved ? { replacementSegmentId: saved.id } : {}) })
-    try {
-      for (let attempt = 0; attempt < 2; attempt++) {
-        const controller = new AbortController()
-        // The server budget is REVIEW_BUDGET_MS (220s) plus context overhead;
-        // this abort only guards against the server disappearing entirely.
-        const timeout = setTimeout(() => controller.abort(), 250000)
-        try {
-          const res = await fetch('/api/evaluate', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            signal: signal ? AbortSignal.any([controller.signal, signal]) : controller.signal,
-            body,
-          })
-          if (res.ok) {
-            const data = await res.json() as EvalResult
-            if (stale()) return null
-            // Slow failures (timeout / queue) already consumed minutes; auto-
-            // retrying identical oversized calls doubles the wait for nothing.
-            // The retry button stays available in the critic panel.
-            const slowFailure = data.errorCode === 'REVIEW_TIMEOUT' || data.errorCode === 'REVIEW_THROTTLED'
-            if (data.reviewStatus === 'incomplete' && data.retryable !== false && !slowFailure && attempt === 0) {
-              console.info('[eval.retry] incomplete on first attempt, retrying')
-              continue
-            }
-            if (data.saveReviewReady === true && followsLiveDraft) saveReviewedVersion.current = draftVersion.current
-            setEvalResult(data)
-            setEvaluatedContent(evaluatedText)
-            setEvaluatedSourceId(sourceId)
-            return data
-          }
-          throw new Error('Evaluation request failed')
-        } catch (e) {
-          if (stale() || signal?.aborted) return null
-          const isTimeout = e instanceof DOMException && e.name === 'AbortError'
-          if (isTimeout && attempt === 0) {
-            console.info('[eval.retry] timeout on first attempt, retrying')
-            continue
-          }
-          console.error('Failed to evaluate chapter', isTimeout ? 'timeout after 250s' : e)
-          setEvalResult(incompleteReview(isTimeout ? t('evaluateTimeout') : t('incompleteReview')))
-          setEvaluatedContent(evaluatedText)
-          setEvaluatedSourceId(sourceId)
-          return null
-        } finally {
-          clearTimeout(timeout)
-        }
+    const queue = evaluationQueue.current
+    let job = queue.pending.get(body)
+    if (job && job.signal === signal) {
+      job.requestId = requestId
+    } else {
+      const queued: PendingChapterReview = {
+        requestId, signal,
+        response: queue.tail.then(() => {
+          // Only the latest queued request should start. A request already on
+          // the server can still be reused when returning to the same chapter.
+          const isCurrent = () => queued.requestId === evaluationRequestId.current && !signal?.aborted
+          if (!isCurrent()) return null
+          return requestChapterReview(body, isCurrent, signal)
+        }).finally(() => {
+          if (queue.pending.get(body) === queued) queue.pending.delete(body)
+        }),
       }
-      return null
+      queue.tail = queued.response
+      queue.pending.set(body, queued)
+      job = queued
+    }
+    try {
+      const response = await job.response
+      if (!response || stale() || signal?.aborted) return null
+      let result: EvalResult
+      if ('result' in response) {
+        result = response.result
+      } else {
+        const code = response.error
+        const message = code === 'AI_CONCURRENCY_LIMITED' ? t('evaluateConcurrent')
+          : code === 'RATE_LIMITED' || code === '429' ? t('evaluateRateLimited')
+          : code === 'REVIEW_TIMEOUT' ? t('evaluateTimeout')
+          : code === '401' ? t('evaluateSessionExpired')
+          : code === 'SOURCE_CHANGED' || code === 'SEGMENT_NOT_FOUND' ? t('sourceChanged')
+          : t('evaluateUnavailable')
+        result = { ...incompleteReview(message), errorCode: code }
+      }
+      if (result.saveReviewReady === true && followsLiveDraft) saveReviewedVersion.current = draftVersion.current
+      setEvalResult(result)
+      setEvaluatedContent(evaluatedText)
+      setEvaluatedSourceId(sourceId)
+      return 'result' in response ? result : null
     } finally {
       if (requestId === evaluationRequestId.current) setIsEvaluating(false)
     }

@@ -229,8 +229,7 @@ export function validateEvalEvidence(value: unknown, content: string, chapterPla
   if (!Array.isArray(result.evaluations)) problems.push('evaluations')
   else if (result.evaluations.some(item => !item || typeof item.rule !== 'string' || !item.rule.trim() ||
       typeof item.violated !== 'boolean' || typeof item.detail !== 'string' || !item.detail.trim() ||
-      typeof item.deduction !== 'number' || !Number.isFinite(item.deduction) || Math.abs(item.deduction) > 100 ||
-      (item.violated ? item.deduction === 0 : item.deduction !== 0))) problems.push('evaluations item')
+      typeof item.deduction !== 'number' || !Number.isFinite(item.deduction) || Math.abs(item.deduction) > 100)) problems.push('evaluations item')
   if (!result.literaryScores || (['prose', 'continuity', 'plotProgress'] as const).some(key => {
     const score = result.literaryScores?.[key]
     return typeof score !== 'number' || !Number.isFinite(score) || score < 0 || score > 100
@@ -241,6 +240,8 @@ export function validateEvalEvidence(value: unknown, content: string, chapterPla
     result.plotEvidence.resolvedPromises.some(item => !item?.id || !item.quote) ||
     result.plotEvidence.localArcPayoffQuote === '') problems.push('plotEvidence')
   if (problems.length) throw new Error(`Incomplete evaluation evidence: ${problems.join(', ')}`)
+  // The verdict and evidence stand on their own when the model returns inconsistent scoring.
+  result.evaluations = result.evaluations.map(item => ({ ...item, deduction: item.violated ? Math.abs(item.deduction) : 0 }))
   return result
 }
 import { exactSourceQuote } from './serial-continuity'

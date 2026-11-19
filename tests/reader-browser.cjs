@@ -365,17 +365,38 @@ if (fs.existsSync(localLib)) {
     assert.equal(pendingReviews.length, 1);
     await page.getByRole('button', { name: '上一章' }).click();
     await page.locator('#critic-re-eval-btn').click();
-    for (let i = 0; pendingReviews.length < 2 && i < 100; i++) await delay(50);
-    assert.equal(pendingReviews.length, 2);
+    // Navigation must not start a second model request or discard a report
+    // when the author returns to the chapter that is already being reviewed.
+    await delay(250);
+    assert.equal(pendingReviews.length, 1);
     assert.equal(pendingReviews[0].input.sequence, 13);
-    assert.equal(pendingReviews[1].input.sequence, 12);
-    sendReview(pendingReviews[1].res, reviewPayload(92, '当前章节的复核'));
+    await page.getByRole('button', { name: '下一章', exact: true }).click();
+    await page.locator('#critic-re-eval-btn').click();
+    await delay(250);
+    assert.equal(pendingReviews.length, 1);
+    const reviewsBeforeReuse = reviews;
+    sendReview(pendingReviews.shift().res, reviewPayload(96, '第十三章的复核'));
+    await page.locator('#critic-panel').getByText('第十三章的复核').waitFor();
+    assert.equal(reviews, reviewsBeforeReuse, 'reuse the active review and skip the superseded queued review');
+
+    await page.getByRole('button', { name: '上一章' }).click();
+    await page.locator('#critic-re-eval-btn').click();
+    for (let i = 0; pendingReviews.length < 1 && i < 100; i++) await delay(50);
+    assert.equal(pendingReviews.length, 1);
+    assert.equal(pendingReviews[0].input.sequence, 12);
+    const denied = pendingReviews.shift().res;
+    denied.writeHead(429, { 'Content-Type': 'application/json' });
+    denied.end(JSON.stringify({ error: 'AI_CONCURRENCY_LIMITED' }));
+    await page.locator('#critic-panel').getByText('已有质检或修订在进行，请等当前任务完成后再试。').waitFor();
+    assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('novel_eval_00000000-0000-4000-8000-000000000001')).result.feedback), '第十三章的复核');
+    assert.equal(await page.locator('#critic-panel').getByText('第十三章的复核').count(), 0);
+    await page.locator('#critic-re-eval-btn').click();
+    for (let i = 0; pendingReviews.length < 1 && i < 100; i++) await delay(50);
+    assert.equal(pendingReviews.length, 1);
+    assert.equal(pendingReviews[0].input.sequence, 12);
+    sendReview(pendingReviews.shift().res, reviewPayload(92, '当前章节的复核'));
     await page.locator('#critic-panel').getByText('当前章节的复核').waitFor();
     assert.equal(await page.locator('#critic-re-eval-btn').count(), 0, 'completed review must not offer another generation for unchanged text');
-    sendReview(pendingReviews[0].res, reviewPayload(96, '旧章节的复核'));
-    await delay(250);
-    assert.equal(await page.locator('#critic-panel').getByText('旧章节的复核').count(), 0);
-    assert.equal(await page.locator('#critic-panel').getByText('当前章节的复核').count(), 1);
 
     reviewDelay = false;
     reviewMode = 'needs-revision';

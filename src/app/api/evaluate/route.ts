@@ -73,12 +73,6 @@ export async function POST(request: Request) {
 
   const savePreflight = parsed.data.purpose === 'save'
   let guard: Extract<Awaited<ReturnType<typeof acquireAiRequestGuard>>, { ok: true }> | undefined
-  if (!savePreflight) {
-    const acquired = await acquireAiRequestGuard(user.id, 'evaluate')
-    if (!acquired.ok) return Response.json({ error: acquired.error, retryable: acquired.status === 503 }, { status: acquired.status })
-    guard = acquired
-  }
-
   let failureCode = 'REVIEW_PROVIDER_ERROR'
   // Set when our own deadline timer aborts a generation attempt, so the outer
   // catch can tell a genuine review timeout apart from provider failures.
@@ -88,6 +82,14 @@ export async function POST(request: Request) {
   let blockingRuleIds: string[] = []
   const startedAt = Date.now()
   try {
+  if (!savePreflight) {
+    const acquired = await acquireAiRequestGuard(user.id, 'evaluate')
+    if (!acquired.ok) {
+      resultCode = acquired.error
+      return Response.json({ error: acquired.error, retryable: acquired.status === 503 }, { status: acquired.status })
+    }
+    guard = acquired
+  }
   let continuityIssues: ContinuityIssue[] = []
   let contextComplete = false
   let serialState: SerialState | null = null
@@ -306,7 +308,7 @@ export async function POST(request: Request) {
           if (attempt === 2 || request.signal.aborted || reviewDeadline - Date.now() < MIN_GENERATION_MS) throw error
           // The model cannot see its previous output, so the retry restates the
           // output contract instead of narrating the failure category.
-          correction = `\n\n[重试提醒] 重新独立生成完整 JSON 并逐项自查：五条规则齐全，violated 与扣分匹配；planEvidence 按计划原文逐字列出每个节拍与回收点，无法证明的引文填空字符串；所有引文逐字复制正文，不得编造；resolvedPromises 只列已兑现且能逐字引证的承诺。`
+          correction = `\n\n[重试提醒] 重新独立生成完整 JSON 并逐项自查：五条规则齐全，评语须具体；planEvidence 按计划原文逐字列出每个节拍与回收点，无法证明的引文填空字符串；所有引文逐字复制正文，不得编造；resolvedPromises 只列已兑现且能逐字引证的承诺。`
         }
       } finally {
         clearTimeout(attemptTimer)
@@ -315,7 +317,6 @@ export async function POST(request: Request) {
     }
     if (!modelReview) throw new Error('Review validation failed')
     const evalResult = applyDirectLanguageRule(modelReview)
-    evalResult.evaluations = evalResult.evaluations.map(item => ({ ...item, deduction: Math.abs(item.deduction) }))
     const literaryAvg = evalResult.literaryScores
       ? Math.round((evalResult.literaryScores.prose + evalResult.literaryScores.continuity + evalResult.literaryScores.plotProgress) / 3)
       : 100
