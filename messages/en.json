@@ -103,6 +103,8 @@
     "title": "Switch language"
   },
   "StoriesPage": {
+    "loading": "Loading your stories…",
+    "loadingHint": "Fetching your story list and recent updates.",
     "loadErrorTitle": "Unable to load stories",
     "loadError": "Your story library is temporarily unavailable. Please try again.",
     "errorCode": "Error code: {code}",
@@ -398,10 +400,7 @@
     "draftRuleDate": "Check whether this date agrees with the surrounding narrative.",
     "draftRuleStyle": "Review this wording or formatting in context.",
     "suggestionApplied": "Suggestion applied. Reviewing the updated text; check the latest report for approval.",
-    "suggestionReviewing": "Reviewing the change and saving it automatically; the fresh report follows.",
     "suggestionSaved": "Suggestion applied. The revised text passed review and was saved.",
-    "suggestionSavedWithIssues": "Suggestion applied and saved. See the latest chapter review for remaining issues.",
-    "suggestionReviewIncomplete": "The revision was generated, but review did not finish. It has not been saved. Please retry.",
     "suggestionMemoryBusy": "Chapter memory is being updated. Please retry saving the revision shortly.",
     "suggestionSaveFailed": "The revised text passed review, but saving did not succeed. The original is retained; please retry.",
     "savingInProgress": "Saving is in progress. Please try again shortly.",
