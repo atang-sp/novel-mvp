@@ -1232,7 +1232,6 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     setSuggestionError('')
     const source = selectedChapter.content || ''
     const reviewEpoch = evaluationRequestId.current
-    let reviewFeedback = ''
     try {
       const res = await fetch('/api/refine', {
         method: 'POST',
@@ -1271,9 +1270,9 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       }
       const review = await reviewResponse.json() as EvalResult
       if (reviewEpoch !== evaluationRequestId.current) throw new Error('SOURCE_CHANGED')
-      if (review.reviewStatus !== 'complete' || !review.suggestionReview) throw new Error('REVIEW_INCOMPLETE')
-      reviewFeedback = review.suggestionReview.detail
-      if (review.suggestionReview.canSave !== true) throw new Error('REVIEW_NOT_PASSED')
+      // The adoption is user-approved: the review refreshes the report for the
+      // next iteration and stamps the receipt, but its verdict never blocks.
+      if (review.reviewStatus !== 'complete') throw new Error('REVIEW_INCOMPLETE')
       const result = await tryReplaceSavedSegment(storyId, selectedChapter.id, source, updated)
       if (!result.ok) throw new Error(result.error)
       const saved = result.segment
@@ -1296,8 +1295,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         : code === 'SOURCE_CHANGED' ? t('sourceChanged')
         : code === 'RATE_LIMITED' || code === 'AI_CONCURRENCY_LIMITED' ? t('refineRateLimited')
         : code === 'NO_CHANGE' ? t('refineNoChange')
-        : code === 'REVIEW_INCOMPLETE' ? `${t('suggestionReviewIncomplete')} ${reviewFeedback}`.trim()
-        : code === 'REVIEW_NOT_PASSED' ? `${t('suggestionReviewNotPassed')} ${reviewFeedback}`.trim()
+        : code === 'REVIEW_INCOMPLETE' ? t('suggestionReviewIncomplete')
         : code === 'REVIEW_REQUIRED' ? t('reviewRequired')
         : code === 'CONTINUITY_CONTEXT_PENDING' ? t('contextPending')
         : code === 'MEMORY_UPDATE_IN_PROGRESS' ? t('suggestionMemoryBusy')

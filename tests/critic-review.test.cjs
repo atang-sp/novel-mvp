@@ -273,8 +273,8 @@ test('a blocking paragraph comment prevents approval even with a perfect score a
   assert.equal(checkNeedsRevision({ ...result, reviewStatus: 'complete', continuityIssues: [], paragraphComments: [{ ...result.paragraphComments[0], severity: 'minor' }] }), false)
 })
 
-function contextualReview({ replacement = false, issueReceipt = true, blocking = false, repeated = false, originalRepeated = false,
-  original = chapter, text = chapter, revisionSuggestion, suggestionAssessment, modelReview } = {}) {
+function contextualReview({ replacement = false, issueReceipt = true, blocking = false,
+  original = chapter, text = chapter, revisionSuggestion, modelReview } = {}) {
   const storyId = '00000000-0000-4000-8000-000000000001'
   const segmentId = '00000000-0000-4000-8000-000000000002'
   const { initialSerialState } = loadTS('src/lib/serial-continuity.ts')
@@ -307,13 +307,11 @@ function contextualReview({ replacement = false, issueReceipt = true, blocking =
         planEvidence: { objectiveQuote: '我核对了原始凭证', beats: [{ beat: '核对原始凭证', quote: '我核对了原始凭证' }], requiredPayoffs: [] },
         paragraphComments: blocking ? [{ paragraph: 1, quote: '我核对了原始凭证', issue: '尚未核验来源', suggestion: '核验来源', severity: 'blocking' }] : [],
         requestAdherence: { followed: true, detail: '符合设定。' },
-        suggestionAssessment,
         ...modelReview,
       }) }
     } },
     '@/utils/supabase/server': { createClient: async () => client },
-    '@/lib/paragraph-summary': { hasEarlierParagraph: async (_admin, _storyId, _sequence, content) =>
-      content === text ? repeated : content === original ? originalRepeated : false },
+    '@/lib/paragraph-summary': { hasEarlierParagraph: async () => false },
     '@/lib/supabase-admin': { getSupabaseAdmin: () => client },
     '@/lib/ai-provider': { getAiModel: async () => ({ model: {} }) },
     '@/lib/ai-request-guard': { acquireAiRequestGuard: async () => ({ ok: true, release: async () => {} }) },
@@ -351,55 +349,36 @@ test('blocking paragraph feedback never receives a save receipt', async () => {
 const suggestion = { paragraph: 2, quote: '找到了文件。', issue: '遗漏文件来源', suggestion: '说明在档案室找到文件' }
 const original = `${chapter}\n\n找到了文件。`
 const revised = `${chapter}\n\n在档案室找到了文件。`
-const approved = { applied: true, noNewBlockingIssues: true, detail: '改后交代了文件来源。' }
 
-test('a saved chapter suggestion can receive a receipt with unrelated issues still in the report', async () => {
+test('an annotation adoption always receives a receipt for its reviewed bytes', async () => {
+  // The adoption is user-approved: even when the whole-chapter review keeps
+  // blocking findings (a blocking paragraph comment here), the patched bytes
+  // are stamped so the fenced write can proceed and the next iteration works
+  // from the fresh report.
   const fixture = contextualReview({ replacement: true, blocking: true, original, text: revised,
-    revisionSuggestion: suggestion, suggestionAssessment: approved })
+    revisionSuggestion: suggestion })
   const result = await fixture.run()
   assert.equal(result.reviewStatus, 'complete')
   assert.equal(result.needsRevision, true)
   assert.equal(result.paragraphComments[0].paragraph, 1)
-  assert.deepEqual(result.suggestionReview, { canSave: true, detail: approved.detail })
+  assert.equal(result.suggestionReview, undefined)
   assert.match(fixture.prompt, /"before":"找到了文件。","after":"在档案室找到了文件。"/)
   assert.equal(fixture.receipt.p_content_hash, require('node:crypto').createHash('sha256').update(revised).digest('hex'))
   assert.equal(fixture.receipt.p_context_version, 7)
 })
 
-test('suggestion review withholds receipts if it fails, lacks an assessment, or the patch breaks a chapter gate', async () => {
-  for (const overrides of [
-    { suggestionAssessment: { ...approved, applied: false } },
-    { suggestionAssessment: { ...approved, noNewBlockingIssues: false } },
-    { suggestionAssessment: undefined },
-    { repeated: true },
-  ]) {
-    const fixture = contextualReview({ replacement: true, original, text: revised,
-      revisionSuggestion: suggestion, suggestionAssessment: approved, ...overrides })
-    const result = await fixture.run()
-    assert.notEqual(result.suggestionReview?.canSave, true)
-    assert.equal(fixture.receipt, null)
-  }
+test('adoption still refuses to write when the review context changed mid-flight', async () => {
+  const fixture = contextualReview({ replacement: true, original, text: revised,
+    revisionSuggestion: suggestion, issueReceipt: false })
+  const result = await fixture.run()
+  assert.equal(result.reviewStatus, 'incomplete')
+  assert.equal(result.errorCode, 'REVIEW_RECEIPT_FAILED')
 })
 
-test('a chapter flaw the original already had does not veto suggestion adoption', async () => {
-  // The repeated paragraph exists in the original text too: the annotation is
-  // still adoptable even though the whole-chapter report keeps the finding.
-  const repeatedParagraph = '走廊尽头传来一阵脚步声，由远及近，又慢慢远了下去。'
-  const fixture = contextualReview({ replacement: true, repeated: true, originalRepeated: true,
-    original: `${original}\n\n${repeatedParagraph}`, text: `${revised}\n\n${repeatedParagraph}`,
-    revisionSuggestion: suggestion, suggestionAssessment: approved })
+test('plain saved-chapter reviews without adoption still require a passing verdict for a receipt', async () => {
+  const fixture = contextualReview({ replacement: true, blocking: true })
   const result = await fixture.run()
-  assert.deepEqual(result.suggestionReview, { canSave: true, detail: approved.detail })
-  assert.equal(fixture.receipt.p_content_hash, require('node:crypto').createHash('sha256').update(`${revised}\n\n${repeatedParagraph}`).digest('hex'))
-})
-
-test('an introduced blocking finding vetoes adoption with an actionable reason', async () => {
-  const rejected = { applied: true, noNewBlockingIssues: true, detail: '改后段落已落实建议。' }
-  const fixture = contextualReview({ replacement: true, repeated: true, original, text: revised,
-    revisionSuggestion: suggestion, suggestionAssessment: rejected })
-  const result = await fixture.run()
-  assert.equal(result.suggestionReview.canSave, false)
-  assert.equal(result.suggestionReview.detail, '整段正文与前章重复')
+  assert.equal(result.needsRevision, true)
   assert.equal(fixture.receipt, null)
 })
 
@@ -421,7 +400,7 @@ test('suggestion review rejects edits outside the cited paragraph and stale quot
     [{ replacement: false }, 'INVALID_REQUEST'],
   ]) {
     const fixture = contextualReview({ replacement: true, original, text: revised,
-      revisionSuggestion: suggestion, suggestionAssessment: approved, ...overrides })
+      revisionSuggestion: suggestion, ...overrides })
     assert.equal((await fixture.run()).error, code)
     assert.equal(fixture.prompt, '')
     assert.equal(fixture.receipt, null)

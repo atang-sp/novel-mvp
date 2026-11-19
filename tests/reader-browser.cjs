@@ -80,7 +80,6 @@ if (fs.existsSync(localLib)) {
       await delay(300);
       if (passageMode === 'success') reviewMode = 'complete';
       else if (passageMode === 'review-incomplete') reviewMode = 'incomplete';
-      else if (passageMode === 'review-fails') reviewMode = 'needs-revision';
       return { finishReason: 'stop', text: JSON.stringify({
         old: passageMode === 'target-missing' ? '不存在的正文片段' : '草稿片段需要修改。', replacement: '草稿片段已经修复。',
       }) };
@@ -92,7 +91,6 @@ if (fs.existsSync(localLib)) {
     final_score: score, base_score: 100, evaluations: [], feedback, reviewStatus: 'complete', needsRevision: false,
     literaryScores: { prose: 88, continuity: 90, plotProgress: 85 }, plotEvidence: { quote: '正文证据', resolvedPromises: [] },
   });
-  const approvedSuggestion = { canSave: true, detail: '已补充事件起因。' };
   const revisionReceipts = new Set(), reviewInputs = new WeakMap();
   const revisionKey = input => JSON.stringify([input.storyId, input.replacementSegmentId, input.sequence, input.text.trim()]);
   let reviewedWrites = 0;
@@ -101,8 +99,10 @@ if (fs.existsSync(localLib)) {
     if (input?.purpose === 'save' && result.reviewStatus === 'complete' && result.needsRevision === false) {
       result = { ...result, saveReviewReady: true };
     }
+    // Suggestion adoptions are user-approved: a completed review always stamps
+    // the receipt; plain saved-chapter reviews need a passing verdict.
     if (input?.replacementSegmentId && result.reviewStatus === 'complete' &&
-      (input.revisionSuggestion ? result.suggestionReview?.canSave : result.needsRevision === false)) revisionReceipts.add(revisionKey(input));
+      (input.revisionSuggestion || result.needsRevision === false)) revisionReceipts.add(revisionKey(input));
     res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(result));
   };
   const server = http.createServer(async (req, res) => {
@@ -170,11 +170,9 @@ if (fs.existsSync(localLib)) {
         } : reviewPayload(90, '独立点评已返回。'));
         return;
       }
-      const isSuggestion = !!reviewInputs.get(res).revisionSuggestion;
-      sendReview(res, reviewMode === 'complete' ? { ...reviewPayload(), ...(isSuggestion ? { suggestionReview: approvedSuggestion } : {}) }
+      sendReview(res, reviewMode === 'complete' ? reviewPayload()
         : reviewMode === 'needs-revision' ? {
           ...reviewPayload(70, '问题片段需要修改'), needsRevision: true,
-          ...(isSuggestion ? { suggestionReview: { canSave: false, detail: '改后仍未交代事件起因。' } } : {}),
           evaluations: [{ rule: '缺乏铺垫与设定', violated: true, detail: '草稿片段需要修改', deduction: 30 }],
           paragraphComments: [{ paragraph: 1, quote: paragraphQuote, issue: paragraphIssue, suggestion: '补充事件起因', severity: 'major' }],
           requestAdherence: { followed: false, detail: '草稿没有落实具体要求。' },
@@ -569,12 +567,8 @@ if (fs.existsSync(localLib)) {
     await savedAdoptionPage.goto(`http://127.0.0.1:${server.address().port}`);
     await savedAdoptionPage.locator('#critic-toggle-btn').click();
     await savedAdoptionPage.getByRole('button', {name: '一键采纳', exact: true}).waitFor();
-    // Rejecting or incomplete review must retain the original and make no write.
-    passageMode = 'review-fails';
-    await savedAdoptionPage.getByRole('button', {name: '一键采纳', exact: true}).click();
-    await savedAdoptionPage.locator('[data-cr-paragraph="1"]').getByRole('alert').getByText(/改后仍未交代事件起因/).waitFor();
-    assert.equal(reviewedWrites, 0);
-    assert.equal(await savedAdoptionPage.evaluate(() => JSON.parse(localStorage.getItem('chapters'))[1].content), adoptionSource);
+    // An incomplete review must retain the original and make no write; a
+    // completed review saves even when the fresh report keeps findings.
     passageMode = 'review-incomplete';
     await savedAdoptionPage.getByRole('button', {name: '一键采纳', exact: true}).click();
     await savedAdoptionPage.locator('[data-cr-paragraph="1"]').getByRole('alert').getByText(/复核未完成/).waitFor();
@@ -615,7 +609,7 @@ if (fs.existsSync(localLib)) {
     assert.equal(pendingReviews.filter(isAdoptionReview).length,1);
     const [currentAdoption] = pendingReviews.splice(pendingReviews.findIndex(isAdoptionReview),1);
     sendReview(currentAdoption.res, {
-      ...reviewPayload(58, '第二段仍需交代时间。'), needsRevision: true, suggestionReview: approvedSuggestion,
+      ...reviewPayload(58, '第二段仍需交代时间。'), needsRevision: true,
       paragraphComments: [{ paragraph: 2, quote: '后续既定事实', issue: '缺少时间交代', suggestion: '补充日期', severity: 'blocking' }],
     });
     reviewDelay = false;
@@ -624,7 +618,7 @@ if (fs.existsSync(localLib)) {
     assert.equal(await savedAdoptionPage.evaluate(() => JSON.parse(localStorage.getItem('chapters'))[1].content), adoptionUpdated);
     assert.equal(lastReviewText, adoptionUpdated);
     assert.equal(reviewedWrites, 1);
-    assert.equal(passageRequests.length, 7);
+    assert.equal(passageRequests.length, 6);
     await savedAdoptionPage.reload();
     await savedAdoptionPage.locator('#novel-paragraph-1').getByText(/草稿片段已经修复/).waitFor();
     await savedAdoptionPage.close();
