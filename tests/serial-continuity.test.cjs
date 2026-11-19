@@ -151,7 +151,9 @@ test('failed or missing review cannot pass; legal first-person chapter has no de
 
 test('a 100-point model score with false plot evidence cannot pass', () => {
   const result = { final_score: 100, evaluations: [], feedback: '好', literaryScores: { prose: 100, continuity: 100, plotProgress: 100 }, plotEvidence: { quote: '已经兑现所有承诺', resolvedPromises: [] } }
-  assert.throws(() => validateEvalEvidence(result, '我核对了凭证。'), /Plot evidence quote not found in source/)
+  // An unverifiable plot quote blanks out instead of throwing; the route then
+  // reports the missing progression, so the review still cannot pass.
+  assert.equal(validateEvalEvidence(result, '我核对了凭证。').plotEvidence.quote, '')
   assert.equal(checkNeedsRevision({ ...result, plotEvidence: undefined }), true)
   const valid = { ...result, plotEvidence: { quote: '我核对了凭证', resolvedPromises: [] } }
   assert.equal(validateEvalEvidence(valid, '我核对了凭证。').final_score, 100)
@@ -161,7 +163,8 @@ test('a 100-point model score with false plot evidence cannot pass', () => {
   const mistakenName = { ...valid, plotEvidence: { quote: '许建国说：“华维那笔，我们回去做笔迹鉴定，结果出来再联系你。”', resolvedPromises: [] } }
   const actualText = '许建华说：“华维那笔，我们回去做笔迹鉴定，结果出来再联系你。”'
   assert.equal(validateEvalEvidence(mistakenName, actualText).plotEvidence.quote, '华维那笔，我们回去做笔迹鉴定，结果出来再联系你')
-  assert.throws(() => validateEvalEvidence({ ...valid, plotEvidence: { quote: '我核对了凭证', resolvedPromises: [], localArcPayoffQuote: '并未出现的目标兑现' } }, '我核对了凭证。'), /Incomplete evaluation evidence/)
+  // An unfindable arc payoff drops instead of failing the review.
+  assert.equal(validateEvalEvidence({ ...valid, plotEvidence: { quote: '我核对了凭证', resolvedPromises: [], localArcPayoffQuote: '并未出现的目标兑现' } }, '我核对了凭证。').plotEvidence.localArcPayoffQuote, undefined)
 })
 
 test('paragraph comments point to a quote in the numbered paragraph; unverifiable ones drop', () => {
@@ -212,15 +215,29 @@ test('serial chapter review requires exact evidence for the goal, every beat, an
   const issues = missingPlanEvidenceIssues(plan, checked.planEvidence)
   assert.deepEqual(issues.map(issue => issue.detail), [plan.objective, plan.beats[1]].map(item => `本章计划缺少完成证据：${item}`))
   assert.equal(checkNeedsRevision({ ...checked, reviewStatus: 'complete', continuityIssues: issues }), true)
+  // A dropped or paraphrased entry reports its plan item as unfulfilled
+  // instead of failing the review; only exact-text entries carry quotes.
   const missing = structuredClone(result)
   missing.planEvidence.beats.pop()
-  assert.throws(() => validateEvalEvidence(missing, content, plan), /Incomplete chapter plan evidence/)
+  const healedMissing = validateEvalEvidence(missing, content, plan)
+  assert.deepEqual(healedMissing.planEvidence.beats[1], { beat: plan.beats[1], quote: '' })
   const fabricated = structuredClone(result)
   fabricated.planEvidence.requiredPayoffs[0].quote = 'The report was filed.'
-  assert.throws(() => validateEvalEvidence(fabricated, content, plan), /Incomplete chapter plan evidence/)
+  const healedFabricated = validateEvalEvidence(fabricated, content, plan)
+  assert.equal(healedFabricated.planEvidence.requiredPayoffs[0].quote, '')
+  const paraphrased = structuredClone(result)
+  paraphrased.planEvidence.beats[0] = { beat: 'find the ledger in the vault', quote: 'I found the signed ledger' }
+  const healedParaphrased = validateEvalEvidence(paraphrased, content, plan)
+  assert.deepEqual(healedParaphrased.planEvidence.beats[0], { beat: plan.beats[0], quote: '' })
+  // A reordered but exact entry still carries its own verified quote.
+  const reordered = structuredClone(result)
+  reordered.planEvidence.beats.reverse()
+  const healedReordered = validateEvalEvidence(reordered, content, plan)
+  assert.deepEqual(healedReordered.planEvidence.beats.map(item => item.quote),
+    ['I found the signed ledger', 'I matched the entries against the bank copy'])
   const whitespace = structuredClone(result)
   whitespace.planEvidence.objectiveQuote = ' '
-  assert.throws(() => validateEvalEvidence(whitespace, content, plan), /Incomplete chapter plan evidence/)
+  assert.equal(validateEvalEvidence(whitespace, content, plan).planEvidence.objectiveQuote, '')
   const legacyNonSerial = { ...result, planEvidence: undefined }
   assert.equal(validateEvalEvidence(legacyNonSerial, content).final_score, 100)
 })
@@ -382,7 +399,9 @@ test('evaluation retries invalid evidence once and never accepts an unverified r
   for (const recover of [true, false]) {
     const prompts = []
     let released = 0
-    const invalid = { ...valid, plotEvidence: { quote: '正文不存在的证据', resolvedPromises: [] } }
+    // A structurally broken review (missing literaryScores) still triggers the
+    // correction retry; unverifiable evidence now self-heals instead.
+    const invalid = { ...valid, literaryScores: undefined }
     const { POST } = loadTS('src/app/api/evaluate/route.ts', {
       ai: { Output: require('ai').Output, streamText: options => {
         prompts.push(options.prompt)
@@ -397,7 +416,7 @@ test('evaluation retries invalid evidence once and never accepts an unverified r
     const response = await POST(new Request('http://localhost/api/evaluate', { method: 'POST', body: JSON.stringify({ text: content }) }))
     const result = await response.json()
     assert.equal(prompts.length, 2)
-    assert.match(prompts[1], /Plot evidence quote not found in source/)
+    assert.match(prompts[1], /重试提醒/)
     assert.equal(result.reviewStatus, 'incomplete') // no story context was provided
     assert.equal(result.needsRevision, true)
     assert.equal(result.errorCode, recover ? undefined : 'REVIEW_INVALID_EVIDENCE')

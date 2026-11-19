@@ -288,7 +288,7 @@ export async function POST(request: Request) {
         const fullText = await response.text
         const usage = await response.usage
         const finishReason = await response.finishReason
-        console.info('[ai.evaluate.finish]', { provider: ai.provider, model: ai.modelName, attempt, finishReason, usage, elapsedMs: Date.now() - startedAt })
+        console.info('[ai.evaluate.finish]', { storyId: parsed.data.storyId, sequence: parsed.data.sequence, contentHash: createHash('sha256').update(rawText).digest('hex').slice(0, 16), provider: ai.provider, model: ai.modelName, attempt, finishReason, usage, elapsedMs: Date.now() - startedAt })
         if (finishReason === 'length') {
           failureCode = 'REVIEW_OUTPUT_TRUNCATED'
           throw new Error('Review output token limit reached')
@@ -310,16 +310,17 @@ export async function POST(request: Request) {
           const reviewedRules = new Set(checked.evaluations.map(item => item.rule))
           if (checked.evaluations.length !== EDITORIAL_RULES.length ||
             EDITORIAL_RULES.some(rule => !reviewedRules.has(rule))) throw new Error('Incomplete editorial rules')
-          if (!checked.requestAdherence || !Array.isArray(checked.paragraphComments)) throw new Error('Missing paragraph review')
           modelReview = checked
           break
         } catch (error) {
           const reason = failureCode === 'REVIEW_INVALID_JSON' ? 'Invalid JSON' : error instanceof Error ? error.message : 'Invalid review'
-          console.warn('[eval.validation]', { attempt, code: failureCode })
+          console.warn('[eval.validation]', { attempt, code: failureCode, reason })
           // A second attempt is pointless without a minimum generation budget;
           // keep the first attempt's failure code instead of timing out.
           if (attempt === 2 || request.signal.aborted || reviewDeadline - Date.now() < MIN_GENERATION_MS) throw error
-          correction = `\n\n[上一次评审未通过格式或证据校验]\n失败类别：${reason}。请重新独立检查并输出完整 JSON；逐条核对规则名称、计划条目和段落编号，引文必须从对应正文逐字复制，无法证明的计划项填写空引文。不要编造证据。`
+          // The model cannot see its previous output, so the retry restates the
+          // output contract instead of narrating the failure category.
+          correction = `\n\n[重试提醒] 重新独立生成完整 JSON 并逐项自查：五条规则齐全，violated 与扣分匹配；planEvidence 按计划原文逐字列出每个节拍与回收点，无法证明的引文填空字符串；所有引文逐字复制正文，不得编造；resolvedPromises 只列已兑现且能逐字引证的承诺。`
         }
       } finally {
         clearTimeout(attemptTimer)
