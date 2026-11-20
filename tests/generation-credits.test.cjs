@@ -86,7 +86,11 @@ test('the existing worker retries a pending refund without running a memory job'
     const calls = []
     const admin = {
       from: () => ({ select: () => { let status = ''; const query = { eq: (key, value) => { if (key === 'status') status = value; return query }, lt: () => query, limit: async () => ({ data: status === 'refund_pending' ? [{ id: requestId }] : [] }) }; return query } }),
-      rpc: async (name, args) => { calls.push({ name, args }); return { data: name === 'claim_memory_job' ? [] : 'refunded', error: null } },
+      rpc: (name, args) => {
+        calls.push({ name, args })
+        const response = Promise.resolve({ data: name === 'claim_memory_job' ? [] : 'refunded', error: null })
+        return Object.assign(response, { abortSignal: () => response })
+      },
     }
     const worker = loadTS('src/app/api/internal/memory-jobs/route.ts', {
       '@/lib/supabase-admin': { getSupabaseAdmin: () => admin },

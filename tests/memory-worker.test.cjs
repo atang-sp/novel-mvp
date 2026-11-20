@@ -3,7 +3,7 @@ const assert = require('node:assert/strict')
 const loadTS = require('./load-ts.cjs')
 const { initialSerialState } = loadTS('src/lib/serial-continuity.ts')
 
-function workerFixture(delta, { finishReason = 'stop' } = {}) {
+function workerFixture(delta, { finishReason = 'stop', attempts = 1, onExtract } = {}) {
   const plans = Array.from({ length: 5 }, (_, index) => ({ chapter: index + 1, objective: `目标${index + 1}`, beats: ['核对凭证'], requiredPayoffs: [] }))
   const state = initialSerialState('first', '林晚', '完成书面更正', plans)
   state.lastReviewedChapter = 1
@@ -11,7 +11,7 @@ function workerFixture(delta, { finishReason = 'stop' } = {}) {
   const story = { premise: '数据事故', long_term_outline: '旧大纲：原始数据已经封存', last_memory_sequence: 1, settings: { serialState: state }, review_context_version: 7 }
   const segment = { id: 'segment-2', sequence: 2, content: '我找到了新的原始凭证，沈见微当面签收。' }
   const lore = [{ name: '沈见微', aliases: [], category: 'character', content: '谨慎的负责人', entity_state: {} }]
-  const job = { id: 'job-2', story_id: 'story-1', segment_id: segment.id, sequence: 2, attempts: 1, last_error: null, locked_at: '2026-11-16T01:00:00.123456+00:00' }
+  const job = { id: 'job-2', story_id: 'story-1', segment_id: segment.id, sequence: 2, attempts, last_error: null, locked_at: '2026-11-16T01:00:00.123456+00:00' }
   let prompt = ''
   let commit = null
   let retry = null
@@ -21,7 +21,7 @@ function workerFixture(delta, { finishReason = 'stop' } = {}) {
   const wakes = []
   const queries = []
   const admin = {
-    rpc: async (name, args) => {
+    rpc: (name, args) => ({ abortSignal: async () => {
       if (name === 'claim_memory_job') {
         claimCalls++
         return claimCalls === 1 ? { data: [job], error: null } : { data: [], error: null }
@@ -30,12 +30,13 @@ function workerFixture(delta, { finishReason = 'stop' } = {}) {
       if (name === 'wake_memory_worker_if_runnable') { wakes.push(name); return { data: null, error: null } }
       if (name === 'refund_reserved_generation' || name === 'settle_generation') return { data: null, error: null }
       throw new Error(`Unexpected RPC ${name}`)
-    },
+    } }),
     from: table => {
       const filters = {}
       const trace = { table, filters }
       queries.push(trace)
       const query = {
+        abortSignal() { return this },
         select(columns) { trace.columns = columns; return this }, eq(key, value) { filters[key] = value; return this },
         neq(key, value) { trace.exclude = [key, value]; return this }, or(value) { trace.or = value; return this },
         lt() { return this }, order() { return this }, limit(value) { trace.limit = value; return this },
@@ -50,17 +51,18 @@ function workerFixture(delta, { finishReason = 'stop' } = {}) {
     },
   }
   const { POST } = loadTS('src/app/api/internal/memory-jobs/route.ts', {
-    ai: { generateText: async ({ prompt: text }) => {
+    ai: { generateText: async ({ prompt: text, maxOutputTokens }) => {
       prompt = text
       const response = Array.isArray(delta) ? delta[Math.min(extractionCalls, delta.length - 1)] : delta
       extractionCalls++
+      onExtract?.(maxOutputTokens)
       if (response instanceof Error) throw response
       return { text: typeof response === 'string' ? response : JSON.stringify(response), finishReason }
     } },
     '@/lib/supabase-admin': { getSupabaseAdmin: () => admin },
     '@/lib/ai-provider': { getAiModel: async () => ({ model: {} }) },
   })
-  return { POST, state, story, lore, queries, get prompt() { return prompt }, get commit() { return commit }, get retry() { return retry }, get extractionCalls() { return extractionCalls }, get retryFilters() { return retryFilters }, wakes }
+  return { POST, state, story, lore, queries, get prompt() { return prompt }, get commit() { return commit }, get retry() { return retry }, get extractionCalls() { return extractionCalls }, get claimCalls() { return claimCalls }, get retryFilters() { return retryFilters }, wakes }
 }
 
 async function runWorker(fixture) {
@@ -215,6 +217,53 @@ test('invalid JSON gets one bounded repair, then returns to the durable retry qu
   assert.equal(fixture.retry.status, 'retry')
 })
 
+test('worker accepts more than eight evidenced facts without re-extracting', async () => {
+  const facts = Array.from({ length: 9 }, (_, index) => ({
+    key: `event-${index}`, value: `凭证记录 ${index}`, evidence: { chapter: 2, quote: '新的原始凭证' },
+  }))
+  const fixture = workerFixture({ facts })
+  assert.equal((await runWorker(fixture)).status, 200)
+  assert.equal(fixture.extractionCalls, 1)
+  const state = fixture.commit.p_lore_cards.find(item => item.name === '全书连续性档案').entity_state
+  assert.ok(state.facts.some(fact => fact.key === 'event-8'))
+})
+
+test('quoted resolution strings are normalized and checked against the saved chapter', async () => {
+  const verified = { id: 'verified', dueChapter: 3, description: '让沈见微签收原始凭证',
+    evidence: { chapter: 1, quote: '承诺交付凭证' } }
+  const unsupported = { ...verified, id: 'unsupported', description: '向监察员提交报告' }
+  const fixture = workerFixture({ promises: [
+    { ...verified, resolvedBy: '沈见微当面签收' },
+    { ...unsupported, resolvedBy: '监察员已经收到了报告' },
+  ] })
+  fixture.state.promises.push(verified, unsupported)
+  assert.equal((await runWorker(fixture)).status, 200)
+  assert.equal(fixture.extractionCalls, 1)
+  const state = fixture.commit.p_lore_cards.find(item => item.name === '全书连续性档案').entity_state
+  assert.deepEqual(state.promises.find(promise => promise.id === 'verified').resolvedBy,
+    { chapter: 2, quote: '沈见微当面签收' })
+  assert.equal(state.promises.find(promise => promise.id === 'unsupported').resolvedBy, undefined)
+})
+
+test('a slow job hands remaining work to a fresh invocation', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 0 })
+  const fixture = workerFixture({}, { onExtract: () => t.mock.timers.tick(40_000) })
+  assert.equal((await runWorker(fixture)).status, 200)
+  assert.equal(fixture.claimCalls, 1)
+  assert.equal(fixture.wakes.length, 1)
+})
+
+test('a late schema error leaves time to record a durable retry', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 0 })
+  const fixture = workerFixture({ facts: [{ key: 'date', value: '日期', evidence: { chapter: 'wrong', quote: '新的原始凭证' } }] },
+    { onExtract: () => t.mock.timers.tick(85_000) })
+  assert.equal((await runWorker(fixture)).status, 500)
+  assert.equal(fixture.extractionCalls, 1)
+  assert.equal(fixture.claimCalls, 1)
+  assert.equal(fixture.retry.status, 'retry')
+  assert.equal(fixture.wakes.length, 1)
+})
+
 test('provider failures use durable backoff without an immediate extra model request', async () => {
   const fixture = workerFixture(new Error('Provider unavailable'))
   const response = await runWorker(fixture)
@@ -259,6 +308,15 @@ test('worker keeps long book history in the snapshot without rewriting its fact 
   const saved = fixture.commit.p_lore_cards[0].entity_state
   assert.equal(saved.facts.length, 3001)
   assert.equal(saved.unresolved.length, 3000)
+})
+
+test('a durable retry can use more output tokens than the first attempt', async () => {
+  const limits = []
+  for (const attempts of [1, 2]) {
+    const fixture = workerFixture({}, { attempts, onExtract: limit => limits.push(limit) })
+    assert.equal((await runWorker(fixture)).status, 200)
+  }
+  assert.deepEqual(limits, [3000, 5000])
 })
 
 test('worker never commits truncated extraction even if its JSON happens to parse', async () => {

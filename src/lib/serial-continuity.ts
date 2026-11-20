@@ -87,15 +87,17 @@ export function isReviewedShareReady(rawState: unknown, lastMemorySequence: numb
     (lastChapter < parsed.data.localArc.dueChapter || !!parsed.data.localArc.resolvedBy)
 }
 
+// Counts in the extraction prompt are guidance. The model output token limit
+// bounds the payload, while the evidence checks decide which entries to keep.
 export const SerialDeltaSchema = z.object({
-  characters: z.array(character).max(6).default([]),
-  facts: z.array(fact).max(8).default([]),
-  timeline: z.array(fact).max(6).default([]),
-  promises: z.array(promise).max(6).default([]),
-  unresolved: z.array(fact).max(6).default([]),
-  resolvedThreads: z.array(z.object({ key: z.string().min(1), resolvedBy: evidence })).max(30).default([]),
+  characters: z.array(character).default([]),
+  facts: z.array(fact).default([]),
+  timeline: z.array(fact).default([]),
+  promises: z.array(promise).default([]),
+  unresolved: z.array(fact).default([]),
+  resolvedThreads: z.array(z.object({ key: z.string().min(1), resolvedBy: evidence })).default([]),
   localArcResolvedBy: evidence.nullable().optional(),
-  futurePlans: z.array(ChapterPlanSchema).max(5).default([]),
+  futurePlans: z.array(ChapterPlanSchema).default([]),
 })
 export type SerialDelta = z.infer<typeof SerialDeltaSchema>
 
@@ -247,7 +249,7 @@ export function parseJsonObject(raw: string): unknown {
   }
 }
 
-export function normalizeSerialDeltaShape(raw: unknown): unknown {
+export function normalizeSerialDeltaShape(raw: unknown, chapter: number): unknown {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw
   const result = { ...raw } as Record<string, unknown>
   for (const key of ['characters', 'facts', 'timeline', 'promises', 'unresolved', 'resolvedThreads', 'futurePlans']) {
@@ -263,17 +265,22 @@ export function normalizeSerialDeltaShape(raw: unknown): unknown {
     const arr = result[key]
     if (Array.isArray(arr)) result[key] = arr.filter(hasEvidence)
   }
-  const promises = result.promises
-  if (Array.isArray(promises)) {
-    result.promises = promises.filter(hasEvidence).map((item: unknown) => {
-      if (item && typeof item === 'object' && 'resolvedBy' in item && (item as Record<string, unknown>).resolvedBy === null) {
-        const rest = { ...item as Record<string, unknown> }
-        delete rest.resolvedBy
-        return rest
-      }
-      return item
-    })
+  // Some models return just the quote for resolution evidence. The same
+  // source checks still verify it against the current chapter before merging.
+  const resolutionEvidence = (value: unknown) => {
+    if (typeof value !== 'string') return value
+    const quote = value.trim()
+    return quote.length > 0 && quote.length <= 300 ? { chapter, quote } : value
   }
+  const normalizeResolution = (item: unknown) => {
+    if (!item || typeof item !== 'object' || !('resolvedBy' in item)) return item
+    const { resolvedBy, ...rest } = item
+    return { ...rest, resolvedBy: resolutionEvidence(resolvedBy) }
+  }
+  if (Array.isArray(result.promises)) result.promises = result.promises.filter(hasEvidence).map(item =>
+    normalizeResolution(item.resolvedBy === null ? { ...item, resolvedBy: undefined } : item))
+  if (Array.isArray(result.resolvedThreads)) result.resolvedThreads = result.resolvedThreads.map(normalizeResolution)
+  result.localArcResolvedBy = resolutionEvidence(result.localArcResolvedBy)
   return result
 }
 

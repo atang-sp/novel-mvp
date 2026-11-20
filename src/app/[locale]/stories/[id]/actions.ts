@@ -206,26 +206,14 @@ export async function wakeStuckMemoryJob(storyId: string, sequence: number) {
   const { data: story } = await supabase.from('stories').select('last_memory_sequence').eq('id', storyId).eq('user_id', user.id).single()
   if (!story) throw new Error('小说不存在或无权访问。')
   if (story.last_memory_sequence >= sequence) return { status: 'complete' as const }
-  const admin = getSupabaseAdmin()
-  const { data: job } = await admin.from('memory_jobs').select('id, status, locked_at, attempts')
-    .eq('story_id', storyId).lte('sequence', sequence)
-    .in('status', ['running', 'queued', 'retry', 'failed'])
-    .order('sequence').limit(1).maybeSingle()
-  if (!job) { await wakeMemoryWorker(); return { status: 'pending' as const } }
-  if (job.status === 'failed') {
-    await admin.from('memory_jobs').update({
-      status: 'retry', attempts: 0, locked_at: null, last_error: null,
-      next_attempt_at: new Date().toISOString(), updated_at: new Date().toISOString(),
-    }).eq('id', job.id).eq('status', 'failed')
-  } else if (job.status === 'running' && job.locked_at && Date.now() - new Date(job.locked_at).getTime() > 3 * 60 * 1000) {
-    const nextStatus = Number(job.attempts) >= 5 ? 'failed' : 'retry'
-    await admin.from('memory_jobs').update({
-      status: nextStatus, locked_at: null, last_error: 'Reclaimed by user wake',
-      next_attempt_at: new Date().toISOString(), updated_at: new Date().toISOString(),
-    }).eq('id', job.id).eq('status', 'running').eq('locked_at', job.locked_at)
-    if (nextStatus === 'failed') return { status: 'failed' as const }
-  }
-  await wakeMemoryWorker()
+  const { data: job, error: jobError } = await supabase.from('memory_jobs').select('sequence, status')
+    .eq('story_id', storyId).eq('sequence', story.last_memory_sequence + 1).maybeSingle()
+  if (jobError) throw new Error('暂时无法读取记忆任务。')
+  if (job?.status === 'failed') return { status: 'failed' as const, failedSequence: job.sequence }
+
+  // The worker reclaims expired leases atomically and preserves live backoffs.
+  const { data: requestId, error } = await getSupabaseAdmin().rpc('invoke_memory_worker').abortSignal(AbortSignal.timeout(3000))
+  if (error || requestId == null) throw new Error('暂时无法唤醒记忆任务。')
   return { status: 'pending' as const }
 }
 

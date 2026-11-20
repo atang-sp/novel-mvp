@@ -1,16 +1,12 @@
 import { z } from 'zod'
 import { createClient } from '@/utils/supabase/server'
-import { getSupabaseAdmin } from '@/lib/supabase-admin'
 
 export const runtime = 'nodejs'
 const noStore = { 'Cache-Control': 'no-store' }
-// A job the worker has left untouched this long will not recover on its own, so
-// the reader offers a skip instead of an unbounded "pending" spinner.
-const STUCK_THRESHOLD_MS = 3 * 60 * 1000
-// Backoff grows from seconds to tens of minutes across five attempts. Once a
-// retry's next_attempt_at is this far in the past it has been abandoned by the
-// worker and can never become runnable again.
-const ABANDONED_BACKOFF_MS = 10 * 60 * 1000
+// Allow the worker's 150-second claim lease and the minute-by-minute scheduler
+// time to recover before offering manual recovery.
+const STALE_CLAIM_MS = 3 * 60 * 1000
+const OVERDUE_JOB_MS = 3 * 60 * 1000
 
 const statusSchema = z.object({ storyId: z.string().uuid(), sequence: z.number().int().positive() })
 
@@ -37,29 +33,33 @@ export async function GET(request: Request) {
   if (segmentError) return Response.json({ error: 'MEMORY_STATUS_UNAVAILABLE' }, { status: 503, headers: noStore })
   if (!segment) return Response.json({ error: 'CHAPTER_NOT_SAVED' }, { status: 404, headers: noStore })
   if (story.last_memory_sequence >= sequence) return Response.json({ status: 'complete' }, { headers: noStore })
-  const { data: failed, error: jobError } = await supabase.from('memory_jobs').select('sequence').eq('story_id', storyId)
-    .lte('sequence', sequence).eq('status', 'failed').order('sequence').limit(1).maybeSingle()
+  const cursor = story.last_memory_sequence
+  const { data: jobs, error: jobError } = await supabase.from('memory_jobs')
+    .select('sequence, status, attempts, locked_at, next_attempt_at, updated_at').eq('story_id', storyId)
+    .in('sequence', [cursor, cursor + 1])
   if (jobError) return Response.json({ error: 'MEMORY_STATUS_UNAVAILABLE' }, { status: 503, headers: noStore })
-  if (failed) return Response.json({ status: 'failed', failedSequence: failed.sequence }, { headers: noStore })
-  try {
-    const admin = getSupabaseAdmin()
-    const { data: stuck, error: stuckError } = await admin.from('memory_jobs').select('sequence, status, locked_at, next_attempt_at').eq('story_id', storyId)
-      .lte('sequence', sequence).in('status', ['queued', 'retry', 'running']).order('sequence').limit(1).maybeSingle()
-    if (stuckError) console.error('[memory.status.stuck]', stuckError.message)
-    if (stuck) {
-      const { sequence: stuckSequence, status, locked_at, next_attempt_at } = stuck
-      const nextRun = next_attempt_at ? new Date(next_attempt_at).getTime() : 0
-      // Only consider a retry abandoned once its own backoff has elapsed and
-      // still nobody picked it up. A future next_attempt_at is a live backoff.
-      const abandoned = status !== 'running' && nextRun > 0 && Date.now() - nextRun > ABANDONED_BACKOFF_MS
-      const stuckRunning = status === 'running' && !!locked_at && Date.now() - new Date(locked_at).getTime() > STUCK_THRESHOLD_MS
-      // Only report the pending chapter itself; later chapters wait their turn.
-      if (stuckSequence === sequence && (abandoned || stuckRunning)) {
-        return Response.json({ status: 'stuck', stuckSequence }, { headers: noStore })
-      }
-    }
-  } catch { /* Fall through to pending if admin is unavailable. */ }
-  return Response.json({ status: 'pending' }, { headers: noStore })
+  const job = jobs.find(item => item.sequence === cursor + 1)
+  if (job?.status === 'failed') {
+    return Response.json({ status: 'failed', failedSequence: job.sequence }, { headers: noStore })
+  }
+  if (!job || job.status === 'succeeded') {
+    // A commit may have advanced the cursor since the story was read.
+    return Response.json({ status: 'pending' }, { headers: noStore })
+  }
+
+  // Rebuild jobs share an enqueue timestamp. The next one only becomes
+  // eligible once the previous chapter commits.
+  const predecessor = jobs.find(item => item.sequence === cursor && item.status === 'succeeded')
+  const eligibleAt = Math.max(Date.parse(job.next_attempt_at), predecessor ? Date.parse(predecessor.updated_at) : 0)
+  const now = Date.now()
+  const stuck = job.status === 'running'
+    ? now - Date.parse(job.locked_at) > STALE_CLAIM_MS
+    : now - eligibleAt > OVERDUE_JOB_MS
+  const jobStatus = job.status === 'retry' && job.attempts === 0 ? 'queued' : job.status
+  const progress = { pendingSequence: job.sequence, jobStatus }
+  return Response.json(stuck
+    ? { status: 'stuck', stuckSequence: job.sequence, ...progress }
+    : { status: 'pending', ...progress }, { headers: noStore })
 }
 
 export async function POST(request: Request) {

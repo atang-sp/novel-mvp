@@ -20,9 +20,10 @@ if (fs.existsSync(localLib)) {
     import React from 'react'; import {createRoot} from 'react-dom/client';
     import Reader from './src/app/[locale]/stories/[id]/ReaderClient';
     import RefreshPageButton from './src/components/RefreshPageButton';
+    const memoryParam = new URL(location.href).searchParams.get('memory');
     const initial=JSON.parse(localStorage.getItem('chapters') || '[{"id":"one","sequence":1,"content":"第一章正文。"},{"id":"two","sequence":2,"content":"第二章正文。"}]');
     localStorage.setItem('chapters',JSON.stringify(initial));
-    createRoot(document.getElementById('root')).render(<><RefreshPageButton /><Reader storyId="00000000-0000-4000-8000-000000000001" title="测试小说" initialSegments={initial} premise="两位成年朋友在雨夜重逢。" initAutoStart={false} initialMemoryUpdate={['failed','prior'].includes(new URL(location.href).searchParams.get('memory')) ? {sequence:2,status:'failed',failedSequence:new URL(location.href).searchParams.get('memory') === 'prior' ? 1 : 2} : null} initialIsPublic={localStorage.getItem('public') === 'true'} initialChapter={Number(new URL(location.href).searchParams.get('chapter')) || undefined}/></>);
+    createRoot(document.getElementById('root')).render(<><RefreshPageButton /><Reader storyId="00000000-0000-4000-8000-000000000001" title="测试小说" initialSegments={initial} premise="两位成年朋友在雨夜重逢。" initAutoStart={false} initialMemoryUpdate={memoryParam === 'pending' ? {sequence:2,status:'pending'} : ['failed','prior'].includes(memoryParam) ? {sequence:2,status:'failed',failedSequence:memoryParam === 'prior' ? 1 : 2} : null} initialIsPublic={localStorage.getItem('public') === 'true'} initialChapter={Number(new URL(location.href).searchParams.get('chapter')) || undefined}/></>);
   `, loader: 'tsx', resolveDir: root }, bundle: true, write: false, format: 'iife', jsx: 'automatic', alias: { '@': root + '/src' }, define: { 'process.env.NEXT_PUBLIC_SUPABASE_URL': '"http://127.0.0.1:54321"', 'process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY': '"test-key"' }, plugins: [browserIntlFixture(), { name: 'mock-save', setup(build) {
     build.onResolve({ filter: /actions$/ }, args => (args.importer.endsWith('ReaderClient.tsx') || args.importer.endsWith('StoryShareModal.tsx')) ? { path: 'save', namespace: 'fixture' } : undefined);
     build.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({ loader: 'js', contents: `
@@ -489,6 +490,23 @@ if (fs.existsSync(localLib)) {
     priorMemoryPending = false;
     await priorFailurePage.getByRole('button', { name: '接着写本章', exact: true }).first().waitFor({ timeout: 10000 });
     await priorFailurePage.close();
+
+    const rebuildingPage = await browser.newPage();
+    let progress = { status: 'pending', pendingSequence: 1, jobStatus: 'running' };
+    await rebuildingPage.route('**/api/memory?**', route => route.fulfill({ json: progress }));
+    await rebuildingPage.goto(`http://127.0.0.1:${server.address().port}?memory=pending`);
+    await rebuildingPage.getByText('正在更新第 1 章，共 2 章。', {exact: true}).waitFor();
+    await rebuildingPage.evaluate(() => {
+      const now = Date.now.bind(Date);
+      Date.now = () => now() + 4 * 60 * 1000;
+    });
+    progress = { status: 'pending', pendingSequence: 2, jobStatus: 'running' };
+    await rebuildingPage.getByText('正在更新第 2 章，共 2 章。', {exact: true}).waitFor();
+    assert.equal(await rebuildingPage.getByText('记忆更新似乎卡住了', {exact: true}).count(), 0);
+    progress = { status: 'stuck', stuckSequence: 2, pendingSequence: 2, jobStatus: 'running' };
+    await rebuildingPage.getByText('更新停在第 2 章。', {exact: true}).waitFor();
+    assert.equal(await rebuildingPage.getByRole('button', {name: '强制跳过', exact: true}).count(), 0);
+    await rebuildingPage.close();
 
     const recoveredPage = await browser.newPage();
     await recoveredPage.addInitScript(() => localStorage.setItem('novel-draft:00000000-0000-4000-8000-000000000001', JSON.stringify({

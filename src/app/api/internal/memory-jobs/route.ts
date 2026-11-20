@@ -10,11 +10,16 @@ import { ZodError } from 'zod'
 export const runtime = 'nodejs'
 export const maxDuration = 120
 
-const LOOP_BUDGET_MS = 80_000
+// Leave time below the 120-second function limit to persist a retry and wake
+// the next invocation, even when a later job exhausts the extraction budget.
+const EXTRACTION_DEADLINE_MS = 105_000
+const MIN_NEXT_JOB_MS = 75_000
+const MIN_REPAIR_MS = 25_000
+const WORKER_RPC_TIMEOUT_MS = 3000
 
 async function wakeWorkerForNextJob(admin: ReturnType<typeof getSupabaseAdmin>) {
   try {
-    const { error } = await admin.rpc('wake_memory_worker_if_runnable')
+    const { error } = await admin.rpc('wake_memory_worker_if_runnable').abortSignal(AbortSignal.timeout(WORKER_RPC_TIMEOUT_MS))
     if (error) console.error('[memory.worker.wake]', error.message)
   } catch (error) {
     console.error('[memory.worker.wake]', error instanceof Error ? error.message : 'unknown')
@@ -79,7 +84,7 @@ function tryRepairJson(raw: string): unknown | null {
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 async function processOneJob(admin: ReturnType<typeof getSupabaseAdmin>, job: any, invocationStart: number) {
   const jobStart = Date.now()
-  const extractionSignal = AbortSignal.timeout(100000)
+  const extractionDeadline = invocationStart + EXTRACTION_DEADLINE_MS
   let phase = 'source'
   console.info('[memory.job.started]', { jobId: job.id, sequence: job.sequence, attempt: job.attempts, offsetMs: jobStart - invocationStart })
 
@@ -116,20 +121,23 @@ async function processOneJob(admin: ReturnType<typeof getSupabaseAdmin>, job: an
     let lastRawText = ''
     const extractDelta = async (repairError?: Error) => {
       const callStartedAt = Date.now()
+      const remainingMs = extractionDeadline - callStartedAt
+      if (remainingMs <= 0) throw new Error('Memory extraction ran out of time')
       const callPrompt = repairError ? `${prompt}\n[JSON 格式校验失败，请重新提取一次]\n${repairError.message.slice(0, 2000)}\n每个新增或更新条目必须包含规定的 evidence 对象，quote 必须来自本章正文；未变化的旧条目不要重复输出。` : prompt
       const extraction = await throttledGenerateText({
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         model: provider.model as any,
         system: '你是小说事实编辑。仅输出本章变化的精简 JSON，不要解释或 Markdown。旧事实由程序保留，不得重复输出全书记忆；只提取有正文证据的新增事实和状态变化。',
         prompt: callPrompt,
-        abortSignal: extractionSignal,
-        maxOutputTokens: 3000,
+        abortSignal: AbortSignal.timeout(remainingMs),
+        // If the first response was truncated, the queued retry has room to finish.
+        maxOutputTokens: job.attempts > 1 ? 5000 : 3000,
         maxRetries: 1,
-      })
+      }, remainingMs)
       lastRawText = extraction.text
       console.info('[ai.memory.finish]', { jobId: job.id, provider: provider.provider, model: provider.modelName, repair: !!repairError, elapsedMs: Date.now() - extractionStartedAt, durationMs: Date.now() - callStartedAt, promptChars: callPrompt.length, outputChars: extraction.text.length, finishReason: extraction.finishReason, usage: extraction.usage })
       if (extraction.finishReason === 'length') throw new Error('Memory extraction output truncated; return only concise chapter changes')
-      return SerialDeltaSchema.parse(normalizeSerialDeltaShape(parseJsonObject(extraction.text)))
+      return SerialDeltaSchema.parse(normalizeSerialDeltaShape(parseJsonObject(extraction.text), segment.sequence))
     }
     let parsedDelta
     try {
@@ -141,14 +149,14 @@ async function processOneJob(admin: ReturnType<typeof getSupabaseAdmin>, job: an
           const repaired = tryRepairJson(lastRawText)
           if (repaired) {
             try {
-              parsedDelta = SerialDeltaSchema.parse(normalizeSerialDeltaShape(repaired))
+              parsedDelta = SerialDeltaSchema.parse(normalizeSerialDeltaShape(repaired, segment.sequence))
               console.info('[memory.extraction.json-repaired]', { jobId: job.id })
             } catch { /* programmatic repair didn't produce valid schema, fall through */ }
           }
         }
         // Fall back to AI re-extraction if still no valid delta and we have budget
         if (!parsedDelta) {
-          if (Date.now() - invocationStart > LOOP_BUDGET_MS) throw error
+          if (extractionDeadline - Date.now() < MIN_REPAIR_MS) throw error
           console.warn('[memory.extraction.repair]', { jobId: job.id, elapsedMs: Date.now() - invocationStart })
           parsedDelta = await extractDelta(error instanceof Error ? error : new Error(String(error)))
         }
@@ -186,7 +194,7 @@ async function processOneJob(admin: ReturnType<typeof getSupabaseAdmin>, job: an
       p_claimed_at: job.locked_at,
       p_content_hash: createHash('sha256').update(segment.content).digest('hex'),
       p_context_version: story.review_context_version,
-    })
+    }).abortSignal(AbortSignal.timeout(5000))
     if (commitError) throw new Error(`Atomic commit failed: ${commitError.message}`)
     console.info('[memory.job.completed]', { jobId: job.id, sourceMs: extractionStartedAt - jobStart, extractionMs, mergeMs: commitStartedAt - validationStartedAt, commitMs: Date.now() - commitStartedAt, totalMs: Date.now() - jobStart, cardWrites: loreCards.length })
     return true
@@ -205,6 +213,7 @@ async function processOneJob(admin: ReturnType<typeof getSupabaseAdmin>, job: an
       status: terminal ? 'failed' : 'retry', locked_at: null, last_error: message,
       next_attempt_at: new Date(Date.now() + delaySeconds * 1000).toISOString(), updated_at: new Date().toISOString(),
     }).eq('id', job.id).eq('status', 'running').eq('locked_at', job.locked_at)
+      .abortSignal(AbortSignal.timeout(5000))
     if (retryError) console.error('[memory.retry.failed]', { jobId: job.id, error: retryError.message })
     console.error('[memory.job.failed]', { jobId: job.id, attempt: job.attempts, phase, totalMs: Date.now() - jobStart, retryDelaySeconds: terminal ? null : delaySeconds, terminal, error: message })
     return false
@@ -220,12 +229,15 @@ export async function POST(request: Request) {
 
   // Run credit reconciliation in parallel with the first job claim
   const reconcilePromise = reconcileCredits(admin)
-  const { data: firstJobs, error: claimError } = await admin.rpc('claim_memory_job')
-  if (claimError) { await reconcilePromise; return Response.json({ error: 'CLAIM_FAILED' }, { status: 500 }) }
-  await reconcilePromise
+  const { data: firstJobs, error: claimError } = await admin.rpc('claim_memory_job').abortSignal(AbortSignal.timeout(WORKER_RPC_TIMEOUT_MS))
+  if (claimError) {
+    console.error('[memory.claim.failed]', claimError.message)
+    await reconcilePromise
+    return Response.json({ error: 'CLAIM_FAILED' }, { status: 500 })
+  }
 
   let job = firstJobs?.[0]
-  if (!job) return Response.json({ processed: 0 })
+  if (!job) { await reconcilePromise; return Response.json({ processed: 0 }) }
 
   let processed = 0
   let failed = 0
@@ -234,14 +246,13 @@ export async function POST(request: Request) {
     processed++
     if (!ok) failed++
 
-    // Check if we have budget for another job
-    if (Date.now() - startedAt > LOOP_BUDGET_MS) break
-    const { data: nextJobs, error: nextError } = await admin.rpc('claim_memory_job')
-    if (nextError || !nextJobs?.[0]) break
-    job = nextJobs[0]
+    if (startedAt + EXTRACTION_DEADLINE_MS - Date.now() < MIN_NEXT_JOB_MS + WORKER_RPC_TIMEOUT_MS) break
+    const { data: nextJobs, error: nextError } = await admin.rpc('claim_memory_job').abortSignal(AbortSignal.timeout(WORKER_RPC_TIMEOUT_MS))
+    if (nextError) console.error('[memory.claim.failed]', nextError.message)
+    job = nextJobs?.[0]
   }
 
-  await wakeWorkerForNextJob(admin)
+  await Promise.all([reconcilePromise, wakeWorkerForNextJob(admin)])
   const status = failed > 0 && failed === processed ? 500 : 200
   return Response.json({ processed, failed: failed || undefined, totalMs: Date.now() - startedAt }, { status })
 }
