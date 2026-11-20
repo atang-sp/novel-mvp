@@ -140,10 +140,12 @@ export function aiThrottleMetrics() {
  */
 export async function throttledGenerateText(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  options: Parameters<typeof generateText>[0]
+  options: Parameters<typeof generateText>[0],
+  queueTimeoutMs = QUEUE_TIMEOUT_MS
 ): Promise<Awaited<ReturnType<typeof generateText>>> {
-  const release = await acquireAiSlot()
+  const release = await acquireAiSlot(Math.min(queueTimeoutMs, QUEUE_TIMEOUT_MS))
   try {
+    options.abortSignal?.throwIfAborted()
     return await generateText(options)
   } finally {
     release()

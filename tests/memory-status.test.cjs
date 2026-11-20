@@ -6,21 +6,24 @@ const storyId = '00000000-0000-4000-8000-000000000001'
 const savedContent = '第二章已经提交，并完成了凭证核验。'
 const request = () => new Request(`http://localhost/api/memory?storyId=${storyId}&sequence=2`)
 
-function route({ user = { id: 'owner' }, lastMemorySequence = 1, failedSequence = null, stuckLockedAt = null, stuckJob = null, failingTable = null } = {}) {
-  const makeClient = (isAdmin) => ({
+function route({ user = { id: 'owner' }, lastMemorySequence = 1, failedSequence = null, jobs = [], failingTable = null } = {}) {
+  const makeClient = () => ({
     auth: { getUser: async () => ({ data: { user } }) },
     from(table) {
+      const filters = {}
       const query = {
-        select: () => query, eq: () => query, lte: () => query, in: () => query, order: () => query, limit: () => query,
+        select: () => query, eq: (field, value) => { filters[field] = value; return query }, lte: () => query, in: async (field, values) => table === failingTable
+          ? { data: null, error: { message: 'Database unavailable' } }
+          : { data: jobs.filter(job => values.includes(job[field])) }, order: () => query, limit: () => query,
         single: async () => ({ data: table === 'stories' ? { last_memory_sequence: lastMemorySequence } : null }),
         maybeSingle: async () => {
           if (table === failingTable) return {data: null, error: {message: 'Database unavailable'}}
           if (table === 'stories') return {data: {last_memory_sequence: lastMemorySequence}}
           if (table === 'story_segments') return { data: { id: 'segment-2', content: savedContent } }
-          if (table === 'memory_jobs' && isAdmin) return { data: stuckJob || (stuckLockedAt
-            ? { sequence: 2, status: 'running', locked_at: stuckLockedAt, next_attempt_at: null }
-            : null) }
-          if (table === 'memory_jobs' && failedSequence) return { data: { sequence: failedSequence } }
+          if (table === 'memory_jobs') {
+            if (filters.status === 'failed') return { data: failedSequence ? { sequence: failedSequence } : null }
+            throw new Error('Unexpected single memory lookup')
+          }
           return { data: null }
         },
       }
@@ -28,8 +31,7 @@ function route({ user = { id: 'owner' }, lastMemorySequence = 1, failedSequence 
     },
   })
   return loadTS('src/app/api/memory/route.ts', {
-    '@/utils/supabase/server': { createClient: async () => makeClient(false) },
-    '@/lib/supabase-admin': { getSupabaseAdmin: () => makeClient(true) },
+    '@/utils/supabase/server': { createClient: async () => makeClient() },
   })
 }
 
@@ -40,7 +42,7 @@ test('memory status is private to a signed-in user', async () => {
 test('chapter stays committed while memory is pending or a prior job failed', async () => {
   const pending = await route().GET(request())
   assert.deepEqual(await pending.json(), { status: 'pending' })
-  const failed = await route({ failedSequence: 1 }).GET(request())
+  const failed = await route({ lastMemorySequence: 0, jobs: [{ sequence: 1, status: 'failed' }] }).GET(request())
   assert.deepEqual(await failed.json(), { status: 'failed', failedSequence: 1 })
 })
 
@@ -49,34 +51,41 @@ test('memory completion is reported separately from chapter insertion', async ()
   assert.deepEqual(await complete.json(), { status: 'complete' })
 })
 
-test('stuck running job is detected when locked_at exceeds threshold', async () => {
-  const fourMinutesAgo = new Date(Date.now() - 4 * 60 * 1000).toISOString()
-  const stuck = await route({ stuckLockedAt: fourMinutesAgo }).GET(request())
-  assert.deepEqual(await stuck.json(), { status: 'stuck', stuckSequence: 2 })
+test('expired claim is reported on the blocking chapter before the requested chapter', async () => {
+  const locked_at = new Date(Date.now() - 4 * 60 * 1000).toISOString()
+  const stuck = await route({ lastMemorySequence: 0, jobs: [{ sequence: 1, status: 'running', locked_at }] }).GET(request())
+  assert.deepEqual(await stuck.json(), { status: 'stuck', stuckSequence: 1, pendingSequence: 1, jobStatus: 'running' })
 })
 
-test('recently locked running job is reported as pending', async () => {
-  const oneMinuteAgo = new Date(Date.now() - 60 * 1000).toISOString()
-  const pending = await route({ stuckLockedAt: oneMinuteAgo }).GET(request())
-  assert.deepEqual(await pending.json(), { status: 'pending' })
+test('a fresh claim takes priority over a downstream job waiting since the rebuild started', async () => {
+  const locked_at = new Date(Date.now() - 60 * 1000).toISOString()
+  const next_attempt_at = new Date(Date.now() - 15 * 60 * 1000).toISOString()
+  const pending = await route({ lastMemorySequence: 0, jobs: [
+    { sequence: 1, status: 'running', locked_at }, { sequence: 2, status: 'retry', next_attempt_at },
+  ] }).GET(request())
+  assert.deepEqual(await pending.json(), { status: 'pending', pendingSequence: 1, jobStatus: 'running' })
 })
 
-test('abandoned retry job whose backoff elapsed is reported as stuck', async () => {
-  const nextAttempt = new Date(Date.now() - 11 * 60 * 1000).toISOString()
-  const stuck = await route({ stuckJob: { sequence: 2, status: 'retry', locked_at: null, next_attempt_at: nextAttempt } }).GET(request())
-  assert.deepEqual(await stuck.json(), { status: 'stuck', stuckSequence: 2 })
+test('an old rebuild row just made eligible by the preceding commit is still queued', async () => {
+  const next_attempt_at = new Date(Date.now() - 15 * 60 * 1000).toISOString()
+  const updated_at = new Date(Date.now() - 10 * 1000).toISOString()
+  const pending = await route({ jobs: [
+    { sequence: 1, status: 'succeeded', updated_at },
+    { sequence: 2, status: 'retry', attempts: 0, next_attempt_at },
+  ] }).GET(request())
+  assert.deepEqual(await pending.json(), { status: 'pending', pendingSequence: 2, jobStatus: 'queued' })
 })
 
-test('retry job inside its live backoff window stays pending', async () => {
-  const nextAttempt = new Date(Date.now() + 5 * 60 * 1000).toISOString()
-  const pending = await route({ stuckJob: { sequence: 2, status: 'retry', locked_at: null, next_attempt_at: nextAttempt } }).GET(request())
-  assert.deepEqual(await pending.json(), { status: 'pending' })
+test('overdue retry is reported on the blocking chapter', async () => {
+  const next_attempt_at = new Date(Date.now() - 4 * 60 * 1000).toISOString()
+  const stuck = await route({ jobs: [{ sequence: 2, status: 'retry', next_attempt_at }] }).GET(request())
+  assert.deepEqual(await stuck.json(), { status: 'stuck', stuckSequence: 2, pendingSequence: 2, jobStatus: 'retry' })
 })
 
-test('stuck job on a later chapter does not block the pending chapter report', async () => {
-  const nextAttempt = new Date(Date.now() - 11 * 60 * 1000).toISOString()
-  const pending = await route({ stuckJob: { sequence: 3, status: 'retry', locked_at: null, next_attempt_at: nextAttempt } }).GET(request())
-  assert.deepEqual(await pending.json(), { status: 'pending' })
+test('retry inside its backoff window stays pending', async () => {
+  const next_attempt_at = new Date(Date.now() + 5 * 60 * 1000).toISOString()
+  const pending = await route({ jobs: [{ sequence: 2, status: 'retry', next_attempt_at }] }).GET(request())
+  assert.deepEqual(await pending.json(), { status: 'pending', pendingSequence: 2, jobStatus: 'retry' })
 })
 
 for (const table of ['stories', 'story_segments', 'memory_jobs']) {

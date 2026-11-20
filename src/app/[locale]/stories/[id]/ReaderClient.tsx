@@ -74,6 +74,15 @@ async function requestChapterReview(body: string, isCurrent: () => boolean, sign
 
 type PendingChapterReview = { requestId: number; signal?: AbortSignal; response: Promise<ChapterReviewResponse | null> }
 
+type MemoryUpdate = {
+  sequence: number
+  status: 'pending' | 'complete' | 'failed'
+  failedSequence?: number
+  stuckSequence?: number
+  pendingSequence?: number
+  jobStatus?: 'queued' | 'retry' | 'running'
+}
+
 export default function ReaderClient({ storyId, title, initialSegments, initialChapterCount, initialLatestSequence, initialCloudDraft, premise, initialOutline = '', initAutoStart, initMultiStage, initialChapter, initialIsPublic = false, initialMemoryUpdate = null }: {
   storyId: string
   title: string
@@ -123,12 +132,10 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const [saveError, setSaveError] = useState('')
   const [saveRequiresReview, setSaveRequiresReview] = useState(false)
   const [notice, setNotice] = useState('')
-  const [memoryUpdate, setMemoryUpdate] = useState<{ sequence: number; status: 'pending' | 'complete' | 'failed'; failedSequence?: number } | null>(initialMemoryUpdate)
+  const [memoryUpdate, setMemoryUpdate] = useState<MemoryUpdate | null>(initialMemoryUpdate)
   const memoryActionInFlight = useRef(false)
   const [skipMemoryOpen, setSkipMemoryOpen] = useState(false)
   const skipMemoryDialog = useRef<HTMLDialogElement>(null)
-  const [memoryStuck, setMemoryStuck] = useState(false)
-  const memoryPendingSince = useRef<number>(initialMemoryUpdate?.status === 'pending' ? Date.now() : 0)
   const [copied, setCopied] = useState(false)
   const [isShareOpen, setIsShareOpen] = useState(false)
   const [isExportOpen, setIsExportOpen] = useState(false)
@@ -416,6 +423,9 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
 
   const memorySequence = memoryUpdate?.sequence
   const memoryStatus = memoryUpdate?.status
+  const memoryStuck = memoryStatus === 'pending' && !!memoryUpdate?.stuckSequence
+  const memoryBlockedSequence = memoryUpdate?.failedSequence ?? memoryUpdate?.stuckSequence
+  const canSkipMemory = memoryStatus === 'failed' || (memoryStuck && memoryUpdate.jobStatus !== 'running')
   useEffect(() => {
     const prepareRefresh = (event: Event) => {
       if (!draftReady || isGenerating || isLoading || isSaving || isRefining || isEvaluating) {
@@ -435,9 +445,8 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   }, [draftReady, isGenerating, isLoading, isSaving, isRefining, isEvaluating, storageKey, t])
 
   useEffect(() => {
-    if (!memorySequence || memoryStatus === 'complete') { setMemoryStuck(false); return }
+    if (!memorySequence || memoryStatus === 'complete') return
     const sequence = memorySequence
-    if (!memoryPendingSince.current) memoryPendingSince.current = Date.now()
     let stopped = false
     let timer: ReturnType<typeof setTimeout>
     const check = async () => {
@@ -445,20 +454,12 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         const url = new URL('/api/memory', window.location.origin)
         url.searchParams.set('storyId', storyId)
         url.searchParams.set('sequence', String(sequence))
-        const response = await fetch(url, { cache: 'no-store' })
+        const response = await fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(10_000) })
         if (!response.ok) return
-        const result = await response.json() as { status?: 'pending' | 'complete' | 'failed' | 'stuck'; failedSequence?: number; stuckSequence?: number }
+        const result = await response.json() as Omit<MemoryUpdate, 'sequence' | 'status'> & { status?: MemoryUpdate['status'] | 'stuck' }
         if (stopped) return
-        if (result.status === 'complete' || result.status === 'failed' || result.status === 'pending') {
-          setMemoryUpdate(current => current?.sequence === sequence ? { sequence, status: result.status as 'pending' | 'complete' | 'failed', failedSequence: result.failedSequence } : current)
-          setMemoryStuck(result.status === 'pending' && !!memoryPendingSince.current && Date.now() - memoryPendingSince.current > 180_000)
-          if (result.status !== 'pending') memoryPendingSince.current = 0
-        } else if (result.status === 'stuck') {
-          setMemoryUpdate(current => current?.sequence === sequence ? { sequence, status: 'pending' } : current)
-          setMemoryStuck(true)
-        } else if (memoryPendingSince.current && Date.now() - memoryPendingSince.current > 180_000) {
-          setMemoryStuck(true)
-        }
+        const status = result.status === 'stuck' ? 'pending' : result.status
+        if (status) setMemoryUpdate(current => current?.sequence === sequence ? { ...result, sequence, status } : current)
       } catch { /* Retain the last confirmed state until the next check. */ }
       finally { if (!stopped) timer = setTimeout(() => void check(), 5000) }
     }
@@ -634,8 +635,6 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     setIsPublic(false)
     setNotice(cloudCleanupOk ? (isPublic ? t('sharePaused') : '') : t('cloudDraftChangedAfterSave'))
     setPlotSuggestions([])
-    memoryPendingSince.current = Date.now()
-    setMemoryStuck(false)
     setMemoryUpdate({ sequence: saved.sequence, status: 'pending' })
     try {
       if (cloudCleanupOk) localStorage.removeItem(storageKey)
@@ -911,8 +910,6 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     paused.current = false
     setIsGenerating(true)
     setMemoryUpdate(null)
-    setMemoryStuck(false)
-    memoryPendingSince.current = 0
     setNotice('')
     setSelectedId(null)
     setCopied(false)
@@ -1554,35 +1551,23 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   }
 
   const wakeMemory = async () => {
-    if (!memoryUpdate || memoryUpdate.status === 'complete') return
+    if (!memoryUpdate || !memoryStuck || memoryActionInFlight.current) return
+    memoryActionInFlight.current = true
     try {
       const result = await wakeStuckMemoryJob(storyId, memoryUpdate.sequence)
-      if (result.status === 'complete') {
-        setMemoryUpdate({ sequence: memoryUpdate.sequence, status: 'complete' })
-        setMemoryStuck(false)
-        memoryPendingSince.current = 0
-      } else if (result.status === 'failed') {
-        setMemoryUpdate({ sequence: memoryUpdate.sequence, status: 'failed' })
-        setMemoryStuck(false)
-      } else {
-        memoryPendingSince.current = Date.now()
-        setMemoryStuck(false)
-        setMemoryUpdate({ sequence: memoryUpdate.sequence, status: 'pending' })
-      }
+      setMemoryUpdate(current => current?.sequence === memoryUpdate.sequence && current.stuckSequence === memoryUpdate.stuckSequence
+        ? { sequence: current.sequence, ...result } : current)
     } catch {
       setNotice(t('memoryRetryFailed'))
-    }
+    } finally { memoryActionInFlight.current = false }
   }
 
   const skipMemory = async () => {
-    if (!memoryUpdate || memoryUpdate.status === 'complete' || memoryActionInFlight.current) return
-    const stuckPending = memoryUpdate.status === 'pending' && memoryStuck
-    if (memoryUpdate.status !== 'failed' && !stuckPending) return
+    if (!memoryUpdate || !canSkipMemory || memoryActionInFlight.current) return
     memoryActionInFlight.current = true
     try {
-      const target = memoryUpdate.failedSequence || memoryUpdate.sequence
+      const target = memoryUpdate.failedSequence ?? memoryUpdate.stuckSequence ?? memoryUpdate.sequence
       await forceSkipMemory(storyId, target)
-      setMemoryStuck(false)
       setMemoryUpdate(current => current?.sequence === memoryUpdate.sequence
         ? { sequence: current.sequence, status: target < current.sequence ? 'pending' : 'complete' } : current)
       setNotice(t(target < memoryUpdate.sequence ? 'memoryPending' : 'forceSkipSuccess'))
@@ -1593,9 +1578,9 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
 
   useEffect(() => {
     const dialog = skipMemoryDialog.current
-    if (skipMemoryOpen && (memoryUpdate?.status === 'failed' || (memoryUpdate?.status === 'pending' && memoryStuck))) dialog?.showModal()
+    if (skipMemoryOpen && canSkipMemory) dialog?.showModal()
     else dialog?.close()
-  }, [skipMemoryOpen, memoryUpdate?.status, memoryStuck])
+  }, [skipMemoryOpen, canSkipMemory])
 
   return (
     <>
@@ -1782,10 +1767,18 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         <div role="status" className={`flex flex-wrap items-center gap-2 text-sm ${memoryUpdate.status === 'complete' ? 'text-emerald-700' : 'text-amber-800'}`}>
           {memoryUpdate.status === 'complete' ? <Check aria-hidden="true" className="h-4 w-4" /> : <Loader2 aria-hidden="true" className={`h-4 w-4 ${memoryUpdate.status === 'pending' ? 'animate-spin' : ''}`} />}
           <span>{memoryUpdate.status === 'complete' ? t('memorySaved') : memoryUpdate.status === 'failed' ? t('memoryFailed') : memoryStuck ? t('memoryStuck') : t('memoryPending')}</span>
+          {memoryUpdate.pendingSequence && !memoryStuck && (
+            <span>{t(memoryUpdate.jobStatus === 'running' ? 'memoryProcessingChapter'
+              : memoryUpdate.jobStatus === 'retry' ? 'memoryRetryingChapter' : 'memoryQueuedChapter',
+            { chapter: memoryUpdate.pendingSequence, total: memoryUpdate.sequence })}</span>
+          )}
+          {memoryBlockedSequence && (
+            <span>{t('memoryBlockedChapter', { chapter: memoryBlockedSequence })}</span>
+          )}
           {memoryUpdate.status === 'failed' && <><Button size="sm" variant="outline" onClick={() => void retryMemory()}>{t('retryMemory')}</Button>
             <Button size="sm" variant="ghost" onClick={() => setSkipMemoryOpen(true)}>{t('forceSkipMemory')}</Button></>}
-          {memoryUpdate.status === 'pending' && memoryStuck && <><Button size="sm" variant="outline" onClick={() => void wakeMemory()}>{t('wakeMemory')}</Button>
-            <Button size="sm" variant="ghost" onClick={() => setSkipMemoryOpen(true)}>{t('forceSkipMemory')}</Button></>}
+          {memoryStuck && <Button size="sm" variant="outline" onClick={() => void wakeMemory()}>{t('wakeMemory')}</Button>}
+          {memoryStuck && canSkipMemory && <Button size="sm" variant="ghost" onClick={() => setSkipMemoryOpen(true)}>{t('forceSkipMemory')}</Button>}
         </div>
       )}
       {!busy && !draft && notice && <p role="alert" className="text-sm text-amber-800">{notice}</p>}
