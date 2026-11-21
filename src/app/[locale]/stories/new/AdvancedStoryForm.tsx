@@ -28,7 +28,7 @@ export default function AdvancedStoryForm() {
     try {
       const result = await createStoryForGeneration(data)
       if ('error' in result) throw new Error(result.error)
-      router.push(`/stories/${result.id}?init=multi`)
+      router.push(`/stories/${result.id}?init=true`)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : t('createError'))
       setPending(false)

@@ -3,13 +3,24 @@ import type { EvalResult } from './eval-judge'
 // Both export entry points must include the gates that actually prevent saving.
 export function reviewReportText(report: EvalResult, locale = 'zh'): string {
   const labels = locale === 'en'
-    ? ['Review report', 'Review status', 'Feedback', 'Deductions', 'Paragraph suggestions', 'Requirements', 'Continuity', 'Chapter plan', 'Issue', 'Suggestion']
+    ? ['Review report', 'Review status', 'Feedback', 'Deductions', 'Paragraph suggestions', 'Requirements', 'Continuity', 'Chapter plan', 'Issue', 'Suggestion', 'Setting and continuity', 'Narrative purpose', 'Prose and pacing', 'Unscored']
     : locale === 'zh-TW'
-      ? ['質檢報告', '評審狀態', '主編評語', '扣分明細', '逐段修復建議', '設定與指令', '連續性問題', '章節計畫', '問題', '修改建議']
-      : ['质检报告', '评审状态', '主编评语', '扣分明细', '逐段修复建议', '设定与指令', '连续性问题', '章节计划', '问题', '修改建议']
+      ? ['質檢報告', '評審狀態', '主編評語', '扣分明細', '逐段修復建議', '設定與指令', '連續性問題', '章節計畫', '問題', '修改建議', '設定與連續性', '敘事作用', '表達與節奏', '待評分']
+      : locale === 'ja'
+        ? ['チェック結果', '審査状況', '編集者コメント', '減点内訳', '段落ごとの提案', '設定と指示', '整合性の問題', '章の計画', '問題', '修正案', '設定と整合性', '物語上の役割', '表現とテンポ', '未採点']
+        : ['质检报告', '评审状态', '主编评语', '扣分明细', '逐段修复建议', '设定与指令', '连续性问题', '章节计划', '问题', '修改建议', '设定与连续性', '叙事作用', '表达与节奏', '待评分']
   const lines = [`# ${labels[0]} (${report.reviewStatus === 'complete' && !report.rubricIncomplete ? report.final_score : '—'}/100)`, '',
-    `${labels[1]}: ${report.reviewStatus || 'incomplete'}`, '', `## ${labels[2]}`, report.feedback, '']
-  if (report.requestAdherence) lines.push(`## ${labels[5]}`, `${report.requestAdherence.followed ? '✓' : '✗'} ${report.requestAdherence.detail}`, '')
+    `${labels[1]}: ${report.reviewStatus || 'incomplete'}`, '']
+  if (report.literaryScores) {
+    const { continuity, plotProgress, prose } = report.literaryScores
+    lines.push(`- ${labels[10]} ${continuity}/100`, `- ${labels[11]} ${plotProgress}/100`, `- ${labels[12]} ${prose}/100`, '')
+  }
+  lines.push(`## ${labels[2]}`, report.feedback, '')
+  if (report.requestAdherence) {
+    lines.push(`## ${labels[5]}`, `${report.requestAdherence.followed ? '✓' : '✗'} ${report.requestAdherence.detail}`)
+    if (report.requestAdherence.basis) lines.push('', `> ${report.requestAdherence.basis.quote}`)
+    lines.push('')
+  }
   if (report.continuityIssues?.length) {
     lines.push(`## ${labels[6]}`)
     for (const issue of report.continuityIssues) lines.push(`- [${issue.code}${issue.blocking ? ' / blocking' : ''}] ${issue.detail}${issue.evidence ? `\n  > ${issue.evidence}` : ''}`)
@@ -23,8 +34,14 @@ export function reviewReportText(report: EvalResult, locale = 'zh'): string {
   }
   if (report.paragraphComments?.length) {
     lines.push(`## ${labels[4]}`)
-    for (const item of [...report.paragraphComments].sort((a, b) => a.paragraph - b.paragraph))
-      lines.push(`### P${item.paragraph} (${item.severity})`, `> ${item.quote}`, `${labels[8]}: ${item.issue}`, `${labels[9]}: ${item.suggestion}`, '')
+    const scores = new Map(report.paragraphScores?.map(item => [item.paragraph, item.score]))
+    for (const item of [...report.paragraphComments].sort((a, b) => a.paragraph - b.paragraph)) {
+      const score = scores.get(item.paragraph)
+      const label = report.rubricVersion ? ` · ${score === undefined ? labels[13] : `${score}/100`}` : ''
+      lines.push(`### P${item.paragraph} (${item.severity}${label})`, `> ${item.quote}`)
+      if (item.basis) lines.push('', `> ${item.basis.quote}`)
+      lines.push('', `${labels[8]}: ${item.issue}`, `${labels[9]}: ${item.suggestion}`, '')
+    }
   }
   if (report.planEvidence) {
     lines.push(`## ${labels[7]}`, `> ${report.planEvidence.objectiveQuote}`)

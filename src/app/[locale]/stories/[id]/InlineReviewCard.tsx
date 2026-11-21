@@ -12,6 +12,7 @@ interface InlineReviewCardProps {
   theme?: 'paper' | 'eye' | 'night'
   onLocateQuote?: (paragraph: number, quote: string) => void
   onApplySuggestion?: (comment: ParagraphComment) => Promise<void>
+  onEditParagraph?: (comment: ParagraphComment) => void
   onPreviewReplacement?: (comment: ParagraphComment) => void
   disabled?: boolean
 }
@@ -23,6 +24,7 @@ export default function InlineReviewCard({
   isCollapsedAll,
   onLocateQuote,
   onApplySuggestion,
+  onEditParagraph,
   onPreviewReplacement,
   disabled = false,
 }: InlineReviewCardProps) {
@@ -132,6 +134,7 @@ export default function InlineReviewCard({
         <div className="text-stone-800 dark:text-stone-100 text-xs sm:text-sm leading-relaxed">
           {comment.issue}
         </div>
+        {comment.basis && <blockquote className="break-words border-l-2 border-stone-400 pl-2 text-xs text-stone-600 dark:text-stone-300">“{comment.basis.quote}”</blockquote>}
 
         {/* GitHub "Suggested change" style suggestion block */}
         {comment.suggestion && (
@@ -142,6 +145,10 @@ export default function InlineReviewCard({
                 <span>{t('suggestedRevision')}</span>
               </div>
               <div className="flex flex-wrap justify-end gap-2">
+                {onEditParagraph && <button type="button" disabled={disabled || isApplying}
+                  onClick={() => onEditParagraph(comment)} className="rounded border border-current px-2 py-0.5 text-[11px] font-medium disabled:opacity-50">
+                  {t('paragraphEdit')}
+                </button>}
                 {onPreviewReplacement && <button type="button"
                   disabled={disabled || isApplying}
                   onClick={() => onPreviewReplacement(comment)}

@@ -19,3 +19,14 @@ test('incomplete reviews export an unavailable score rather than a passing score
   assert.match(text, /—\/100/)
   assert.match(text, /Review status: incomplete/)
 })
+
+test('new report exports the rubric and verified paragraph scores in Japanese', () => {
+  const literaryScores = { continuity: 89, plotProgress: 91, prose: 81 }
+  const text = reviewReportText({ reviewStatus: 'complete', final_score: 87, evaluations: [], feedback: '評価', rubricVersion: 2, literaryScores,
+    paragraphComments: [1, 2].map(paragraph => ({ paragraph, quote: '引用', issue: '指摘', suggestion: '修正案', severity: 'minor' })),
+    paragraphScores: [{ paragraph: 1, literaryScores, score: 87 }],
+  }, 'ja')
+  assert.match(text, /設定と整合性 89\/100/)
+  assert.match(text, /P1 \(minor · 87\/100\)/)
+  assert.match(text, /P2 \(minor · 未採点\)/)
+})

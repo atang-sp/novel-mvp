@@ -2,6 +2,7 @@ const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const loadTS = require('./load-ts.cjs')
 const { paragraphRefinementFeedback, refinementFeedback } = loadTS('src/lib/refine-review.ts')
+const { CRITIC_RUBRIC_VERSION } = loadTS('src/lib/eval-judge.ts')
 const original = '第一段需要补足因果和时间。\n\n第二段需要补足人物动机，结尾保持既定事实。'
 const revised = '第一段先交代事情的起因，再按正确日期推进事件。\n\n第二段补足人物采取行动的动机，结尾保持既定事实。'
 
@@ -124,4 +125,85 @@ test('saved chapter revision uses its prior snapshot and excludes future worker 
   assert.doesNotMatch(result.params.prompt,/未来目标|未来秘密/)
   const missing=await refine(input,{text:revised},{...records,snapshot:null})
   assert.equal(missing.status,503)
+})
+
+test('a short paragraph can receive a local prompt separate from the chapter instruction', async () => {
+  const { status, body, params } = await refine({ scope: 'passage', paragraph: 1, originalText: '雨停了。',
+    feedback: '强调事件的后果', instruction: '保留第三人称', revisionInstruction: '让句子更简短', locale: 'zh' },
+  { text: JSON.stringify({ old: '雨停了。', replacement: '雨停。' }) })
+  assert.equal(status, 200)
+  assert.equal(body.replacement, '雨停。')
+  assert.match(params.prompt, /\[本章创作指令\]\n保留第三人称/)
+  assert.match(params.prompt, /\[本段修改要求\]\n让句子更简短/)
+  const invalid = await refine({ scope: 'passage', paragraph: 1, originalText: '雨停了。' },
+    { text: JSON.stringify({ old: '雨停了。', replacement: '雨停。\n\n天亮。' }) })
+  assert.equal(invalid.status, 422)
+  assert.equal(invalid.body.error, 'INVALID_SUGGESTION_PATCH')
+})
+
+test('whole-chapter refinement retains a higher-scoring original even when the lower candidate passes', async () => {
+  const { refineUntilStable, isBetterRevision } = loadTS('src/lib/refine-review.ts')
+  const original = { final_score: 90, rubricVersion: CRITIC_RUBRIC_VERSION, reviewPreferencesVersion: 2, reviewStatus: 'complete', needsRevision: true, evaluations: [] }
+  const candidate = { ...original, final_score: 84, needsRevision: false }
+  const applied = [], rejected = []
+  const result = await refineUntilStable({ content: '原稿', review: original }, {
+    revise: async () => '改稿', evaluate: async () => candidate,
+    onBest: version => applied.push(version), onRejected: (_previous, version) => rejected.push(version), checkActive() {},
+  })
+  assert.equal(result.best.content, '原稿')
+  assert.equal(result.rounds, 3)
+  assert.equal(rejected.length, 3)
+  assert.deepEqual(applied, [])
+  assert.equal(isBetterRevision(original, { ...candidate, final_score: 90 }), false)
+  assert.equal(isBetterRevision(original, { ...candidate, final_score: 91 }), true)
+  assert.equal(isBetterRevision(original, { ...candidate, final_score: 91, reviewPreferencesVersion: 3 }), false)
+  assert.equal(isBetterRevision(original, { ...candidate, final_score: 91, continuityIssues: [{ code: 'TIMELINE', blocking: true, detail: '日期冲突' }] }), false)
+})
+
+test('paragraph comparison preserves the recorded floor, the author request, and the cited blocker', () => {
+  const { shouldApplyParagraphRevision, validateParagraphReview } = loadTS('src/lib/paragraph-review.ts')
+  const make = (score, blocking = []) => ({ literaryScores: { prose: score, continuity: score, plotProgress: score }, feedback: '评价', blocking })
+  const pair = { before: make(80), after: make(87), comparison: '节奏更顺', instructionMet: true, introducedBlocking: false }
+  const compared = validateParagraphReview(pair, '她回家了。', '雨停后她回家了。')
+  assert.equal(shouldApplyParagraphRevision(compared, 85), true)
+  assert.equal(shouldApplyParagraphRevision(compared, 90), false)
+  assert.equal(shouldApplyParagraphRevision({ ...compared, after: compared.before }), false)
+  assert.equal(shouldApplyParagraphRevision({ ...compared, instructionMet: false }), false)
+  const fact = '她在雨中回家。'
+  const issue = { code: 'SETTING_CONFLICT', quote: '雨停后', detail: '前文明确她在雨中回家。',
+    basis: { kind: 'conflict', source: 'surroundingText', quote: fact } }
+  const model = { ...pair, after: make(95, [issue]), introducedBlocking: true }
+  assert.equal(shouldApplyParagraphRevision(validateParagraphReview(model, '她回家了。', '雨停后她回家了。', { surroundingText: [fact] })), false)
+  for (const assessment of [
+    validateParagraphReview(model, '她回家了。', '她跑回了家。', { surroundingText: [fact] }),
+    validateParagraphReview(model, '她回家了。', '雨停后她回家了。', { surroundingText: ['雨停了。'] }),
+  ]) {
+    assert.equal(assessment.introducedBlocking, false)
+    assert.deepEqual(assessment.after.blocking, [])
+    assert.equal(shouldApplyParagraphRevision(assessment), true)
+  }
+})
+
+test('highest-scoring texts survive a lower adoption, serialization, and unambiguous paragraph movement', () => {
+  const { newCriticHistory, parseCriticHistory, recordChapterReview, recordParagraphVersion, paragraphVersionsFor } = loadTS('src/lib/critic-history.ts')
+  const original = '天气晴朗。\r\n\r\n她回家了。\r\n\r\n其他句子。'
+  const revised = original.replace('她回家了。', '她很晚才回家。')
+  const review = { final_score: 93, rubricVersion: CRITIC_RUBRIC_VERSION, reviewStatus: 'complete' }
+  let history = recordChapterReview(newCriticHistory(), original, review)
+  history = recordParagraphVersion(history, original, 2, 91, { content: revised, score: 72 })
+  history = recordChapterReview(history, revised, { ...review, final_score: 75 })
+  history = recordChapterReview(history, revised, { ...review, rubricVersion: undefined, final_score: 100 })
+  const restored = parseCriticHistory(JSON.stringify(history))
+  assert.equal(parseCriticHistory(JSON.stringify({ ...history, rubricVersion: 2 })), null)
+  assert.deepEqual(restored.chapter, { content: original, score: 93 })
+  const moved = paragraphVersionsFor(restored, '开头新段。\n\n' + revised)
+  assert.deepEqual(moved[3], { current: { text: '她很晚才回家。', score: 72 }, best: { text: '她回家了。', score: 91 } })
+  assert.deepEqual(paragraphVersionsFor(restored, revised + '\n\n她很晚才回家。'), {})
+})
+
+test('a numbered replacement only touches the intended occurrence when paragraphs repeat', () => {
+  const { paragraphReplacement } = loadTS('src/lib/paragraph-review.ts')
+  const source = '同一句。\r\n\r\n同一句。'
+  assert.equal(paragraphReplacement(source, 2, '只替换第二段。').content, '同一句。\r\n\r\n只替换第二段。')
+  assert.equal(paragraphReplacement(source, 2, '一段。\n \n另一段。'), null)
 })

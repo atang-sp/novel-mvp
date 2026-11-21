@@ -7,11 +7,14 @@ import { z } from 'zod'
 import { createHash } from 'node:crypto'
 import { getSupabaseAdmin } from '@/lib/supabase-admin'
 import { inspectChapter, SerialStateSchema } from '@/lib/serial-continuity'
-import { defaultSerialState } from '@/lib/serial-continuity'
+import { defaultSerialState, isReviewedShareReady } from '@/lib/serial-continuity'
+import { isAdvancedStory } from '@/lib/prompts/advanced'
 import { getLocalizedMessage } from '@/lib/localized-message'
 import { hasEarlierParagraph } from '@/lib/paragraph-summary'
 import { savedSegmentErrorCodes, savedSegmentFailure, type SavedSegmentErrorCode } from '@/lib/saved-segment'
 import { refineParagraphSpan } from '@/lib/refine-patch'
+import { promptRequestIdsSchema } from '@/lib/generation-prompt'
+import type { CloudDraftVersion, DraftVersion } from '@/lib/draft-sync'
 
 const supportedLocales = new Set(['zh', 'zh-TW', 'en'])
 const localized = (locale: string) => supportedLocales.has(locale) ? locale : 'zh'
@@ -56,7 +59,7 @@ export async function queueLegacyContinuityRebuild(storyId: string, locale: stri
   revalidatePath(`/share/${storyId}`)
 }
 
-export async function saveSegment(storyId: string, content: string, promptUsed: string, sequence: number, segmentId?: string, skipRevalidate?: boolean, skipReviewReceipt?: boolean) {
+export async function saveSegment(storyId: string, content: string, promptUsed: string, sequence: number, segmentId?: string, skipRevalidate?: boolean, skipReviewReceipt?: boolean, promptRequestIds: string[] = []) {
   const supabase = await createClient()
   const normalizedContent = content.trim()
 
@@ -65,6 +68,7 @@ export async function saveSegment(storyId: string, content: string, promptUsed: 
   if (!normalizedContent || normalizedContent.length > 50000 || !Number.isInteger(sequence) || sequence < 1) throw new Error('Invalid segment')
   if (promptUsed.length > 4000 || !uuidSchema.safeParse(storyId).success) throw new Error('Invalid segment')
   if (segmentId && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(segmentId)) throw new Error('Invalid segment ID')
+  if (!promptRequestIdsSchema.safeParse(promptRequestIds).success || (promptRequestIds.length && !segmentId)) throw new Error('Invalid segment')
 
   if (segmentId) {
     const { data: existing } = await supabase.from('story_segments').select('id, content, sequence')
@@ -83,7 +87,7 @@ export async function saveSegment(storyId: string, content: string, promptUsed: 
   if (!state.success || story.last_memory_sequence !== sequence - 1) throw new Error('CONTINUITY_CONTEXT_PENDING')
   const { data: earlier, error: earlierError } = await supabase.from('story_segments').select('content').eq('story_id', storyId).lt('sequence', sequence).order('sequence', { ascending: false }).limit(1)
   if (earlierError) throw new Error('CONTINUITY_CONTEXT_PENDING')
-  const issues = inspectChapter(normalizedContent, state.data, sequence, (earlier || []).map(item => item.content))
+  const issues = inspectChapter(normalizedContent, state.data, sequence, (earlier || []).map(item => item.content), isAdvancedStory(story.settings))
   if (issues.some(issue => issue.blocking)) throw new Error(`CONTINUITY_BLOCKED:${issues.map(issue => issue.code).join(',')}`)
   let admin: ReturnType<typeof getSupabaseAdmin>
   try { admin = getSupabaseAdmin() }
@@ -125,6 +129,7 @@ export async function saveSegment(storyId: string, content: string, promptUsed: 
         story_id: storyId,
         sequence,
         prompt_used: promptUsed,
+        prompt_request_ids: promptRequestIds,
         content: normalizedContent,
         model: aiModel,
       }
@@ -346,10 +351,9 @@ export async function toggleStoryPublic(storyId: string, input: boolean | { isPu
       supabase.from('stories').select('settings, last_memory_sequence').eq('id', storyId).eq('user_id', user.id).single(),
       supabase.from('story_segments').select('sequence').eq('story_id', storyId).order('sequence', { ascending: false }).limit(1).maybeSingle(),
     ])
-    const state = SerialStateSchema.safeParse((story?.settings as Record<string, unknown> | undefined)?.serialState)
+    const settings = story?.settings as Record<string, unknown> | undefined
     const lastChapter = latest?.sequence || 0
-    if (!story || !state.success || !lastChapter || story.last_memory_sequence !== lastChapter || state.data.lastReviewedChapter !== lastChapter ||
-      (lastChapter >= state.data.localArc.dueChapter && !state.data.localArc.resolvedBy)) {
+    if (!story || !settings?.serialState || !isReviewedShareReady(settings.serialState, story.last_memory_sequence, lastChapter, isAdvancedStory(settings))) {
       throw new Error(t('reviewPending'))
     }
   }
@@ -395,7 +399,7 @@ export async function getStoryShareStatus(storyId: string, locale = 'zh') {
   ])
   if (error || !story) throw new Error(t('readStatusFailed'))
   const sequence = latest?.sequence || 0
-  const state = SerialStateSchema.safeParse((story.settings as Record<string, unknown>)?.serialState)
+  const settings = story.settings as Record<string, unknown> | null
   let reason = ''
   if (!sequence) reason = t('saveFirstChapter')
   else if (story.last_memory_sequence !== sequence) {
@@ -403,8 +407,7 @@ export async function getStoryShareStatus(storyId: string, locale = 'zh') {
       .lte('sequence', sequence).eq('status', 'failed').order('sequence').limit(1).maybeSingle()
     reason = failed ? t('memoryChapterFailed', { sequence: failed.sequence }) : t('memoryPending')
   }
-  else if (!state.success || state.data.lastReviewedChapter !== sequence ||
-    (sequence >= state.data.localArc.dueChapter && !state.data.localArc.resolvedBy)) reason = t('continuityPending')
+  else if (!settings?.serialState || !isReviewedShareReady(settings.serialState, story.last_memory_sequence, sequence, isAdvancedStory(settings))) reason = t('continuityPending')
   return { isPublic: !!story.is_public, reason }
 }
 
@@ -439,18 +442,25 @@ export async function submitFeedback(storyId: string, type: 'thumbs_up' | 'thumb
   return { success: true }
 }
 
-export type CloudDraft = { id: string; sequence: number; prompt: string; content: string; revision: number; device_id: string; updated_at?: string }
+export type CloudDraft = CloudDraftVersion & { updated_at?: string }
 
-export async function saveDraftToCloud(storyId: string, draft: { id: string; sequence: number; prompt: string; content: string; cloudRevision: number; deviceId: string }) {
+type CloudDraftInput = Omit<DraftVersion, 'localDirty' | 'prompt_request_ids'> & { prompt_request_ids?: string[] }
+const cloudDraftSchema = z.object({
+  id: uuidSchema, sequence: z.number().int().positive(), prompt: z.string().max(4000),
+  content: z.string().max(50000), deviceId: z.string().min(1).max(200), prompt_request_ids: promptRequestIdsSchema.optional(),
+})
+
+export async function saveDraftToCloud(storyId: string, draft: CloudDraftInput) {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return { success: false as const, conflict: false as const }
 
-  const parsed = z.object({ storyId: z.string().uuid(), id: z.string().uuid(), sequence: z.number().int().positive(), prompt: z.string().max(4000), content: z.string().max(50000), cloudRevision: z.number().int().nonnegative(), deviceId: z.string().min(1).max(200) }).safeParse({ storyId, ...draft })
+  const parsed = cloudDraftSchema.extend({ storyId: uuidSchema, cloudRevision: z.number().int().nonnegative() }).safeParse({ storyId, ...draft })
   if (!parsed.success) return { success: false as const, conflict: false as const }
   const { data, error } = await supabase.rpc('save_story_draft', {
     p_story_id: storyId, p_id: draft.id, p_sequence: draft.sequence, p_prompt: draft.prompt,
     p_content: draft.content, p_device_id: draft.deviceId, p_expected_revision: draft.cloudRevision,
+    p_prompt_request_ids: draft.prompt_request_ids ?? null,
   }).single()
 
   if (error) {
@@ -462,15 +472,17 @@ export async function saveDraftToCloud(storyId: string, draft: { id: string; seq
   return { success: true as const, conflict: false as const, revision: Number(result?.revision || draft.cloudRevision + 1) }
 }
 
-export async function replaceConflictedDraft(storyId: string, expectedCloudId: string, expectedRevision: number, draft: { id: string; sequence: number; prompt: string; content: string; deviceId: string }) {
+export async function replaceConflictedDraft(storyId: string, expectedCloudId: string, expectedRevision: number, draft: Omit<CloudDraftInput, 'cloudRevision'>) {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return { success: false as const, conflict: false as const }
-  const parsed = z.object({ storyId: z.string().uuid(), expectedCloudId: z.string().uuid(), expectedRevision: z.number().int().positive(), id: z.string().uuid(), sequence: z.number().int().positive(), prompt: z.string().max(4000), content: z.string().max(50000), deviceId: z.string().min(1).max(200) }).safeParse({ storyId, expectedCloudId, expectedRevision, ...draft })
+  const parsed = cloudDraftSchema.extend({ storyId: uuidSchema, expectedCloudId: uuidSchema, expectedRevision: z.number().int().positive() })
+    .safeParse({ storyId, expectedCloudId, expectedRevision, ...draft })
   if (!parsed.success) return { success: false as const, conflict: false as const }
   const { data, error } = await supabase.rpc('replace_conflicted_story_draft', {
     p_story_id: storyId, p_expected_cloud_id: expectedCloudId, p_expected_revision: expectedRevision,
     p_id: draft.id, p_sequence: draft.sequence, p_prompt: draft.prompt, p_content: draft.content, p_device_id: draft.deviceId,
+    p_prompt_request_ids: draft.prompt_request_ids ?? null,
   }).single()
   if (error) {
     console.error('Failed to replace conflicted draft', error.message)
@@ -485,7 +497,7 @@ export async function getCloudDraft(storyId: string) {
   const supabase = await createClient()
   const { data, error } = await supabase
     .from('story_drafts')
-    .select('id, sequence, prompt, content, revision, device_id, updated_at')
+    .select('id, sequence, prompt, content, revision, device_id, updated_at, prompt_request_ids')
     .eq('story_id', storyId)
     .maybeSingle()
 

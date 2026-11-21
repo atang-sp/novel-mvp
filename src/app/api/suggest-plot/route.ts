@@ -1,3 +1,4 @@
+import { advancedStoryInstruction } from '@/lib/prompts/advanced'
 import { z } from 'zod'
 import { createClient } from '@/utils/supabase/server'
 import { getSupabaseAdmin } from '@/lib/supabase-admin'
@@ -18,11 +19,14 @@ export async function POST(request: Request) {
   const parsed = schema.safeParse(await request.json().catch(() => null))
   if (!parsed.success) return new Response('请求无效。', { status: 400 })
 
-  const { data: segment } = await supabase.from('story_segments').select('id, content, story_id, stories!inner(settings)').eq('id', parsed.data.segmentId).eq('story_id', parsed.data.storyId).single()
+  const { data: segment } = await supabase.from('story_segments').select('id, content, story_id, stories!inner(settings,premise)').eq('id', parsed.data.segmentId).eq('story_id', parsed.data.storyId).single()
   if (!segment) return new Response('章节不存在或无权访问。', { status: 404 })
-  const storiesData = segment.stories as unknown as { settings?: { language?: string } } | { settings?: { language?: string } }[]
+  type StoryContext = { settings?: Record<string, unknown>; premise?: string }
+  const storiesData = segment.stories as unknown as StoryContext | StoryContext[]
   const firstStory = Array.isArray(storiesData) ? storiesData[0] : storiesData
-  const prompts = getPromptProvider(firstStory?.settings?.language || 'zh')
+  const settings = firstStory?.settings || {}
+  const prompts = getPromptProvider(typeof settings.language === 'string' ? settings.language : 'zh')
+  const authorInstruction = advancedStoryInstruction(settings, firstStory?.premise || '')
   const admin = getSupabaseAdmin()
   const { data: claimed, error: claimError } = await admin.rpc('claim_plot_suggestion', {
     p_segment_id: segment.id, p_user_id: user.id, p_retry_failed: parsed.data.retryFailed || false,
@@ -47,7 +51,9 @@ export async function POST(request: Request) {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       model: provider.model as any,
       schema: suggestionSchema,
-      prompt: prompts.getSuggestPlotPrompt(segment.content.slice(-3000)),
+      prompt: authorInstruction === undefined
+        ? prompts.getSuggestPlotPrompt(segment.content.slice(-3000))
+        : `Suggest three distinct, optional directions that fit the author's brief and the chapter ending. Match the author's requested language, or the language of the prose by default. Keep each suggestion to 30 characters or fewer.\n\n[Author's brief]\n${authorInstruction}\n\n[Chapter ending]\n${segment.content.slice(-3000)}`.toWellFormed(),
       abortSignal: AbortSignal.timeout(60000),
       maxRetries: 0,
     })

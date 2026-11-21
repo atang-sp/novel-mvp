@@ -2,6 +2,7 @@ import { createClient } from '@/utils/supabase/server'
 import { notFound } from 'next/navigation'
 import ReaderClient from './ReaderClient'
 import { Link } from '@/i18n/routing'
+import { isAdvancedStory } from '@/lib/prompts/advanced'
 import { SerialStateSchema } from '@/lib/serial-continuity'
 import { queueLegacyContinuityRebuild } from './actions'
 import { getTranslations } from 'next-intl/server'
@@ -50,7 +51,9 @@ export default async function StoryReaderPage({
     : { data: null, error: null }
   if (bodyError) return <div className="p-8 text-red-500">{t('loadSegmentsFailed')}</div>
   const segments = directory.map(segment => ({ ...segment, title: segment.title || undefined, content: segment.id === body?.id ? body.content : '' }))
-  const hasSerialState = SerialStateSchema.safeParse((story.settings as Record<string, unknown>)?.serialState).success
+  const settings = story.settings as Record<string, unknown> | null
+  const advanced = isAdvancedStory(settings)
+  const hasSerialState = SerialStateSchema.safeParse(settings?.serialState).success
   const memoryPending = hasSerialState && latestSequence > Number(story.last_memory_sequence || 0)
   const { data: failedMemory } = memoryPending
     ? await supabase.from('memory_jobs').select('sequence').eq('story_id', id).eq('status', 'failed').order('sequence').limit(1).maybeSingle()
@@ -59,7 +62,7 @@ export default async function StoryReaderPage({
   // Fetch cloud draft
   const { data: cloudDraft } = await supabase
     .from('story_drafts')
-    .select('id, sequence, prompt, content, revision, device_id, updated_at')
+    .select('id, sequence, prompt, content, revision, device_id, updated_at, prompt_request_ids')
     .eq('story_id', id)
     .single()
 
@@ -85,7 +88,10 @@ export default async function StoryReaderPage({
         initialCloudDraft={cloudDraft || null}
         premise={story.premise || ''}
         initialOutline={story.long_term_outline || ''}
+        initialReviewPreferencesVersion={story.review_preferences_version}
         initialChapter={Number(query.chapter) || undefined}
+        advanced={advanced}
+        initialLength={advanced && settings?.storyLength === 'short' ? 'short' : undefined}
         initAutoStart={query.init === 'true'}
         initMultiStage={query.init === 'multi' || query.init === 'true'}
         initialIsPublic={!!story.is_public}

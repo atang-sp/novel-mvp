@@ -1,8 +1,9 @@
 import { z } from 'zod'
 import { createClient } from '@/utils/supabase/server'
 import { getCloudDraft, saveDraftToCloud, replaceConflictedDraft, deleteCloudDraft } from '@/app/[locale]/stories/[id]/actions'
+import { promptRequestIdsSchema } from '@/lib/generation-prompt'
 
-const draftSchema = z.object({ id: z.string().uuid(), sequence: z.number().int().positive(), prompt: z.string().max(4000), content: z.string().max(50000), cloudRevision: z.number().int().nonnegative(), deviceId: z.string().min(1).max(200) })
+const draftSchema = z.object({ id: z.string().uuid(), sequence: z.number().int().positive(), prompt: z.string().max(4000), content: z.string().max(50000), cloudRevision: z.number().int().nonnegative(), deviceId: z.string().min(1).max(200), prompt_request_ids: promptRequestIdsSchema.optional() })
 const noStore = { 'Cache-Control': 'private, no-store' }
 
 export async function GET(_request: Request, { params }: { params: Promise<{ id: string }> }) {

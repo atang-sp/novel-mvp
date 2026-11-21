@@ -41,7 +41,10 @@ const migrations = [
   '20261116002000_bind_reviews_to_context.sql',
   '20261117000000_relax_force_skip_and_cascade.sql',
   '20261118000000_chapter_revision_versions.sql',
+  '20261119000000_generation_prompt_snapshots.sql',
   '20261120000000_allow_edits_during_memory_rebuild.sql',
+  '20261120001000_story_review_preferences.sql',
+  '20261121000000_advanced_story_continuity.sql',
 ]
 ;(async () => {
   const pg = await PGlite.create({ extensions: { pgcrypto, pgtap } })
@@ -87,6 +90,11 @@ const migrations = [
     assert.equal(controlsTap.filter(line => line.startsWith('ok ')).length, 12)
     assert.equal(controlsTap.some(line => line.startsWith('not ok ')), false)
     console.log('PGTAP AI controls 12/12 passed')
+    const promptResult = await pg.exec(fs.readFileSync(path.join(root, 'supabase/tests/generation-prompts.test.sql'), 'utf8'))
+    const promptTap = promptResult.flatMap(item => item.rows || []).map(row => Object.values(row).join(' '))
+    assert.equal(promptTap.some(line => line.startsWith('not ok ')), false, promptTap.join('\n'))
+    assert.equal(promptTap.filter(line => line.startsWith('ok ')).length, 16)
+    console.log('PGTAP generation prompt snapshots 16/16 passed')
     const user = '00000000-0000-4000-8000-000000000001'
     const content1 = '第一章已经明确行动，人物终于拿到了纸质证据。'
     const content2 = '第二章将纸质证据当面交给了负责人，并决定继续核查。'
@@ -111,6 +119,24 @@ const migrations = [
     const missingFirstPlan = structuredClone(state)
     missingFirstPlan.chapterPlans = plans.filter(plan => plan.chapter !== 1)
     await pg.query('update public.stories set settings=$2::jsonb where id=$1', [story, JSON.stringify({ serialState: missingFirstPlan })])
+    const advancedStory = crypto.randomUUID()
+    const advancedState = { ...state, chapterPlans: [], lastReviewedChapter: 4 }
+    const advancedSettings = JSON.stringify({ creationMode: 'advanced', serialState: advancedState })
+    await pg.query('insert into public.stories(id,user_id,title,premise,settings,last_memory_sequence) values($1,$2,$3,$4,$5::jsonb,4)',
+      [advancedStory, user, '自由创作', '静止的晨景', advancedSettings])
+    await pg.query(`select set_config('request.jwt.claims', '{"role":"authenticated"}', false)`)
+    const insertAdvancedChapter = () => pg.query(`insert into public.story_segments(story_id,sequence,content,model) values($1,5,$2,'fixture')`, [advancedStory, content1])
+    await assert.rejects(insertAdvancedChapter(), /chapter review receipt required/)
+    const hash = crypto.createHash('sha256').update(content1).digest('hex')
+    await pg.query('insert into public.story_review_receipts(story_id,user_id,sequence,content_hash,reviewed_memory_sequence) values($1,$2,5,$3,4)', [advancedStory, user, hash])
+    await insertAdvancedChapter()
+    const publishAdvanced = () => pg.query("update public.stories set is_public=true, adults_confirmed=true, consent_confirmed=true, public_summary='晨景' where id=$1", [advancedStory])
+    await assert.rejects(publishAdvanced(), /reviewed serial memory/)
+    await pg.query('update public.stories set settings=$2::jsonb,last_memory_sequence=5 where id=$1',
+      [advancedStory, JSON.stringify({ creationMode: 'advanced', serialState: { ...advancedState, lastReviewedChapter: 5 } })])
+    await publishAdvanced()
+    await pg.query(`select set_config('request.jwt.claims', '{"role":"service_role"}', false)`)
+    console.log('RUNTIME advanced save requires a receipt and sharing requires reviewed memory, without preset plans or a fifth-chapter deadline')
     const planned = await pg.query('select * from public.persist_story_chapter_plan($1,$2,1,$3::jsonb,$4::jsonb)', [
       story, user, JSON.stringify(missingFirstPlan), JSON.stringify({ chapter: 1, objective: '建立明确调查目标', beats: ['找到原始记录', '核实记录来源'], requiredPayoffs: [] }),
     ])
@@ -485,6 +511,31 @@ const migrations = [
     assert.equal(Number((await pg.query('select count(*) as count from public.story_review_receipts where story_id=$1', [skipStory])).rows[0].count), 0)
     assert.equal((await pg.query(receiptSql, receiptArgs)).rows[0].issued, false)
     console.log('RUNTIME premise, lore, and state changes invalidate receipts and reject in-flight stale reviews')
+
+    const beforePreferences = (await pg.query('select review_context_version,review_preferences,review_preferences_version from public.stories where id=$1', [skipStory])).rows[0]
+    assert.equal(beforePreferences.review_preferences, '')
+    assert.equal(Number(beforePreferences.review_preferences_version), 0)
+    receiptArgs[5] = beforePreferences.review_context_version
+    assert.equal((await pg.query(receiptSql, receiptArgs)).rows[0].issued, true)
+    await pg.query("select set_config('request.jwt.claims', '{\"role\":\"authenticated\"}', false)")
+    await pg.exec('set role authenticated')
+    const savedPreferences = (await pg.query("update public.stories set review_preferences='关注动机和张力' where id=$1 and review_preferences_version=0 returning review_preferences_version,review_context_version", [skipStory])).rows[0]
+    assert.equal(Number(savedPreferences.review_preferences_version), 1)
+    assert.equal(Number(savedPreferences.review_context_version), Number(beforePreferences.review_context_version) + 1)
+    assert.equal((await pg.query("update public.stories set review_preferences='旧标签页的编辑' where id=$1 and review_preferences_version=0 returning id", [skipStory])).rows.length, 0)
+    await assert.rejects(pg.query("update public.stories set review_preferences_version=0 where id=$1", [skipStory]), /permission denied/)
+    await pg.exec('reset role')
+    assert.equal(Number((await pg.query('select count(*) as count from public.story_review_receipts where story_id=$1', [skipStory])).rows[0].count), 0)
+    assert.equal((await pg.query(receiptSql, receiptArgs)).rows[0].issued, false)
+    receiptArgs[5] = savedPreferences.review_context_version
+    assert.equal((await pg.query(receiptSql, receiptArgs)).rows[0].issued, true)
+    const unchanged = (await pg.query("update public.stories set review_preferences='关注动机和张力' where id=$1 returning review_preferences_version,review_context_version", [skipStory])).rows[0]
+    assert.deepEqual(unchanged, savedPreferences)
+    assert.equal(Number((await pg.query('select count(*) as count from public.story_review_receipts where story_id=$1', [skipStory])).rows[0].count), 1)
+    const cleared = (await pg.query("update public.stories set review_preferences='' where id=$1 returning review_preferences_version", [skipStory])).rows[0]
+    assert.equal(Number(cleared.review_preferences_version), 2)
+    assert.equal((await pg.query(receiptSql, receiptArgs)).rows[0].issued, false)
+    console.log('RUNTIME owner review preference edits fence old receipts and concurrent writes')
 
     await pg.query("select set_config('request.jwt.claims', '{\"role\":\"authenticated\"}', false)")
     await pg.exec('set role authenticated')

@@ -1,4 +1,4 @@
-import type { EvalResult, ParagraphComment } from './eval-judge'
+import { CRITIC_RUBRIC_VERSION, type EvalResult, type ParagraphComment } from './eval-judge'
 
 // A paragraph issue is prose, not the API's short continuity issueCode.
 // Keep the full comment in feedback, including quotes longer than evidence's limit.
@@ -9,6 +9,7 @@ export function paragraphRefinementFeedback(comment: ParagraphComment): string {
     ...(comment.priorQuote ? { priorQuote: comment.priorQuote } : {}),
     issue: comment.issue,
     suggestion: comment.suggestion,
+    basis: comment.basis,
   })
 }
 
@@ -36,13 +37,28 @@ export function validateChapterRevision(original: string, revised: string): stri
 }
 
 function reviewFindings(review: EvalResult): Set<string> {
-  const findings = review.evaluations.filter(item => item.violated).map(item => 'rule:' + item.rule)
-  for (const issue of review.continuityIssues || []) if (issue.blocking) findings.push('continuity:' + issue.code + ':' + issue.detail)
-  if (review.final_score < 85) findings.push('overall-score')
-  if (review.requestAdherence?.followed === false) findings.push('request-adherence')
-  if (review.literaryScores && review.literaryScores.continuity < 70) findings.push('continuity-score')
-  if (review.literaryScores && review.literaryScores.plotProgress < 65) findings.push('plot-score')
-  return new Set(findings)
+  const findings = blockingReviewFindings(review)
+  for (const item of review.evaluations) if (item.violated) findings.add('rule:' + item.rule)
+  if (review.rubricVersion !== CRITIC_RUBRIC_VERSION && review.final_score < 85) findings.add('overall-score')
+  return findings
+}
+
+function blockingReviewFindings(review?: EvalResult | null): Set<string> {
+  const findings = new Set<string>()
+  if (!review) return findings
+  for (const issue of review.continuityIssues || []) if (issue.blocking) findings.add(`continuity:${issue.code}:${issue.evidence || issue.detail}`)
+  if (review.requestAdherence?.followed === false) {
+    const basis = review.requestAdherence.basis
+    findings.add(basis ? `request-adherence:${basis.source}:${basis.quote}` : 'request-adherence')
+  }
+  if (review.plotEvidence?.quote === '') findings.add('plot-evidence')
+  for (const comment of review.paragraphComments || []) if (comment.severity === 'blocking') findings.add(`paragraph:${comment.paragraph}:${comment.quote}`)
+  return findings
+}
+
+export function hasNewBlockingFindings(before: EvalResult | null, after: EvalResult): boolean {
+  const known = blockingReviewFindings(before)
+  return [...blockingReviewFindings(after)].some(issue => !known.has(issue))
 }
 
 export function compareRefinementReviews(before: EvalResult, after: EvalResult) {
@@ -55,14 +71,10 @@ export function compareRefinementReviews(before: EvalResult, after: EvalResult) 
 
 export type RefinementCandidate = { content: string; review: EvalResult }
 
-// Accept improvements only when neither score nor outstanding checks regress.
 export function isBetterRevision(best: EvalResult, candidate: EvalResult): boolean {
-  if (candidate.reviewStatus !== 'complete') return false
-  if (candidate.needsRevision === false) return true
-  const before = reviewFindings(best).size
-  const after = reviewFindings(candidate).size
-  return candidate.final_score >= best.final_score && after <= before &&
-    (candidate.final_score > best.final_score || after < before)
+  return candidate.reviewStatus === 'complete' && candidate.rubricVersion === best.rubricVersion &&
+    (candidate.reviewPreferencesVersion ?? 0) === (best.reviewPreferencesVersion ?? 0) &&
+    candidate.final_score > best.final_score && !hasNewBlockingFindings(best, candidate)
 }
 
 // Errors from revise or evaluate that indicate a transient service issue; the loop
@@ -80,6 +92,8 @@ export async function refineUntilStable(initial: RefinementCandidate, options: {
   revise: (best: RefinementCandidate, round: number) => Promise<string>
   evaluate: (content: string) => Promise<EvalResult | null>
   onBest: (best: RefinementCandidate) => void
+  onRejected?: (baseline: RefinementCandidate, candidate: RefinementCandidate) => void
+  minimumScore?: number
   checkActive: () => void
 }) {
   let best = initial
@@ -131,11 +145,14 @@ export async function refineUntilStable(initial: RefinementCandidate, options: {
     }
     reviewFailStreak = 0
     options.checkActive()
-    if (isBetterRevision(best.review, review)) {
+    if (review.final_score >= (options.minimumScore ?? 0) && isBetterRevision(best.review, review)) {
       best = { content, review }
       stalled = 0
       options.onBest(best)
-    } else stalled++
+    } else {
+      stalled++
+      options.onRejected?.(best, { content, review })
+    }
   }
   return { best, rounds, stalled, transientFailures }
 }

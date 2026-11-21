@@ -1,0 +1,84 @@
+'use client'
+
+import { useTranslations } from 'next-intl'
+import { Button } from '@/components/ui/button'
+import { Textarea } from '@/components/ui/textarea'
+import type { ParagraphAssessment } from '@/lib/paragraph-review'
+
+export type ParagraphComparison = {
+  before: string
+  replacement: string
+  beforeScore: number
+  score: number
+  detail?: string
+  introducedBlocking?: boolean
+  instructionMissed?: boolean
+  applied?: boolean
+}
+
+export default function ParagraphRevisionPanel({ number, score, bestScore, canRestore, assessment, comparison,
+  instruction, error, pending, disabled, hasSuggestion, onInstruction, onScore, onRefine, onAdopt, onRestore, onClose, onCancel }: {
+  number: number
+  score?: number
+  bestScore?: number
+  canRestore: boolean
+  assessment?: ParagraphAssessment
+  comparison?: ParagraphComparison
+  instruction: string
+  error?: string
+  pending: boolean
+  disabled: boolean
+  hasSuggestion: boolean
+  onInstruction: (value: string) => void
+  onScore: () => void
+  onRefine: () => void
+  onAdopt: () => void
+  onRestore: () => void
+  onClose: () => void
+  onCancel: () => void
+}) {
+  const t = useTranslations('CriticPanel')
+  const tr = useTranslations('Reader')
+  return (
+    <section aria-label={t('paragraphWorkspace', { number })} className="not-prose my-3 space-y-3 rounded-xl border border-stone-300 p-3 text-sm dark:border-stone-700">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <strong>{t('paragraphLabel', { number })}</strong>
+        <span>{score === undefined ? t('unscored') : t('currentScore', { score })}</span>
+        {bestScore !== undefined && <span>{t('bestScore', { score: bestScore })}</span>}
+        <button type="button" className="ml-auto text-xs underline" onClick={pending ? onCancel : onClose}>{tr('cancel')}</button>
+      </div>
+      {assessment && <div className="space-y-1 text-xs">
+        <p>{t('scoreContinuity')} {assessment.literaryScores.continuity} · {t('scorePlot')} {assessment.literaryScores.plotProgress} · {t('scoreProse')} {assessment.literaryScores.prose}</p>
+        <p>{assessment.feedback}</p>
+        {assessment.blocking.map(issue => <div key={`${issue.code}-${issue.quote}-${issue.basis.quote}`} className="text-rose-700 dark:text-rose-300">
+          <p>{issue.detail}</p>
+          <blockquote>“{issue.quote}”</blockquote>
+          <blockquote>“{issue.basis.quote}”</blockquote>
+        </div>)}
+      </div>}
+      <label htmlFor="critic-paragraph-instruction" className="block font-medium">{t('paragraphInstruction')}</label>
+      <Textarea id="critic-paragraph-instruction" value={instruction} maxLength={4000} rows={2} placeholder={t('paragraphInstructionHint')}
+        disabled={pending || disabled} onChange={event => onInstruction(event.target.value)} />
+      <div className="flex flex-wrap gap-2">
+        <Button type="button" variant="outline" size="sm" disabled={pending || disabled} onClick={onScore}>{t('scoreParagraph')}</Button>
+        <Button type="button" size="sm" disabled={pending || disabled || (!hasSuggestion && !assessment && !instruction.trim())} onClick={onRefine}>{t('refineParagraph')}</Button>
+        {canRestore && <Button type="button" variant="outline" size="sm" disabled={pending || disabled} onClick={onRestore}>{t('restoreBest')}</Button>}
+      </div>
+      {pending && <p role="status" className="text-xs">{t('paragraphWorking')}</p>}
+      {error && <p role="alert" className="text-xs text-rose-700 dark:text-rose-300">{error}</p>}
+      {comparison && <section aria-label={t('revisionComparison')} className="space-y-2 border-t pt-3 text-xs">
+        <div className="grid gap-2 sm:grid-cols-2">
+          <div><strong>{t('beforeScore', { score: comparison.beforeScore })}</strong><blockquote className="mt-1 whitespace-pre-wrap break-words rounded bg-stone-100 p-2 dark:bg-stone-800">{comparison.before}</blockquote></div>
+          <div><strong>{t('afterScore', { score: comparison.score })}</strong><blockquote className="mt-1 whitespace-pre-wrap break-words rounded bg-stone-100 p-2 dark:bg-stone-800">{comparison.replacement}</blockquote></div>
+        </div>
+        {comparison.detail && <p>{comparison.detail}</p>}
+        {comparison.introducedBlocking && <p className="text-rose-700 dark:text-rose-300">{t('newBlocking')}</p>}
+        {comparison.instructionMissed && <p>{t('instructionMissed')}</p>}
+        {comparison.applied ? <p>{t('comparisonApplied')}</p> : <>
+          <p>{t('originalKept')}</p>
+          <Button type="button" variant="outline" size="sm" disabled={pending || disabled} onClick={onAdopt}>{t('adoptCandidate')}</Button>
+        </>}
+      </section>}
+    </section>
+  )
+}
