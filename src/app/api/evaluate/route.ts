@@ -58,6 +58,8 @@ const requestSchema = z.object({
   message: 'storyId and sequence must be supplied together; replacement requires story context'
 }).refine(data => data.purpose !== 'save' || (!!data.storyId && !data.replacementSegmentId), {
   message: 'save preflight requires a new chapter in story context'
+}).refine(data => !data.revisionSuggestion || !!data.replacementSegmentId, {
+  message: 'suggestion review requires a saved chapter'
 }).refine(data => data.purpose === 'paragraph' ? !!data.storyId && !!data.paragraph && !data.revisionSuggestion && !data.revisionScope && !data.revisionSelection : !data.paragraph, {
   message: 'paragraph review requires story context and a paragraph target'
 })
