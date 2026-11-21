@@ -1,0 +1,41 @@
+import { z } from 'zod'
+
+export const promptSnapshotUnavailable = 'PROMPT_SNAPSHOT_UNAVAILABLE'
+
+export const promptRequestIdsSchema = z.array(z.string().uuid()).refine(ids => new Set(ids).size === ids.length)
+export const generationPromptReference = {
+  draftId: z.string().uuid().optional(),
+  previousRequestId: z.string().uuid().optional(),
+}
+
+export type PromptSnapshotMode = 'chapter' | 'continuation' | 'stage' | 'stage_continuation' | 'candidate'
+export type PromptVariant = 'psychology' | 'action' | 'plot'
+
+export type PromptSummary = {
+  request_id: string
+  created_at: string
+  mode: PromptSnapshotMode
+  stage: number | null
+  variant: PromptVariant | null
+  model: string
+  author_instruction: string
+  is_default: boolean
+  supplemental_instruction: string
+  history_incomplete: boolean
+  system_version: string
+}
+
+export type ChapterPromptHistory = {
+  requests: PromptSummary[]
+  legacyInstruction: string | null
+  incomplete: boolean
+}
+
+export type PromptDetail = { system_prompt: string; generation_prompt: string }
+
+export function legacyPromptInstruction(prompt: string | null) {
+  const trimmed = prompt?.trim()
+  if (!trimmed || /^MULTI_STAGE:[123]:\d+$/.test(trimmed) ||
+    trimmed === '[Multi-stage auto generation]' || trimmed === '[private reviewed trial import]') return null
+  return prompt
+}

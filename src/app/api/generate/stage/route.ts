@@ -5,9 +5,12 @@ import { getSupabaseAdmin } from '@/lib/supabase-admin'
 import { getAiModel } from '@/lib/ai-provider'
 import { getPromptProvider } from '@/lib/prompts'
 import { activeLorePrompt } from '@/lib/lore-activation'
-import { SerialStateSchema, planContext, extractThemeDirectives } from '@/lib/serial-continuity'
+import { SerialStateSchema, planContext, extractThemeDirectives, advancedSerialPromptState } from '@/lib/serial-continuity'
+import { advancedStoryInstruction, advancedWritingSystem, buildAdvancedWritingPrompt } from '@/lib/prompts/advanced'
 import { checkChapterPlanLimit, ensureChapterPlan } from '@/lib/chapter-planning'
 import { acquireAiSlot, AiThrottleTimeoutError } from '@/lib/ai-throttle'
+import { generationPromptReference, promptSnapshotUnavailable } from '@/lib/generation-prompt'
+import { recordGenerationPrompt } from '@/lib/record-generation-prompt'
 
 export const maxDuration = 120
 export const runtime = 'nodejs'
@@ -15,6 +18,7 @@ export const runtime = 'nodejs'
 const schema = z.object({
   requestId: z.string().uuid(),
   storyId: z.string().uuid(),
+  ...generationPromptReference,
   stage: z.union([z.literal(1), z.literal(2), z.literal(3)]),
   context: z.string().max(50000),
   partial: z.string().max(50000).default(''),
@@ -77,25 +81,28 @@ export async function POST(request: Request) {
   const refundPlan = async (reason: string) => {
     try {
       const { data, error } = await admin.rpc('settle_generation', { p_request_id: input.requestId, p_had_output: false, p_error_code: reason })
-      if (error || data === 'refund_pending' || data === 'running') console.error('[credits.stage-plan-settle.pending]', input.requestId, error?.message || String(data))
-    } catch (error) { console.error('[credits.stage-plan-settle.pending]', input.requestId, error instanceof Error ? error.message : 'unknown') }
+      if (error || data === 'refund_pending' || data === 'running') console.error('[credits.stage-plan-settle.pending]', { requestId: input.requestId, code: error?.code || data })
+    } catch { console.error('[credits.stage-plan-settle.pending]', { requestId: input.requestId, code: reason }) }
   }
 
+  const authorInstruction = advancedStoryInstruction(settings, story.premise || '')
   const missingPlan = !serialState.data.chapterPlans.some(plan => plan.chapter === 1)
   let ensuredPlan: Awaited<ReturnType<typeof ensureChapterPlan>>
   try {
-    if (missingPlan) {
+    if (authorInstruction === undefined && missingPlan) {
       const limit = await checkChapterPlanLimit(admin, user.id)
       if (!limit.ok) {
         await refundPlan('chapter_plan_rate_limited')
         return Response.json({ error: limit.status === 429 ? 'RATE_LIMITED' : 'RATE_LIMIT_UNAVAILABLE' }, { status: limit.status })
       }
     }
-    ensuredPlan = await ensureChapterPlan({
-      admin, storyId: input.storyId, userId: user.id, sequence: 1,
-      premise: story.premise || '', outline: '', settings,
-      recentSegments: [], signal: request.signal,
-    })
+    ensuredPlan = authorInstruction !== undefined
+      ? { ok: true, state: serialState.data }
+      : await ensureChapterPlan({
+          admin, storyId: input.storyId, userId: user.id, sequence: 1,
+          premise: story.premise || '', outline: '', settings,
+          recentSegments: [], signal: request.signal,
+        })
   } catch { ensuredPlan = { ok: false, error: 'CHAPTER_PLAN_UNAVAILABLE' } }
   if (!ensuredPlan.ok) {
     await refundPlan(ensuredPlan.error)
@@ -110,24 +117,33 @@ export async function POST(request: Request) {
   if (currentState.data.themeDirectives.length === 0 && story.premise) {
     currentState.data.themeDirectives = extractThemeDirectives(story.premise)
   }
-  const serialContext = planContext(currentState.data, 1)
   const themeBlock = currentState.data.themeDirectives.length
     ? `\n\n[题材核心指令——每章必须遵守]\n${currentState.data.themeDirectives.map(d => `- ${d.description}`).join('\n')}`
     : ''
 
-  const prompts = getPromptProvider(typeof settings.language === 'string' ? settings.language : 'zh')
-  const opening = typeof settings.opening === 'string' ? settings.opening.slice(0, 4000) : ''
-  const searchText = `${opening}\n${input.context}\n${input.partial}`
+  const locale = typeof settings.language === 'string' ? settings.language : 'zh'
+  const prompts = getPromptProvider(locale)
+  const system = authorInstruction === undefined ? prompts.getSystemPrompt() : advancedWritingSystem(locale)
+  const instruction = authorInstruction ?? (typeof settings.opening === 'string' ? settings.opening.slice(0, 4000).toWellFormed() : '')
+  const searchText = `${instruction}\n${input.context}\n${input.partial}`
   const loreText = activeLorePrompt(loreCards || [], searchText, card =>
-    `${card.pinned ? `[全局常驻角色：${card.name}。即使只出现代词，也应保持身份与性格；不要擅自改名。]\n` : ''}${prompts.formatLoreCard(card.name, card.category, card.content, card.entity_state)}`)
-  const prompt = prompts.buildMultiStagePrompt({
-    stage: input.stage,
-    premise: `${story.premise || ''}${themeBlock}`,
-    instruction: opening,
-    context: input.context,
-    loreText: `${loreText}\n\n[全书约束及本章专属计划]\n${serialContext}`,
-    storyLength: (settings.storyLength as 'long' | 'short') || 'long',
-  }) + (input.partial ? `\n\n[本阶段已生成的正文]\n${input.partial}\n\n请只从断点继续本阶段，不重复已有正文。` : '')
+    `${card.pinned && authorInstruction === undefined ? `[全局常驻角色：${card.name}。即使只出现代词，也应保持身份与性格；不要擅自改名。]\n` : ''}${prompts.formatLoreCard(card.name, card.category, card.content, card.entity_state)}`)
+  const prompt = authorInstruction !== undefined
+    ? buildAdvancedWritingPrompt({
+      authorInstruction,
+      continuity: JSON.stringify(advancedSerialPromptState(currentState.data, 1)),
+      lore: loreText,
+      existingProse: input.context + input.partial,
+      task: 'Complete the opening chapter according to the author’s directions.',
+    })
+    : (prompts.buildMultiStagePrompt({
+      stage: input.stage,
+      premise: `${story.premise || ''}${themeBlock}`,
+      instruction,
+      context: input.context,
+      loreText: `${loreText}\n\n[全书约束及本章专属计划]\n${planContext(currentState.data, 1)}`,
+      storyLength: (settings.storyLength as 'long' | 'short') || 'long',
+    }) + (input.partial ? `\n\n[本阶段已生成的正文]\n${input.partial}\n\n请只从断点继续本阶段，不重复已有正文。` : '')).toWellFormed()
   const encoder = new TextEncoder()
   let hadOutput = false
   let hasText = false
@@ -155,6 +171,22 @@ export async function POST(request: Request) {
     throw error
   }
 
+  const recorded = await recordGenerationPrompt(admin, {
+    ...input,
+    sequence: 1,
+    mode: input.partial ? 'stage_continuation' : 'stage',
+    model: provider.modelName,
+    instruction,
+    isDefault: !instruction.trim(),
+    historyIncomplete: !input.previousRequestId && Boolean(input.context.trim() || input.partial.trim()),
+    system, prompt,
+  })
+  if (!recorded) {
+    releaseSlot?.()
+    await refundPlan(promptSnapshotUnavailable)
+    return Response.json({ error: promptSnapshotUnavailable, retryable: true }, { status: 503 })
+  }
+
   return new Response(new ReadableStream({
     async start(controller) {
       const write = (event: { type: 'delta'; text: string } | { type: 'finish' } | { type: 'error'; message: string }) => {
@@ -164,7 +196,7 @@ export async function POST(request: Request) {
       try {
         const result = streamText({
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          model: provider.model as any, system: prompts.getSystemPrompt(), prompt,
+          model: provider.model as any, system, prompt,
           temperature: 0.7, maxOutputTokens: 8192,
           maxRetries: 0,
           abortSignal: AbortSignal.any([request.signal, deadline]),

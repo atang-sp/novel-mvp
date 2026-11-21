@@ -1,3 +1,4 @@
+import { isAdvancedStory } from '@/lib/prompts/advanced'
 import { createHash } from 'node:crypto'
 import { getSupabaseAdmin } from '@/lib/supabase-admin'
 import { getAiModel } from '@/lib/ai-provider'
@@ -104,20 +105,21 @@ async function processOneJob(admin: ReturnType<typeof getSupabaseAdmin>, job: an
     if (segment.sequence !== story.last_memory_sequence + 1) throw new Error('Out-of-order memory job')
 
     const settings = story.settings as Record<string, unknown>
+    const advanced = isAdvancedStory(settings)
     const parsedState = SerialStateSchema.safeParse(settings?.serialState)
-    const priorState = parsedState.success ? parsedState.data : defaultSerialState(String(settings?.opening || ''), story.premise || '')
-    if (priorState.themeDirectives.length === 0 && story.premise) {
+    const priorState = parsedState.success ? parsedState.data : defaultSerialState(String(settings?.opening || ''), story.premise || '', advanced)
+    if (!advanced && priorState.themeDirectives.length === 0 && story.premise) {
       priorState.themeDirectives = extractThemeDirectives(story.premise)
     }
     const priorContent = earlier?.[0]?.content || ''
-    const preflight = inspectChapter(segment.content, priorState, segment.sequence, priorContent ? [priorContent] : [])
+    const preflight = inspectChapter(segment.content, priorState, segment.sequence, priorContent ? [priorContent] : [], advanced)
     if (preflight.some(item => item.blocking)) throw new Error(`Continuity blocked: ${JSON.stringify(preflight)}`)
     if (await hasEarlierParagraph(admin, job.story_id, segment.sequence, segment.content)) throw new Error('Continuity blocked: REPEATED_PARAGRAPH')
 
     const provider = await getAiModel()
     phase = 'extraction'
     const extractionStartedAt = Date.now()
-    const prompt = `[近期大纲]\n${recentOutline(story.long_term_outline) || '无'}\n[用户设定卡]\n${memoryLoreContext(lore || [])}\n${serialExtractionPrompt(priorState, segment.sequence, segment.content)}${job.last_error ? `\n[上次提取失败，必须修正]\n${String(job.last_error).slice(0, 500)}` : ''}`
+    const prompt = `[近期大纲]\n${recentOutline(story.long_term_outline) || '无'}\n[用户设定卡]\n${memoryLoreContext(lore || [])}\n${serialExtractionPrompt(priorState, segment.sequence, segment.content, advanced)}${job.last_error ? `\n[上次提取失败，必须修正]\n${String(job.last_error).slice(0, 500)}` : ''}`
     let lastRawText = ''
     const extractDelta = async (repairError?: Error) => {
       const callStartedAt = Date.now()
@@ -170,16 +172,22 @@ async function processOneJob(admin: ReturnType<typeof getSupabaseAdmin>, job: an
     const delta = discardUnsupportedDelta(
       canonicalizeSerialDelta(parsedDelta, segment.sequence, segment.content),
       priorState, segment.sequence, segment.content)
+    if (advanced) {
+      delta.futurePlans = []
+      delta.localArcResolvedBy = null
+    }
     const merged = mergeSerialState(priorState, applySerialDelta(priorState, delta), segment.sequence, segment.content)
     if (merged.issues.some(item => item.blocking)) throw new Error(`Memory conflict: ${JSON.stringify(merged.issues.filter(item => item.blocking))}`)
-    const chapterIssues = auditSerialChapter(merged.state, segment.sequence, segment.content, priorContent)
+    const chapterIssues = auditSerialChapter(merged.state, segment.sequence, segment.content, priorContent, advanced)
     if (chapterIssues.some(item => item.blocking)) throw new Error(`Book audit blocked: ${JSON.stringify(chapterIssues.filter(item => item.blocking))}`)
     const loreCards = [
       ...serialMemoryCards(merged.state, priorState),
-      { name: '全书连续性档案', aliases: [], category: 'rule', content: '全书叙述人称、角色身份、时间线、承诺与逐章计划。', entity_state: merged.state },
+      { name: '全书连续性档案', aliases: [], category: 'rule',
+        content: advanced ? '全书已确立的角色、事实、时间线与未解决线索。' : '全书叙述人称、角色身份、时间线、承诺与逐章计划。',
+        entity_state: merged.state },
     ]
     const updatedOutline = appendChapterOutline(story.long_term_outline, segment.sequence, delta.facts.map(item => item.value))
-    const chapterTitle = priorState.chapterPlans.find(item => item.chapter === segment.sequence)?.objective || ''
+    const chapterTitle = advanced ? '' : priorState.chapterPlans.find(item => item.chapter === segment.sequence)?.objective || ''
 
     phase = 'commit'
     const commitStartedAt = Date.now()

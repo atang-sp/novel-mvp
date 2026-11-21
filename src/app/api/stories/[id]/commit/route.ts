@@ -1,8 +1,9 @@
 import { z } from 'zod'
 import { createClient } from '@/utils/supabase/server'
 import { saveSegment } from '@/app/[locale]/stories/[id]/actions'
+import { promptRequestIdsSchema } from '@/lib/generation-prompt'
 
-const schema = z.object({ segmentId: z.string().uuid(), sequence: z.number().int().positive(), content: z.string().trim().min(1).max(50000), prompt: z.string().max(4000) })
+const schema = z.object({ segmentId: z.string().uuid(), sequence: z.number().int().positive(), content: z.string().trim().min(1).max(50000), prompt: z.string().max(4000), prompt_request_ids: promptRequestIdsSchema.optional() })
 
 export async function POST(request: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params
@@ -12,8 +13,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
   const parsed = schema.safeParse(await request.json().catch(() => null))
   if (!z.string().uuid().safeParse(id).success || !parsed.success) return Response.json({ error: 'INVALID_REQUEST' }, { status: 400 })
   try {
-    const { content, prompt, sequence, segmentId } = parsed.data
-    const chapter = await saveSegment(id, content, prompt, sequence, segmentId, true)
+    const { content, prompt, sequence, segmentId, prompt_request_ids } = parsed.data
+    const chapter = await saveSegment(id, content, prompt, sequence, segmentId, true, undefined, prompt_request_ids)
     return Response.json({ chapter }, { headers: { 'Cache-Control': 'private, no-store' } })
   } catch (error) {
     const reason = error instanceof Error ? error.message : ''

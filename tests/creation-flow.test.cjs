@@ -71,19 +71,20 @@ test('advanced creation saves free-form instructions and rejects whitespace-only
   const { createStoryForGeneration, saved } = creator()
   const data = form({ creationMode: 'advanced', title: '未命名故事', premise: '角色甲和乙在自定义城市相遇。', storyLength: 'short' })
   assert.deepEqual(await createStoryForGeneration(data), { id: 'story-1' })
-  assert.match(saved().premise, /角色甲和乙在自定义城市相遇。/)
+  assert.equal(saved().premise, '角色甲和乙在自定义城市相遇。')
+  assert.deepEqual(saved().settings.serialState.chapterPlans, [])
   assert.equal(saved().settings.characterCards, '')
   assert.equal(saved().settings.opening, '')
   assert.equal(saved().settings.storyLength, 'short')
   assert.deepEqual(await createStoryForGeneration(form({ creationMode: 'advanced', title: '未命名故事', premise: '   ' })), { error: 'missingPrompt' })
 })
 
-test('both first chapter links start the three stage reader', () => {
+test('opening links let the reader select generation according to the story mode', () => {
   const library = fs.readFileSync('src/app/[locale]/stories/StoryCard.tsx', 'utf8')
   const advanced = fs.readFileSync('src/app/[locale]/stories/new/AdvancedStoryForm.tsx', 'utf8')
   const quick = fs.readFileSync('src/app/[locale]/stories/new/QuickStoryForm.tsx', 'utf8')
   assert.match(library, /\?init=multi/)
-  assert.match(advanced, /\?init=multi/)
+  assert.match(advanced, /\?init=true/)
   assert.match(quick, /\?init=multi/)
 })
 

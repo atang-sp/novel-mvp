@@ -4,7 +4,7 @@ const { reconcileStoredDraft, applyCloudSave } = require('./load-ts.cjs')('src/l
 
 const local = {
   id: 'draft-1', sequence: 1, prompt: '第一章', content: '旧正文',
-  cloudRevision: 0, deviceId: 'device-1', localDirty: true,
+  cloudRevision: 0, deviceId: 'device-1', localDirty: true, prompt_request_ids: [],
 }
 const cloud = {
   id: 'draft-1', sequence: 1, prompt: '第一章', content: '旧正文',
@@ -47,4 +47,20 @@ test('a save response keeps text added while the request was in flight dirty', (
   assert.deepEqual(applyCloudSave(newer, local, 1), { ...newer, cloudRevision: 1, localDirty: true })
   assert.deepEqual(applyCloudSave(local, local, 1, newer), { ...local, cloudRevision: 1, localDirty: true })
   assert.deepEqual(applyCloudSave(local, local, 1), { ...local, cloudRevision: 1, localDirty: false })
+})
+
+test('identical prose with divergent request histories still conflicts', () => {
+  const localVersion = { ...local, prompt_request_ids: ['local-request'] }
+  const cloudVersion = { ...cloud, prompt_request_ids: ['cloud-request'] }
+  const conflict = reconcileStoredDraft(localVersion, cloudVersion)
+  assert.equal(conflict.conflict, true)
+  assert.deepEqual(conflict.draft.prompt_request_ids, ['local-request'])
+  assert.deepEqual(reconcileStoredDraft(null, cloudVersion).draft.prompt_request_ids, ['cloud-request'])
+})
+
+test('an in-flight cloud write never marks a newer request list clean', () => {
+  const newer = { ...local, prompt_request_ids: ['new-request'] }
+  const merged = applyCloudSave(newer, local, 1)
+  assert.equal(merged.localDirty, true)
+  assert.deepEqual(merged.prompt_request_ids, ['new-request'])
 })

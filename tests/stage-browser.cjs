@@ -14,16 +14,18 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
     import React from 'react'; import { createRoot } from 'react-dom/client';
     import Reader from './src/app/[locale]/stories/[id]/ReaderClient';
     const cloud=JSON.parse(localStorage.getItem('cloudDraft') || 'null');
-    const library=new URL(location.href).searchParams.has('library');
-    createRoot(document.getElementById('root')).render(<Reader storyId="00000000-0000-4000-8000-000000000001" title="三阶段测试" initialSegments={[]} initialCloudDraft={cloud} premise="成年人在办公室对峙。" initMultiStage={!library} initAutoStart={library} />);
+    const query=new URL(location.href).searchParams;
+    const library=query.has('library');
+    const advanced=query.has('advanced');
+    createRoot(document.getElementById('root')).render(<Reader storyId="00000000-0000-4000-8000-000000000001" title="三阶段测试" initialSegments={[]} initialCloudDraft={cloud} premise="成年人在办公室对峙。" initMultiStage={!library} initAutoStart={library} advanced={advanced} initialLength={advanced ? 'short' : undefined} />);
   `, loader: 'tsx', resolveDir: root }, bundle: true, write: false, format: 'iife', jsx: 'automatic',
   alias: { '@': root + '/src' },
   define: { 'process.env.NEXT_PUBLIC_SUPABASE_URL': '"http://127.0.0.1:54321"', 'process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY': '"test-key"' },
   plugins: [browserIntlFixture(), { name: 'mock-actions', setup(build) {
     build.onResolve({ filter: /actions$/ }, args => args.importer.endsWith('ReaderClient.tsx') || args.importer.endsWith('StoryShareModal.tsx') ? { path: 'actions', namespace: 'fixture' } : undefined)
     build.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({ loader: 'js', contents: `
-      export async function saveSegment(story, content, prompt, sequence, id) {
-        localStorage.setItem('savedChapter', JSON.stringify({ content, prompt, sequence, id }));
+      export async function saveSegment(story, content, prompt, sequence, id, _refresh, _review, prompt_request_ids) {
+        localStorage.setItem('savedChapter', JSON.stringify({ content, prompt, sequence, id, prompt_request_ids }));
         return { id, content, sequence };
       }
       export async function replaceSavedSegment(story, id, expectedContent, newContent) {
@@ -40,7 +42,7 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
         const cloud=JSON.parse(localStorage.getItem('cloudDraft') || 'null');
         if(cloud && (cloud.revision!==draft.cloudRevision || cloud.id!==draft.id)) return {success:false,conflict:true,serverDraft:cloud};
         if(!cloud && draft.cloudRevision!==0) return {success:false,conflict:true};
-        const saved={id:draft.id,content:draft.content,prompt:draft.prompt,sequence:draft.sequence,revision:(cloud?.revision || 0)+1,device_id:draft.deviceId};
+        const saved={id:draft.id,content:draft.content,prompt:draft.prompt,sequence:draft.sequence,prompt_request_ids:draft.prompt_request_ids,revision:(cloud?.revision || 0)+1,device_id:draft.deviceId};
         localStorage.setItem('cloudDraft',JSON.stringify(saved));
         return {success:true,conflict:false,revision:saved.revision};
       }
@@ -48,7 +50,7 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
         const cloud=JSON.parse(localStorage.getItem('cloudDraft') || 'null');
         if(!cloud) return {success:false,conflict:false,missing:true};
         if(cloud.id!==expectedCloudId || cloud.revision!==expectedRevision) return {success:false,conflict:true,serverDraft:cloud};
-        const saved={id:draft.id,content:draft.content,prompt:draft.prompt,sequence:draft.sequence,revision:cloud.revision+1,device_id:draft.deviceId};
+        const saved={id:draft.id,content:draft.content,prompt:draft.prompt,sequence:draft.sequence,prompt_request_ids:draft.prompt_request_ids,revision:cloud.revision+1,device_id:draft.deviceId};
         localStorage.setItem('cloudDraft',JSON.stringify(saved));
         return {success:true,conflict:false,revision:saved.revision};
       }
@@ -69,6 +71,7 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
     ` }))
   } }] })
   const requests = []
+  const chapterRequests = []
   const rewriteModes = []
   let stageTwoAttempts = 0
   let echoStageThreeAttempts = 0
@@ -76,14 +79,28 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
   let suggestionMode = 'normal'
   const server = http.createServer(async (req, res) => {
     if (req.url === '/bundle.js') { res.setHeader('Content-Type', 'text/javascript'); res.end(bundle.outputFiles[0].text); return }
+    if (req.url === '/api/generate') {
+      let body = ''; for await (const chunk of req) body += chunk
+      chapterRequests.push(JSON.parse(body))
+      res.writeHead(200, { 'Content-Type': 'text/event-stream', 'x-vercel-ai-ui-message-stream': 'v1' })
+      for (const event of [
+        { type: 'start' }, { type: 'text-start', id: '1' },
+        { type: 'text-delta', id: '1', delta: '我走进灯塔，听见阵阵潮声。' },
+        { type: 'text-end', id: '1' }, { type: 'finish', finishReason: 'stop' },
+      ]) res.write('data: ' + JSON.stringify(event) + '\n\n')
+      res.end('data: [DONE]\n\n'); return
+    }
     if (req.url === '/api/generate/stage') {
       let body = ''; for await (const chunk of req) body += chunk
       const input = JSON.parse(body); requests.push(input)
+      if (input.stage === 2 && ++stageTwoAttempts === 2) {
+        res.writeHead(503, { 'Content-Type': 'application/json' })
+        res.end('{"error":"PROMPT_SNAPSHOT_UNAVAILABLE","retryable":true}'); return
+      }
       res.writeHead(200, { 'Content-Type': 'application/x-ndjson' })
       const event = item => res.write(`${JSON.stringify(item)}\n`)
       if (input.stage === 1) { event({ type: 'delta', text: '铺垫。' }); event({ type: 'finish' }) }
       if (input.stage === 2) {
-        stageTwoAttempts++
         if (stageTwoAttempts === 1) { event({ type: 'delta', text: '对峙前半。' }); await new Promise(resolve => setTimeout(resolve, 250)); event({ type: 'error', message: '阶段连接中断' }) }
         else if (input.partial.includes('分段回显旧稿')) { event({ type: 'delta', text: input.partial + '\n\n对峙后半。' }); event({ type: 'finish' }) }
         else { event({ type: 'delta', text: '对峙后半。' }); event({ type: 'finish' }) }
@@ -136,6 +153,10 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
     await page.waitForFunction(() => (localStorage.getItem('novel-draft:00000000-0000-4000-8000-000000000001') || '').includes('sensory1改写后的动作。'))
     await page.reload()
     await page.getByRole('button', { name: '继续当前阶段' }).first().click()
+    await page.getByRole('alert').filter({ hasText: /暂时无法保存生成提示词/ }).waitFor()
+    const draftBeforeRetry = await page.evaluate(() => JSON.parse(localStorage.getItem('novel-draft:00000000-0000-4000-8000-000000000001')))
+    assert.deepEqual(draftBeforeRetry.prompt_request_ids, requests.slice(0, 2).map(item => item.requestId))
+    await page.getByRole('button', { name: '继续当前阶段' }).first().click()
     await page.waitForFunction(() => JSON.parse(localStorage.getItem('cloudDraft') || 'null')?.revision >= 1, null, { timeout: 10000 })
     await page.getByRole('button', { name: '质检并保存章节' }).waitFor({ timeout: 10000 })
     await page.waitForFunction(() => JSON.parse(localStorage.getItem('cloudDraft') || 'null')?.content.includes('清算。'), null, { timeout: 10000 })
@@ -166,11 +187,15 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
     await page.waitForTimeout(1800)
     assert.equal(suggestionCalls, callsBeforeFailure + 1, 'an explicit failure must stop suggestion polling')
     assert.equal(await page.evaluate(() => localStorage.getItem('cloudDraft')), null)
-    assert.deepEqual(requests.map(item => item.stage), [1, 2, 2, 3])
+    assert.deepEqual(requests.map(item => item.stage), [1, 2, 2, 2, 3])
     assert.equal(requests[2].partial, 'sensory1改写后的动作。')
-    assert.match(requests[3].context, /对峙后半/)
+    assert.equal(requests[3].partial, requests[2].partial)
+    assert.notEqual(requests[3].requestId, requests[2].requestId)
+    assert.match(requests[4].context, /对峙后半/)
     const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('savedChapter')))
     assert.equal(saved.sequence, 1)
+    assert.deepEqual(saved.prompt_request_ids, [0, 1, 3, 4].map(index => requests[index].requestId))
+    assert.ok(requests.every(item => item.draftId === saved.id))
     assert.match(saved.content, /铺垫。.*sensory1改写后的动作。.*对峙后半。.*清算。/s)
     for (const [mode, label] of [['pressure', '加重压迫感'], ['sensory', '补充感官细节'], ['show', '用具体描写呈现情绪']]) {
       await page.locator('article .prose p').first().scrollIntoViewIfNeeded()
@@ -223,12 +248,40 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
     await libraryPage.getByRole('button', { name: '质检并保存章节' }).waitFor({ timeout: 12000 })
     assert.deepEqual(requests.slice(beforeLibrary).map(item => item.stage), [1, 2, 3])
     await libraryContext.close()
-    const conflictContext = await browser.newContext()
-    await conflictContext.addInitScript(() => {
-      const localId='00000000-0000-4000-8000-0000000000b1'
-      localStorage.setItem('cloudDraft', JSON.stringify({id:'00000000-0000-4000-8000-0000000000a1',content:'云端初版',prompt:'',sequence:1,revision:1,device_id:'other'}))
-      localStorage.setItem('novel-draft:00000000-0000-4000-8000-000000000001', JSON.stringify({id:localId,content:'本地保留的章节',prompt:'',sequence:1,cloudRevision:0,deviceId:'current',localDirty:true}))
+    const advancedContext = await browser.newContext()
+    const advancedPage = await advancedContext.newPage()
+    const beforeAdvanced = requests.length
+    await advancedPage.goto(`http://127.0.0.1:${server.address().port}/?library&advanced`)
+    await advancedPage.getByRole('button', { name: '质检并保存章节' }).waitFor({ timeout: 12000 })
+    assert.equal(chapterRequests.length, 1)
+    assert.equal(chapterRequests[0].sequence, 1)
+    assert.equal(chapterRequests[0].length, 'short')
+    assert.equal(chapterRequests[0].instruction, '')
+    assert.equal(chapterRequests[0].isDefaultInstruction, true)
+    assert.equal(requests.length, beforeAdvanced)
+    await advancedContext.close()
+
+    const recoveryContext = await browser.newContext()
+    const recoveryPage = await recoveryContext.newPage()
+    await recoveryPage.addInitScript(() => {
+      localStorage.setItem('cloudDraft', JSON.stringify({
+        id: '00000000-0000-4000-8000-000000000055', content: '现有的高级小说草稿。',
+        prompt: 'MULTI_STAGE:1:0', sequence: 1, revision: 1, device_id: 'other', prompt_request_ids: [],
+      }))
     })
+    await recoveryPage.goto(`http://127.0.0.1:${server.address().port}/?advanced`)
+    await recoveryPage.getByRole('button', { name: '接着写本章' }).click()
+    await recoveryPage.getByRole('button', { name: '质检并保存章节' }).waitFor({ timeout: 12000 })
+    assert.deepEqual(requests.slice(beforeAdvanced).map(item => item.stage), [1])
+    assert.equal(requests.at(-1).partial, '现有的高级小说草稿。')
+    await recoveryContext.close()
+    const seedConflict = () => {
+      const localId='00000000-0000-4000-8000-0000000000b1'
+      localStorage.setItem('cloudDraft', JSON.stringify({id:'00000000-0000-4000-8000-0000000000a1',content:'云端初版',prompt:'',sequence:1,revision:1,device_id:'other',prompt_request_ids:['00000000-0000-4000-8000-0000000000a2']}))
+      localStorage.setItem('novel-draft:00000000-0000-4000-8000-000000000001', JSON.stringify({id:localId,content:'本地保留的章节',prompt:'',sequence:1,cloudRevision:0,deviceId:'current',localDirty:true,prompt_request_ids:['00000000-0000-4000-8000-0000000000b2']}))
+    }
+    const conflictContext = await browser.newContext()
+    await conflictContext.addInitScript(seedConflict)
     const conflictPage = await conflictContext.newPage()
     await conflictPage.goto(`http://127.0.0.1:${server.address().port}`)
     await conflictPage.getByRole('heading', { name: '草稿版本冲突' }).waitFor()
@@ -247,7 +300,20 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
     await conflictPage.getByRole('button', { name: '保留当前版本' }).click()
     await conflictPage.waitForFunction(() => JSON.parse(localStorage.getItem('cloudDraft') || 'null')?.id === '00000000-0000-4000-8000-0000000000b1')
     assert.equal(await conflictPage.getByRole('heading', { name: '草稿版本冲突' }).count(), 0)
+    assert.deepEqual(await conflictPage.evaluate(() => JSON.parse(localStorage.getItem('cloudDraft')).prompt_request_ids), ['00000000-0000-4000-8000-0000000000b2'])
     await conflictContext.close()
+    const adoptCloudContext = await browser.newContext()
+    await adoptCloudContext.addInitScript(seedConflict)
+    const adoptCloudPage = await adoptCloudContext.newPage()
+    await adoptCloudPage.goto(`http://127.0.0.1:${server.address().port}`)
+    await adoptCloudPage.getByRole('heading', { name: '草稿版本冲突' }).waitFor()
+    await adoptCloudPage.getByRole('button', { name: '使用另一版本' }).click()
+    await adoptCloudPage.locator('article').getByText('云端初版').waitFor()
+    await adoptCloudPage.waitForFunction(() => {
+      const draft = JSON.parse(localStorage.getItem('novel-draft:00000000-0000-4000-8000-000000000001') || 'null')
+      return draft?.prompt_request_ids?.join() === '00000000-0000-4000-8000-0000000000a2'
+    })
+    await adoptCloudContext.close()
     const deletedContext = await browser.newContext()
     await deletedContext.addInitScript(() => {
       localStorage.setItem('novel-draft:00000000-0000-4000-8000-000000000001', JSON.stringify({

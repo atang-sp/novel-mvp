@@ -4,11 +4,11 @@ const loadTS = require('./load-ts.cjs')
 
 const storyId = '00000000-0000-4000-8000-000000000001'
 
-function setup(authenticated = true, ownsStory = true) {
+function setup(authenticated = true, ownsStory = true, story = {}) {
   const calls = []
   const supabase = {
     auth: { getUser: async () => ({ data: { user: authenticated ? { id: 'owner' } : null }, error: null }) },
-    from: () => ({ select: () => ({ eq: () => ({ eq: () => ({ single: async () => ({ data: ownsStory ? { id: storyId } : null, error: null }) }) }) }) }),
+    from: () => ({ select: () => ({ eq: () => ({ eq: () => ({ single: async () => ({ data: ownsStory ? { id: storyId, ...story } : null, error: null }) }) }) }) }),
   }
   const route = loadTS('src/app/api/rewrite-selection/route.ts', {
     '@/utils/supabase/server': { createClient: async () => supabase },
@@ -19,9 +19,9 @@ function setup(authenticated = true, ownsStory = true) {
   return { route, calls }
 }
 
-function request(mode) {
+function request(mode, instruction) {
   return new Request('http://localhost/api/rewrite-selection', { method: 'POST',
-    body: JSON.stringify({ storyId, selectedText: '他很害怕。', before: '门关上了。', after: '她看着他。', mode }),
+    body: JSON.stringify({ storyId, selectedText: '他很害怕。', before: '门关上了。', after: '她看着他。', mode, instruction }),
   })
 }
 
@@ -54,4 +54,16 @@ test('custom revision forwards the requested change and preservation constraints
   assert.equal(calls.length, 0)
   assert.equal((await route.POST(req('调整动机，保留最后一句'))).status, 200)
   assert.match(calls[0].prompt, /调整动机，保留最后一句/)
+})
+
+test('advanced selection rewrite uses the author brief and a custom instruction', async () => {
+  const { route, calls } = setup(true, true, {
+    premise: '写一部关于灯塔修复的小说。', settings: { creationMode: 'advanced' },
+  })
+  assert.equal((await route.POST(request('pressure'))).status, 400)
+  assert.equal(calls.length, 0)
+  assert.equal((await route.POST(request('custom', '调整叙述节奏'))).status, 200)
+  assert.match(calls[0].prompt, /写一部关于灯塔修复的小说/)
+  assert.match(calls[0].prompt, /调整叙述节奏/)
+  assert.doesNotMatch(calls[0].system, /严格保持成年人/)
 })

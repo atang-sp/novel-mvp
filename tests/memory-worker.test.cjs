@@ -137,6 +137,20 @@ test('memory worker ignores model attempts to rewrite an existing future chapter
   assert.deepEqual(state.chapterPlans.find(plan => plan.chapter === 3), fixture.state.chapterPlans.find(plan => plan.chapter === 3))
 })
 
+test('advanced memory keeps evidenced facts without sending or accepting plans', async () => {
+  const fixture = workerFixture({
+    facts: [{ key: 'new-voucher', value: '新凭证已签收', evidence: { chapter: 2, quote: '新的原始凭证，沈见微当面签收' } }],
+    futurePlans: [{ chapter: 6, objective: '强制加上一条后续剧情', beats: ['虚构事件'], requiredPayoffs: [] }],
+  })
+  fixture.story.settings.creationMode = 'advanced'
+  assert.equal((await runWorker(fixture)).status, 200)
+  assert.doesNotMatch(fixture.prompt, /"pov"|"protagonist"|"chapterPlan"|"localArc"|futurePlans/)
+  const state = fixture.commit.p_lore_cards.find(card => card.name === '全书连续性档案').entity_state
+  assert.ok(state.facts.some(item => item.key === 'new-voucher'))
+  assert.ok(!state.chapterPlans.some(plan => plan.chapter === 6))
+  assert.equal(fixture.commit.p_chapter_title, '')
+})
+
 test('memory worker discards optional facts without a quote in the chapter', async () => {
   const fixture = workerFixture({ facts: [
     { key: 'invented-change-log', value: '不存在的记录', evidence: { chapter: 2, quote: '正文里没有这句话' } },

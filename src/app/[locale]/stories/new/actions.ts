@@ -2,7 +2,7 @@
 
 import { createClient } from '@/utils/supabase/server'
 import { redirect } from 'next/navigation'
-import { getStoryStarters, composeStoryPremise } from '@/lib/story-starters'
+import { composeStoryPremise } from '@/lib/story-starters'
 import { buildQuickStory } from '@/lib/quick-story-presets'
 import { z } from 'zod'
 import { defaultSerialState } from '@/lib/serial-continuity'
@@ -30,7 +30,6 @@ async function createStoryRecord(formData: FormData): Promise<{ id: string } | {
   let background = String(formData.get('premise') || '')
   let characterCards = String(formData.get('characterCards') || '')
   let opening = String(formData.get('opening') || '')
-  const starterId = String(formData.get('starterId') || '')
   const pairingId = String(formData.get('pairingId') || '')
   const styleId = String(formData.get('styleId') || '')
   const elementIds = formData.getAll('elementIds').map(String)
@@ -62,7 +61,8 @@ async function createStoryRecord(formData: FormData): Promise<{ id: string } | {
     opening = ''
   }
   if (mode === 'advanced' && ![background, characterCards, opening].some(value => value.trim())) return { error: t('missingPrompt') }
-  const premise = composeStoryPremise(background, characterCards, opening, language)
+  const premise = mode === 'advanced' && !characterCards.trim() && !opening.trim()
+    ? background.trim() : composeStoryPremise(background, characterCards, opening, language)
   if (title.length > 200 || !['long', 'short'].includes(storyLength)) return { error: t('missingFields') }
   if (!title || !premise) return { error: t('missingFields') }
   if ([...premise].length > 40000) return { error: t('premiseTooLong') }
@@ -70,7 +70,6 @@ async function createStoryRecord(formData: FormData): Promise<{ id: string } | {
   const { error: termsError } = await supabase.from('adult_terms_acceptances').upsert({ user_id: user.id, terms_version: '2026-09-21', accepted_at: new Date().toISOString() })
   if (termsError) return { error: t('termsSaveFailed') }
 
-  const starters = getStoryStarters(language)
   const { data, error } = await supabase
     .from('stories')
     .insert([
@@ -87,9 +86,8 @@ async function createStoryRecord(formData: FormData): Promise<{ id: string } | {
           characterCards,
           opening,
           background,
-          starterId: mode === 'advanced' && starters.some(starter => starter.id === starterId) ? starterId : null,
           language,
-          serialState: defaultSerialState(opening, premise),
+          serialState: defaultSerialState(opening, premise, mode === 'advanced'),
         },
       }
     ])
@@ -127,5 +125,6 @@ export async function createStory(_previousState: { error: string }, formData: F
   const result = await createStoryRecord(formData)
   if ('error' in result) return result
   const language = String(formData.get('language') || 'zh')
-  redirect(`/${language}/stories/${result.id}?init=multi`)
+  const init = String(formData.get('creationMode') || 'advanced') === 'advanced' ? 'true' : 'multi'
+  redirect(`/${language}/stories/${result.id}?init=${init}`)
 }

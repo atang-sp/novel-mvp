@@ -1,3 +1,4 @@
+import { isAdvancedStory } from '@/lib/prompts/advanced'
 import { cookies } from 'next/headers'
 import { getSupabaseAdmin } from '@/lib/supabase-admin'
 import { isReviewedShareReady } from '@/lib/serial-continuity'
@@ -19,7 +20,8 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
   if (!story) return Response.json({ error: 'NOT_FOUND' }, { status: 404 })
   const { data: latest, error: latestError } = await admin.from('story_segments').select('sequence').eq('story_id', id).order('sequence', { ascending: false }).limit(1).maybeSingle()
   if (latestError) return Response.json({ error: 'CHAPTERS_UNAVAILABLE' }, { status: 503 })
-  if (!isReviewedShareReady((story.settings as Record<string, unknown>)?.serialState, story.last_memory_sequence, latest?.sequence || 0)) {
+  const settings = story.settings as Record<string, unknown> | null
+  if (!isReviewedShareReady(settings?.serialState, story.last_memory_sequence, latest?.sequence || 0, isAdvancedStory(settings))) {
     return Response.json({ error: 'SHARE_UNAVAILABLE' }, { status: 404 })
   }
   let query = admin.from('story_segments').select(directory ? 'id, sequence, title' : 'id, sequence, title, content').eq('story_id', id)

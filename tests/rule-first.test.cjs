@@ -66,7 +66,6 @@ const blocked = {
   'memory-pending': 'PREVIOUS_MEMORY_PENDING',
   'previous-chapter-missing': 'PREVIOUS_MEMORY_PENDING',
   'plan-missing': 'CHAPTER_PLAN_MISSING',
-  'pov-block': 'DETERMINISTIC_BLOCKED',
   'exact-duplicate-block': 'DETERMINISTIC_BLOCKED',
 }
 test('save preflight returns distinct, non-retryable action hints with zero model calls or receipts', async () => {
@@ -83,10 +82,19 @@ test('save preflight returns distinct, non-retryable action hints with zero mode
     assert.equal(fixture.stats.modelCalls, 0)
     assert.equal(fixture.stats.guardCalls, 0)
     assert.equal(fixture.stats.receipts.length, 0)
-    if (sample.name === 'pov-block' || sample.name === 'exact-duplicate-block') {
-      assert.ok(result.continuityIssues.some(issue => issue.code === (sample.repeated ? 'REPEATED_PARAGRAPH' : 'POV_SWITCH')))
+    if (sample.repeated) {
+      assert.ok(result.continuityIssues.some(issue => issue.code === 'REPEATED_PARAGRAPH'))
     }
   }
+})
+
+test('an inferred change of viewpoint gets an advisory review and can be saved', async () => {
+  const fixture = createReviewFixture(cases.find(sample => sample.name === 'pov-advisory'))
+  const result = await fixture.evaluate('save')
+  assert.ok(result.continuityIssues.some(issue => issue.code === 'POV_SWITCH' && issue.blocking === false))
+  assert.equal(result.saveReviewReady, true)
+  assert.equal(fixture.stats.modelCalls, 1)
+  assert.equal(fixture.stats.receipts.length, 1)
 })
 
 test('failed context reads stop save review without presenting a prose blocker', async () => {

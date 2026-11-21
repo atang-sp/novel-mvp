@@ -12,7 +12,7 @@ const cases = [
   { name: 'memory-pending', text: normalChapter, memorySequence: 0, lastReviewedChapter: 0 },
   { name: 'previous-chapter-missing', text: normalChapter, priorSequence: 0 },
   { name: 'plan-missing', text: normalChapter, missingPlan: true },
-  { name: 'pov-block', text: povChapter },
+  { name: 'pov-advisory', text: povChapter },
   { name: 'exact-duplicate-block', text: replayChapter, repeated: true },
 ]
 

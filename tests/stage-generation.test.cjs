@@ -13,14 +13,14 @@ function makeRoute(parts, authenticated = true, loreCards = [], serialState = de
     from: table => ({
       select: () => ({
         eq: () => table === 'lore_cards' ? Promise.resolve({ data: loreCards, error: null }) : ({
-          eq: () => ({ single: async () => ({ data: { id: storyId, premise: '设定', settings: { language: 'zh', serialState }, last_memory_sequence: 0 }, error: null }),
+          eq: () => ({ single: async () => ({ data: { id: storyId, premise: options.premise ?? '设定', settings: { language: 'zh', serialState, opening: options.opening, ...options.settings }, last_memory_sequence: 0 }, error: null }),
             maybeSingle: async () => ({ data: null, error: null }) }),
         }),
       }),
     }),
     rpc: async (name, args) => { calls.push({ name, args }); return name === 'reserve_generation' ? { data: [{ request_status: options.requestStatus || 'reserved' }], error: options.reserveError || null } : { data: null, error: null } },
   }
-  const admin = { rpc: async (name, args) => { calls.push({ name, args }); return { data: name === 'mark_generation_running' ? 'claimed' : 'settled', error: null } } }
+  const admin = { rpc: async (name, args) => { calls.push({ name, args }); return { data: name === 'mark_generation_running' ? 'claimed' : 'settled', error: name === 'record_generation_prompt_snapshot' ? options.snapshotError : null } } }
   const route = loadTS('src/app/api/generate/stage/route.ts', {
     '@/utils/supabase/server': { createClient: async () => userClient },
     '@/lib/supabase-admin': { getSupabaseAdmin: () => admin },
@@ -32,18 +32,18 @@ function makeRoute(parts, authenticated = true, loreCards = [], serialState = de
       if (!state.chapterPlans.some(plan => plan.chapter === input.sequence)) state.chapterPlans.push({ chapter: input.sequence, objective: '补齐当前章节的目标', beats: ['查明关键事实', '形成可核对的结果'], requiredPayoffs: [] })
       return { ok: true, state }
     } },
-    '@/lib/ai-provider': { getAiModel: async () => ({ model: {} }) },
+    '@/lib/ai-provider': { getAiModel: async () => ({ model: {}, modelName: 'stage-fixture-model' }) },
     '@/lib/prompts': { getPromptProvider: () => ({ getSystemPrompt: () => 'system',
-      formatLoreCard: name => `LORE:${name}`, buildMultiStagePrompt: ({ stage, loreText }) => `stage ${stage} ${loreText}` }) },
+      formatLoreCard: name => `LORE:${name}`, buildMultiStagePrompt: ({ stage, loreText, instruction }) => `stage ${stage} ${loreText} ${instruction}` }) },
     ai: { streamText: input => { calls.push({ name: 'streamText', args: input }); return { fullStream: (async function* () { yield* parts })() } } },
   })
   return { route, calls }
 }
 
-function request(stage = 1, context = '') {
+function request(stage = 1, context = '', extra = {}) {
   return new Request('http://localhost/api/generate/stage', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ requestId, storyId, stage, context }),
+    body: JSON.stringify({ requestId, storyId, stage, context, ...extra }),
   })
 }
 
@@ -129,4 +129,85 @@ test('pinned lore is injected into first-person staged prose without a name matc
     [{ name: '沈见微', aliases: [], category: 'character', content: '冷静', entity_state: {}, pinned: true }])
   await (await route.POST(request())).text()
   assert.match(calls.find(call => call.name === 'streamText').args.prompt, /LORE:沈见微/)
+})
+
+test('stage and resume snapshots record the opening from settings and both exact model inputs', async () => {
+  const { randomUUID } = require('node:crypto')
+  const opening = '作者的开篇要求\n保留空行'
+  const draftId = randomUUID()
+  for (const [stage, context, partial, previousRequestId] of [
+    [1, '', '', undefined],
+    [2, '前序正文', '', randomUUID()],
+    [2, '前序正文', '已完成的半句话', randomUUID()],
+    [3, '升级前已完成的正文', '', undefined],
+  ]) {
+    const { route, calls } = makeRoute([{ type: 'text-delta', text: '正文' }, { type: 'finish', finishReason: 'stop' }], true, [], undefined, { opening })
+    await (await route.POST(request(stage, context, { draftId, partial, previousRequestId }))).text()
+    const write = calls.findIndex(call => call.name === 'record_generation_prompt_snapshot')
+    const send = calls.findIndex(call => call.name === 'streamText')
+    assert.ok(write >= 0 && write < send)
+    const { p_snapshot: snapshot, p_previous_request_id: prior } = calls[write].args
+    assert.equal(snapshot.author_instruction, opening)
+    assert.equal(snapshot.is_default, false)
+    assert.equal(snapshot.stage, stage)
+    assert.equal(snapshot.mode, partial ? 'stage_continuation' : 'stage')
+    assert.equal(snapshot.history_incomplete, stage === 3)
+    assert.equal(snapshot.draft_id, draftId)
+    assert.equal(prior, previousRequestId ?? null)
+    assert.equal(snapshot.system_prompt, calls[send].args.system)
+    assert.equal(snapshot.generation_prompt, calls[send].args.prompt)
+  }
+})
+
+test('stage snapshot failure refunds without invoking the model', async () => {
+  const { route, calls } = makeRoute([], true, [], undefined, { snapshotError: { code: '42P01' } })
+  const response = await route.POST(request(2, '已保留的第一阶段', { partial: '第二阶段的已有正文' }))
+  assert.equal(response.status, 503)
+  assert.deepEqual(await response.json(), { error: 'PROMPT_SNAPSHOT_UNAVAILABLE', retryable: true })
+  assert.equal(calls.some(call => call.name === 'streamText'), false)
+  assert.equal(calls.find(call => call.name === 'settle_generation').args.p_had_output, false)
+})
+
+test('legacy advanced draft recovery uses the full brief and completes the chapter in one request', async () => {
+  const brief = `用第一人称写海边灯塔的修复。\n\n${'背景只涉及灯塔维护。'.repeat(900)}\n最后才让雾笛回应。`
+  const state = defaultSerialState('', brief, true)
+  for (const [stage, context, partial] of [
+    [1, '', '我拧开了灯罩。'],
+    [2, '我拧开了灯罩。', '旧灯丝仍在发光。'],
+    [3, '我拧开了灯罩。旧灯丝仍在发光。', ''],
+  ]) {
+    const { route, calls } = makeRoute([{ type: 'text-delta', text: '正文' }, { type: 'finish', finishReason: 'stop' }], true, [], state, {
+      premise: `[基本设定]\n${brief}\n[开场要求]`,
+      settings: { creationMode: 'advanced', background: brief, opening: '' },
+    })
+    const response = await route.POST(request(stage, context, { partial }))
+    assert.equal(response.status, 200)
+    await response.text()
+    const { system, prompt } = calls.find(call => call.name === 'streamText').args
+    assert.match(system, /Follow the author's directions/)
+    assert.match(system, /Simplified Chinese/)
+    assert.ok(prompt.startsWith(`[Author's story brief]\n${brief}\n\n`))
+    assert.match(prompt, /Complete the opening chapter/)
+    assert.doesNotMatch(prompt, /"pov"|"protagonist"|建立主要冲突与明确的短期目标|stage [123]/)
+    if (context || partial) assert.ok(prompt.includes(`[Prose already written in this chapter]\n${context}${partial}`))
+    assert.equal(calls.some(call => call.name === 'ensureChapterPlan'), false)
+    const { p_snapshot: snapshot } = calls.find(call => call.name === 'record_generation_prompt_snapshot').args
+    assert.equal(snapshot.author_instruction, brief)
+    assert.equal(snapshot.is_default, false)
+    assert.equal(snapshot.generation_prompt, prompt)
+  }
+})
+
+test('advanced stories from the older form retain the character cards and opening instructions', async () => {
+  const background = '修复岛上的旧灯塔'
+  const characterCards = '程澜是灯塔维修员'
+  const opening = '第一段从低潮时抵达岛上开始'
+  const premise = `[基本设定]\n${background}\n[角色卡原文]\n${characterCards}\n[开场要求]\n${opening}`
+  const { route, calls } = makeRoute([{ type: 'text-delta', text: '正文' }, { type: 'finish', finishReason: 'stop' }], true, [], undefined, {
+    premise, settings: { creationMode: 'advanced', background, characterCards, opening, storyLength: 'short' },
+  })
+  await (await route.POST(request())).text()
+  const { prompt } = calls.find(call => call.name === 'streamText').args
+  assert.ok(prompt.startsWith(`[Author's story brief]\n${premise}\n\n`))
+  assert.match(prompt, /Complete the opening chapter/)
 })

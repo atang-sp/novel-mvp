@@ -1,3 +1,4 @@
+import { isAdvancedStory } from '@/lib/prompts/advanced'
 import type { Metadata } from 'next'
 import { cookies } from 'next/headers'
 import { notFound } from 'next/navigation'
@@ -42,7 +43,8 @@ export default async function PublicSharePage({ params }: { params: Promise<{ lo
   try { directory = await listChapterDirectory(admin, id) }
   catch { return <div role="alert" className="mx-auto max-w-3xl px-4 py-12 text-center text-sm text-stone-600">{t('loadError')}</div> }
   const lastChapter = latest?.sequence || 0
-  if (!isReviewedShareReady((story.settings as Record<string, unknown>)?.serialState, story.last_memory_sequence, lastChapter)) notFound()
+  const settings = story.settings as Record<string, unknown> | null
+  if (!isReviewedShareReady(settings?.serialState, story.last_memory_sequence, lastChapter, isAdvancedStory(settings))) notFound()
   const { data: first, error } = directory.length
     ? await admin.from('story_segments').select('id, sequence, title, content').eq('story_id', id).eq('id', directory[0].id).single()
     : { data: null, error: null }

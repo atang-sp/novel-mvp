@@ -72,7 +72,7 @@ process.env.LD_LIBRARY_PATH = [path.join(process.env.HOME || '', '.local/lib'), 
     await page.getByLabel('创作要求').fill('成年角色甲和乙在自定义城市相遇。')
     await page.getByLabel('篇幅').selectOption('short')
     await page.getByRole('button', { name: /开启创作之旅/ }).click()
-    await page.waitForFunction(() => window.pushedPath === '/stories/story-id?init=multi')
+    await page.waitForFunction(() => window.pushedPath === '/stories/story-id?init=true')
     assert.equal(await page.evaluate(() => window.submitted.creationMode), 'advanced')
     assert.equal(await page.evaluate(() => window.submitted.premise), '成年角色甲和乙在自定义城市相遇。')
     assert.equal(await page.evaluate(() => window.submitted.title), '未命名故事')
@@ -80,6 +80,6 @@ process.env.LD_LIBRARY_PATH = [path.join(process.env.HOME || '', '.local/lib'), 
     assert.equal(await page.evaluate(() => window.submitted.characterCards), undefined)
     assert.equal(await page.evaluate(() => window.submitted.opening), undefined)
     assert.deepEqual(errors, [])
-    console.log('PASS: quick setup and advanced creation submit custom settings into the staged first chapter')
+    console.log('PASS: preset and advanced creation submit their settings and open the reader')
   } finally { if (browser) await browser.close(); server.closeAllConnections(); server.close() }
 })().catch(error => { console.error(error); process.exitCode = 1 })

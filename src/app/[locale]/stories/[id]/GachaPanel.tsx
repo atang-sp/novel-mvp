@@ -7,34 +7,35 @@ import ReactMarkdown from 'react-markdown'
 import { Loader2, Check } from 'lucide-react'
 import { notifyCredits } from '@/lib/credits-client'
 import { useTranslations } from 'next-intl'
+import { promptSnapshotUnavailable, type PromptVariant } from '@/lib/generation-prompt'
 
-type VariantType = 'psychology' | 'action' | 'plot'
-type VariantLabel = 'psychology' | 'action' | 'plot'
-const VARIANTS: { type: VariantType, label: VariantLabel, color: string }[] = [
-  { type: 'psychology', label: 'psychology', color: 'bg-blue-50/50 border-blue-200' },
-  { type: 'action', label: 'action', color: 'bg-rose-50/50 border-rose-200' },
-  { type: 'plot', label: 'plot', color: 'bg-purple-50/50 border-purple-200' },
+const VARIANTS: { type: PromptVariant, color: string }[] = [
+  { type: 'psychology', color: 'bg-blue-50/50 border-blue-200' },
+  { type: 'action', color: 'bg-rose-50/50 border-rose-200' },
+  { type: 'plot', color: 'bg-purple-50/50 border-purple-200' },
 ]
 
-function GachaOption({ storyId, length, sequence, requestPrompt, variant, batchId, requestId, onSelect, isActive, onGenerateComplete }: {
+function GachaOption({ storyId, isDefaultInstruction, length, sequence, requestPrompt, variant, batchId, requestId, onSelect, isActive, onGenerateComplete }: {
   storyId: string
+  isDefaultInstruction: boolean
   length: string
   sequence: number
   requestPrompt: string
-  variant: { type: VariantType, label: string, color: string }
+  variant: { type: PromptVariant, color: string }
   batchId: string
   requestId: string
-  onSelect: (content: string) => void
+  onSelect: (content: string, requestId: string) => void
   isActive: boolean
   onGenerateComplete: () => void
 }) {
   const t = useTranslations('GachaPanel')
+  const tReader = useTranslations('Reader')
   const [started, setStarted] = useState(false)
   
-  const { completion, complete, isLoading, stop } = useCompletion({
+  const { completion, complete, isLoading, stop, error } = useCompletion({
     api: '/api/generate',
     streamProtocol: 'data',
-    body: { requestId, storyId, instruction: requestPrompt, length, sequence, variant: variant.type, reservationId: batchId, temperature: 0.85 },
+    body: { requestId, storyId, draftId: batchId, isDefaultInstruction, instruction: requestPrompt, length, sequence, variant: variant.type, reservationId: batchId, temperature: 0.85 },
     onFinish: () => onGenerateComplete(),
     onError: () => onGenerateComplete(),
   })
@@ -50,17 +51,18 @@ function GachaOption({ storyId, length, sequence, requestPrompt, variant, batchI
     <div className={`flex flex-col h-[500px] sm:h-[600px] border rounded-xl p-4 transition-all shadow-sm ${variant.color}`}>
       <div className="flex items-center justify-between mb-4 border-b pb-2 border-stone-200/50">
         <h3 className="font-semibold text-stone-700 flex items-center gap-2">
-          {t(variant.label)}
+          {t(variant.type)}
           {isLoading && <Loader2 className="h-3 w-3 animate-spin text-stone-400" />}
         </h3>
       </div>
       <div className="flex-1 overflow-auto prose prose-sm prose-stone mb-4 prose-p:indent-6">
-        <ReactMarkdown>{completion || t('connecting')}</ReactMarkdown>
+        {error && <p role="alert">{tReader(error.message.includes(promptSnapshotUnavailable) ? 'promptSnapshotUnavailable' : 'generationError')}</p>}
+        {(!error || completion.trim()) && <ReactMarkdown>{completion || t('connecting')}</ReactMarkdown>}
         {isLoading && <span className="writing-dot inline-block h-4 w-1 rounded-full bg-amber-600 ml-1" />}
       </div>
       <div className="flex justify-between items-center mt-auto pt-4 border-t border-stone-200/50">
         <Button variant="outline" size="sm" onClick={() => stop()} disabled={!isLoading}>{t('stop')}</Button>
-        <Button size="sm" onClick={() => onSelect(completion)} disabled={isLoading || !completion} className="bg-stone-900 hover:bg-stone-800 text-white">
+        <Button size="sm" onClick={() => onSelect(completion, requestId)} disabled={isLoading || !completion.trim()} className="bg-stone-900 hover:bg-stone-800 text-white">
           <Check className="h-4 w-4 mr-1" />
           {t('choose')}
         </Button>
@@ -69,14 +71,15 @@ function GachaOption({ storyId, length, sequence, requestPrompt, variant, batchI
   )
 }
 
-export default function GachaPanel({ storyId, length, sequence, requestPrompt, batchId, requestIds, onSelect, onCancel }: {
+export default function GachaPanel({ storyId, isDefaultInstruction, length, sequence, requestPrompt, batchId, requestIds, onSelect, onCancel }: {
   storyId: string
+  isDefaultInstruction: boolean
   length: string
   sequence: number
   requestPrompt: string
   batchId: string
-  requestIds: Record<VariantType, string>
-  onSelect: (content: string) => void
+  requestIds: Record<PromptVariant, string>
+  onSelect: (content: string, requestId: string) => void
   onCancel: () => void
 }) {
   const t = useTranslations('GachaPanel')
@@ -102,6 +105,7 @@ export default function GachaPanel({ storyId, length, sequence, requestPrompt, b
             key={variant.type}
             sequence={sequence}
             storyId={storyId}
+            isDefaultInstruction={isDefaultInstruction}
             length={length}
             requestPrompt={requestPrompt}
             batchId={batchId}

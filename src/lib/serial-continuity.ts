@@ -80,11 +80,11 @@ export function serialPromptState(state: SerialState, chapter: number, maxChars 
   return context
 }
 
-export function isReviewedShareReady(rawState: unknown, lastMemorySequence: number, lastChapter: number): boolean {
-  if (rawState == null) return true // Existing public stories predate serial state.
+export function isReviewedShareReady(rawState: unknown, lastMemorySequence: number, lastChapter: number, advanced = false): boolean {
+  if (rawState == null) return !advanced // Existing public stories predate serial state.
   const parsed = SerialStateSchema.safeParse(rawState)
   return parsed.success && lastChapter > 0 && lastMemorySequence === lastChapter && parsed.data.lastReviewedChapter === lastChapter &&
-    (lastChapter < parsed.data.localArc.dueChapter || !!parsed.data.localArc.resolvedBy)
+    (advanced || lastChapter < parsed.data.localArc.dueChapter || !!parsed.data.localArc.resolvedBy)
 }
 
 // Counts in the extraction prompt are guidance. The model output token limit
@@ -184,10 +184,10 @@ export function applySerialDelta(previous: SerialState, delta: SerialDelta): Ser
   }
 }
 
-export function serialExtractionPrompt(previous: SerialState, chapter: number, content: string): string {
-  const context = serialPromptState(previous, chapter)
+export function serialExtractionPrompt(previous: SerialState, chapter: number, content: string, advanced = false): string {
+  const context = advanced ? advancedSerialPromptState(previous, chapter) : serialPromptState(previous, chapter)
   return `仅输出 JSON，不要 Markdown。提取本章新增/兑现的事实，旧条目由程序保留无需重复。角色无变化时不输出；只记录对后续剧情有持续影响的人物，忽略一次性路人；事实优先记录对后续有影响的变化，保留承诺和连续性所需的事件；value/description 尽量在80字符内；quote 选能证明变化的最短完整原句（最多300字符），不复制整段；同一事件不跨数组重复记录。把可能影响下一章的章末状态（关键物件的位置、持有人，或人物与场景状态）记录为 facts。若同一状态在本章内有多次变化，优先记录最后有正文证据的状态。
-字段：characters[≤6] {id,name,aliases:[],role,physicalState?,mentalState?,evidence:{chapter,quote}}；facts[≤8]/timeline[≤6]/unresolved[≤6] {key,value,evidence}；promises[≤6] {id,dueChapter(正整数),description,evidence,resolvedBy?}；resolvedThreads {key,resolvedBy}；localArcResolvedBy: evidence|null；futurePlans[] {chapter,objective,beats,requiredPayoffs}。
+字段：characters[≤6] {id,name,aliases:[],role,physicalState?,mentalState?,evidence:{chapter,quote}}；facts[≤8]/timeline[≤6]/unresolved[≤6] {key,value,evidence}；promises[≤6] {id,dueChapter(正整数),description,evidence,resolvedBy?}；resolvedThreads {key,resolvedBy}${advanced ? '。不预测或规划后续情节。' : '；localArcResolvedBy: evidence|null；futurePlans[] {chapter,objective,beats,requiredPayoffs}。'}
 规则：evidence.chapter=${chapter}，quote 原样摘录本章正文。key/id 稳定。旧 facts/timeline 的 key 不得改写 value，新事件用新 key。旧承诺兑现时原样复制 id/dueChapter/description/evidence 仅加 resolvedBy，不得改 dueChapter。未来事不标完成。无法定期限的放 unresolved 不捏造 dueChapter。已完成即时行动提取为 facts 不新增过期承诺。resolvedThreads 的 key 只能原样来自[既有全书档案]中的 unresolved 数组，不能缩写或自造；该数组为空时必须[]。同一事项不可同时写入 unresolved 和 resolvedThreads。本章新出现又解决的只进 facts。
 [既有全书档案]\n${JSON.stringify(context)}\n[第${chapter}章正文]\n${content}`
 }
@@ -284,9 +284,13 @@ export function normalizeSerialDeltaShape(raw: unknown, chapter: number): unknow
   return result
 }
 
-export function initialSerialState(pov: 'first' | 'third', protagonist: string, localGoal: string, plans: z.infer<typeof ChapterPlanSchema>[]): SerialState {
-  if (new Set(plans.map(p => p.chapter)).size !== plans.length || plans.length < 5 || !plans.some(p => p.chapter === 5)) throw new Error('Five distinct chapter plans are required')
+function serialStateWithPlans(pov: SerialState['pov'], protagonist: string, localGoal: string, plans: SerialState['chapterPlans']): SerialState {
   return SerialStateSchema.parse({ version: 1, pov, protagonist, characters: [], facts: [], timeline: [], promises: [], unresolved: [], chapterPlans: plans, localArc: { goal: localGoal, dueChapter: 5 }, lastReviewedChapter: 0 })
+}
+
+export function initialSerialState(pov: SerialState['pov'], protagonist: string, localGoal: string, plans: SerialState['chapterPlans']): SerialState {
+  if (new Set(plans.map(p => p.chapter)).size !== plans.length || plans.length < 5 || !plans.some(p => p.chapter === 5)) throw new Error('Five distinct chapter plans are required')
+  return serialStateWithPlans(pov, protagonist, localGoal, plans)
 }
 
 // Do not infer chapter-wide obligations from isolated premise keywords.
@@ -314,17 +318,33 @@ export function themeDirectiveContentKeywords(id: string): string[] {
   }
 }
 
-export function defaultSerialState(opening: string, premise: string): SerialState {
+const defaultArcGoal = '解决开篇的主要冲突，给出可核查的阶段结果'
+const defaultChapterPlans = [
+  { chapter: 1, objective: '建立主要冲突与明确的短期目标', beats: ['说明人物和事件起因', '让主角作出第一项具体行动'], requiredPayoffs: [] },
+  { chapter: 2, objective: '调查并核对关键事实', beats: ['追查第一章留下的证据', '发现阻碍目标的新事实'], requiredPayoffs: [] },
+  { chapter: 3, objective: '让人物针对事实正面交锋', beats: ['处理第二章发现的阻碍', '确定可执行的解决方案'], requiredPayoffs: [] },
+  { chapter: 4, objective: '执行方案并承担后果', beats: ['落实第三章的决定', '让行动改变外部局面'], requiredPayoffs: [] },
+  { chapter: 5, objective: '兑现开篇的局部目标', beats: ['交代主要冲突的阶段结果', '留下新的后续悬念'], requiredPayoffs: [defaultArcGoal] },
+]
+
+export function advancedSerialPromptState(state: SerialState, chapter: number, maxChars?: number) {
+  const context = serialPromptState(state, chapter, maxChars)
+  return {
+    ...context,
+    pov: undefined,
+    protagonist: undefined,
+    chapterPlan: undefined,
+    localArc: undefined,
+    themeDirectives: undefined,
+  }
+}
+
+export function defaultSerialState(opening: string, premise: string, advanced = false): SerialState {
+  if (advanced) return serialStateWithPlans('third', '主角', '未指定', [])
   const narration = opening.replace(/“[^”]*”|‘[^’]*’|「[^」]*」|"[^"]*"|(?<!\w)'[^'\n]{2,}'(?!\w)/g, '')
   const pov = /我|\b(?:I|me|my|mine|we|us|our|ours)\b/i.test(narration) ? 'first' : 'third'
   const protagonist = /(?:主角|主人公|姓名)[：:]\s*([\u4e00-\u9fa5]{2,4})/.exec(premise)?.[1] || '主角'
-  const state = initialSerialState(pov, protagonist, '解决开篇的主要冲突，给出可核查的阶段结果', [
-    { chapter: 1, objective: '建立主要冲突与明确的短期目标', beats: ['说明人物和事件起因', '让主角作出第一项具体行动'], requiredPayoffs: [] },
-    { chapter: 2, objective: '调查并核对关键事实', beats: ['追查第一章留下的证据', '发现阻碍目标的新事实'], requiredPayoffs: [] },
-    { chapter: 3, objective: '让人物针对事实正面交锋', beats: ['处理第二章发现的阻碍', '确定可执行的解决方案'], requiredPayoffs: [] },
-    { chapter: 4, objective: '执行方案并承担后果', beats: ['落实第三章的决定', '让行动改变外部局面'], requiredPayoffs: [] },
-    { chapter: 5, objective: '兑现开篇的局部目标', beats: ['交代主要冲突的阶段结果', '留下新的后续悬念'], requiredPayoffs: ['解决开篇的主要冲突，给出可核查的阶段结果'] },
-  ])
+  const state = initialSerialState(pov, protagonist, defaultArcGoal, defaultChapterPlans)
   state.themeDirectives = extractThemeDirectives(premise)
   return state
 }
@@ -429,23 +449,24 @@ function narrative(text: string): string {
   return text.replace(/“[^”]*”|‘[^’]*’|「[^」]*」|\"[^\"]*\"|(?<!\w)'[^'\n]{2,}'(?!\w)/g, '')
 }
 
-export function inspectChapter(content: string, previous: SerialState, chapter: number, priorContents: string[] = []): ContinuityIssue[] {
+export function inspectChapter(content: string, previous: SerialState, chapter: number, priorContents: string[] = [], advanced = false): ContinuityIssue[] {
   const issues: ContinuityIssue[] = []
   const prose = narrative(content)
   const chineseFirst = (prose.match(/我(?:的|们|想|看|听|知|说|站|走|手|心|把|抬|低|又|没|不|在|是|被|能|要|只|还|忽|终|感|身|闭|睁|转|坐|起|记)/g) || []).length
   const chineseThird = (prose.match(new RegExp(`${escapeRegExp(previous.protagonist)}|她(?:的|想|看|听|知|说|站|走|手|心|把|抬|低|又|没|不|在|是|被|能|要|只|还|忽|终|感|身|闭|睁|转|坐|起|记)`, 'g')) || []).length
   const first = chineseFirst + (prose.match(/\b(?:I|me|my|mine|we|us|our|ours)\b/gi) || []).length
   const third = chineseThird + (prose.match(/\b(?:he|she|they)\b/gi) || []).length
-  if (previous.pov === 'first' && third >= 8 && third > first * 2) issues.push({ code: 'POV_SWITCH', detail: `第${chapter}章主体变成第三人称`, blocking: true })
-  if (previous.pov === 'third' && first >= 8 && first > third * 2) issues.push({ code: 'POV_SWITCH', detail: `第${chapter}章主体变成第一人称`, blocking: true })
+  // Pronoun counts can flag a perspective change, but cannot establish that it violates an author requirement.
+  if (!advanced && previous.pov === 'first' && third >= 8 && third > first * 2) issues.push({ code: 'POV_SWITCH', detail: `第${chapter}章可能改用了第三人称`, blocking: false })
+  if (!advanced && previous.pov === 'third' && first >= 8 && first > third * 2) issues.push({ code: 'POV_SWITCH', detail: `第${chapter}章可能改用了第一人称`, blocking: false })
   for (const { code, detail, evidence } of inspectProseDates(content, priorContents.at(-1))) {
     issues.push({ code, detail, evidence, blocking: false })
   }
   const paragraphs = prose.split(/\n\s*\n/).map(p => p.trim()).filter(p => p.length >= 45)
   const previousParagraphs = new Set(priorContents.flatMap(text => narrative(text).split(/\n\s*\n/).map(p => p.trim()).filter(p => p.length >= 45)))
   for (const paragraph of paragraphs) if (previousParagraphs.has(paragraph)) { issues.push({ code: 'REPEATED_PARAGRAPH', detail: '整段正文与前章重复', evidence: paragraph.slice(0, 100), blocking: false }); break }
-  if (!previous.chapterPlans.some(plan => plan.chapter === chapter)) issues.push({ code: 'MISSING_CHAPTER_PLAN', detail: `第${chapter}章没有逐章计划`, blocking: false })
-  for (const directive of previous.themeDirectives.filter(d => d.frequency === 'every')) {
+  if (!advanced && !previous.chapterPlans.some(plan => plan.chapter === chapter)) issues.push({ code: 'MISSING_CHAPTER_PLAN', detail: `第${chapter}章没有逐章计划`, blocking: false })
+  for (const directive of (advanced ? [] : previous.themeDirectives).filter(d => d.frequency === 'every')) {
     const keywords = themeDirectiveContentKeywords(directive.id)
     if (keywords.length > 0 && !keywords.some(kw => content.includes(kw))) {
       issues.push({ code: 'MISSING_THEME_DIRECTIVE', detail: directive.description, blocking: false })
@@ -488,8 +509,8 @@ export function auditSerialBook(state: SerialState, chapters: string[]): Continu
   return issues
 }
 
-export function auditSerialChapter(state: SerialState, chapter: number, content: string, priorContent = ''): ContinuityIssue[] {
-  const issues = inspectChapter(content, state, chapter, priorContent ? [priorContent] : [])
+export function auditSerialChapter(state: SerialState, chapter: number, content: string, priorContent = '', advanced = false): ContinuityIssue[] {
+  const issues = inspectChapter(content, state, chapter, priorContent ? [priorContent] : [], advanced)
   const check = (source: Evidence | undefined, label: string) => {
     if (source?.chapter === chapter && !content.includes(source.quote)) issues.push({ code: 'BROKEN_EVIDENCE', detail: label, evidence: source.quote, blocking: false })
   }
