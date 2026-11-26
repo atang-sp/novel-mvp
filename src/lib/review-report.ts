@@ -1,5 +1,12 @@
 import type { EvalResult } from './eval-judge'
 
+const highScoreWithoutEvidence: Record<string, string> = {
+  zh: '高分引文未能在本章核实。',
+  'zh-TW': '高分引文未能在本章核實。',
+  en: 'The supporting quote for a higher score could not be verified.',
+  ja: '高得点の根拠となる引用を本文で確認できませんでした。',
+}
+
 // Both export entry points must include the gates that actually prevent saving.
 export function reviewReportText(report: EvalResult, locale = 'zh'): string {
   const labels = locale === 'en'
@@ -12,8 +19,13 @@ export function reviewReportText(report: EvalResult, locale = 'zh'): string {
   const lines = [`# ${labels[0]} (${report.reviewStatus === 'complete' && !report.rubricIncomplete ? report.final_score : '—'}/100)`, '',
     `${labels[1]}: ${report.reviewStatus || 'incomplete'}`, '']
   if (report.literaryScores) {
-    const { continuity, plotProgress, prose } = report.literaryScores
-    lines.push(`- ${labels[10]} ${continuity}/100`, `- ${labels[11]} ${plotProgress}/100`, `- ${labels[12]} ${prose}/100`, '')
+    for (const [dimension, label] of [['continuity', labels[10]], ['plotProgress', labels[11]], ['prose', labels[12]]] as const) {
+      lines.push(`- ${label} ${report.literaryScores[dimension]}/100`)
+      const evidence = report.literaryEvidence?.[dimension]
+      if (evidence) lines.push('', `  > ${evidence.quote.replace(/\n/g, '\n  > ')}`, '', `  ${evidence.detail.replace(/\n/g, '\n  ')}`, '')
+      if (report.unverifiedHighScores?.includes(dimension)) lines.push('', `  ${highScoreWithoutEvidence[locale] || highScoreWithoutEvidence.zh}`, '')
+    }
+    lines.push('')
   }
   lines.push(`## ${labels[2]}`, report.feedback, '')
   if (report.requestAdherence) {

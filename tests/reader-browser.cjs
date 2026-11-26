@@ -465,8 +465,19 @@ if (fs.existsSync(localLib)) {
     await delay(250);
     assert.equal(pendingReviews.length, 1);
     const reviewsBeforeReuse = reviews;
-    sendReview(pendingReviews.shift().res, reviewPayload(96, '第十三章的复核'));
-    await page.locator('#critic-panel').getByText('第十三章的复核').waitFor();
+    sendReview(pendingReviews.shift().res, {
+      ...reviewPayload(91, '第十三章的复核'),
+      literaryScores: { prose: 95, continuity: 89, plotProgress: 88 },
+      literaryEvidence: { prose: { quote: '复核期间的新编辑。', detail: '这一句准确交代了编辑发生的时点。' } },
+      unverifiedHighScores: ['continuity'],
+      plotEvidence: { quote: '', resolvedPromises: [] },
+    });
+    const chapterReview = page.locator('#critic-panel');
+    await chapterReview.getByText('第十三章的复核').waitFor();
+    await chapterReview.getByText('本章质检通过（91 分）').waitFor();
+    await chapterReview.getByText('“复核期间的新编辑。”').waitFor();
+    await chapterReview.getByText('这一句准确交代了编辑发生的时点。').waitFor();
+    await chapterReview.getByText('高分引文未能在本章核实，本项按 89 分计。').waitFor();
     assert.equal(reviews, reviewsBeforeReuse, 'reuse the active review and skip the superseded queued review');
 
     await page.getByRole('button', { name: '上一章' }).click();

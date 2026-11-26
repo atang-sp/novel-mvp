@@ -9,6 +9,11 @@ process.env.MIN_GENERATION_MS = '200'
 const { CRITIC_RUBRIC_VERSION, EDITORIAL_RULES } = loadTS('src/lib/eval-judge.ts')
 const chapter = '我核对了原始凭证，确认报表里的金额与银行流水一致。'
 const evaluations = () => EDITORIAL_RULES.map(rule => ({ rule, violated: false, detail: '符合要求', deduction: 0 }))
+const literaryEvidence = {
+  prose: { quote: '确认报表里的金额与银行流水一致', detail: '用明确的对象和结果写清核验。' },
+  continuity: { quote: '我核对了原始凭证', detail: '交代了叙述者获得结论的途径。' },
+  plotProgress: { quote: chapter, detail: '用实际核验解决了账目是否相符的疑问。' },
+}
 
 async function evaluate(modelResult, content = chapter, locale = 'zh', options = {}) {
   let released = 0
@@ -58,7 +63,7 @@ async function evaluate(modelResult, content = chapter, locale = 'zh', options =
 test('body wording alone does not cause a fixed deduction', async () => {
   const content = `${chapter}\n\n她把“臀部”写进了报告。`
   const result = await evaluate({ base_score: 100, final_score: 100, evaluations: evaluations(), feedback: '已经通过。',
-    literaryScores: { prose: 100, continuity: 100, plotProgress: 100 },
+    literaryScores: { prose: 100, continuity: 100, plotProgress: 100 }, literaryEvidence,
     plotEvidence: { quote: '我核对了原始凭证', resolvedPromises: [] }, paragraphComments: [],
     requestAdherence: { followed: true, detail: '没有遗漏要求。' } }, content)
   assert.equal(result.final_score, 100)
@@ -68,7 +73,7 @@ test('body wording alone does not cause a fixed deduction', async () => {
 test('direct everyday wording does not receive the formal diction deduction', async () => {
   const result = await evaluate({
     base_score: 100, final_score: 100, evaluations: evaluations(), feedback: '已经通过。',
-    literaryScores: { prose: 100, continuity: 100, plotProgress: 100 },
+    literaryScores: { prose: 100, continuity: 100, plotProgress: 100 }, literaryEvidence,
     plotEvidence: { quote: '我核对了原始凭证', resolvedPromises: [] },
     paragraphComments: [],
     requestAdherence: { followed: true, detail: '没有遗漏要求。' },
@@ -89,6 +94,30 @@ test('chapter total is the rounded average of three dimensions and ignores extra
   assert.equal(result.base_score, 85)
   assert.equal(result.final_score, 85)
   assert.deepEqual(result.evaluations, [])
+})
+
+test('chapter scores at 90 or higher require a verified quote and explanation per dimension', async () => {
+  const result = await evaluate({ ...validReview(),
+    literaryScores: { prose: 90, continuity: 96, plotProgress: 94 },
+    literaryEvidence: {
+      prose: literaryEvidence.prose,
+      continuity: { ...literaryEvidence.continuity, quote: '我核对了第二份凭证' },
+      plotProgress: { ...literaryEvidence.plotProgress, detail: '   ' },
+    },
+    unverifiedHighScores: ['prose'],
+  }, chapter, 'zh', { advanced: true, storyContext: true })
+  assert.equal(result.reviewStatus, 'complete')
+  assert.equal(result.needsRevision, false)
+  assert.deepEqual(result.literaryScores, { prose: 90, continuity: 89, plotProgress: 89 })
+  assert.equal(result.final_score, 89)
+  assert.deepEqual(result.literaryEvidence, { prose: literaryEvidence.prose })
+  assert.deepEqual(result.unverifiedHighScores, ['continuity', 'plotProgress'])
+})
+
+test('missing high-score evidence only caps dimensions that reached the high band', async () => {
+  const result = await evaluate({ ...validReview(), literaryScores: { prose: 84, continuity: 93, plotProgress: 85 } })
+  assert.deepEqual(result.literaryScores, { prose: 84, continuity: 89, plotProgress: 85 })
+  assert.deepEqual(result.unverifiedHighScores, ['continuity'])
 })
 
 test('editorial review rejects missing, fractional, and out-of-range scores', async () => {
