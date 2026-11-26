@@ -88,11 +88,13 @@ export default function CriticPanel({
   }
 
   const finalScore = evalReport?.final_score ?? 0
+  const literaryScores = evalReport?.literaryScores
   const isIncomplete = evalReport?.reviewStatus !== 'complete'
   const rubricIncomplete = evalReport?.rubricIncomplete === true
   const isLegacy = !!evalReport && evalReport.rubricVersion !== CRITIC_RUBRIC_VERSION
   const paragraphScores = new Map(evalReport?.paragraphScores?.map(row => [row.paragraph, row.score]))
-  const isPassing = evalReport?.reviewStatus === 'complete' && !checkNeedsRevision(evalReport) && !evalReport.needsRevision
+  const isPassing = evalReport?.reviewStatus === 'complete' && !rubricIncomplete &&
+    !(evalReport.needsRevision ?? checkNeedsRevision(evalReport))
   const violations = (evalReport?.evaluations || []).filter(e => e.violated)
   const passings = (evalReport?.evaluations || []).filter(e => !e.violated)
 
@@ -326,12 +328,25 @@ export default function CriticPanel({
             )}
           </div>
 
-          {evalReport.literaryScores && (
-            <div className="grid grid-cols-3 gap-2 text-center text-xs">
-              {([[t('scoreProse'), evalReport.literaryScores.prose], [t('scoreContinuity'), evalReport.literaryScores.continuity], [t('scorePlot'), evalReport.literaryScores.plotProgress]] as const).map(([label, score]) => (
-                <div key={label} className="rounded-lg border border-stone-200 p-2 dark:border-stone-700"><div>{label}</div><strong>{score}/100</strong></div>
-              ))}
-            </div>
+          {literaryScores && (
+            <dl className="space-y-2 text-xs">
+              {([['prose', t('scoreProse')], ['continuity', t('scoreContinuity')], ['plotProgress', t('scorePlot')]] as const).map(([dimension, label]) => {
+                const evidence = evalReport.literaryEvidence?.[dimension]
+                return (
+                  <div key={dimension} className="rounded-lg border border-stone-200 p-2 dark:border-stone-700">
+                    <dt className="font-medium">{label}</dt>
+                    <dd className="mt-1 space-y-1">
+                      <strong>{literaryScores[dimension]}/100</strong>
+                      {evidence && <>
+                        <blockquote className="border-l-2 border-stone-300 pl-2 dark:border-stone-600">“{evidence.quote}”</blockquote>
+                        <p>{evidence.detail}</p>
+                      </>}
+                      {evalReport.unverifiedHighScores?.includes(dimension) && <p className="text-stone-600 dark:text-stone-400">{t('highScoreWithoutEvidence')}</p>}
+                    </dd>
+                  </div>
+                )
+              })}
+            </dl>
           )}
           {evalReport.requestAdherence && (
             <div className={`rounded-lg border p-3 text-xs ${evalReport.requestAdherence.followed ? 'border-emerald-300 bg-emerald-50 text-emerald-950 dark:bg-emerald-950/30 dark:text-emerald-100' : 'border-rose-300 bg-rose-50 text-rose-950 dark:bg-rose-950/30 dark:text-rose-100'}`}>

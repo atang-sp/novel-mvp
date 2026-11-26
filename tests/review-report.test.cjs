@@ -30,3 +30,14 @@ test('new report exports the rubric and verified paragraph scores in Japanese', 
   assert.match(text, /P1 \(minor · 87\/100\)/)
   assert.match(text, /P2 \(minor · 未採点\)/)
 })
+
+test('export explains each cited or capped high score beside its dimension', () => {
+  const text = reviewReportText({
+    reviewStatus: 'complete', final_score: 88, evaluations: [], feedback: '故事有明确的选择。',
+    literaryScores: { continuity: 89, plotProgress: 93, prose: 82 },
+    literaryEvidence: { plotProgress: { quote: '她把失物还了回去。', detail: '人物主动承担了责任。' } },
+    unverifiedHighScores: ['continuity'],
+  })
+  assert.match(text, /设定与连续性 89\/100\n\n  高分引文未能在本章核实/)
+  assert.match(text, /叙事作用 93\/100\n\n  > 她把失物还了回去。\n\n  人物主动承担了责任。/)
+})
