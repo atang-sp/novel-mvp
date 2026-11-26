@@ -924,6 +924,40 @@ if (fs.existsSync(localLib)) {
     assert.equal(reviewPreferences, '');
     assert.equal(reviewPreferencesVersion, 2);
     await preferencesPage.close();
+
+    const revisionPage = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+    revisionPage.on('pageerror', error => errors.push(error.stack || error.message));
+    const originalRevisionDraft = '窗边放着账本。他沉默了很久，最后决定核对封存的回执。';
+    const revisedDraft = '窗边放着账本。他看到日期对不上，最后决定核对封存的回执。';
+    await revisionPage.addInitScript(content => localStorage.setItem('novel-draft:00000000-0000-4000-8000-000000000001', JSON.stringify({
+      id: '00000000-0000-4000-8000-000000000003', sequence: 3, content, prompt: '', deviceId: 'revision-test', cloudRevision: 0, localDirty: true,
+    })), originalRevisionDraft);
+    const instruction = '交代核对的动机，保留封存的回执。';
+    let revisionAttempts = 0;
+    await revisionPage.route('**/api/refine', async route => {
+      assert.equal(route.request().headers()['x-refine-keepalive'], '1');
+      const body = route.request().postDataJSON();
+      assert.equal(body.originalText, originalRevisionDraft);
+      assert.equal(body.revisionInstruction, instruction);
+      if (++revisionAttempts === 1) return route.abort('connectionreset');
+      if (revisionAttempts === 2) return route.fulfill({ body: '\n{"error":"NO_CHANGE"}', contentType: 'application/json' });
+      return route.fulfill({ body: '\n\n' + JSON.stringify({ content: revisedDraft }), contentType: 'application/json' });
+    });
+    await revisionPage.goto(fixtureUrl);
+    const revisionField = revisionPage.locator('#revision-instruction');
+    const reviseChapter = revisionPage.getByRole('button', { name: '修订整章' });
+    await revisionField.fill(instruction);
+    await reviseChapter.click();
+    await revisionPage.getByRole('alert').filter({ hasText: '未收到完整修订稿' }).waitFor();
+    assert.equal(await revisionField.inputValue(), instruction);
+    await reviseChapter.click();
+    await revisionPage.getByRole('alert').filter({ hasText: '模型返回的内容与原文相同' }).waitFor();
+    await reviseChapter.click();
+    await revisionPage.getByRole('region', { name: '局部改写预览' }).getByText(revisedDraft).waitFor();
+    assert.equal(await revisionPage.locator('article').getByText(originalRevisionDraft).count(), 1);
+    await revisionPage.getByRole('button', { name: '替换选中内容' }).click();
+    await revisionPage.locator('article').getByText(revisedDraft).waitFor();
+    await revisionPage.close();
     assert.deepEqual(errors, []);
     console.log('PASS: reader flow, stale review isolation, review preferences, edits during review, local patches and undo, save preflight, Markdown/echo preservation, and draft/saved suggestion adoption. Fixture AI and persistence.');
   } finally { if (browser) await browser.close(); server.closeAllConnections(); server.close(); }

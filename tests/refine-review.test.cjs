@@ -44,6 +44,38 @@ test('chapter revision rejects no-op and partial or truncated output without rep
   }
 })
 
+test('manual chapter revision starts the response while the model is pending and sends only the complete result', async ({ mock }) => {
+  mock.timers.enable({ apis: ['setInterval'] })
+  let finish
+  const pending = new Promise(resolve => { finish = resolve })
+  let released = false
+  const { POST } = loadTS('src/app/api/refine/route.ts', {
+    '@/utils/supabase/server': { createClient: async () => ({ auth: { getUser: async () => ({ data: { user: { id: 'owner' } } }) } }) },
+    '@/lib/ai-provider': { getAiModel: async () => ({ model: {} }) },
+    '@/lib/ai-request-guard': { acquireAiRequestGuard: async () => ({ ok: true, release: async () => { released = true } }) },
+    '@/lib/ai-throttle': { throttledGenerateText: () => pending },
+  })
+  const response = await POST(new Request('http://localhost/api/refine', {
+    method: 'POST', headers: { 'X-Refine-Keepalive': '1' },
+    body: JSON.stringify({ originalText: original, feedback: '无额外质检建议', scope: 'chapter' }),
+  }))
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder()
+  try {
+    assert.equal(decoder.decode((await reader.read()).value), '\n')
+    mock.timers.tick(5000)
+    assert.equal(decoder.decode((await reader.read()).value), '\n')
+    assert.equal(released, false)
+    finish({ text: revised, finishReason: 'stop' })
+    assert.deepEqual(JSON.parse(decoder.decode((await reader.read()).value)), { content: revised })
+    assert.equal((await reader.read()).done, true)
+    assert.equal(released, true)
+  } finally {
+    finish({ text: revised, finishReason: 'stop' })
+    await reader.cancel()
+  }
+})
+
 test('explicit paragraph edits keep their unique replacement contract', async () => {
   const fix = {old:'第一段需要补足因果和时间。',replacement:'第一段补足因果并纠正时间。'}
   const {status,body} = await refine({scope:'passage'}, {text:JSON.stringify(fix)})

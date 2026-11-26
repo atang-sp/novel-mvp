@@ -1740,10 +1740,13 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     setRewriteBusy(true)
     setRewritePreview(null)
     setRewriteError('')
-    setRewriteStatus('')
+    setRewriteStatus(wholeChapter ? t('revisionGenerating') : '')
+    const signal = wholeChapter && typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(130000) : undefined
     try {
       const response = await fetch(wholeChapter ? '/api/refine' : '/api/rewrite-selection', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        method: 'POST',
+        headers: wholeChapter ? { 'Content-Type': 'application/json', 'X-Refine-Keepalive': '1' } : { 'Content-Type': 'application/json' },
+        signal,
         body: JSON.stringify(wholeChapter ? {
           storyId, sequence: selectedChapter?.sequence || draft?.sequence, replacementSegmentId: selection.segmentId || undefined, scope: 'chapter',
           originalText: selection.source, feedback: '无额外质检建议',
@@ -1755,16 +1758,27 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
           after: selection.source.slice(selection.span.end, selection.span.end + 300),
         }),
       })
-      if (!response.ok) throw new Error(response.status === 429 ? t('rewriteRateLimit') : t('rewriteFailed'))
-      const result = await response.json() as { replacement?: string; content?: string }
-      const replacement = (result.replacement || result.content)?.trim()
-      if (!replacement) throw new Error(t('rewriteEmpty'))
+      const result = (response.ok ? await response.json() : await response.json().catch(() => null)) as
+        { replacement?: string; content?: string; error?: string } | null
+      if (!response.ok || result?.error) {
+        setRewriteError(response.status === 429 ? t('rewriteRateLimit')
+          : response.status === 401 ? t('evaluateSessionExpired')
+          : result?.error === 'NO_CHANGE' ? t('revisionNoChange')
+          : result?.error === 'REFINE_CONTEXT_PENDING' ? t('contextPending')
+          : t('rewriteFailed'))
+        return
+      }
+      const replacement = (result?.replacement || result?.content)?.trim()
+      if (!replacement) { setRewriteError(t('rewriteEmpty')); return }
       setRewritePreview({ selection, replacement, instruction: revisionInstruction.trim() })
       setEditSelection(null)
       window.getSelection()?.removeAllRanges()
-    } catch (error) {
-      setRewriteError(error instanceof Error && (error.message === t('rewriteRateLimit') || error.message === t('rewriteFailed') || error.message === t('rewriteEmpty')) ? error.message : t('rewriteFailed'))
-    } finally { setRewriteBusy(false) }
+    } catch {
+      setRewriteError(wholeChapter ? t(signal?.aborted ? 'revisionTimedOut' : 'revisionConnectionLost') : t('rewriteFailed'))
+    } finally {
+      setRewriteBusy(false)
+      setRewriteStatus('')
+    }
   }
 
   const reviewRewrite = async () => {
