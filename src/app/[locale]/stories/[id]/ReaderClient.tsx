@@ -1741,7 +1741,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     setRewritePreview(null)
     setRewriteError('')
     setRewriteStatus(wholeChapter ? t('revisionGenerating') : '')
-    const signal = wholeChapter ? AbortSignal.timeout(130000) : undefined
+    const signal = wholeChapter && typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(130000) : undefined
     try {
       const response = await fetch(wholeChapter ? '/api/refine' : '/api/rewrite-selection', {
         method: 'POST',

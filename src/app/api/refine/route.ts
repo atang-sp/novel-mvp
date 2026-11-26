@@ -165,7 +165,7 @@ async function refine(
       const candidate = response.text
       const content = candidate.trim()
       validateChapterRevision(originalText, content)
-      console.info('[ai.refine.applied]', { beforeCharacters: originalText.length, afterCharacters: content.length })
+      console.info('[ai.refine.generated]', { beforeCharacters: originalText.length, afterCharacters: content.length })
       return Response.json({ content })
     }
       const { storyId, replacementSegmentId, sequence } = input
