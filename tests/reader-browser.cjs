@@ -983,8 +983,19 @@ if (fs.existsSync(localLib)) {
     const revisionPreview = revisionPage.getByRole('region', { name: '局部改写预览' });
     const applyRevision = revisionPreview.getByRole('button', { name: '替换选中内容' });
     const reviewRevision = revisionPreview.getByRole('button', { name: '评审修订稿' });
-    // Inline diff interleaves removals and additions, so assert on distinctive fragments.
-    await revisionPreview.getByText('解几次小手').waitFor();
+    const inlineDiff = revisionPreview.locator('div:has(> ins):has(> del)');
+    const assertInlineDiff = async expectedReplacement => {
+      const { before, after } = await inlineDiff.evaluate(element => {
+        const parts = Array.from(element.children);
+        return {
+          before: parts.filter(part => part.tagName !== 'INS').map(part => part.textContent).join(''),
+          after: parts.filter(part => part.tagName !== 'DEL').map(part => part.textContent).join(''),
+        };
+      });
+      assert.equal(before, originalRevisionDraft);
+      assert.equal(after, expectedReplacement);
+    };
+    await assertInlineDiff(rejectedDraft);
     assert.equal(await applyRevision.isDisabled(), true);
     await reviewRevision.click();
     await revisionPreview.getByText('评审未完成，请重试。').waitFor();
@@ -995,7 +1006,7 @@ if (fs.existsSync(localLib)) {
     assert.equal(await revisionPage.locator('article').getByText(originalRevisionDraft).count(), 1);
     await revisionPreview.getByRole('button', { name: '调整要求并重新生成' }).click();
     await reviseChapter.click();
-    await revisionPreview.getByText('下次带来排便记录').waitFor();
+    await assertInlineDiff(revisedDraft);
     await reviewRevision.click();
     await revisionPreview.getByText('评审已确认本次修改要求已落实。').waitFor();
     await applyRevision.click();
