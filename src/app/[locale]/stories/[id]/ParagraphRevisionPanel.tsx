@@ -3,6 +3,7 @@
 import { useTranslations } from 'next-intl'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
+import InlineDiff from '@/components/InlineDiff'
 import type { ParagraphAssessment } from '@/lib/paragraph-review'
 
 export type ParagraphComparison = {
@@ -67,10 +68,11 @@ export default function ParagraphRevisionPanel({ number, score, bestScore, canRe
       {pending && <p role="status" className="text-xs">{t('paragraphWorking')}</p>}
       {error && <p role="alert" className="text-xs text-rose-700 dark:text-rose-300">{error}</p>}
       {comparison && <section aria-label={t('revisionComparison')} className="space-y-2 border-t pt-3 text-xs">
-        <div className="grid gap-2 sm:grid-cols-2">
-          <div><strong>{t('beforeScore', { score: comparison.beforeScore })}</strong><blockquote className="mt-1 whitespace-pre-wrap break-words rounded bg-stone-100 p-2 dark:bg-stone-800">{comparison.before}</blockquote></div>
-          <div><strong>{t('afterScore', { score: comparison.score })}</strong><blockquote className="mt-1 whitespace-pre-wrap break-words rounded bg-stone-100 p-2 dark:bg-stone-800">{comparison.replacement}</blockquote></div>
+        <div className="flex gap-3">
+          <strong>{t('beforeScore', { score: comparison.beforeScore })}</strong>
+          <strong>{t('afterScore', { score: comparison.score })}</strong>
         </div>
+        <InlineDiff before={comparison.before} after={comparison.replacement} />
         {comparison.detail && <p>{comparison.detail}</p>}
         {comparison.introducedBlocking && <p className="text-rose-700 dark:text-rose-300">{t('newBlocking')}</p>}
         {comparison.instructionMissed && <p>{t('instructionMissed')}</p>}

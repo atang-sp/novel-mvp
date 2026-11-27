@@ -113,6 +113,21 @@ test('whole chapter revision preserves model wording and receives the user reque
   assert.match(params.prompt,/保留医学用词，明确治疗计划/)
 })
 
+test('explicit exclusions take precedence over old directions and can substantially shorten a chapter', async () => {
+  const instruction = '只管大便排泄，不要管小便。'
+  const retained = '医生只记录了病人的排便情况。'
+  const originalText = retained + '她还详细记录了每次排尿的时间、频率和变化，并把这些数据抄进另一张表格。'
+  const { status, body, params } = await refine({
+    scope: 'chapter', originalText, instruction: '同时描写排便和排尿。',
+    revisionInstruction: instruction, feedback: '补充排尿细节。',
+  }, { text: retained })
+  assert.equal(status, 200)
+  assert.equal(body.content, retained)
+  assert.match(params.system, /按本次要求处理冲突部分/)
+  assert.match(params.system, /同义表达、间接描写/)
+  assert.ok(params.prompt.indexOf(instruction) > params.prompt.indexOf(originalText))
+})
+
 test('whole chapter repair uses the owned story plan, prior chapter and relevant lore', async () => {
   const {initialSerialState} = loadTS('src/lib/serial-continuity.ts')
   const state=initialSerialState('first','林晚','找出凭证',Array.from({length:5},(_,i)=>({chapter:i+1,objective:`调查目标${i+1}`,beats:[`处理障碍${i+1}`],requiredPayoffs:[]})))

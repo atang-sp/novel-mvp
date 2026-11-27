@@ -615,6 +615,7 @@
     "revisionReviewIncomplete": "評審未完成，請重試。",
     "revisionReviewIssues": "評審發現需要處理的問題，請查看意見並決定如何繼續。",
     "revisionReviewComplete": "評審已完成，符合目前儲存門檻。",
+    "revisionRequirementsMet": "評審已確認本次修改要求已落實。",
     "reviewRevision": "評審修訂稿",
     "revisionImpact": "第 {first} 至 {last} 章可能受影響，需要逐章檢查；重建記憶不會修復後續正文。",
     "viewVersions": "查看歷史版本",

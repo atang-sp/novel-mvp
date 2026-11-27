@@ -446,6 +446,42 @@ test('a saved revision can use a chapter plan created after its prior snapshot',
   assert.equal(fixture.receipt.p_reviewed_memory_sequence, 1)
 })
 
+test('an explicit revision requires a verified verdict before a save receipt is issued', async () => {
+  const instruction = '只写大便排泄，排除小便。'
+  const before = chapter + '\n\n医生分别记录了两种排泄情况。'
+  const excluded = '医生还问她一天解几次小手。'
+  const kept = chapter + '\n\n医生只记录了她的排便情况。'
+  const missed = { followed: false, detail: excluded, basis: { kind: 'requirement', source: 'instruction', quote: instruction } }
+  for (const requestAdherence of [undefined, { ...missed, basis: { ...missed.basis, quote: '禁止使用卫生间' } }, missed]) {
+    const fixture = contextualReview({
+      replacement: true, original: before, text: kept + excluded, requestInput: { revisionScope: 'chapter', instruction },
+      modelReview: { requestAdherence },
+    })
+    const result = await fixture.run()
+    assert.equal(result.needsRevision, true)
+    assert.equal(fixture.receipt, null)
+    assert.match(fixture.prompt, /同义词、间接描写/)
+    // Instruction is previewed before the chapter body and verified after it.
+    assert.ok(fixture.prompt.lastIndexOf(instruction) > fixture.prompt.indexOf(excluded))
+    if (requestAdherence === missed) {
+      assert.equal(result.reviewStatus, 'complete')
+      assert.deepEqual(result.requestAdherence, missed)
+    } else {
+      assert.equal(result.errorCode, 'REVIEW_INVALID_EVIDENCE')
+    }
+  }
+  for (const replacement of [true, false]) {
+    const fixture = contextualReview({
+      replacement, original: before, text: kept, requestInput: { revisionScope: 'chapter', instruction, ...(!replacement ? { revisionOriginal: before } : {}) },
+      modelReview: { requestAdherence: { followed: true, detail: '保留排便记录，已删去排尿情节。' } },
+    })
+    const result = await fixture.run()
+    assert.equal(result.requestAdherence.followed, true)
+    assert.ok(fixture.prompt.includes(`[修订前正文]\n${before}`))
+    assert.equal(Boolean(fixture.receipt), replacement)
+  }
+})
+
 test('reviewing the saved text does not require a missing historical plan or issue a receipt', async () => {
   const fixture = contextualReview({ replacement: true, sequence: 2,
     priorEnding: '前一晚她确认了封条。', missingPlan: true })
