@@ -734,11 +734,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       if (cloudSyncInFlight.current) await cloudSyncInFlight.current
       const cloud = await getCloudDraft(storyId)
       if (cloud) {
-        cloudCleanupOk = cloud.id === finished.id && cloud.sequence === finished.sequence && cloud.content === finished.content &&
-          samePromptRequests(finished.prompt_request_ids, cloud.prompt_request_ids) &&
-          sameInstructionState(finished.instruction_state, cloud.instruction_state)
-          ? await deleteCloudDraft(storyId, cloud.id, cloud.revision)
-          : false
+        cloudCleanupOk = sameDraftContent(finished, cloud) && await deleteCloudDraft(storyId, cloud.id, cloud.revision)
       }
     } catch (error) {
       console.error('[chapter.save.draft-cleanup]', error)
@@ -777,7 +773,8 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     // Completion state can render once more after the confirmed draft is installed.
     // Edits invalidate the request ID; compare the final source before displaying its review.
     const stale = () => signal?.aborted || requestId !== evaluationRequestId.current || (followsLiveDraft &&
-      (liveDraft.current?.id !== sourceId || liveDraft.current.content !== text || liveDraft.current.sequence !== sequence))
+      (draftVersion.current !== currentSource.version || liveDraft.current?.id !== sourceId ||
+        liveDraft.current.content !== text || liveDraft.current.sequence !== sequence))
     const evaluatedText = saved ? text.trim() : text
     if (text.trim().length < 10) {
       if (publish) {
@@ -1014,7 +1011,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     const requestedInstruction = (customInstruction || instruction).trim()
     const continuing = draft && (draft.content.trim() || draft.prompt_request_ids.length > 0)
     const defaultInstruction = advanced ? '' : t('defaultPrompt')
-    const previousPrompt = legacyPromptInstruction(draft?.prompt === defaultInstruction ? null : draft?.prompt ?? null)
+    const previousPrompt = legacyPromptInstruction(draft?.prompt ?? null)
     const basePrompt = (continuing ? previousPrompt : requestedInstruction || previousPrompt) || ''
     const supplementalInstruction = continuing ? requestedInstruction : ''
     const prompt = supplementalInstruction || basePrompt || defaultInstruction

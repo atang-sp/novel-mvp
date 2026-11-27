@@ -6,7 +6,7 @@ import type { getSupabaseAdmin } from '@/lib/supabase-admin'
 
 const quoteSchema = z.string().min(1).max(4000).refine(quote => !!quote.trim())
 const extractionSchema = z.array(z.object({ quote: quoteSchema })).max(120)
-type LiteralCheck = { kind: 'include' | 'exclude'; values: string[] }
+type LiteralCheck = { kind: 'include' | 'exclude'; values: string[]; position?: 'start' | 'end' }
 type CountCheck = { kind: 'paragraphs' | 'characters' | 'words'; min: number; max: number }
 type Check = LiteralCheck | CountCheck
 export type Requirement = { id: string; source: InstructionSource; quote: string; check?: Check }
@@ -21,7 +21,7 @@ export type RequirementFinding = {
   override?: { id: string; quote: string }
 }
 
-const version = 'author-hard-requirements-v3'
+const version = 'author-hard-requirements-v4'
 export const hash = (text: string) => createHash('sha256').update(text).digest('hex')
 
 const chineseDigits = '零一二三四五六七八九'
@@ -40,16 +40,21 @@ function explicitNumber(text: string) {
 }
 
 function programCheck(quote: string): Check | undefined {
-  // A positional or conditional instruction needs semantic scope resolution.
-  if (jointCommand.test(quote) || /第[零一二三四五六七八九十\d]+段|首段|末段|开头|結尾|结尾|(?:first|last) paragraph|if (?:they|she|he)|如果|若是/i.test(quote)) return
-  const quoted = [...quote.matchAll(/["“「『](.+?)["”」』]|(?:^|\s)'([^']+)'/gu)].map(item => item[1] || item[2])
+  const literals = [...quote.matchAll(literalQuotes)]
+  const wording = quote.replace(literalQuotes, match => ' '.repeat(match.length))
+  if ([...wording.matchAll(jointCommand)].length > 0 || /第[零一二三四五六七八九十\d]+段|首段|末段|(?:first|last) paragraph|if (?:they|she|he)|如果|若是/i.test(wording)) return
+  const quoted = literals.map(item => item[1] || item[2])
   if (quoted.length) {
-    const banned = /禁词|禁詞|不得(?:使用|出现|出現)|禁止|不要(?:写|寫|用|使用|出现|出現)|不能出现|避免使用|must not (?:include|use)|do not (?:include|use|write)|forbid|never (?:write|use|include)|banned word|禁止語|使わない/i.test(quote)
-    const required = /原句|逐字|一字不|必须(?:写|写出|包含|出现|使用)|必須(?:寫|包含|出現|使用)|保留|must (?:include|contain|use)|(?:include|use|keep|retain).*(?:exact|verbatim)|verbatim|そのまま/i.test(quote)
+    const banned = /禁词|禁詞|不得(?:使用|出现|出現)|禁止|不要(?:写|寫|用|使用|出现|出現)|不能出现|避免使用|must not (?:include|use)|do not (?:include|use|write)|forbid|never (?:write|use|include)|banned word|禁止語|使わない/i.test(wording)
+    const required = /原句|逐字|一字不|必须(?:写|写出|包含|出现|使用)|必須(?:寫|包含|出現|使用)|保留|must (?:include|contain|use)|(?:include|use|keep|retain).*(?:exact|verbatim)|verbatim|そのまま/i.test(wording)
     if (banned && required) return
-    if (banned) return { kind: 'exclude', values: quoted }
-    if (required) return { kind: 'include', values: quoted }
+    const position = /最后一句|最後一句|末句|(?:结尾|結尾).*(?:用|是|保留)|以.+(?:结尾|結尾)|end with|last sentence/i.test(wording)
+      ? 'end' : /第一句|首句|开篇第一句|開頭第一句|start with|first sentence/i.test(wording) ? 'start' : undefined
+    if (position && quoted.length !== 1) return
+    if (banned) return { kind: 'exclude', values: quoted, position }
+    if (required || position) return { kind: 'include', values: quoted, position }
   }
+  if (/开头|開頭|结尾|結尾|(?:first|last) sentence/.test(wording)) return
   const count = quote.match(/(\d+|[零一二三四五六七八九十百千两兩]+)\s*(?:(?:[-–—~～至到]|to)\s*(\d+|[零一二三四五六七八九十百千两兩]+)\s*)?(段(?:落)?|个字|個字|字符|字元|字|paragraphs?\b|characters?\b|words?\b)/i)
   if (!count || /约|約|大概|左右|around|about|approximately/i.test(quote)) return
   const number = explicitNumber(count[1])
@@ -65,12 +70,25 @@ function programCheck(quote: string): Check | undefined {
   if (/(?:整整|恰好|正好|exactly|ちょうど|共|写成|寫成|分成|写|寫|须有|須有|must (?:be|have)|write)\s*$/i.test(before)) return { kind, min: number, max: number }
 }
 
-const jointCommand = /(?:，|,)?\s*(?:并且|並且|而且|同时|同時|(?=且(?:必须|必須|务必))且|and (?=(?:must|include|explain|show|do not)\b))\s*/i
+const literalQuotes = /["“「『](.+?)["”」』]|(?:^|\s)'([^']+)'/gu
+const jointCommand = /(?:(?:，|,)?\s*(?:并且|並且|而且|同时|同時|(?=且(?:必须|必須|务必))且|and (?=(?:must|include|explain|show|do not)\b))\s*|[，,]\s*(?=必须|必須|务必|不得|不要|最后一句|最後一句|末句))/gi
+
+function splitExplicitClauses(clause: string) {
+  const wording = clause.replace(literalQuotes, match => ' '.repeat(match.length))
+  const parts: string[] = []
+  let start = 0
+  for (const match of wording.matchAll(jointCommand)) {
+    parts.push(clause.slice(start, match.index))
+    start = match.index + match[0].length
+  }
+  parts.push(clause.slice(start))
+  return parts
+}
 
 function explicitClauses(source: InstructionSource) {
   const clauses = source.text.match(/(?:["“「『][^"”」』]*["”」』]|[^\n。！？!?；;。])+[。！？!?；;]?/gu) ?? []
-  const direct = /^(?:(?:本章|整章|全文|全章|本段|此段|后续|後續|(?:this chapter|throughout)\b)[\s，,:：]*)*(?:必须|必須|务必|務必|严禁|嚴禁|禁止|不得|不要|只能|只写|只寫|交代|说明|說明|保留|(?:please |you must |must |do not |never |explain |show |keep |retain |include )|必ず|禁止)/i
-  return clauses.flatMap(clause => clause.split(jointCommand)).map(clause => clause.trim().replace(/^[*-]\s+/, ''))
+  const direct = /^(?:(?:本章|整章|全文|全章|本段|此段|后续|後續|(?:this chapter|throughout)\b)[\s，,:：]*)*(?:必须|必須|务必|務必|严禁|嚴禁|禁止|不得|不要|只能|只写|只寫|交代|说明|說明|保留|用(?:第[一二三]人称|第[一二三]人稱)|(?:please |you must |must |do not |never |explain |show |keep |retain |include )|必ず|禁止)/i
+  return clauses.flatMap(splitExplicitClauses).map(clause => clause.trim().replace(/^[*-]\s+/, ''))
     .filter(clause => clause && clause.length <= 4000 && (programCheck(clause) ||
       (source.kind !== 'preferences' && direct.test(clause))))
 }
@@ -131,7 +149,9 @@ const modelFinding = z.object({
 
 function verdict(check: Check, texts: string[]) {
   if ('values' in check) {
-    const found = check.values.filter(value => texts.some(text => text.includes(value)))
+    const relevant = check.position === 'start' ? texts.slice(0, 1) : check.position === 'end' ? texts.slice(-1) : texts
+    const found = check.values.filter(value => relevant.some(text => check.position === 'start' ? text.trimStart().startsWith(value)
+      : check.position === 'end' ? text.trimEnd().endsWith(value) : text.includes(value)))
     const met = check.kind === 'include' ? found.length === check.values.length : found.length === 0
     return { met, detail: check.values.join(' / '), evidence: found[0] }
   }
@@ -148,7 +168,7 @@ function covers(outer: InstructionSource['range'], inner: InstructionSource['ran
 
 function checksCanConflict(earlier?: Check, later?: Check) {
   if (!earlier || !later) return true
-  if ('values' in earlier && 'values' in later) return earlier.kind !== later.kind &&
+  if ('values' in earlier && 'values' in later) return earlier.kind !== later.kind && (!earlier.position || !later.position || earlier.position === later.position) &&
     earlier.values.some(value => later.values.includes(value))
   if ('min' in earlier && 'min' in later) return earlier.kind === later.kind &&
     (earlier.max < later.min || later.max < earlier.min)

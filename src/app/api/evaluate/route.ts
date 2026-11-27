@@ -219,7 +219,7 @@ export async function POST(request: Request) {
         instruction_state: relocateInstructionState(instructionStateSchema.parse(segment.instruction_state ?? {}), segment.content, rawText) ?? {},
       }
       if (paragraph && revisionOriginal.trim() !== rawText) return Response.json({ error: 'SOURCE_CHANGED' }, { status: 409 })
-      reviewingSavedText = rawText === revisionOriginal.trim()
+      reviewingSavedText = rawText === revisionOriginal.trim() && !parsed.data.restoreVersionId && !manualRevisionInstruction
       if (revisionSuggestion) {
         const original = revisionOriginal.trim()
         const span = refineParagraphSpan(original, revisionSuggestion.paragraph)

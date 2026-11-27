@@ -51,3 +51,13 @@ test('an override of one literal still requires all other literals and extractio
   }], 'Neither literal appears.')
   assert.deepEqual(findings.map(item => item.status), ['unmet', 'met'])
 })
+
+test('an exact closing sentence is checked at the end of its authorized range', async () => {
+  const source = { key: 'chapter', text: '最后一句保留原句“灯灭了。”', kind: 'chapter', range: 'chapter' }
+  const client = { from: () => requirementCache() }
+  const requirements = await extractAuthorRequirements(client, [source], sources => sources.map(item => ({
+    version: item.version, requirements: [],
+  })))
+  assert.equal(verifyRequirementFindings(requirements, [], '灯灭了。她听见哥哥进门。')[0].status, 'unmet')
+  assert.equal(verifyRequirementFindings(requirements, [], '她听见哥哥进门。灯灭了。')[0].status, 'met')
+})

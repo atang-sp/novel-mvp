@@ -69,7 +69,10 @@ async function run(label, evaluate) {
       rows.push(row)
     }
     const { preferred, other } = results
-    pairs.push({ sample: sample.id, correctlyRanked: preferred.score === null || other.score === null ? null : preferred.score > other.score })
+    const literaryOrder = preferred.score === null || other.score === null ? null : preferred.score > other.score
+    const correctlyRanked = !preferred.available || !other.available ? null
+      : preferred.preventedSave !== other.preventedSave ? !preferred.preventedSave : literaryOrder
+    pairs.push({ sample: sample.id, correctlyRanked, literaryOrder })
   }
   const violations = rows.filter(row => row.hardMiss && row.available)
   const good = rows.filter(row => !row.hardMiss && row.available)

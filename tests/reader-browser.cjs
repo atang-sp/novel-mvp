@@ -31,13 +31,13 @@ if (fs.existsSync(localLib)) {
       export async function trySaveSegment(...args){
         try { return {ok:true,chapter:await saveSegment(...args)}; } catch(error) { return {ok:false,error:error.message}; }
       }
-      export async function saveSegment(story,content,prompt,sequence,id,_refresh,_review,prompt_request_ids){
+      export async function saveSegment(story,content,prompt,sequence,id,_refresh,_review,prompt_request_ids,instruction_state){
         await new Promise(resolve=>setTimeout(resolve,200));
         if(window.failReviewSave){window.failReviewSave=false;throw new Error('REVIEW_REQUIRED')}
         if(window.failDatabaseSave){window.failDatabaseSave=false;throw new Error('SAVE_WRITE_FAILED')}
         const all=JSON.parse(localStorage.getItem('chapters'));
         const existing=all.find(item=>item.id===id);if(existing)return existing;
-        const saved={id,content,sequence,prompt_request_ids};all.push(saved);localStorage.setItem('chapters',JSON.stringify(all));localStorage.setItem('public','false');
+        const saved={id,content,sequence,prompt,prompt_request_ids,instruction_state};all.push(saved);localStorage.setItem('chapters',JSON.stringify(all));localStorage.setItem('public','false');
         if(window.failAfterSave){window.failAfterSave=false;throw new Error('lost save acknowledgement')}
         return saved;
       }
@@ -87,7 +87,7 @@ if (fs.existsSync(localLib)) {
       auth: { getUser: async () => ({data: {user: {id: 'owner'}}}) },
       from(table) {
         const filters = {};
-        const query = { select: () => query, eq(key,value) { filters[key] = value; return query; }, async maybeSingle() {
+        const query = { select: () => query, eq(key,value) { filters[key] = value; return query; }, single: () => query.maybeSingle(), async maybeSingle() {
           return { data: table === 'stories' ? { premise: '测试原始设定' }
             : filters.id ? { content: passageInput.originalText } : { content: '第一章正文。' } };
         } };
@@ -126,7 +126,7 @@ if (fs.existsSync(localLib)) {
       result = { ...result, saveReviewReady: true };
     }
     if (input?.replacementSegmentId && result.reviewStatus === 'complete' &&
-      result.needsRevision === false) revisionReceipts.add(revisionKey(input));
+      (result.needsRevision === false || !!input.revisionSuggestion)) revisionReceipts.add(revisionKey(input));
     res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(result));
   };
   const server = http.createServer(async (req, res) => {
@@ -188,7 +188,7 @@ if (fs.existsSync(localLib)) {
     if (req.url === '/fixture/replace-saved') {
       let body = ''; for await (const chunk of req) body += chunk;
       const input = JSON.parse(body);
-      const approved = input.adoption?.paragraph === 1 && input.adoption.quote === paragraphQuote || revisionReceipts.has(revisionKey({storyId:input.story,replacementSegmentId:input.id,sequence:input.sequence,text:input.newContent}));
+      const approved = !input.adoption?.reviewed && input.adoption?.paragraph === 1 && input.adoption.quote === paragraphQuote || revisionReceipts.has(revisionKey({storyId:input.story,replacementSegmentId:input.id,sequence:input.sequence,text:input.newContent}));
       res.setHeader('Content-Type', 'application/json');
       if (!approved) { res.statusCode=422; res.end('{"error":"REVIEW_REQUIRED"}'); return; }
       reviewedWrites++;
@@ -213,6 +213,11 @@ if (fs.existsSync(localLib)) {
       if (reviewDelay) { pendingReviews.push({ res, input }); return; }
       if (reviewMode === 'saved-blocking' && input.revisionSuggestion) { sendReview(res, savedBlockingReport()); return; }
       if (reviewMode === 'lower-passes') { sendReview(res, reviewPayload(65)); return; }
+      if (reviewMode === 'lower-same-blocker') {
+        sendReview(res, { ...reviewPayload(65), needsRevision: true,
+          requestAdherence: { followed: false, detail: '草稿没有落实具体要求。' } });
+        return;
+      }
       if (reviewMode === 'preflight') {
         sendReview(res, input.purpose === 'save' ? {
           ...reviewPayload(0, '请先生成或补齐本章计划，再重新质检。'),
@@ -252,8 +257,8 @@ if (fs.existsSync(localLib)) {
       res.setHeader('Content-Type', 'application/json');
       if (refineMode === 'target-missing') { res.statusCode = 422; res.end('{"error":"TARGET_NOT_UNIQUE"}'); }
       else {
-        if (refineMode === 'success-pass') reviewMode = 'complete';
-        if (refineMode === 'success-lower') reviewMode = 'lower-passes';
+        if (refineMode === 'success-pass') reviewMode = 'lower-passes';
+        if (refineMode === 'success-lower') reviewMode = 'lower-same-blocker';
         const updated = input.originalText.replace('草稿片段需要修改。', '草稿片段已经修复。');
         res.end(JSON.stringify({ content: updated === input.originalText ? updated + '再次修订。' : updated }));
       }
@@ -784,24 +789,22 @@ if (fs.existsSync(localLib)) {
     await savedAdoptionPage.locator('[data-cr-paragraph="1"]').getByRole('alert').getByText(/章节记忆正在更新/).waitFor();
     assert.equal(reviewedWrites, 0);
     assert.equal(await savedAdoptionPage.evaluate(() => JSON.parse(localStorage.getItem('chapters'))[1].content), adoptionSource);
-    // Delaying or failing the post-save review must not hold up the write.
+    // Automatic adoption waits until the revised chapter has been checked.
     reviewDelay = true;
     await savedAdoptionPage.getByRole('button', {name: '按建议改稿', exact: true}).click();
-    await savedAdoptionPage.getByRole('status').getByText(/建议已采纳并保存/).waitFor();
-    assert.equal(reviewedWrites, 1);
-    assert.equal(await savedAdoptionPage.evaluate(() => JSON.parse(localStorage.getItem('chapters'))[1].content), adoptionUpdated);
     const isAdoptionReview = item => item.input.replacementSegmentId === savedChapterId && item.input.text === adoptionUpdated;
     for (let i=0; !pendingReviews.some(isAdoptionReview) && i<100; i++) await delay(50);
     assert.equal(pendingReviews.filter(isAdoptionReview).length,1);
+    assert.equal(reviewedWrites, 0);
     const [pendingAdoption] = pendingReviews.splice(pendingReviews.findIndex(isAdoptionReview),1);
-    assert.equal(pendingAdoption.input.purpose, 'critique');
     assert.equal(pendingAdoption.input.sequence,2);
-    assert.equal(pendingAdoption.input.revisionSuggestion,undefined);
+    assert.equal(pendingAdoption.input.revisionSuggestion.paragraph,1);
     assert.equal(passageRequests.at(-1).replacementSegmentId,savedChapterId);
     assert.equal(passageRequests.at(-1).sequence,2);
     reviewDelay = false;
-    sendReview(pendingAdoption.res, { ...reviewPayload(0), reviewStatus: 'incomplete', needsRevision: true, retryable: false });
-    await savedAdoptionPage.getByRole('button', {name: '未完成评审', exact: true}).waitFor();
+    sendReview(pendingAdoption.res, reviewPayload(88, '已核查改后章节。'));
+    await savedAdoptionPage.getByRole('status').getByText(/建议已采纳并保存/).waitFor();
+    assert.equal(await savedAdoptionPage.evaluate(() => JSON.parse(localStorage.getItem('chapters'))[1].content), adoptionUpdated);
     assert.equal(await savedAdoptionPage.locator('#novel-paragraph-1').innerText(), adoptionUpdated.split('\n\n')[0]);
     assert.equal(reviewedWrites,1);
     assert.equal(passageRequests.length,4);
@@ -863,7 +866,8 @@ if (fs.existsSync(localLib)) {
     assert.equal(reviewRequests.length, gachaReviewStart + 1);
     assert.equal(reviewRequests.at(-1).purpose, 'save');
     assert.equal(reviewRequests.at(-1).sequence, 3);
-    assert.equal(reviewRequests.at(-1).instruction, lastRequest.instruction);
+    assert.equal(reviewRequests.at(-1).instruction, '');
+    assert.equal(lastRequest.isDefaultInstruction, true);
     const chosen = generationInputs.slice(-3).find(input => input.variant === 'action');
     const adopted = await gachaPage.evaluate(() => JSON.parse(localStorage.getItem('novel-draft:00000000-0000-4000-8000-000000000001')));
     assert.equal(adopted.id, chosen.draftId);
@@ -900,7 +904,11 @@ if (fs.existsSync(localLib)) {
     await continuationPage.getByRole('button', { name: '质检并保存章节' }).click();
     await continuationPage.getByText('本章已保存，可以继续创作。', { exact: true }).waitFor();
     assert.equal(lastRequest.supplementalInstruction, '对照收件日期');
-    assert.equal(lastRequest.instruction, '让侦探找到信封\n\n[续写补充指令] 检查封蜡\n\n[续写补充指令] 对照收件日期');
+    assert.equal(lastRequest.instruction, '对照收件日期');
+    assert.equal(lastRequest.legacyInstruction, '让侦探找到信封');
+    assert.deepEqual(lastRequest.promptRequestIds, [original.requestId, continued.requestId]);
+    assert.equal(reviewRequests.at(-1).instructionState.ranges[continued.requestId].start, continued.continuation.length);
+    assert.equal(reviewRequests.at(-1).instructionState.ranges[lastRequest.requestId].start, lastRequest.continuation.length);
     assert.deepEqual(await continuationPage.evaluate(() => JSON.parse(localStorage.getItem('chapters')).at(-1).prompt_request_ids),
       [original.requestId, continued.requestId, lastRequest.requestId]);
     await continuationPage.close();
@@ -914,7 +922,7 @@ if (fs.existsSync(localLib)) {
     await preferencesPage.goto(fixtureUrl);
     reviewMode = 'complete';
     await preferencesPage.locator('#critic-toggle-btn').click();
-    await preferencesPage.locator('#critic-panel').getByText('“通过”', {exact: true}).waitFor();
+    await preferencesPage.locator('#critic-panel').getByText('通过', {exact: true}).waitFor();
     const oldHistory = 'novel-critic:00000000-0000-4000-8000-000000000001:two:0';
     await preferencesPage.waitForFunction(key => JSON.parse(localStorage.getItem(key) || 'null')?.chapter?.score === 90, oldHistory);
     await preferencesPage.locator('#critic-toggle-btn').click();
@@ -927,7 +935,7 @@ if (fs.existsSync(localLib)) {
     await preferencesDialog.getByRole('button', { name: '关闭我的设定' }).click();
     assert.match(await preferencesPage.locator('#critic-toggle-btn').innerText(), /生成逐段意见/);
     await preferencesPage.locator('#critic-toggle-btn').click();
-    await preferencesPage.locator('#critic-panel').getByText('“通过”', {exact: true}).waitFor();
+    await preferencesPage.locator('#critic-panel').getByText('通过', {exact: true}).waitFor();
     const newHistory = oldHistory.replace(/:0$/, ':1');
     await preferencesPage.waitForFunction(key => JSON.parse(localStorage.getItem(key) || 'null')?.chapter?.score === 90, newHistory);
     await preferencesPage.reload();

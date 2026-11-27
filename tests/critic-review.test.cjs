@@ -321,7 +321,7 @@ test('a blocking paragraph comment prevents approval even with a perfect score a
 
 function contextualReview({ replacement = false, issueReceipt = true, blocking = false,
   original = chapter, text = chapter, revisionSuggestion, modelReview, requestInput, requirements,
-  premise = '核查数据，必须确认凭证来源。', preferences = '', preferencesVersion = 0,
+  premise = blocking ? '核查数据，必须确认凭证来源。' : '故事围绕核查数据和凭证展开。', preferences = '', preferencesVersion = 0,
   latestPreferencesVersion = preferencesVersion,
   sequence = 1, purpose, priorEnding = '', planOnlyInLiveState = false, missingPlan = false,
   objective = '核对原始凭证', beats = ['核对原始凭证'], requiredPayoffs = [] } = {}) {
