@@ -40,6 +40,7 @@ const requestSchema = z.object({
   instruction: z.string().max(4000).optional(),
   revisionScope: z.enum(['selection', 'chapter']).optional(),
   revisionSelection: z.string().max(2000).optional(),
+  revisionOriginal: z.string().min(1).max(50000).optional(),
   revisionSuggestion: z.object({
     paragraph: z.number().int().positive(),
     quote: z.string().min(1).max(3000),
@@ -58,8 +59,11 @@ const requestSchema = z.object({
   message: 'storyId and sequence must be supplied together; replacement requires story context'
 }).refine(data => data.purpose !== 'save' || (!!data.storyId && !data.replacementSegmentId), {
   message: 'save preflight requires a new chapter in story context'
-}).refine(data => !data.revisionSuggestion || !!data.replacementSegmentId, {
+}).refine(data => !data.revisionSuggestion || (!!data.replacementSegmentId && !data.revisionScope), {
   message: 'suggestion review requires a saved chapter'
+}).refine(data => data.revisionOriginal === undefined || (!!data.revisionScope && !!data.storyId &&
+  !data.replacementSegmentId && data.purpose !== 'save'), {
+  message: 'a supplied revision original is only accepted for draft comparisons'
 }).refine(data => data.purpose === 'paragraph' ? !!data.storyId && !!data.paragraph && !data.revisionSuggestion && !data.revisionScope && !data.revisionSelection : !data.paragraph, {
   message: 'paragraph review requires story context and a paragraph target'
 })
@@ -89,6 +93,7 @@ export async function POST(request: Request) {
 
   const rawText = (parsed.data.content || parsed.data.text || '').trim()
   const { revisionSuggestion, paragraph } = parsed.data
+  const manualRevisionInstruction = parsed.data.revisionScope && parsed.data.instruction?.trim()
   if (!paragraph && rawText.length < 10) {
     return Response.json({ error: 'TEXT_TOO_SHORT', message: '文字过短，无需质检。' }, { status: 400 })
   }
@@ -151,7 +156,7 @@ export async function POST(request: Request) {
   let savedChapterInstruction = ''
   let reviewPreferences = ''
   let priorChapterExcerpt = ''
-  let revisionOriginal = ''
+  let revisionOriginal = parsed.data.revisionOriginal || ''
   let reviewingSavedText = false
   let suggestionContext = ''
   let relevantLore = '无'
@@ -189,7 +194,6 @@ export async function POST(request: Request) {
       revisionOriginal = segment.content
       savedChapterInstruction = legacyPromptInstruction(segment.prompt_used)?.slice(0, 4000) || ''
       if (paragraph && revisionOriginal.trim() !== rawText) return Response.json({ error: 'SOURCE_CHANGED' }, { status: 409 })
-      if (parsed.data.revisionSelection && !revisionOriginal.includes(parsed.data.revisionSelection)) return Response.json({ error: 'SOURCE_CHANGED' }, { status: 409 })
       reviewingSavedText = rawText === revisionOriginal.trim()
       if (revisionSuggestion) {
         const original = revisionOriginal.trim()
@@ -266,6 +270,9 @@ export async function POST(request: Request) {
       : Response.json({ error: 'LORE_CONTEXT_PENDING' }, { status: 503 })
     relevantLore = activeLorePrompt(reviewLore, [rawText, paragraph?.replacement, savedChapterInstruction, parsed.data.instruction].filter(Boolean).join('\n'), card =>
       `${card.name}（${card.category}）：${card.content}${card.entity_state ? `\n当前状态：${JSON.stringify(card.entity_state)}` : ''}`, 4000)
+  }
+  if (revisionOriginal && parsed.data.revisionSelection && !revisionOriginal.includes(parsed.data.revisionSelection)) {
+    return Response.json({ error: 'SOURCE_CHANGED' }, { status: 409 })
   }
 
   if (!guard) {
@@ -350,16 +357,20 @@ export async function POST(request: Request) {
       ? `[单条批注与对应段落的修订前后对照]\n${suggestionContext}\n请照常完成整章评审，并重点核查改后段落是否引入或加重硬伤。批注是编辑建议，revisionInstruction 是用户提供的该段修订要求。已存在且未被加重的问题继续写入整章评审。\n`
       : revisionOriginal && (parsed.data.revisionScope || parsed.data.revisionSelection || rawText !== revisionOriginal.trim())
         ? `[修订范围]\n${parsed.data.revisionScope || '未指定'}\n[修订前正文]\n${revisionOriginal}\n${parsed.data.revisionSelection ? `[允许修改的原文片段]\n${parsed.data.revisionSelection}\n` : ''}比较修订前后，核查本次要求、指定保留内容及范围外是否出现未经要求的实质改动。\n` : ''
+    const revisionAdherenceGuidance = manualRevisionInstruction
+      ? `[本次修订的要求与需保留的内容]
+${manualRevisionInstruction}
+requestAdherence 必须在指定范围内逐项核查上述要求。范围外原有内容不计为违反本次排除要求，并须检查范围外是否被擅自改动。
+范围内冲突的旧写法要求以本次要求为准，不因删去被明确排除的内容而扣分。只有改稿落实全部要求、保留指定内容且未漏掉无关的必要情节时，才返回 followed=true。
+明确排除的内容即使换成同义词、间接描写或相同情节，仍应判为未落实。followed=false 时，basis.source 必须是 "instruction"，basis.quote 逐字引用未落实的要求，detail 指出遗漏或引用改稿里仍有冲突的原句。`
+      : 'requestAdherence 只核查适用的明确要求；有依据的遗漏或违背才设 followed 为 false，说明要求如何适用并附 basis。'
     const reviewPrompt = `[用户保存的原始设定]
 ${savedPremise || '无'}
 
 [本章创作指令]
 ${savedChapterInstruction || '无单独指令'}
 
-[用户本次明确指令]
-${parsed.data.instruction || '无单独指令'}
-
-[作品质检偏好]
+${manualRevisionInstruction ? `[本次修订要求（详细核查见正文后方）]\n${manualRevisionInstruction}\n\n` : `[用户本次明确指令]\n${parsed.data.instruction || '无单独指令'}\n\n`}[作品质检偏好]
 ${reviewPreferences || '无'}
 
 ${revisionContext}[相关设定卡]
@@ -375,7 +386,7 @@ ${plan ? JSON.stringify(plan) : '无'}
 [本章正文（段落编号仅供定位，不属于正文）]
 ${reviewParagraphs(rawText).map((paragraph, index) => `[P${index + 1}] ${paragraph}`).join('\n\n')}
 
-requestAdherence 只核查适用的明确要求；有依据的遗漏或违背才设 followed 为 false，说明要求如何适用并附 basis。
+${revisionAdherenceGuidance}
 只给有明确问题的段落写批注，最多 12 条，严重问题优先；每个有批注的段落给一次三项评分。引用从目标段逐字复制，优先用 30 字以内的原句。
 plotEvidence.quote 复制能证明剧情推进的原句，找不到时留空。${advanced ? '作者允许静态场景、抒情和氛围段落。仅缺少情节推进不足以判为硬伤。' : ''}人物的认知、关系、风险或行动方向发生实质变化，也可作为推进证据。resolvedPromises 只填写已兑现承诺的原 ID 和原句。
 ${chapterPlan ? `
@@ -453,7 +464,16 @@ ${chapterPlan ? `
           failureCode = 'REVIEW_INVALID_JSON'
           const parsedReview: unknown = JSON.parse(clean.trim())
           failureCode = 'REVIEW_INVALID_EVIDENCE'
-          modelReview = validateCriticChapter(parsedReview, rawText, chapterPlan, reviewSources, reviewingSavedText)
+          const reviewed = validateCriticChapter(parsedReview, rawText, chapterPlan, reviewSources, reviewingSavedText)
+          const adherence = reviewed.requestAdherence
+          if (manualRevisionInstruction && (!adherence || (!adherence.followed && adherence.basis?.source !== 'instruction'))) {
+            throw new Error('Missing verified adherence verdict for the requested revision')
+          }
+          if (manualRevisionInstruction && adherence?.followed) {
+            const conflict = reviewed.paragraphComments?.find(comment => comment.severity === 'blocking' && comment.basis?.source === 'instruction')
+            if (conflict) reviewed.requestAdherence = { followed: false, detail: conflict.issue, basis: conflict.basis }
+          }
+          modelReview = reviewed
           break
         } catch (error) {
           const reason = failureCode === 'REVIEW_INVALID_JSON' ? 'Invalid JSON' : error instanceof Error ? error.message : 'Invalid review'
@@ -463,7 +483,7 @@ ${chapterPlan ? `
           if (attempt === 2 || request.signal.aborted || reviewDeadline - Date.now() < MIN_GENERATION_MS) throw error
           // The model cannot see its previous output, so the retry restates the
           // output contract instead of narrating the failure category.
-          correction = `\n\n[重试提醒] 重新生成完整 JSON。literaryScores 包含三个 0–100 整数；${chapterPlan ? 'planEvidence 按计划原文逐项列出节拍与回收点，缺少证据时填空字符串；' : ''}所有引用逐字复制原文；resolvedPromises 只列出能引证的已兑现承诺。`
+          correction = `\n\n[重试提醒] 重新生成完整 JSON。literaryScores 包含三个 0–100 整数；${chapterPlan ? 'planEvidence 按计划原文逐项列出节拍与回收点，缺少证据时填空字符串；' : ''}所有引用逐字复制原文；resolvedPromises 只列出能引证的已兑现承诺。${manualRevisionInstruction ? '必须返回 requestAdherence；如未落实，逐字引用本次要求并使用 basis.source="instruction"。' : ''}`
         }
       } finally {
         clearTimeout(attemptTimer)
@@ -499,7 +519,8 @@ ${chapterPlan ? `
     // fenced write can proceed, and the fresh findings stay in the report.
     const canSave = !needsRevision
     const adoptionReceipt = !!revisionSuggestion && contextComplete
-    if ((canSave || adoptionReceipt) && contextComplete && !reviewingSavedText && parsed.data.storyId && parsed.data.sequence) {
+    if ((canSave || adoptionReceipt) && contextComplete && !reviewingSavedText && !parsed.data.revisionOriginal &&
+      parsed.data.storyId && parsed.data.sequence) {
       failureCode = 'REVIEW_RECEIPT_FAILED'
       const admin = getSupabaseAdmin()
       const { data: issued, error: receiptError } = await admin.rpc('issue_story_review_receipt', {

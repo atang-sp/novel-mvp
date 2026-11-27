@@ -5,6 +5,7 @@ import { AlertTriangle, CheckCircle2, XCircle, RotateCcw, ChevronDown, ChevronUp
 import { Button } from '@/components/ui/button'
 import { CRITIC_RUBRIC_VERSION, checkNeedsRevision, type EvalResult } from '@/lib/eval-judge'
 import { reviewReportText } from '@/lib/review-report'
+import InlineDiff from '@/components/InlineDiff'
 import { useLocale, useTranslations } from 'next-intl'
 
 interface CriticPanelProps {
@@ -221,10 +222,11 @@ export default function CriticPanel({
       </div>}
 
       {chapterComparison && <section aria-label={t('revisionComparison')} className="mx-5 my-3 max-h-[42vh] space-y-2 overflow-y-auto rounded-lg border p-3 text-xs">
-        <div className="grid gap-2 sm:grid-cols-2">
-          <div><strong>{chapterComparison.beforeScore === undefined ? t('unscored') : t('beforeScore', { score: chapterComparison.beforeScore })}</strong><blockquote className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded bg-stone-100 p-2 dark:bg-stone-800">{chapterComparison.before}</blockquote></div>
-          <div><strong>{t('afterScore', { score: chapterComparison.score })}</strong><blockquote className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded bg-stone-100 p-2 dark:bg-stone-800">{chapterComparison.after}</blockquote></div>
+        <div className="flex gap-3">
+          <strong>{chapterComparison.beforeScore === undefined ? t('unscored') : t('beforeScore', { score: chapterComparison.beforeScore })}</strong>
+          <strong>{t('afterScore', { score: chapterComparison.score })}</strong>
         </div>
+        <InlineDiff before={chapterComparison.before} after={chapterComparison.after} theme={theme} />
         <p>{t(chapterComparison.historical ? 'historicalScore' : 'originalKept')}</p>
         <div className="flex gap-2">
           <Button type="button" variant="outline" size="sm" onClick={onAdoptChapter} disabled={isEvaluating || isRefining || isSaving}>{t('adoptCandidate')}</Button>

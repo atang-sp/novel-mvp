@@ -162,6 +162,10 @@ test('records the exact provider input before streaming for defaults, custom pro
     assert.equal(snapshot.supplemental_instruction, input.supplementalInstruction ?? '')
     assert.equal(snapshot.history_incomplete, Boolean(input.legacyInstruction))
     assert.equal(prior, input.previousRequestId ?? null)
+    if (input.supplementalInstruction) {
+      assert.match(provider.system, /latest continuation directions take precedence/)
+      assert.ok(provider.prompt.endsWith(`[Latest author directions for the continuation]\n${input.supplementalInstruction}`))
+    }
     if (input.legacyInstruction) assert.equal(snapshot.author_instruction, input.legacyInstruction)
   }
 })

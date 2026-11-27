@@ -130,7 +130,11 @@ export async function POST(request: Request) {
   }
   const locale = settings.language as string || 'zh'
   const prompts = getPromptProvider(locale)
-  const system = authorInstruction === undefined ? prompts.getSystemPrompt() : advancedWritingSystem(locale)
+  const baseSystem = authorInstruction === undefined ? prompts.getSystemPrompt() : advancedWritingSystem(locale)
+  const latestDirection = input.continuation?.trim() ? input.supplementalInstruction : undefined
+  const system = latestDirection
+    ? baseSystem + '\nFor newly written prose, the author’s latest continuation directions take precedence over conflicting earlier writing directions, plans, and examples. Respect explicit exclusions even when the existing prose contains the excluded material. Continue from the supplied prose and preserve its established facts.'
+    : baseSystem
   const themeBlock = serialState.data.themeDirectives.length
     ? `\n\n[题材核心指令——每章必须遵守]\n${serialState.data.themeDirectives.map(d => `- ${d.description}`).join('\n')}`
     : ''
@@ -147,7 +151,7 @@ export async function POST(request: Request) {
   const lengthRange = chapterLength.range
   const variantInstruction = prompts.getVariantInstruction(input.variant)
   const outline = recentOutline(story.long_term_outline)
-  const prompt = authorInstruction !== undefined
+  const chapterPrompt = authorInstruction !== undefined
     ? buildAdvancedWritingPrompt({
       authorInstruction,
       continuity: JSON.stringify(advancedSerialPromptState(serialState.data, input.sequence)),
@@ -171,6 +175,9 @@ export async function POST(request: Request) {
       lengthRange,
       storyLength: (settings.storyLength as 'long' | 'short') || 'long',
     }) + chapterHandoffPrompt(chapterEnding(previousChapter?.content))).toWellFormed()
+  const prompt = latestDirection
+    ? `${chapterPrompt}\n\n[Latest author directions for the continuation]\n${latestDirection}`.toWellFormed()
+    : chapterPrompt
 
   let characters = 0
   let hasText = false

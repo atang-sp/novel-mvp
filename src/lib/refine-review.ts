@@ -1,5 +1,7 @@
 import { CRITIC_RUBRIC_VERSION, type EvalResult, type ParagraphComment } from './eval-judge'
 
+export const REVISION_INSTRUCTION_PRIORITY = '在允许修改的范围内，以作者本次修改要求和保留要求为准。若与旧创作指令、原文、设定、计划或评审建议冲突，按本次要求处理冲突部分，保留其余内容。把明确排除的内容从改稿范围内删去，并检查同义表达、间接描写和相关情节，避免换一种说法保留。'
+
 // A paragraph issue is prose, not the API's short continuity issueCode.
 // Keep the full comment in feedback, including quotes longer than evidence's limit.
 export function paragraphRefinementFeedback(comment: ParagraphComment): string {
@@ -26,11 +28,13 @@ export function refinementFeedback(review: EvalResult): string {
   })
 }
 
-export function validateChapterRevision(original: string, revised: string): string {
+export function validateChapterRevision(original: string, revised: string, hasRevisionInstruction = false): string {
   const content = revised.trim()
   if (!content || content === original.trim()) throw new Error('NO_CHANGE')
-  // A short excerpt or a synopsis must never replace an entire chapter.
-  if (content.length < Math.max(20, original.trim().length / 2) || content.length > 50000) {
+  // Author-directed revisions can remove substantial material. The review checks
+  // whether the remaining prose fulfills the request and preserves required content.
+  const minimumLength = hasRevisionInstruction ? 10 : Math.max(20, original.trim().length / 2)
+  if (content.length < minimumLength || content.length > 50000) {
     throw new Error('REFINE_INCOMPLETE')
   }
   return content
