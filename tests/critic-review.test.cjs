@@ -461,7 +461,8 @@ test('an explicit revision requires a verified verdict before a save receipt is 
     assert.equal(result.needsRevision, true)
     assert.equal(fixture.receipt, null)
     assert.match(fixture.prompt, /同义词、间接描写/)
-    assert.ok(fixture.prompt.indexOf(instruction) > fixture.prompt.indexOf(excluded))
+    // Instruction is previewed before the chapter body and verified after it.
+    assert.ok(fixture.prompt.lastIndexOf(instruction) > fixture.prompt.indexOf(excluded))
     if (requestAdherence === missed) {
       assert.equal(result.reviewStatus, 'complete')
       assert.deepEqual(result.requestAdherence, missed)
