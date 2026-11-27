@@ -4,7 +4,7 @@ import { createClient } from '@/utils/supabase/server'
 import { revalidatePath } from 'next/cache'
 import { aiModel } from '@/lib/ai-config'
 import { z } from 'zod'
-import { instructionStateSchema, relocateInstructionState, type InstructionState } from '@/lib/chapter-instructions'
+import { instructionStateSchema, relocateInstructionState, sameInstructionState, type InstructionState } from '@/lib/chapter-instructions'
 import { instructionStateForReview } from '@/lib/resolve-chapter-instructions'
 import { issueChapterReceipt } from '@/lib/chapter-receipt'
 import { getSupabaseAdmin } from '@/lib/supabase-admin'
@@ -16,7 +16,7 @@ import { hasEarlierParagraph } from '@/lib/paragraph-summary'
 import { savedSegmentErrorCodes, savedSegmentFailure, type SavedSegmentErrorCode } from '@/lib/saved-segment'
 import { refineParagraphSpan } from '@/lib/refine-patch'
 import { promptRequestIdsSchema } from '@/lib/generation-prompt'
-import type { CloudDraftVersion, DraftVersion } from '@/lib/draft-sync'
+import { samePromptRequests, type CloudDraftVersion, type DraftVersion } from '@/lib/draft-sync'
 
 const supportedLocales = new Set(['zh', 'zh-TW', 'en'])
 const localized = (locale: string) => supportedLocales.has(locale) ? locale : 'zh'
@@ -61,6 +61,23 @@ export async function queueLegacyContinuityRebuild(storyId: string, locale: stri
   revalidatePath(`/share/${storyId}`)
 }
 
+type CommittedChapter = { id: string; sequence: number; content: string; title?: string; review_status?: 'passed' | 'skipped' | 'unverified' }
+type CommitInstructions = { prompt: string; promptRequestIds: string[]; state: InstructionState; status: 'passed' | 'skipped' }
+type CommittedVersion = CommittedChapter & { prompt_used: string | null; prompt_request_ids: string[]; instruction_state: InstructionState }
+const committedVersionColumns = 'id, sequence, content, title, review_status, prompt_used, prompt_request_ids, instruction_state'
+
+function matchesCommit(row: CommittedVersion | null, content: string, sequence: number, instructions?: CommitInstructions) {
+  return !!row && row.content === content && row.sequence === sequence && (!instructions ||
+    (row.prompt_used === instructions.prompt && row.review_status === instructions.status &&
+      samePromptRequests(row.prompt_request_ids, instructions.promptRequestIds) &&
+      sameInstructionState(row.instruction_state, instructions.state)))
+}
+
+function committedChapter(row: CommittedChapter): CommittedChapter {
+  return { id: row.id, sequence: row.sequence, content: row.content,
+    ...(row.title && { title: row.title }), ...(row.review_status && { review_status: row.review_status }) }
+}
+
 export async function saveSegment(storyId: string, content: string, promptUsed: string, sequence: number, segmentId?: string, skipRevalidate?: boolean, confirmation?: 'confirmed-unreviewed', promptRequestIds: string[] = [], instructionState?: InstructionState, expectedCloudRevision?: number) {
   const supabase = await createClient()
   const normalizedContent = content.trim()
@@ -75,18 +92,23 @@ export async function saveSegment(storyId: string, content: string, promptUsed: 
   if (!user) throw new Error('Not logged in')
   if (!normalizedContent || normalizedContent.length > 50000 || !Number.isInteger(sequence) || sequence < 1) throw new Error('Invalid segment')
   if (promptUsed.length > 4000 || !uuidSchema.safeParse(storyId).success) throw new Error('Invalid segment')
-  if (segmentId && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(segmentId)) throw new Error('Invalid segment ID')
-  if (!promptRequestIdsSchema.safeParse(promptRequestIds).success || (promptRequestIds.length && !segmentId)) throw new Error('Invalid segment')
+  if (!uuidSchema.safeParse(segmentId).success) throw new Error('Invalid segment ID')
+  if (!promptRequestIdsSchema.safeParse(promptRequestIds).success) throw new Error('Invalid segment')
 
-  if (segmentId) {
-    const { data: existing } = await supabase.from('story_segments').select('id, content, sequence, review_status')
+  const expectedVersion = { prompt: promptUsed, promptRequestIds, state: reviewedState, status: reviewStatus } as const
+  const recoverCommit = async () => {
+    const { data: existing } = await supabase.from('story_segments').select(committedVersionColumns)
       .eq('id', segmentId).eq('story_id', storyId).maybeSingle()
-    if (existing?.content === normalizedContent && existing.sequence === sequence) {
-      if (!skipRevalidate) refreshSavedStory(storyId)
-      await wakeMemoryWorker()
-      return existing as { id: string; content: string; sequence: number }
+    if (!existing) return null
+    if (!matchesCommit(existing, normalizedContent, sequence, expectedVersion)) {
+      throw new Error(`CHAPTER_SEQUENCE_CONFLICT:${existing.sequence}`)
     }
+    if (!skipRevalidate) refreshSavedStory(storyId)
+    await wakeMemoryWorker()
+    return committedChapter(existing)
   }
+  const alreadyCommitted = await recoverCommit()
+  if (alreadyCommitted) return alreadyCommitted
 
   const { data: story, error: storyError } = await supabase.from('stories').select('settings, last_memory_sequence, review_context_version').eq('id', storyId).eq('user_id', user.id).single()
   if (storyError) console.error('[chapter.save.story]', storyError.code, storyError.message)
@@ -131,28 +153,12 @@ export async function saveSegment(storyId: string, content: string, promptUsed: 
       p_model: aiModel, p_cloud_revision: expectedCloudRevision,
     }).single()
 
-  if (error?.code === '23505' && segmentId) {
-    const { data: existing } = await supabase.from('story_segments').select('id, content, sequence, review_status')
-      .eq('id', segmentId).eq('story_id', storyId).single()
-    if (existing?.content === normalizedContent && existing.sequence === sequence) {
-      if (!skipRevalidate) refreshSavedStory(storyId)
-      await wakeMemoryWorker()
-      return existing as { id: string; content: string; sequence: number }
-    }
-  }
-  if (error?.code === '23505') {
-    const { data: latest } = await supabase.from('story_segments').select('sequence').eq('story_id', storyId).order('sequence', { ascending: false }).limit(1).maybeSingle()
-    throw new Error(`CHAPTER_SEQUENCE_CONFLICT:${latest?.sequence || 0}`)
-  }
   if (error || !data) {
-    if (segmentId) {
-      const { data: confirmed } = await supabase.from('story_segments').select('id, content, sequence, review_status')
-        .eq('id', segmentId).eq('story_id', storyId).maybeSingle()
-      if (confirmed?.content === normalizedContent && confirmed.sequence === sequence) {
-        if (!skipRevalidate) refreshSavedStory(storyId)
-        await wakeMemoryWorker()
-        return confirmed as { id: string; content: string; sequence: number }
-      }
+    const confirmed = await recoverCommit()
+    if (confirmed) return confirmed
+    if (error?.code === '23505') {
+      const { data: latest } = await supabase.from('story_segments').select('sequence').eq('story_id', storyId).order('sequence', { ascending: false }).limit(1).maybeSingle()
+      throw new Error(`CHAPTER_SEQUENCE_CONFLICT:${latest?.sequence || 0}`)
     }
     console.error('[chapter.save.insert]', { code: error?.code, message: error?.message })
     const reason = error?.message?.toLowerCase() || ''
@@ -175,7 +181,18 @@ export async function saveSegment(storyId: string, content: string, promptUsed: 
 
   if (!skipRevalidate) refreshSavedStory(storyId)
   await wakeMemoryWorker()
-  return data as { id: string; content: string; sequence: number; title?: string }
+  return committedChapter(data as CommittedChapter)
+}
+
+export async function trySaveSegment(...args: Parameters<typeof saveSegment>): Promise<
+  { ok: true; chapter: CommittedChapter } | { ok: false; error: string }
+> {
+  try { return { ok: true, chapter: await saveSegment(...args) } }
+  catch (cause) {
+    const reason = cause instanceof Error ? cause.message : ''
+    const known = /^(?:REVIEW_REQUIRED|SAVE_DRAFT_CONFLICT|CONTINUITY_CONTEXT_PENDING|SAVE_SERVICE_UNAVAILABLE|SAVE_PERMISSION_DENIED|STORY_NOT_FOUND|Invalid segment|SAVE_WRITE_FAILED|SAVE_UNCONFIRMED|CONTINUITY_BLOCKED:[A-Z_,]+|CHAPTER_SEQUENCE_CONFLICT:[0-9]+)$/
+    return { ok: false, error: known.test(reason) ? reason : 'SAVE_UNCONFIRMED' }
+  }
 }
 
 export async function retryMemoryUpdate(storyId: string, sequence: number) {
@@ -237,7 +254,7 @@ export async function forceSkipMemory(storyId: string, sequence: number) {
   return { status: 'complete' as const }
 }
 
-export async function getCommittedChapter(storyId: string, segmentId: string, expectedContent: string, sequence: number) {
+export async function getCommittedChapter(storyId: string, segmentId: string, expectedContent: string, sequence: number, instructions?: CommitInstructions) {
   if (!uuidSchema.safeParse(storyId).success || !uuidSchema.safeParse(segmentId).success ||
       !Number.isInteger(sequence) || sequence < 1 || !expectedContent.trim() || expectedContent.trim().length > 50000) return null
   const supabase = await createClient()
@@ -245,12 +262,12 @@ export async function getCommittedChapter(storyId: string, segmentId: string, ex
   if (!user) return null
   const { data: story } = await supabase.from('stories').select('id').eq('id', storyId).eq('user_id', user.id).maybeSingle()
   if (!story) return null
-  const { data } = await supabase.from('story_segments').select('id, content, sequence, title, review_status')
+  const { data } = await supabase.from('story_segments').select(committedVersionColumns)
     .eq('id', segmentId).eq('story_id', storyId).maybeSingle()
-  return data?.content === expectedContent.trim() && data.sequence === sequence ? data : null
+  return data && matchesCommit(data, expectedContent.trim(), sequence, instructions) ? committedChapter(data) : null
 }
 
-const adoptionSchema = z.object({ paragraph: z.number().int().positive(), quote: z.string().trim().min(1).max(3000) })
+const adoptionSchema = z.object({ paragraph: z.number().int().positive(), quote: z.string().trim().min(1).max(3000), reviewed: z.boolean().optional() })
 
 const revisionSchema = z.object({ id: uuidSchema, text: z.string().trim().min(1).max(4000) })
 const selectionPatchSchema = z.object({ prefix: z.string().max(50000), suffix: z.string().max(50000) })
@@ -307,7 +324,7 @@ export async function replaceSavedSegment(storyId: string, segmentId: string, ex
     nextState.revisions = [...(nextState.revisions ?? []), { ...revisionInput.data, range }]
   }
   if (!instructionStateSchema.safeParse(nextState).success) throw new Error('INVALID_SEGMENT')
-  if (adoption !== undefined) {
+  if (adoption !== undefined && adoption.reviewed !== true) {
     const story = await supabase.from('stories').select('review_context_version').eq('id', storyId).eq('user_id', user.id).maybeSingle()
     if (story.error) throw new Error('SAVE_WRITE_FAILED')
     if (!story.data) throw new Error('SAVE_PERMISSION_DENIED')
@@ -329,7 +346,7 @@ export async function replaceSavedSegment(storyId: string, segmentId: string, ex
   if (error || !data) {
     console.error('[chapter.selection-rewrite.save]', { code: error?.code, message: error?.message || 'no row returned' })
     const code = savedSegmentFailure(error)
-    throw new Error(adoption && code === 'REVIEW_REQUIRED' ? 'CONTINUITY_CONTEXT_PENDING' : code)
+    throw new Error(adoption && !adoption.reviewed && code === 'REVIEW_REQUIRED' ? 'CONTINUITY_CONTEXT_PENDING' : code)
   }
   refreshSavedStory(storyId)
   try { revalidatePath(`/share/${storyId}`) }

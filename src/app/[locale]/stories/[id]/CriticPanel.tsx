@@ -259,7 +259,13 @@ export default function CriticPanel({
               ))}
             </section>
           )}
-          {evalReport.planOverrides?.map(item => <p key={item.item} className="rounded-lg border p-2 text-xs">{item.item} · {t('overriddenBy')} “{item.quote}”<br />{item.detail}</p>)}
+          {evalReport.planOverrides?.map(item => (
+            <div key={item.item} className="rounded-lg border p-2 text-xs">
+              <p>{item.item} · {t('overriddenBy')} “{item.quote}”</p>
+              <p>{item.detail}</p>
+              <blockquote className="mt-1 border-l-2 pl-2">“{item.replacementQuote}”</blockquote>
+            </div>
+          ))}
           {!!evalReport.continuityIssues?.length && (
             <div className="rounded-lg border border-rose-300 bg-rose-50 p-3 text-xs text-rose-900 dark:bg-rose-950/30 dark:text-rose-200">
               <strong>{t('continuityGate')}</strong>
@@ -272,7 +278,7 @@ export default function CriticPanel({
                 💬 {t('feedback')}
               </span>
               <p className="italic text-stone-600 dark:text-stone-400 leading-relaxed">
-                “{evalReport.feedback}”
+                {evalReport.feedback}
               </p>
             </div>
           )}

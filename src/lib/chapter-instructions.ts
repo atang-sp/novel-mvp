@@ -73,7 +73,18 @@ export function relocateInstructionState(state: InstructionState | null | undefi
       if (pending) edits.push(pending)
     }
   }
-  const move = (range: InstructionRange | null) => range && edits ? relocate(range, edits) : null
+  const move = (range: InstructionRange | null) => {
+    if (!range || !edits) return null
+    if (!edit) {
+      const start = before.slice(range.start, Math.min(range.start + 24, range.end))
+      const end = before.slice(Math.max(range.end - 24, range.start), range.end)
+      for (const anchor of [start, end]) {
+        if (anchor && before.indexOf(anchor) !== before.lastIndexOf(anchor) &&
+          before.split(anchor).length !== after.split(anchor).length) return null
+      }
+    }
+    return relocate(range, edits)
+  }
   return {
     ...(state.stage && { stage: state.stage }),
     ...(state.ranges && { ranges: Object.fromEntries(Object.entries(state.ranges).map(([id, range]) => [id, move(range)])) }),

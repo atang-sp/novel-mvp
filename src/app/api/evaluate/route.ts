@@ -18,7 +18,7 @@ import { PARAGRAPH_REVIEW_PROMPT, paragraphReplacement, validateParagraphReview 
 import { promptRequestIdsSchema } from '@/lib/generation-prompt'
 import { chapterDirection, instructionStateSchema, instructionsForPrompt, relocateInstructionState } from '@/lib/chapter-instructions'
 import { instructionStateForReview, resolveChapterInstructions, type ChapterInstructionInput } from '@/lib/resolve-chapter-instructions'
-import { EXTRACTION_PROMPT, REQUIREMENT_REVIEW_PROMPT, extractAuthorRequirements, verifyRequirementFindings, verifiedPlanOverrides } from '@/lib/author-requirements'
+import { EXTRACTION_PROMPT, REQUIREMENT_REVIEW_PROMPT, extractAuthorRequirements, hash, verifyRequirementFindings, verifiedPlanOverrides } from '@/lib/author-requirements'
 import { issueChapterReceipt } from '@/lib/chapter-receipt'
 
 export const maxDuration = 240
@@ -465,6 +465,15 @@ requestAdherence 必须在指定范围内逐项核查上述要求。范围外原
 范围内冲突的旧写法要求以本次要求为准，不因删去被明确排除的内容而扣分。只有改稿落实全部要求、保留指定内容且未漏掉无关的必要情节时，才返回 followed=true。
 明确排除的内容即使换成同义词、间接描写或相同情节，仍应判为未落实。followed=false 时，basis.source 必须是 "instruction"，basis.quote 逐字引用未落实的要求，detail 指出遗漏或引用改稿里仍有冲突的原句。`
       : 'requestAdherence 只核查适用的明确要求；有依据的遗漏或违背才设 followed 为 false，说明要求如何适用并附 basis。'
+    const scopes = new Map<string, string>()
+    let remainingScopeText = 50000
+    for (const { source: { range } } of requirements) {
+      if (!range || range === 'chapter' || range.end - range.start > remainingScopeText) continue
+      const key = `${range.start}:${range.end}`
+      if (scopes.has(key)) continue
+      scopes.set(key, rawText.slice(range.start, range.end))
+      remainingScopeText -= range.end - range.start
+    }
     const reviewPrompt = `[用户保存的原始设定]
 ${savedPremise || '无'}
 
@@ -490,6 +499,8 @@ ${reviewParagraphs(rawText).map((paragraph, index) => `[P${index + 1}] ${paragra
 ${revisionAdherenceGuidance}
 [生效指令原文及适用范围]
 ${JSON.stringify(instructionsForPrompt(effective.sources))}
+[适用范围对应的逐字正文]
+${JSON.stringify(Object.fromEntries(scopes))}
 [逐条核查清单]
 ${JSON.stringify(requirements.map(({ id, quote, source }) => ({ id, quote, source: source.kind, scope: source.range })))}
 ${REQUIREMENT_REVIEW_PROMPT}
@@ -619,17 +630,24 @@ ${chapterPlan ? `
         ...(missed && { basis: { kind: 'requirement' as const, source: 'instruction' as const, quote: missed.quote } }),
       } : undefined
     }
-    if (requirements.length) {
-      const applicable = (quote: string) => evalResult.requirementFindings?.some(item => item.status === 'unmet' && item.quote.includes(quote))
-      evalResult.paragraphComments = evalResult.paragraphComments?.filter(comment =>
-        comment.severity !== 'blocking' || comment.basis?.kind !== 'requirement' || applicable(comment.basis.quote))
-      if (!manualRevisionInstruction && evalResult.requestAdherence?.followed === false && evalResult.requestAdherence.basis &&
-        !applicable(evalResult.requestAdherence.basis.quote)) delete evalResult.requestAdherence
+    const preserveUnmatched = (basis: { quote: string }, detail: string) => {
+      const findings = evalResult.requirementFindings!
+      const known = findings.filter(item => item.quote.includes(basis.quote) || basis.quote.includes(item.quote))
+      if (known.length) return known.some(item => item.status !== 'met')
+      const source = [...effective.sources].reverse().find(item => item.text.includes(basis.quote))
+      if (!source) return true
+      findings.push({ id: hash(JSON.stringify([source.key, basis.quote])).slice(0, 24), quote: basis.quote,
+        source: source.kind, range: source.range, detail, status: 'unverified' })
+      return true
     }
+    evalResult.paragraphComments = evalResult.paragraphComments?.filter(comment =>
+      comment.severity !== 'blocking' || comment.basis?.kind !== 'requirement' || preserveUnmatched(comment.basis, comment.issue))
+    if (!manualRevisionInstruction && evalResult.requestAdherence?.followed === false && evalResult.requestAdherence.basis &&
+      !preserveUnmatched(evalResult.requestAdherence.basis, evalResult.requestAdherence.detail)) delete evalResult.requestAdherence
     evalResult.instructionHistoryIncomplete = effective.historyIncomplete
     if (chapterPlan && evalResult.planEvidence) {
       evalResult.planOverrides = verifiedPlanOverrides(reported.planOverrides, requirements,
-        evalResult.requirementFindings, [chapterPlan.objective, ...chapterPlan.beats, ...chapterPlan.requiredPayoffs])
+        evalResult.requirementFindings, [chapterPlan.objective, ...chapterPlan.beats, ...chapterPlan.requiredPayoffs], rawText)
       continuityIssues.push(...missingPlanEvidenceIssues(chapterPlan, evalResult.planEvidence, outputLocale === 'ja' ? 'en' : outputLocale,
         new Set(evalResult.planOverrides.map(item => item.item))))
     }

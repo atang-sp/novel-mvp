@@ -25,6 +25,9 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
   plugins: [browserIntlFixture(), { name: 'mock-actions', setup(build) {
     build.onResolve({ filter: /actions$/ }, args => args.importer.endsWith('ReaderClient.tsx') || args.importer.endsWith('StoryShareModal.tsx') ? { path: 'actions', namespace: 'fixture' } : undefined)
     build.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({ loader: 'js', contents: `
+      export async function trySaveSegment(...args){
+        try { return {ok:true,chapter:await saveSegment(...args)}; } catch(error) { return {ok:false,error:error.message}; }
+      }
       export async function saveSegment(story, content, prompt, sequence, id, _refresh, confirmation, prompt_request_ids, instruction_state) {
         localStorage.setItem('savedChapter', JSON.stringify({ content, prompt, sequence, id, prompt_request_ids, instruction_state, review_status: confirmation ? 'skipped' : 'passed' }));
         return { id, content, sequence, review_status: confirmation ? 'skipped' : 'passed' };

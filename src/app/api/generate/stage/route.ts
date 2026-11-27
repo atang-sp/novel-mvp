@@ -1,4 +1,5 @@
-import { authorWritingDirections, chapterDirection, storyInstructionSources } from '@/lib/chapter-instructions'
+import { resolveChapterInstructions } from '@/lib/resolve-chapter-instructions'
+import { authorWritingDirections, instructionStateSchema } from '@/lib/chapter-instructions'
 import { streamText } from 'ai'
 import { z } from 'zod'
 import { createClient } from '@/utils/supabase/server'
@@ -10,7 +11,7 @@ import { SerialStateSchema, planContext, extractThemeDirectives, advancedSerialP
 import { advancedStoryInstruction, advancedWritingSystem, buildAdvancedWritingPrompt } from '@/lib/prompts/advanced'
 import { checkChapterPlanLimit, ensureChapterPlan } from '@/lib/chapter-planning'
 import { acquireAiSlot, AiThrottleTimeoutError } from '@/lib/ai-throttle'
-import { generationPromptReference, promptSnapshotUnavailable } from '@/lib/generation-prompt'
+import { generationPromptReference, promptRequestIdsSchema, promptSnapshotUnavailable } from '@/lib/generation-prompt'
 import { recordGenerationPrompt } from '@/lib/record-generation-prompt'
 
 export const maxDuration = 120
@@ -21,6 +22,8 @@ const schema = z.object({
   storyId: z.string().uuid(),
   ...generationPromptReference,
   instruction: z.string().trim().max(4000).optional(),
+  promptRequestIds: promptRequestIdsSchema.optional(),
+  instructionState: instructionStateSchema.optional(),
   stage: z.union([z.literal(1), z.literal(2), z.literal(3)]),
   context: z.string().max(50000),
   partial: z.string().max(50000).default(''),
@@ -87,8 +90,18 @@ export async function POST(request: Request) {
     } catch { console.error('[credits.stage-plan-settle.pending]', { requestId: input.requestId, code: reason }) }
   }
 
-  const directions = authorWritingDirections([...storyInstructionSources(story.premise || '', settings, 1),
-    ...[chapterDirection('chapter', 'chapter', input.instruction)].filter(direction => direction !== undefined)])
+  let directions: string
+  try {
+    const { sources } = await resolveChapterInstructions(supabase, {
+      storyId: input.storyId, chapterId: input.draftId, sequence: 1, settings, premise: story.premise || '',
+      prompt: input.instruction || '', content: input.context + input.partial,
+      prompt_request_ids: input.promptRequestIds, instruction_state: input.instructionState,
+    })
+    directions = authorWritingDirections(sources)
+  } catch {
+    await refundPlan(promptSnapshotUnavailable)
+    return Response.json({ error: promptSnapshotUnavailable, retryable: true }, { status: 503 })
+  }
   const authorInstruction = advancedStoryInstruction(settings, story.premise || '')
   const missingPlan = !serialState.data.chapterPlans.some(plan => plan.chapter === 1)
   let ensuredPlan: Awaited<ReturnType<typeof ensureChapterPlan>>

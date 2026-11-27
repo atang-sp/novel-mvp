@@ -16,7 +16,7 @@ import { checkChapterPlanLimit, ensureChapterPlan } from '@/lib/chapter-planning
 import { recentOutline } from '@/lib/memory-context'
 import { chapterEnding, chapterHandoffPrompt } from '@/lib/chapter-handoff'
 import { generationPromptReference, promptRequestIdsSchema, promptSnapshotUnavailable } from '@/lib/generation-prompt'
-import { recordGenerationPrompt } from '@/lib/record-generation-prompt'
+import { finalizeGenerationPromptScope, recordGenerationPrompt } from '@/lib/record-generation-prompt'
 
 export const maxDuration = 60
 export const runtime = 'nodejs'
@@ -102,12 +102,14 @@ export async function POST(request: Request) {
 
   const { promptRequestIds } = input
   let directions: string
+  let background: string
   try {
     const { sources } = await resolveChapterInstructions(admin, {
       storyId: input.storyId, chapterId: input.draftId, sequence: input.sequence, settings, premise: story.premise || '',
       prompt: input.legacyInstruction ?? (input.isDefaultInstruction ? '' : input.instruction), content: input.continuation || '',
       prompt_request_ids: promptRequestIds, instruction_state: input.instructionState,
     })
+    background = sources.find(source => source.key === 'premise')?.text || ''
     const latest = chapterDirection(input.requestId, 'continuation', input.supplementalInstruction,
       { start: input.continuation?.length ?? 0, end: 50000 })
     if (latest) sources.push(latest)
@@ -131,7 +133,7 @@ export async function POST(request: Request) {
       ? { ok: true, state: initialState.data }
       : await ensureChapterPlan({
           admin, storyId: input.storyId, userId: user.id, sequence: input.sequence,
-          directions, premise: story.premise || '', outline: story.long_term_outline, settings,
+          directions, premise: background, outline: story.long_term_outline, settings,
           recentSegments: recentSegments || [], signal: request.signal,
         })
   } catch { ensuredPlan = { ok: false, error: 'CHAPTER_PLAN_UNAVAILABLE' } }
@@ -174,7 +176,7 @@ export async function POST(request: Request) {
   const outline = recentOutline(story.long_term_outline)
   const chapterPrompt = authorInstruction !== undefined
     ? buildAdvancedWritingPrompt({
-      authorInstruction,
+      authorInstruction: input.sequence === 1 ? authorInstruction : background,
       continuity: JSON.stringify(advancedSerialPromptState(serialState.data, input.sequence)),
       outline,
       lore: loreText,
@@ -185,7 +187,7 @@ export async function POST(request: Request) {
       task: `Write only chapter ${input.sequence}. Use ${lengthRange} as a pacing target unless the author specifies a different length. End at a natural break with a complete paragraph.`,
     })
     : (prompts.buildGenerationPrompt({
-      premise: `${story.premise || ''}${themeBlock}`,
+      premise: `${background}${themeBlock}`,
       longTermOutline: `${outline}\n\n[全书约束及第${input.sequence}章专属计划]\n${planContext(serialState.data, input.sequence)}`,
       loreText,
       priorText: olderChapterText || '无',
@@ -208,6 +210,9 @@ export async function POST(request: Request) {
   const settle = async (hadOutput: boolean, reason: string) => {
     if (settled) return
     settled = true
+    if (hadOutput && input.supplementalInstruction) {
+      await finalizeGenerationPromptScope(admin, input.requestId, (input.continuation?.length ?? 0) + characters)
+    }
     const { data, error } = await admin.rpc('settle_generation', { p_request_id: input.requestId, p_had_output: hadOutput, p_error_code: reason })
     if (error || data === 'refund_pending' || data === 'running') console.error('[credits.settle.pending]', { requestId: input.requestId, reason, error: error?.message || String(data) })
   }
@@ -264,6 +269,10 @@ export async function POST(request: Request) {
         releaseSlot?.(); releaseSlot = undefined
         await settle(hasText, `finish:${finishReason}`)
         console.info('[ai.generate.finish]', { requestId: input.requestId, provider: provider.provider, finishReason, characters, usage })
+      },
+      onAbort: async () => {
+        releaseSlot?.(); releaseSlot = undefined
+        await settle(hasText, 'aborted')
       },
       onError: async ({ error }) => {
         releaseSlot?.(); releaseSlot = undefined

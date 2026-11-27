@@ -147,7 +147,15 @@ const migrations = [
     await assert.rejects(insertAdvancedChapter(), /chapter review receipt required/)
     await assert.rejects(insertAdvancedChapter(advancedChapter, 'Change the direction', 'skipped'), /chapter review receipt required/)
     await assert.rejects(insertAdvancedChapter(crypto.randomUUID(), 'Keep the scene quiet', 'skipped'), /chapter review receipt required/)
-    await insertAdvancedChapter(advancedChapter, 'Keep the scene quiet', 'skipped')
+    const instructionState = { revisions: [{ id: crypto.randomUUID(), text: 'Keep the ending quiet', range: { start: 0, end: 5 } }] }
+    const cloud = await pg.query("select * from public.save_story_draft($1,$2,5,$3,$4,'fixture',0,'{}',$5)", [advancedStory, advancedChapter, 'Keep the scene quiet', content1, instructionState])
+    assert.deepEqual(cloud.rows[0].instruction_state, instructionState)
+    await pg.query("select * from public.save_story_draft($1,$2,5,$3,$4,'fixture',1)", [advancedStory, advancedChapter, 'Keep the scene quiet', content1 + '旧客户端补写。'])
+    const legacyDraft = (await pg.query('select instruction_state from public.story_drafts where story_id=$1', [advancedStory])).rows[0]
+    assert.equal(legacyDraft.instruction_state.revisions[0].range, null)
+    const commit = revision => pg.query("select * from public.commit_reviewed_story_segment($1,$2,5,$3,$4,'{}','{}','skipped','fixture',$5)", [advancedStory, advancedChapter, content1, 'Keep the scene quiet', revision])
+    await assert.rejects(commit(1), /cloud draft changed/)
+    await commit(2)
     assert.equal((await pg.query('select review_status from public.story_segments where id=$1', [advancedChapter])).rows[0].review_status, 'skipped')
     const publishAdvanced = () => pg.query("update public.stories set is_public=true, adults_confirmed=true, consent_confirmed=true, public_summary='晨景' where id=$1", [advancedStory])
     await assert.rejects(publishAdvanced(), /reviewed serial memory/)

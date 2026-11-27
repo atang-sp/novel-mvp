@@ -28,6 +28,9 @@ if (fs.existsSync(localLib)) {
   `, loader: 'tsx', resolveDir: root }, bundle: true, write: false, format: 'iife', jsx: 'automatic', alias: { '@': root + '/src' }, define: { 'process.env.NEXT_PUBLIC_SUPABASE_URL': '"http://127.0.0.1:54321"', 'process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY': '"test-key"' }, plugins: [browserIntlFixture(), { name: 'mock-save', setup(build) {
     build.onResolve({ filter: /actions$/ }, args => (args.importer.endsWith('ReaderClient.tsx') || args.importer.endsWith('StoryShareModal.tsx')) ? { path: 'save', namespace: 'fixture' } : undefined);
     build.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({ loader: 'js', contents: `
+      export async function trySaveSegment(...args){
+        try { return {ok:true,chapter:await saveSegment(...args)}; } catch(error) { return {ok:false,error:error.message}; }
+      }
       export async function saveSegment(story,content,prompt,sequence,id,_refresh,_review,prompt_request_ids){
         await new Promise(resolve=>setTimeout(resolve,200));
         if(window.failReviewSave){window.failReviewSave=false;throw new Error('REVIEW_REQUIRED')}
@@ -479,7 +482,7 @@ if (fs.existsSync(localLib)) {
     await chapterReview.getByText('本章质检通过（91 分）').waitFor();
     await chapterReview.getByText('“复核期间的新编辑。”').waitFor();
     await chapterReview.getByText('这一句准确交代了编辑发生的时点。').waitFor();
-    await chapterReview.getByText('高分引文未能在本章核实，本项按 89 分计。').waitFor();
+    await chapterReview.getByText('高分引文未能在本章核实。').waitFor();
     assert.equal(reviews, reviewsBeforeReuse, 'reuse the active review and skip the superseded queued review');
 
     await page.getByRole('button', { name: '上一章' }).click();
@@ -501,7 +504,7 @@ if (fs.existsSync(localLib)) {
       ...reviewPayload(92, '当前章节的复核'), rubricIncomplete: true, needsRevision: true,
       paragraphComments: [{ paragraph: 1, quote: '正文证据', issue: '可以交代道具来源', suggestion: '补一处简短的动作', severity: 'major' }],
     });
-    await page.locator('#critic-panel').getByText('评审意见已生成', { exact: true }).waitFor();
+    await page.locator('#critic-panel').getByText('待评分', { exact: true }).waitFor();
     await page.locator('#critic-panel').getByText('可以交代道具来源').waitFor();
     assert.equal(await page.locator('#critic-panel').getByText('92/100', { exact: true }).count(), 0);
     await page.locator('#critic-re-eval-btn').click();

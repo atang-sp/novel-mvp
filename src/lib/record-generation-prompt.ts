@@ -53,3 +53,10 @@ export async function recordGenerationPrompt(admin: ReturnType<typeof getSupabas
   console.error('[generation.prompt.write]', { requestId: snapshot.requestId, code: code || promptSnapshotUnavailable })
   return false
 }
+
+export async function finalizeGenerationPromptScope(admin: ReturnType<typeof getSupabaseAdmin>, requestId: string, end: number) {
+  try {
+    const { error } = await admin.rpc('finalize_generation_prompt_scope', { p_request_id: requestId, p_scope_end: Math.min(end, 50000) })
+    if (error) console.error('[generation.prompt.scope]', { requestId, code: error.code })
+  } catch { console.error('[generation.prompt.scope]', { requestId, code: promptSnapshotUnavailable }) }
+}

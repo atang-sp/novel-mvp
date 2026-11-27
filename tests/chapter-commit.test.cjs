@@ -6,10 +6,11 @@ const storyId = '00000000-0000-4000-8000-000000000001'
 const segmentId = '00000000-0000-4000-8000-000000000002'
 const content = '人物完成核对，并将证据交给负责人。'
 
-function setup(insertError = null, committedBeforeResponse = false) {
-  let inserted = false
+function setup(insertError = null, committedBeforeResponse = false, previouslyCommitted = false) {
+  let inserted = previouslyCommitted
   let wakes = 0
-  const saved = { id: segmentId, story_id: storyId, content, sequence: 1 }
+  const saved = { id: segmentId, story_id: storyId, content, sequence: 1, review_status: 'passed',
+    prompt_used: '写第一章', prompt_request_ids: [], instruction_state: {} }
   const client = {
     auth: { getUser: async () => ({ data: { user: { id: 'owner' } } }) },
     from(table) {
@@ -41,13 +42,13 @@ function setup(insertError = null, committedBeforeResponse = false) {
       return query
     },
   }
-  const { saveSegment } = loadTS('src/app/[locale]/stories/[id]/actions.ts', {
+  const { saveSegment, trySaveSegment } = loadTS('src/app/[locale]/stories/[id]/actions.ts', {
     '@/utils/supabase/server': { createClient: async () => client },
     '@/lib/supabase-admin': { getSupabaseAdmin: () => admin },
     '@/lib/serial-continuity': { SerialStateSchema: { safeParse: () => ({ success: true, data: {} }) }, inspectChapter: () => [], defaultSerialState: () => ({}) },
     'next/cache': { revalidatePath() {} },
   })
-  return { saveSegment, wakeCount: () => wakes }
+  return { saveSegment, trySaveSegment, wakeCount: () => wakes }
 }
 
 test('confirmed chapter commit starts memory processing', async () => {
@@ -62,6 +63,15 @@ test('lost insert acknowledgement is reconciled by chapter ID', async () => {
   const result = await subject.saveSegment(storyId, content, '写第一章', 1, segmentId)
   assert.equal(result.content, content)
   assert.equal(subject.wakeCount(), 1)
+})
+
+test('an acknowledged save matches the reviewed prompt and decision as well as prose', async () => {
+  const subject = setup(null, false, true)
+  const different = await subject.trySaveSegment(storyId, content, '换一个本章指令', 1, segmentId)
+  assert.deepEqual(different, { ok: false, error: 'CHAPTER_SEQUENCE_CONFLICT:1' })
+  const skipped = await subject.trySaveSegment(storyId, content, '写第一章', 1, segmentId, undefined, 'confirmed-unreviewed')
+  assert.deepEqual(skipped, { ok: false, error: 'CHAPTER_SEQUENCE_CONFLICT:1' })
+  assert.equal(subject.wakeCount(), 0)
 })
 
 test('database review rejection is reported as a review problem', async () => {

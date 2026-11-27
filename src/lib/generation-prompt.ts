@@ -23,6 +23,7 @@ export type PromptSummary = {
   supplemental_instruction: string
   chapter_instruction?: string | null
   scope_start?: number | null
+  scope_end?: number | null
   stage_offset?: number | null
   history_incomplete: boolean
   system_version: string

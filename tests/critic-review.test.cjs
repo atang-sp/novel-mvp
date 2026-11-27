@@ -621,11 +621,15 @@ test('saved preferences and equivalent narrative outcomes apply to save prefligh
   const proofA = '我当面对去年账本逐页查验，发现签名不符。'
   const proofB = '我通过档案室的电子原件核对了签名，决定先保全凭证。'
   for (const proof of [proofA, proofB]) {
+    const allowance = '核对方式可以随情境变化。'
     const fixture = contextualReview({ text: proof, premise, preferences, preferencesVersion: 3, requestInput: { purpose: 'save' },
-      modelReview: {
+      requirements: [{ quote: premise, status: 'met', evidence: proof }, { quote: allowance, status: 'met', evidence: proof }],
+      modelReview: ({ requirementFindings }) => ({
         plotEvidence: { quote: proof, resolvedPromises: [] },
         planEvidence: { objectiveQuote: proof, beats: [{ beat: '核对原始凭证', quote: proof }], requiredPayoffs: [] },
-      },
+        requirementFindings: requirementFindings.map((item, index) => index === 0 && proof === proofB
+          ? { ...item, overrideId: requirementFindings[1].id, overrideQuote: allowance } : item),
+      }),
     })
     const result = await fixture.run()
     assert.equal(result.saveReviewReady, true)
@@ -766,11 +770,41 @@ test('a verified author change can cover an old plan item and records its basis'
       modelReview: ({ requirementFindings }) => ({
         planEvidence: { objectiveQuote: '', beats: [{ beat: '核对原始凭证', quote: '我核对了原始凭证' }], requiredPayoffs: [] },
         planOverrides: [{ item: '完成当晚核账', requirementId: requirementFindings[0].id,
-          quote: forged ? '作者没有说过这一句。' : direction, detail: '停止核账的决定覆盖当晚完成的计划。' }],
+          quote: forged ? '作者没有说过这一句。' : direction, replacementQuote: quote, detail: '停止核账的决定覆盖当晚完成的计划。' }],
       }),
     })
     const result = await fixture.run()
     assert.equal(result.planOverrides.length, forged ? 0 : 1)
     assert.equal(!!result.saveReviewReady, !forged)
   }
+})
+
+test('omission by extraction cannot hide the semantic part of a mixed instruction', async () => {
+  const instruction = '全文恰好两段，并且必须交代她为何退信。'
+  const fixture = contextualReview({ text: `${chapter}\n\n她把信放在桌边，最后决定将它退回。`,
+    requestInput: { purpose: 'save', instruction },
+    requirements: [{ quote: instruction }],
+  })
+  const result = await fixture.run()
+  assert.deepEqual(result.requirementFindings.map(item => [item.quote, item.status]), [
+    ['全文恰好两段', 'met'], ['必须交代她为何退信。', 'unverified'],
+  ])
+  assert.equal(fixture.receipt, null)
+})
+
+test('a real length or format constraint cannot cover an unrelated chapter plan item', async () => {
+  const direction = '全文恰好两段。'
+  const quote = '我决定今天到此为止，把旧账留到明天。'
+  const fixture = contextualReview({ objective: '完成当晚核账', text: `${chapter}\n\n${quote}`,
+    requestInput: { purpose: 'save', instruction: direction },
+    requirements: [{ quote: direction, status: 'met' }],
+    modelReview: ({ requirementFindings }) => ({
+      planEvidence: { objectiveQuote: '', beats: [{ beat: '核对原始凭证', quote: '我核对了原始凭证' }], requiredPayoffs: [] },
+      planOverrides: [{ item: '完成当晚核账', requirementId: requirementFindings[0].id, quote: direction,
+        replacementQuote: quote, detail: '作者要求优先。' }],
+    }),
+  })
+  const result = await fixture.run()
+  assert.deepEqual(result.planOverrides, [])
+  assert.equal(fixture.receipt, null)
 })

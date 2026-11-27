@@ -5,7 +5,7 @@ import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { Button } from '@/components/ui/button'
 import { AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogTitle } from '@/components/ui/alert-dialog'
 import { Textarea } from '@/components/ui/textarea'
-import { saveSegment, submitFeedback, saveDraftToCloud, replaceConflictedDraft, deleteCloudDraft, getCloudDraft, tryReplaceSavedSegment, retryMemoryUpdate, forceSkipMemory, wakeStuckMemoryJob, getCommittedChapter, getStoryShareStatus, getChapterVersions, getSeriesDiagnosis } from './actions'
+import { trySaveSegment, submitFeedback, saveDraftToCloud, replaceConflictedDraft, deleteCloudDraft, getCloudDraft, tryReplaceSavedSegment, retryMemoryUpdate, forceSkipMemory, wakeStuckMemoryJob, getCommittedChapter, getStoryShareStatus, getChapterVersions, getSeriesDiagnosis } from './actions'
 import ReactMarkdown from 'react-markdown'
 import { BookOpen, ChevronLeft, ChevronRight, Loader2, Square, RotateCcw, Check, Copy, Share2, Download, Dices, Sparkles, MessageSquare, MessageSquareQuote, ThumbsUp, ThumbsDown, Flame , FoldVertical, UnfoldVertical, Save } from 'lucide-react'
 import ProgressStatus from '@/components/ProgressStatus'
@@ -660,8 +660,10 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       const revision = current?.id === finished.id ? current.cloudRevision : finished.cloudRevision
       const requestIds = finished.prompt_request_ids
       const state = finished.instruction_state ?? undefined
-      saved = await saveSegment(storyId, finished.content, finished.prompt, finished.sequence, finished.id,
+      const result = await trySaveSegment(storyId, finished.content, finished.prompt, finished.sequence, finished.id,
         undefined, skipReview ? 'confirmed-unreviewed' : undefined, requestIds, state, revision)
+      if (!result.ok) throw new Error(result.error)
+      saved = result.chapter
     } catch (error) {
       saveFailure = error
       const message = error instanceof Error ? error.message : ''
@@ -670,11 +672,16 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         'SAVE_PERMISSION_DENIED', 'STORY_NOT_FOUND', 'Invalid segment', 'SAVE_WRITE_FAILED',
       ].includes(message) || message.startsWith('CONTINUITY_BLOCKED:') || message.startsWith('CHAPTER_SEQUENCE_CONFLICT:')
       if (!knownFailure) {
-        try { saved = await getCommittedChapter(storyId, finished.id, finished.content, finished.sequence) }
+        try {
+          saved = await getCommittedChapter(storyId, finished.id, finished.content, finished.sequence, {
+            prompt: finished.prompt, promptRequestIds: finished.prompt_request_ids,
+            state: relocateInstructionState(finished.instruction_state, finished.content, finished.content.trim()) ?? {},
+            status: skipReview ? 'skipped' : 'passed',
+          })
+        }
         catch { /* The original save error is still shown below. */ }
       }
     }
-    committingDraft.current = false
     if (!saved) {
       const message = saveFailure instanceof Error ? saveFailure.message : ''
       if (message === 'SAVE_DRAFT_CONFLICT') {
@@ -717,6 +724,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         setSaveRequiresReview(false)
         setSaveError(t('saveNotConfirmed'))
       }
+      committingDraft.current = false
       setIsSaving(false)
       return false
     }
@@ -754,6 +762,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       if (cloudCleanupOk) localStorage.removeItem(storageKey)
       else localStorage.setItem(storageKey, JSON.stringify(liveDraft.current))
     } catch { /* Chapter is already committed. */ }
+    committingDraft.current = false
     setIsSaving(false)
     void fetchSuggestions(saved.id)
     return true
@@ -1126,7 +1135,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
           method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: controller.signal,
           body: JSON.stringify({ requestId, storyId, draftId: workingDraft.id, stage,
             previousRequestId: workingDraft.prompt_request_ids[0],
-            instruction: workingDraft.prompt, context: workingDraft.content.slice(0, offset), partial: stagePartial }),
+            instruction: workingDraft.prompt, promptRequestIds: workingDraft.prompt_request_ids, instructionState: workingDraft.instruction_state, context: workingDraft.content.slice(0, offset), partial: stagePartial }),
         })
         if (!response.ok) {
           const body = await response.json().catch(() => null)
@@ -1503,7 +1512,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       const result = await requestParagraphReview(target!, signal)
       checkActive()
       setParagraphAssessment({ target: target!, assessment: result.before })
-      updateCriticHistory(target!.id, history => recordParagraphVersion(history, target!.content, number, result.before.score))
+      if (!result.before.scorePending) updateCriticHistory(target!.id, history => recordParagraphVersion(history, target!.content, number, result.before.score))
     })
   }
 
@@ -1520,7 +1529,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       written = commitDraftPatch(target.draft, patch, true, revision && {
         ...revision, range: { start: span.start, end: span.start + candidate.replacement.length },
       })
-    } else if (candidate.comment) {
+    } else if (candidate.comment && !automatic) {
       const result = await tryReplaceSavedSegment(storyId, target.id, target.content, content, {
         paragraph: target.number, quote: candidate.comment.quote,
       }, undefined, revision)
@@ -1532,7 +1541,13 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       setMemoryUpdate({ sequence: latestSequence, status: 'pending' })
     } else {
       setSuggestionStatus(t('suggestionCheckingDraft'))
-      const quote = normalizeProseNewlines(candidate.before).slice(0, 240)
+      const baseline = automatic
+        ? currentEvalResult?.reviewStatus === 'complete' ? currentEvalResult
+          : await runEvaluation(target.content, { id: target.id, sequence: target.sequence }, undefined, signal, 'critique', false)
+        : null
+      checkActive()
+      if (automatic && baseline?.reviewStatus !== 'complete') throw new Error('REVIEW_INCOMPLETE')
+      const quote = candidate.comment?.quote ?? normalizeProseNewlines(candidate.before).slice(0, 240)
       const response = await fetch('/api/evaluate', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         signal: AbortSignal.any([signal, AbortSignal.timeout(250000)]),
@@ -1548,12 +1563,14 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       if (!response?.ok || reviewed?.reviewStatus !== 'complete') throw new Error(reviewed?.error ?? 'REVIEW_INCOMPLETE')
       if (syncReviewPreferencesVersion(reviewed.reviewPreferencesVersion) ||
           (reviewed.reviewPreferencesVersion ?? 0) !== reviewPreferencesVersionRef.current) throw new Error('REVIEW_INCOMPLETE')
-      if (automatic && hasNewBlockingFindings(currentEvalResult, reviewed)) {
+      if (automatic && hasNewBlockingFindings(baseline, reviewed)) {
         setParagraphCandidate({ ...candidate, introducedBlocking: true })
         setSuggestionStatus('')
         return
       }
-      const result = await tryReplaceSavedSegment(storyId, target.id, target.content, content, undefined, undefined, revision)
+      const result = await tryReplaceSavedSegment(storyId, target.id, target.content, content, {
+        paragraph: target.number, quote, reviewed: true,
+      }, undefined, revision)
       if (!result.ok) throw new Error(result.error)
       written = result.segment.content
       fullReview = reviewed
@@ -1563,7 +1580,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       setMemoryUpdate({ sequence: latestSequence, status: 'pending' })
     }
     updateCriticHistory(target.id, history => {
-      const updated = recordParagraphVersion(history, target.content, target.number, candidate.beforeScore, { content: written, score: candidate.score })
+      const updated = candidate.assessment?.scorePending ? history : recordParagraphVersion(history, target.content, target.number, candidate.beforeScore, { content: written, score: candidate.score })
       return fullReview ? recordChapterReview(updated, written, fullReview) : updated
     })
     // Once a saved write has started, keep the chapter list in sync even when the reader navigates away.
@@ -1574,7 +1591,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     setParagraphCandidate({ ...candidate, target: updatedTarget, applied: true })
     setParagraphAssessment(candidate.assessment ? { target: updatedTarget, assessment: candidate.assessment } : null)
     setSuggestionStatus(target.draft ? t('suggestionApplied') : t('suggestionSaved'))
-    if (!target.draft && candidate.comment) void runEvaluation(written, { id: target.id, sequence: target.sequence })
+    if (!target.draft && candidate.comment && !fullReview) void runEvaluation(written, { id: target.id, sequence: target.sequence })
     if (fullReview) {
       setEvalResult(fullReview)
       setEvaluatedContent(written.trim())
@@ -1613,7 +1630,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       const review = await requestParagraphReview(target, signal, replacement, instruction)
       checkActive()
       const recordedScore = paragraphVersionsFor(readCriticHistory(target.id), target.content)[number]?.current.score
-      updateCriticHistory(target.id, history => recordParagraphVersion(history, target.content, number, review.before.score))
+      if (!review.before.scorePending) updateCriticHistory(target.id, history => recordParagraphVersion(history, target.content, number, review.before.score))
       const candidate = { target, content: patched.content, before, replacement, instruction, revisionId: instruction ? crypto.randomUUID() : undefined, comment,
         beforeScore: review.before.score, score: review.after!.score, detail: review.comparison,
         introducedBlocking: review.introducedBlocking, instructionMissed: review.instructionMet === false, assessment: review.after,

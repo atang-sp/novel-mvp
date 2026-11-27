@@ -2,6 +2,7 @@
 alter table public.generation_prompt_snapshots
   add column chapter_instruction text,
   add column scope_start integer check (scope_start between 0 and 50000),
+  add column scope_end integer check (scope_end between scope_start and 50000),
   add column stage_offset integer check (stage_offset between 0 and 50000);
 alter table public.story_drafts add column instruction_state jsonb not null default '{}' check (jsonb_typeof(instruction_state) = 'object');
 alter table public.story_segments add column instruction_state jsonb not null default '{}' check (jsonb_typeof(instruction_state) = 'object'),
@@ -90,6 +91,35 @@ begin
   );
 end $$;
 
+-- Only the generation service can close the original UTF-16 extent of a stream.
+create function public.finalize_generation_prompt_scope(p_request_id uuid, p_scope_end integer)
+returns void language sql security definer set search_path = '' as $$
+  update public.generation_prompt_snapshots
+  set scope_end = p_scope_end
+  where request_id = p_request_id and scope_end is null and scope_start < p_scope_end
+    and p_scope_end <= 50000
+$$;
+revoke all on function public.finalize_generation_prompt_scope(uuid,integer) from public, anon, authenticated;
+grant execute on function public.finalize_generation_prompt_scope(uuid,integer) to service_role;
+
+create function public.unlocated_chapter_instruction_ranges(p_state jsonb)
+returns jsonb language plpgsql immutable set search_path = '' as $$
+declare v_state jsonb := p_state - 'stage';
+begin
+  if jsonb_typeof(p_state->'ranges') = 'object' then
+    v_state := jsonb_set(v_state, '{ranges}', coalesce((
+      select jsonb_object_agg(key, 'null'::jsonb) from jsonb_object_keys(p_state->'ranges') key
+    ), '{}'::jsonb));
+  end if;
+  if jsonb_typeof(p_state->'revisions') = 'array' then
+    v_state := jsonb_set(v_state, '{revisions}', coalesce((
+      select jsonb_agg(case when item->>'range' = 'chapter' then item else jsonb_set(item, '{range}', 'null') end order by ord)
+      from jsonb_array_elements(p_state->'revisions') with ordinality as rows(item, ord)
+    ), '[]'::jsonb));
+  end if;
+  return v_state;
+end $$;
+
 create function public.save_story_draft(
   p_story_id uuid, p_id uuid, p_sequence integer, p_prompt text, p_content text,
   p_device_id text, p_expected_revision bigint, p_prompt_request_ids uuid[], p_instruction_state jsonb
@@ -121,7 +151,10 @@ begin
   end if;
   update public.story_drafts d set sequence = p_sequence, prompt = left(p_prompt,4000), content = left(p_content,50000),
     device_id = p_device_id, revision = d.revision + 1, updated_at = now(),
-    instruction_state = coalesce(p_instruction_state, case when d.id = p_id and d.sequence = p_sequence then d.instruction_state else '{}' end),
+    instruction_state = coalesce(p_instruction_state, case when d.id = p_id and d.sequence = p_sequence then
+      case when d.content = p_content then d.instruction_state
+        else public.unlocated_chapter_instruction_ranges(d.instruction_state) end
+      else '{}'::jsonb end),
     prompt_request_ids = coalesce(p_prompt_request_ids, case when d.sequence = p_sequence then d.prompt_request_ids else '{}' end)
     where d.story_id = p_story_id returning * into current;
   return query select true, false, current.id, current.sequence, current.prompt, current.content,
@@ -153,7 +186,10 @@ begin
   end if;
   update public.story_drafts d set id = p_id, sequence = p_sequence, prompt = p_prompt, content = p_content,
     device_id = p_device_id, revision = d.revision + 1, updated_at = now(),
-    instruction_state = coalesce(p_instruction_state, case when d.id = p_id and d.sequence = p_sequence then d.instruction_state else '{}' end),
+    instruction_state = coalesce(p_instruction_state, case when d.id = p_id and d.sequence = p_sequence then
+      case when d.content = p_content then d.instruction_state
+        else public.unlocated_chapter_instruction_ranges(d.instruction_state) end
+      else '{}'::jsonb end),
     prompt_request_ids = coalesce(p_prompt_request_ids, case when d.id = p_id and d.sequence = p_sequence then d.prompt_request_ids else '{}' end)
     where d.story_id = p_story_id returning * into current;
   return query select true, false, current.id, current.sequence, current.prompt, current.content,
@@ -272,18 +308,7 @@ begin
   v_next_state := coalesce(p_instruction_state, v_state);
   -- Older callers have no offset mapping when they replace text.
   if p_instruction_state is null and v_content <> v_new_content then
-    v_next_state := v_state - 'stage';
-    if jsonb_typeof(v_state->'ranges') = 'object' then
-      v_next_state := jsonb_set(v_next_state, '{ranges}', coalesce((
-        select jsonb_object_agg(key, 'null'::jsonb) from jsonb_object_keys(v_state->'ranges') key
-      ), '{}'::jsonb));
-    end if;
-    if jsonb_typeof(v_state->'revisions') = 'array' then
-      v_next_state := jsonb_set(v_next_state, '{revisions}', coalesce((
-        select jsonb_agg(case when item->>'range' = 'chapter' then item else jsonb_set(item, '{range}', 'null') end order by ord)
-        from jsonb_array_elements(v_state->'revisions') with ordinality as rows(item, ord)
-      ), '[]'::jsonb));
-    end if;
+    v_next_state := public.unlocated_chapter_instruction_ranges(v_state);
   end if;
   select state into v_snapshot from public.serial_state_snapshots
     where story_id = p_story_id and chapter = v_sequence - 1;
