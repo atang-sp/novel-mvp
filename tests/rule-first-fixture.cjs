@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict')
+const { requirementCache, mockExtraction } = require('./requirement-fixture.cjs')
 const loadTS = require('./load-ts.cjs')
 
 const quote = '我核对了原始凭证'
@@ -27,9 +28,11 @@ function createReviewFixture(options, load = loadTS) {
   state.lastReviewedChapter = options.lastReviewedChapter ?? chapter - 1
   const priorSequence = options.priorSequence ?? chapter - 1
   const stats = { providerLoads: 0, modelCalls: 0, guardCalls: 0, paragraphLookups: 0, receipts: [] }
+  const cache = requirementCache()
   const client = {
     auth: { getUser: async () => ({ data: { user: { id: 'owner' } } }) },
     from(table) {
+      if (table === 'author_requirement_extractions') return cache
       const data = table === 'stories' ? {
         premise: '核查档案', settings: { serialState: state }, last_memory_sequence: options.memorySequence ?? chapter - 1,
         review_context_version: 7,
@@ -46,7 +49,7 @@ function createReviewFixture(options, load = loadTS) {
     },
   }
   const route = load('src/app/api/evaluate/route.ts', {
-    ai: { Output: require('ai').Output, streamText: () => {
+    ai: { Output: require('ai').Output, generateText: mockExtraction(), streamText: () => {
       stats.modelCalls++
       const output = JSON.stringify({
         final_score: 100, feedback: '核验完成。',
@@ -75,7 +78,7 @@ function createReviewFixture(options, load = loadTS) {
     stats,
     async evaluate(purpose, text = options.text) {
       const response = await route.POST(new Request('http://localhost/api/evaluate', {
-        method: 'POST', body: JSON.stringify({ purpose, storyId, sequence: chapter, text }),
+        method: 'POST', body: JSON.stringify({ purpose, storyId, sequence: chapter, draftId: '00000000-0000-4000-8000-000000000002', text }),
       }))
       assert.equal(response.status, 200)
       return response.json()

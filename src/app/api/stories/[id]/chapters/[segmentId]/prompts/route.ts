@@ -4,7 +4,7 @@ import { legacyPromptInstruction, promptSnapshotUnavailable, type ChapterPromptH
 
 const ids = z.object({ id: z.string().uuid(), segmentId: z.string().uuid(), requestId: z.string().uuid().nullable() })
 const headers = { 'Cache-Control': 'private, no-store' }
-const summaryColumns = 'request_id, created_at, mode, stage, variant, model, author_instruction, is_default, supplemental_instruction, history_incomplete, system_version'
+const summaryColumns = 'request_id, created_at, mode, stage, variant, model, author_instruction, is_default, supplemental_instruction, chapter_instruction, scope_start, stage_offset, history_incomplete, system_version'
 const notFound = () => Response.json({ error: 'NOT_FOUND' }, { status: 404, headers })
 
 export async function GET(request: Request, { params }: { params: Promise<{ id: string; segmentId: string }> }) {

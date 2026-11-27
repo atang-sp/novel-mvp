@@ -24,6 +24,7 @@ export function refinementFeedback(review: EvalResult): string {
     paragraphComments: review.paragraphComments || [],
     requestAdherence: review.requestAdherence,
     literaryScores: review.literaryScores,
+    requirementFindings: review.requirementFindings,
     planEvidence: review.planEvidence,
   })
 }
@@ -55,8 +56,8 @@ function blockingReviewFindings(review?: EvalResult | null): Set<string> {
     const basis = review.requestAdherence.basis
     findings.add(basis ? `request-adherence:${basis.source}:${basis.quote}` : 'request-adherence')
   }
-  if (review.plotEvidence?.quote === '') findings.add('plot-evidence')
-  for (const comment of review.paragraphComments || []) if (comment.severity === 'blocking') findings.add(`paragraph:${comment.paragraph}:${comment.quote}`)
+  for (const item of review.requirementFindings ?? []) if (item.status !== 'met') findings.add(`requirement:${item.id}`)
+  for (const comment of review.paragraphComments || []) if (comment.severity === 'blocking') findings.add(`paragraph:${comment.basis?.source || comment.paragraph}:${comment.basis?.quote || comment.quote}`)
   return findings
 }
 
@@ -75,10 +76,12 @@ export function compareRefinementReviews(before: EvalResult, after: EvalResult) 
 
 export type RefinementCandidate = { content: string; review: EvalResult }
 
-export function isBetterRevision(best: EvalResult, candidate: EvalResult): boolean {
-  return candidate.reviewStatus === 'complete' && candidate.rubricVersion === best.rubricVersion &&
-    (candidate.reviewPreferencesVersion ?? 0) === (best.reviewPreferencesVersion ?? 0) &&
-    candidate.final_score > best.final_score && !hasNewBlockingFindings(best, candidate)
+export function isBetterRevision(best: EvalResult, candidate: EvalResult, minimumScore = 0): boolean {
+  if (candidate.reviewStatus !== 'complete' || candidate.rubricVersion !== best.rubricVersion ||
+    (candidate.reviewPreferencesVersion ?? 0) !== (best.reviewPreferencesVersion ?? 0) ||
+    hasNewBlockingFindings(best, candidate)) return false
+  if (blockingReviewFindings(candidate).size < blockingReviewFindings(best).size) return true
+  return !candidate.scorePending && (best.scorePending || candidate.final_score > best.final_score) && candidate.final_score >= minimumScore
 }
 
 // Errors from revise or evaluate that indicate a transient service issue; the loop
@@ -149,7 +152,7 @@ export async function refineUntilStable(initial: RefinementCandidate, options: {
     }
     reviewFailStreak = 0
     options.checkActive()
-    if (review.final_score >= (options.minimumScore ?? 0) && isBetterRevision(best.review, review)) {
+    if (isBetterRevision(best.review, review, options.minimumScore)) {
       best = { content, review }
       stalled = 0
       options.onBest(best)

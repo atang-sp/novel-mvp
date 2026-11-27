@@ -211,3 +211,23 @@ test('advanced stories from the older form retain the character cards and openin
   assert.ok(prompt.startsWith(`[Author's story brief]\n${premise}\n\n`))
   assert.match(prompt, /Complete the opening chapter/)
 })
+
+test('a hand-entered first chapter direction reaches all three stages and the new plan', async () => {
+  const input = '整章用第三人称，结尾保留原句“灯灭了。”'
+  const opening = '让人物在深夜守候。'
+  for (const stage of [1, 2, 3]) {
+    const { route, calls } = makeRoute([{ type: 'text-delta', text: '正文' }, { type: 'finish', finishReason: 'stop' }], true, [], undefined, { opening })
+    const context = stage > 1 ? '前一阶段已完成。' : ''
+    const partial = stage === 2 ? '当前阶段写了一部分。' : ''
+    await (await route.POST(request(stage, context, { instruction: input, partial }))).text()
+    const { p_snapshot: snapshot } = calls.find(call => call.name === 'record_generation_prompt_snapshot').args
+    const model = calls.find(call => call.name === 'streamText').args
+    assert.equal(snapshot.author_instruction, input)
+    assert.equal(snapshot.chapter_instruction, input)
+    assert.equal(snapshot.stage_offset, context.length)
+    assert.equal(snapshot.scope_start, context.length + partial.length)
+    assert.match(model.prompt, /让人物在深夜守候|深夜守候/)
+    assert.ok(model.prompt.includes(input))
+    assert.ok(calls.find(call => call.name === 'ensureChapterPlan').args.directions.includes(input))
+  }
+})

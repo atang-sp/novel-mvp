@@ -350,7 +350,9 @@ if (fs.existsSync(localLib)) {
     await saveCurrentDraft(); assert.equal(await count(), 4); assert.match(lastRequest.continuation, /第2次请求的第一段/);
     assert.equal(lastRequest.previousRequestId, firstContinuation.requestId);
     assert.equal(lastRequest.supplementalInstruction, '交代接头人的来历');
-    assert.match(lastRequest.instruction, /继续推进剧情.*续写补充指令.*交代接头人的来历/s);
+    assert.equal(lastRequest.instruction, '交代接头人的来历');
+    assert.equal(lastRequest.legacyInstruction, '');
+    assert.deepEqual(lastRequest.promptRequestIds, [firstContinuation.requestId]);
     assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('chapters')).at(-1).prompt_request_ids), [firstContinuation.requestId, lastRequest.requestId]);
     assert.match(await page.locator('article').innerText(), /第2次请求的第一段/);
     assert.match(await page.locator('article').innerText(), /第3次请求的第一段/);

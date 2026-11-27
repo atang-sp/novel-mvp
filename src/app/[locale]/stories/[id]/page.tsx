@@ -47,7 +47,7 @@ export default async function StoryReaderPage({
   }
   const selected = directory.find(segment => segment.sequence === target) || directory.at(-1)
   const { data: body, error: bodyError } = selected
-    ? await supabase.from('story_segments').select('id, sequence, title, content').eq('story_id', id).eq('id', selected.id).single()
+    ? await supabase.from('story_segments').select('id, sequence, title, content, review_status').eq('story_id', id).eq('id', selected.id).single()
     : { data: null, error: null }
   if (bodyError) return <div className="p-8 text-red-500">{t('loadSegmentsFailed')}</div>
   const segments = directory.map(segment => ({ ...segment, title: segment.title || undefined, content: segment.id === body?.id ? body.content : '' }))
@@ -62,7 +62,7 @@ export default async function StoryReaderPage({
   // Fetch cloud draft
   const { data: cloudDraft } = await supabase
     .from('story_drafts')
-    .select('id, sequence, prompt, content, revision, device_id, updated_at, prompt_request_ids')
+    .select('id, sequence, prompt, content, revision, device_id, updated_at, prompt_request_ids, instruction_state')
     .eq('story_id', id)
     .single()
 

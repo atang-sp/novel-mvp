@@ -188,7 +188,7 @@ test('a short paragraph can receive a local prompt separate from the chapter ins
   assert.equal(invalid.body.error, 'INVALID_SUGGESTION_PATCH')
 })
 
-test('whole-chapter refinement retains a higher-scoring original even when the lower candidate passes', async () => {
+test('whole-chapter refinement uses score when the two versions have identical verified findings', async () => {
   const { refineUntilStable, isBetterRevision } = loadTS('src/lib/refine-review.ts')
   const original = { final_score: 90, rubricVersion: CRITIC_RUBRIC_VERSION, reviewPreferencesVersion: 2, reviewStatus: 'complete', needsRevision: true, evaluations: [] }
   const candidate = { ...original, final_score: 84, needsRevision: false }
@@ -227,7 +227,7 @@ test('paragraph comparison preserves the recorded floor, the author request, and
   ]) {
     assert.equal(assessment.introducedBlocking, false)
     assert.deepEqual(assessment.after.blocking, [])
-    assert.equal(shouldApplyParagraphRevision(assessment), true)
+    assert.equal(shouldApplyParagraphRevision(assessment), false) // High scores without evidence cannot break the tie.
   }
 })
 
@@ -253,4 +253,18 @@ test('a numbered replacement only touches the intended occurrence when paragraph
   const source = '同一句。\r\n\r\n同一句。'
   assert.equal(paragraphReplacement(source, 2, '只替换第二段。').content, '同一句。\r\n\r\n只替换第二段。')
   assert.equal(paragraphReplacement(source, 2, '一段。\n \n另一段。'), null)
+})
+
+test('a 92-point repair beats a 94-point draft with a blocker for both chapter and paragraph', () => {
+  const { isBetterRevision } = loadTS('src/lib/refine-review.ts')
+  const { shouldApplyParagraphRevision } = loadTS('src/lib/paragraph-review.ts')
+  const requirement = { id: 'author-specified-line', status: 'unmet' }
+  const before = { final_score: 94, rubricVersion: CRITIC_RUBRIC_VERSION, reviewStatus: 'complete',
+    requirementFindings: [requirement], needsRevision: true, evaluations: [] }
+  const after = { ...before, final_score: 92, needsRevision: false, requirementFindings: [{ ...requirement, status: 'met' }] }
+  assert.equal(isBetterRevision(before, after, 94), true)
+  assert.equal(isBetterRevision(before, { ...after, continuityIssues: [{ code: 'TIME', detail: 'New timeline error', blocking: true }] }), false)
+  const paragraph = { before: { score: 94, blocking: [{}] }, after: { score: 92, blocking: [] }, instructionMet: true, introducedBlocking: false }
+  assert.equal(shouldApplyParagraphRevision(paragraph, 94), true)
+  assert.equal(shouldApplyParagraphRevision({ ...paragraph, introducedBlocking: true }, 94), false)
 })

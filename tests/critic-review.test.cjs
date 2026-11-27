@@ -1,6 +1,8 @@
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const loadTS = require('./load-ts.cjs')
+const { requirementCache, mockExtraction } = require('./requirement-fixture.cjs')
+const draftId = '11111111-1111-4111-8111-111111111112'
 
 // Shrink the review clock so the mid-generation abort test finishes quickly.
 process.env.REVIEW_BUDGET_MS = '1500'
@@ -10,8 +12,8 @@ const { CRITIC_RUBRIC_VERSION, EDITORIAL_RULES } = loadTS('src/lib/eval-judge.ts
 const chapter = '我核对了原始凭证，确认报表里的金额与银行流水一致。'
 const evaluations = () => EDITORIAL_RULES.map(rule => ({ rule, violated: false, detail: '符合要求', deduction: 0 }))
 const literaryEvidence = {
-  prose: { quote: '确认报表里的金额与银行流水一致', detail: '用明确的对象和结果写清核验。' },
-  continuity: { quote: '我核对了原始凭证', detail: '交代了叙述者获得结论的途径。' },
+  prose: { quote: '确认报表里的金额与银行流水一致', detail: '把报表金额与银行流水并列，读者可以直接看出核验对象和结果。' },
+  continuity: { quote: '我核对了原始凭证', detail: '用核对原始凭证交代了叙述者获得结论的确切途径。' },
   plotProgress: { quote: chapter, detail: '用实际核验解决了账目是否相符的疑问。' },
 }
 
@@ -22,7 +24,9 @@ async function evaluate(modelResult, content = chapter, locale = 'zh', options =
   const state = initialSerialState('first', '林晚', '完成核对', Array.from({length: 5}, (_, index) => (
     {...plan, chapter: index + 1, objective: index === 0 ? plan.objective : `核对第${index + 1}份材料`})))
   if (options.advanced) state.chapterPlans = []
+  const cache = requirementCache()
   const from = name => {
+    if (name === 'author_requirement_extractions') return cache
     const result = { data: name === 'stories'
       ? { premise: options.advanced ? '写一段静止的晨景，使用第三人称。' : '', settings: { serialState: state, creationMode: options.advanced ? 'advanced' : undefined },
         last_memory_sequence: 0, review_context_version: 7 }
@@ -32,7 +36,7 @@ async function evaluate(modelResult, content = chapter, locale = 'zh', options =
     return query
   }
   const route = loadTS('src/app/api/evaluate/route.ts', {
-    ai: { Output: require('ai').Output, streamText: params => {
+    ai: { Output: require('ai').Output, generateText: mockExtraction(), streamText: params => {
       options.capture?.(params)
       if (options.error && options.abortBeforeError) {
         // Simulate a mid-generation abort: the model stream dies when the
@@ -54,7 +58,7 @@ async function evaluate(modelResult, content = chapter, locale = 'zh', options =
     '@/lib/ai-request-guard': { acquireAiRequestGuard: async () => ({ ok: true, release: async () => { released++ } }) },
   })
   const response = await route.POST(new Request('http://localhost/api/evaluate', {
-    method: 'POST', body: JSON.stringify({ text: content, locale, ...(options.storyContext ? {storyId: '11111111-1111-4111-8111-111111111111', sequence: 1} : {}) }),
+    method: 'POST', body: JSON.stringify({ text: content, locale, ...(options.storyContext ? {storyId: '11111111-1111-4111-8111-111111111111', sequence: 1, draftId} : {}) }),
   }))
   assert.equal(released, 1)
   return response.json()
@@ -108,23 +112,25 @@ test('chapter scores at 90 or higher require a verified quote and explanation pe
   }, chapter, 'zh', { advanced: true, storyContext: true })
   assert.equal(result.reviewStatus, 'complete')
   assert.equal(result.needsRevision, false)
-  assert.deepEqual(result.literaryScores, { prose: 90, continuity: 89, plotProgress: 89 })
-  assert.equal(result.final_score, 89)
+  assert.deepEqual(result.literaryScores, { prose: 90, continuity: 0, plotProgress: 0 })
+  assert.equal(result.scorePending, true)
+  assert.deepEqual(result.pendingLiteraryDimensions, ['continuity', 'plotProgress'])
   assert.deepEqual(result.literaryEvidence, { prose: literaryEvidence.prose })
   assert.deepEqual(result.unverifiedHighScores, ['continuity', 'plotProgress'])
 })
 
-test('missing high-score evidence only caps dimensions that reached the high band', async () => {
+test('missing high-score evidence leaves only the unsupported dimensions pending', async () => {
   const result = await evaluate({ ...validReview(), literaryScores: { prose: 84, continuity: 93, plotProgress: 85 } })
-  assert.deepEqual(result.literaryScores, { prose: 84, continuity: 89, plotProgress: 85 })
+  assert.deepEqual(result.literaryScores, { prose: 84, continuity: 0, plotProgress: 85 })
   assert.deepEqual(result.unverifiedHighScores, ['continuity'])
 })
 
-test('editorial review rejects missing, fractional, and out-of-range scores', async () => {
+test('editorial review leaves missing, fractional, and out-of-range scores pending', async () => {
   for (const prose of [undefined, 100.5, 83.5, -1]) {
     const result = await evaluate({ ...validReview(), literaryScores: { prose, continuity: 85, plotProgress: 90 } })
     assert.equal(result.reviewStatus, 'incomplete')
-    assert.equal(result.errorCode, 'REVIEW_INVALID_EVIDENCE')
+    assert.equal(result.scorePending, true)
+    assert.ok(result.pendingLiteraryDimensions.includes('prose'))
   }
 })
 
@@ -178,20 +184,18 @@ test('no plot progress is a negative editorial finding, not a failed AI call', a
   const result = await evaluate(review)
   assert.equal(result.errorCode, undefined)
   assert.equal(result.needsRevision, true)
-  assert.ok(result.continuityIssues.some(issue => issue.code === 'NO_PLOT_PROGRESS'))
+  assert.ok(!result.continuityIssues.some(issue => issue.code === 'NO_PLOT_PROGRESS'))
   assert.deepEqual(result.evaluations, [])
 })
 
 test('unverifiable review evidence degrades to honest findings instead of failing the review', async () => {
-  // A fabricated plot quote is treated as "no verified progression": the
-  // validator blanks it, the route reports NO_PLOT_PROGRESS (and falls back to
-  // plan evidence), and the review still completes.
+  // A fabricated plot quote is removed before checking plan evidence.
   const review = validReview()
   review.plotEvidence.quote = '正文未出现的凭证已经送达'
   const result = await evaluate(review)
   assert.equal(result.errorCode, undefined)
   assert.equal(result.plotEvidence.quote, '')
-  assert.ok(result.continuityIssues.some(issue => issue.code === 'NO_PLOT_PROGRESS'))
+  assert.ok(!result.continuityIssues.some(issue => issue.code === 'NO_PLOT_PROGRESS'))
   assert.equal(result.needsRevision, true)
 })
 
@@ -284,7 +288,7 @@ test('complete story review keeps unmet plot findings and never writes a passing
   assert.equal(result.reviewStatus, 'complete')
   assert.equal(result.needsRevision, true)
   assert.equal(result.errorCode, undefined)
-  assert.ok(result.continuityIssues.some(issue => issue.code === 'NO_PLOT_PROGRESS'))
+  assert.ok(!result.continuityIssues.some(issue => issue.code === 'NO_PLOT_PROGRESS'))
   assert.ok(result.continuityIssues.some(issue => issue.code === 'PLAN_NOT_FULFILLED'))
   assert.equal(receipts, 0)
 })
@@ -316,7 +320,7 @@ test('a blocking paragraph comment prevents approval even with a perfect score a
 })
 
 function contextualReview({ replacement = false, issueReceipt = true, blocking = false,
-  original = chapter, text = chapter, revisionSuggestion, modelReview, requestInput,
+  original = chapter, text = chapter, revisionSuggestion, modelReview, requestInput, requirements,
   premise = '核查数据，必须确认凭证来源。', preferences = '', preferencesVersion = 0,
   latestPreferencesVersion = preferencesVersion,
   sequence = 1, purpose, priorEnding = '', planOnlyInLiveState = false, missingPlan = false,
@@ -330,9 +334,16 @@ function contextualReview({ replacement = false, issueReceipt = true, blocking =
   if (missingPlan) state.chapterPlans = []
   state.facts.push({ key: '凭证', value: '前章保留的封存记录', evidence: { chapter: 1, quote: '封存记录' } })
   let prompt = '', system = '', receipt = null
+  const cache = requirementCache()
+  const extracted = requirements ?? [
+    ...(blocking ? [{ quote: '必须确认凭证来源', status: 'unmet' }] : []),
+    ...(requestInput?.instruction && requestInput?.purpose === 'save' && modelReview?.requestAdherence?.followed === false
+      ? [{ quote: requestInput.instruction, status: 'unmet' }] : []),
+  ]
   const client = {
     auth: { getUser: async () => ({ data: { user: { id: 'owner' } } }) },
     from(table) {
+      if (table === 'author_requirement_extractions') return cache
       const data = table === 'stories' ? { premise, settings: { serialState: state }, last_memory_sequence: sequence - 1, review_context_version: 7,
         review_preferences: preferences, review_preferences_version: preferencesVersion }
         : table === 'lore_cards' ? [
@@ -350,9 +361,15 @@ function contextualReview({ replacement = false, issueReceipt = true, blocking =
     rpc: async (name, args) => { assert.equal(name, 'issue_story_review_receipt'); receipt = args; return { data: issueReceipt, error: null } },
   }
   const { POST } = loadTS('src/app/api/evaluate/route.ts', {
-    ai: { Output: require('ai').Output, streamText: input => {
+    ai: { Output: require('ai').Output, generateText: mockExtraction(extracted), streamText: input => {
       prompt = input.prompt
       system = input.system
+      const listed = /\[逐条核查清单\]\n([^\n]*)/.exec(prompt)
+      const requirementFindings = listed ? JSON.parse(listed[1]).flatMap(row => {
+        const found = extracted.find(item => item.quote === row.quote)
+        return found && found.status ? [{ id: row.id, status: found.status, evidence: found.evidence ?? '我核对了原始凭证',
+          detail: found.detail || '正文核对了凭证。' }] : []
+      }) : []
       return { text: JSON.stringify({
         final_score: 100, evaluations: evaluations(), feedback: '核验完成。',
         literaryScores: { prose: 100, continuity: 100, plotProgress: 100 },
@@ -361,7 +378,8 @@ function contextualReview({ replacement = false, issueReceipt = true, blocking =
         paragraphComments: blocking ? [{ paragraph: 1, quote: '我核对了原始凭证', issue: '尚未核验来源', suggestion: '核验来源', severity: 'blocking',
           basis: { kind: 'requirement', source: 'premise', quote: '必须确认凭证来源' } }] : [],
         requestAdherence: { followed: true, detail: '符合设定。' },
-        ...modelReview,
+        requirementFindings,
+        ...(typeof modelReview === 'function' ? modelReview({ requirementFindings, prompt }) : modelReview),
       }), finishReason: 'stop' }
     } },
     '@/utils/supabase/server': { createClient: async () => client },
@@ -370,7 +388,7 @@ function contextualReview({ replacement = false, issueReceipt = true, blocking =
     '@/lib/ai-provider': { getAiModel: async () => ({ model: {} }) },
     '@/lib/ai-request-guard': { acquireAiRequestGuard: async () => ({ ok: true, release: async () => {} }) },
   })
-  return { run: async () => (await POST(new Request('http://localhost/api/evaluate', { method: 'POST', body: JSON.stringify({ storyId, sequence, purpose, text, revisionSuggestion, ...(replacement ? { replacementSegmentId: segmentId } : {}), ...requestInput }) }))).json(),
+  return { run: async () => (await POST(new Request('http://localhost/api/evaluate', { method: 'POST', body: JSON.stringify({ storyId, sequence, purpose, text, revisionSuggestion, ...(replacement ? { replacementSegmentId: segmentId } : { draftId }), ...requestInput }) }))).json(),
     get prompt() { return prompt }, get system() { return system }, get receipt() { return receipt } }
 }
 
@@ -392,17 +410,17 @@ test('saved chapter critiques retain verified comments when the rubric is malfor
   const saved = contextualReview({ replacement: true, modelReview })
   const critique = await saved.run()
   assert.equal(critique.reviewStatus, 'complete')
-  assert.equal(critique.rubricIncomplete, true)
+  assert.equal(critique.scorePending, true)
   assert.deepEqual(critique.evaluations, [])
-  assert.equal(critique.literaryScores, undefined)
+  assert.equal(critique.pendingLiteraryDimensions.length, 3)
   assert.deepEqual(critique.paragraphComments, [note])
   assert.equal(saved.receipt, null)
 
   const revision = contextualReview({ replacement: true, text: chapter + '凭证已封存。', modelReview })
   const revisionResult = await revision.run()
-  assert.equal(revisionResult.reviewStatus, 'incomplete')
-  assert.equal(revisionResult.errorCode, 'REVIEW_INVALID_EVIDENCE')
-  assert.equal(revision.receipt, null)
+  assert.equal(revisionResult.reviewStatus, 'complete')
+  assert.equal(revisionResult.scorePending, true)
+  assert.equal(revision.receipt.p_decision, 'passed')
 })
 
 test('a context change during review cannot issue a passing receipt', async () => {
@@ -472,7 +490,9 @@ test('an explicit revision requires a verified verdict before a save receipt is 
   }
   for (const replacement of [true, false]) {
     const fixture = contextualReview({
-      replacement, original: before, text: kept, requestInput: { revisionScope: 'chapter', instruction, ...(!replacement ? { revisionOriginal: before } : {}) },
+      replacement, original: before, text: kept, requestInput: { revisionScope: 'chapter', instruction, revisionId: '00000000-0000-4000-8000-000000000010',
+        ...(!replacement ? { revisionOriginal: before } : {}) },
+      requirements: [{ quote: instruction, status: 'met', evidence: '医生只记录了她的排便情况。' }],
       modelReview: { requestAdherence: { followed: true, detail: '保留排便记录，已删去排尿情节。' } },
     })
     const result = await fixture.run()
@@ -707,5 +727,50 @@ test('paragraph review refuses stale saved text, out-of-range targets, and split
     assert.equal((await fixture.run()).error, error)
     assert.equal(fixture.prompt, '')
     assert.equal(fixture.receipt, null)
+  }
+})
+
+test('save preflight requires a verdict and verbatim prose evidence for every semantic requirement', async () => {
+  const requirement = '说明她为什么坚持核查旧账。'
+  for (const finding of [{}, { status: 'met', evidence: '她答应替母亲讨回欠款。' }, { status: 'unmet' }]) {
+    const fixture = contextualReview({ requestInput: { purpose: 'save', instruction: requirement },
+      requirements: [{ quote: requirement, ...finding }],
+      modelReview: { literaryScores: { prose: 97, continuity: 99, plotProgress: 98 }, literaryEvidence },
+    })
+    const result = await fixture.run()
+    assert.deepEqual(result.requirementFindings.map(item => item.status), [finding.status === 'unmet' ? 'unmet' : 'unverified'])
+    assert.equal(result.saveReviewReady, undefined)
+    assert.equal(fixture.receipt, null)
+    if (finding.status === 'unmet') assert.equal(result.literaryScores.continuity, 79)
+  }
+})
+
+test('one character and generic praise cannot receive a verified high score', async () => {
+  const fixture = contextualReview({ requestInput: { purpose: 'save' },
+    modelReview: { literaryScores: { prose: 100, continuity: 100, plotProgress: 100 },
+      literaryEvidence: Object.fromEntries(['prose', 'continuity', 'plotProgress'].map(key => [key, { quote: '我', detail: '写得很好' }])) },
+  })
+  const result = await fixture.run()
+  assert.equal(result.scorePending, true)
+  assert.equal(result.pendingLiteraryDimensions.length, 3)
+  assert.equal(result.saveReviewReady, true)
+})
+
+test('a verified author change can cover an old plan item and records its basis', async () => {
+  const direction = '本章必须写她决定停止核账。'
+  const quote = '我决定今天到此为止，把旧账留到明天。'
+  for (const forged of [true, false]) {
+    const fixture = contextualReview({ objective: '完成当晚核账', text: `${chapter}\n\n${quote}`,
+      requestInput: { purpose: 'save', instruction: direction },
+      requirements: [{ quote: direction, status: 'met', evidence: quote }],
+      modelReview: ({ requirementFindings }) => ({
+        planEvidence: { objectiveQuote: '', beats: [{ beat: '核对原始凭证', quote: '我核对了原始凭证' }], requiredPayoffs: [] },
+        planOverrides: [{ item: '完成当晚核账', requirementId: requirementFindings[0].id,
+          quote: forged ? '作者没有说过这一句。' : direction, detail: '停止核账的决定覆盖当晚完成的计划。' }],
+      }),
+    })
+    const result = await fixture.run()
+    assert.equal(result.planOverrides.length, forged ? 0 : 1)
+    assert.equal(!!result.saveReviewReady, !forged)
   }
 })

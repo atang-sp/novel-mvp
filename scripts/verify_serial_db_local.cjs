@@ -46,6 +46,7 @@ const migrations = [
   '20261120001000_story_review_preferences.sql',
   '20261121000000_advanced_story_continuity.sql',
   '20261128000000_adopt_selection_rewrite.sql',
+  '20261129000000_bind_chapter_instruction_reviews.sql',
 ]
 ;(async () => {
   const pg = await PGlite.create({ extensions: { pgcrypto, pgtap } })
@@ -97,6 +98,18 @@ const migrations = [
     assert.equal(promptTap.filter(line => line.startsWith('ok ')).length, 16)
     console.log('PGTAP generation prompt snapshots 16/16 passed')
     const user = '00000000-0000-4000-8000-000000000001'
+    const receiptSql = 'select public.issue_story_review_receipt($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10) as issued'
+    const contentHash = text => crypto.createHash('sha256').update(text).digest('hex')
+    const blankInput = { prompt: '', requestIds: [], state: {} }
+    async function issueReview(storyId, sequence, content, chapterId, input, decision = 'passed') {
+      const { review_context_version: context } = (await pg.query('select review_context_version from public.stories where id=$1', [storyId])).rows[0]
+      const segment = chapterId ? null : (await pg.query('select id,prompt_used,prompt_request_ids,instruction_state from public.story_segments where story_id=$1 and sequence=$2', [storyId, sequence])).rows[0]
+      input ??= segment ? { prompt: segment.prompt_used || '', requestIds: segment.prompt_request_ids, state: segment.instruction_state } : blankInput
+      const args = [storyId, user, sequence, contentHash(content), sequence - 1, context, chapterId || segment.id,
+        JSON.stringify(input), contentHash(JSON.stringify(input)), decision]
+      assert.equal((await pg.query(receiptSql, args)).rows[0].issued, true)
+      return args
+    }
     const content1 = '第一章已经明确行动，人物终于拿到了纸质证据。'
     const content2 = '第二章将纸质证据当面交给了负责人，并决定继续核查。'
     const plans = Array.from({ length: 5 }, (_, index) => ({ chapter: index + 1, objective: `第${index + 1}章目标`, beats: ['行动'], requiredPayoffs: [] }))
@@ -126,11 +139,16 @@ const migrations = [
     await pg.query('insert into public.stories(id,user_id,title,premise,settings,last_memory_sequence) values($1,$2,$3,$4,$5::jsonb,4)',
       [advancedStory, user, '自由创作', '静止的晨景', advancedSettings])
     await pg.query(`select set_config('request.jwt.claims', '{"role":"authenticated"}', false)`)
-    const insertAdvancedChapter = () => pg.query(`insert into public.story_segments(story_id,sequence,content,model) values($1,5,$2,'fixture')`, [advancedStory, content1])
+    const advancedChapter = crypto.randomUUID()
+    const insertAdvancedChapter = (id = advancedChapter, prompt = 'Keep the scene quiet', status = 'passed') =>
+      pg.query(`insert into public.story_segments(id,story_id,sequence,content,prompt_used,model,review_status) values($1,$2,5,$3,$4,'fixture',$5)`, [id, advancedStory, content1, prompt, status])
     await assert.rejects(insertAdvancedChapter(), /chapter review receipt required/)
-    const hash = crypto.createHash('sha256').update(content1).digest('hex')
-    await pg.query('insert into public.story_review_receipts(story_id,user_id,sequence,content_hash,reviewed_memory_sequence) values($1,$2,5,$3,4)', [advancedStory, user, hash])
-    await insertAdvancedChapter()
+    await issueReview(advancedStory, 5, content1, advancedChapter, { ...blankInput, prompt: 'Keep the scene quiet' }, 'skipped')
+    await assert.rejects(insertAdvancedChapter(), /chapter review receipt required/)
+    await assert.rejects(insertAdvancedChapter(advancedChapter, 'Change the direction', 'skipped'), /chapter review receipt required/)
+    await assert.rejects(insertAdvancedChapter(crypto.randomUUID(), 'Keep the scene quiet', 'skipped'), /chapter review receipt required/)
+    await insertAdvancedChapter(advancedChapter, 'Keep the scene quiet', 'skipped')
+    assert.equal((await pg.query('select review_status from public.story_segments where id=$1', [advancedChapter])).rows[0].review_status, 'skipped')
     const publishAdvanced = () => pg.query("update public.stories set is_public=true, adults_confirmed=true, consent_confirmed=true, public_summary='晨景' where id=$1", [advancedStory])
     await assert.rejects(publishAdvanced(), /reviewed serial memory/)
     await pg.query('update public.stories set settings=$2::jsonb,last_memory_sequence=5 where id=$1',
@@ -193,9 +211,10 @@ const migrations = [
     await rejects('insert into public.story_segments(story_id,sequence,content,model) values($1,1,$2,$3)', [story, content1, 'trial'], /review receipt required/)
     console.log('RUNTIME unreviewed insert rejected')
     await pg.exec('reset role')
-    await pg.query("insert into public.story_review_receipts(story_id,user_id,sequence,content_hash,reviewed_memory_sequence) values($1,$2,1,encode(sha256(convert_to($3,'UTF8')),'hex'),0)", [story, user, content1])
+    const reviewedChapter1 = crypto.randomUUID()
+    await issueReview(story, 1, content1, reviewedChapter1)
     await pg.exec('set role authenticated')
-    await pg.query('insert into public.story_segments(story_id,sequence,content,model) values($1,1,$2,$3)', [story, content1, 'trial'])
+    await pg.query("insert into public.story_segments(story_id,sequence,content,model,id,review_status) values($1,1,$2,$3,$4,'passed')", [story, content1, 'trial', reviewedChapter1])
     console.log('RUNTIME reviewed insert accepted')
     await pg.exec('reset role')
     state.lastReviewedChapter = 1
@@ -205,9 +224,10 @@ const migrations = [
     console.log('RUNTIME reviewed story published')
     await rejects('insert into public.story_segments(story_id,sequence,content,model) values($1,2,$2,$3)', [story, content2, 'trial'], /review receipt required/)
     await pg.exec('reset role')
-    await pg.query("insert into public.story_review_receipts(story_id,user_id,sequence,content_hash,reviewed_memory_sequence) values($1,$2,2,encode(sha256(convert_to($3,'UTF8')),'hex'),1)", [story, user, content2])
+    const reviewedChapter2 = crypto.randomUUID()
+    await issueReview(story, 2, content2, reviewedChapter2)
     await pg.exec('set role authenticated')
-    await pg.query('insert into public.story_segments(story_id,sequence,content,model) values($1,2,$2,$3)', [story, content2, 'trial'])
+    await pg.query("insert into public.story_segments(story_id,sequence,content,model,id,review_status) values($1,2,$2,$3,$4,'passed')", [story, content2, 'trial', reviewedChapter2])
     const visibility = await pg.query('select is_public,last_memory_sequence from public.stories where id=$1', [story])
     assert.equal(visibility.rows[0].is_public, false)
     assert.equal(visibility.rows[0].last_memory_sequence, 1)
@@ -309,7 +329,7 @@ const migrations = [
     console.log('RUNTIME saved suggestion cannot write unreviewed bytes or change the original on failure')
     await pg.exec('reset role')
     await pg.query("select set_config('request.jwt.claims', '{\"role\":\"service_role\"}', false)")
-    await pg.query("insert into public.story_review_receipts(story_id,user_id,sequence,content_hash,reviewed_memory_sequence) values($1,$2,2,encode(sha256(convert_to($3,'UTF8')),'hex'),1)", [story, user, revisedSecond])
+    await issueReview(story, 2, revisedSecond)
     await pg.query("select set_config('request.jwt.claims', '{\"role\":\"authenticated\"}', false)")
     await pg.exec('set role authenticated')
     await pg.query('select public.replace_story_segment($1,$2,$3,$4)', [story, secondSegment.id, secondSegment.content, revisedSecond])
@@ -324,7 +344,7 @@ const migrations = [
     const noMarkerOutline = `${priorOutline}\n${'旧的第一章摘要。'.repeat(500)}`
     await pg.query('update public.stories set long_term_outline=$2 where id=$1', [story, noMarkerOutline])
     const revisedAgain = `${revisedSecond} 再次核对材料。`
-    await pg.query("insert into public.story_review_receipts(story_id,user_id,sequence,content_hash,reviewed_memory_sequence) values($1,$2,2,encode(sha256(convert_to($3,'UTF8')),'hex'),1)", [story, user, revisedAgain])
+    await issueReview(story, 2, revisedAgain)
     await pg.query("select set_config('request.jwt.claims', '{\"role\":\"authenticated\"}', false)")
     await pg.exec('set role authenticated')
     await pg.query('select public.replace_story_segment($1,$2,$3,$4)', [story, secondSegment.id, revisedSecond, revisedAgain])
@@ -372,7 +392,7 @@ const migrations = [
     const segment = (await pg.query('select id,content from public.story_segments where story_id=$1 and sequence=1', [importedId])).rows[0]
     const revised = `${segment.content} 这是一句局部修改。`
     await pg.exec('reset role')
-    await pg.query("insert into public.story_review_receipts(story_id,user_id,sequence,content_hash,reviewed_memory_sequence) values($1,$2,1,encode(sha256(convert_to($3,'UTF8')),'hex'),0)", [importedId, user, revised])
+    await issueReview(importedId, 1, revised)
     await pg.exec('set role authenticated')
     const replaced = await pg.query('select * from public.replace_story_segment($1,$2,$3,$4)', [importedId, segment.id, segment.content, `  ${revised}  `])
     assert.equal(replaced.rows[0].updated_content, revised)
@@ -419,7 +439,7 @@ const migrations = [
       `insert into public.memory_jobs(story_id,segment_id,sequence,status,attempts,locked_at)
         values($1,$2,4,'running',1,now()) returning id,locked_at::text`, [loreStory, laterSegment.id])).rows[0]
     const oldContext = (await pg.query('select review_context_version from public.stories where id=$1', [loreStory])).rows[0].review_context_version
-    await pg.query("insert into public.story_review_receipts(story_id,user_id,sequence,content_hash,reviewed_memory_sequence) values($1,$2,2,encode(sha256(convert_to($3,'UTF8')),'hex'),1)", [loreStory, user, loreRevised])
+    await issueReview(loreStory, 2, loreRevised)
     await pg.query("select set_config('request.jwt.claims', '{\"role\":\"authenticated\"}', false)")
     await pg.exec('set role authenticated')
     await pg.query('select * from public.replace_story_segment($1,$2,$3,$4)', [loreStory, loreSegment.id, loreSegment.content, loreRevised])
@@ -504,12 +524,11 @@ const migrations = [
     assert.equal(skipped.settings.serialState.lastReviewedChapter, 1)
     assert.deepEqual(skipped.settings.serialState.memorySkippedChapters, [1])
     assert.deepEqual((await pg.query('select state from public.serial_state_snapshots where story_id=$1 and chapter=1', [skipStory])).rows[0].state, skipped.settings.serialState)
-    const receiptArgs = [skipStory, user, 2, crypto.createHash('sha256').update(content2).digest('hex'), 1, skipped.review_context_version]
-    const receiptSql = 'select public.issue_story_review_receipt($1,$2,$3,$4,$5,$6) as issued'
-    assert.equal((await pg.query(receiptSql, receiptArgs)).rows[0].issued, true)
+    const reviewedAfterSkip = crypto.randomUUID()
+    const receiptArgs = await issueReview(skipStory, 2, content2, reviewedAfterSkip)
     await pg.query("select set_config('request.jwt.claims', '{\"role\":\"authenticated\"}', false)")
     await pg.exec('set role authenticated')
-    await pg.query("insert into public.story_segments(story_id,sequence,content,model) values($1,2,$2,'test')", [skipStory, content2])
+    await pg.query("insert into public.story_segments(story_id,sequence,content,model,id,review_status) values($1,2,$2,'test',$3,'passed')", [skipStory, content2, reviewedAfterSkip])
     await pg.exec('reset role')
     await pg.query("select set_config('request.jwt.claims', '{\"role\":\"service_role\"}', false)")
     console.log('RUNTIME explicit skip preserves a marked snapshot and allows a newly reviewed next chapter')

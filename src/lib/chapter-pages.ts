@@ -1,7 +1,7 @@
 export const CHAPTER_BATCH_SIZE = 200
 
 export type ChapterListing = { id: string; sequence: number; title: string | null }
-export type ChapterBody = ChapterListing & { content: string }
+export type ChapterBody = ChapterListing & { content: string; review_status?: 'passed' | 'skipped' | 'unverified' }
 
 type QueryClient = {
   from: (table: string) => any // eslint-disable-line @typescript-eslint/no-explicit-any

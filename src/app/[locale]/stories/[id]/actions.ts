@@ -4,7 +4,9 @@ import { createClient } from '@/utils/supabase/server'
 import { revalidatePath } from 'next/cache'
 import { aiModel } from '@/lib/ai-config'
 import { z } from 'zod'
-import { createHash } from 'node:crypto'
+import { instructionStateSchema, relocateInstructionState, type InstructionState } from '@/lib/chapter-instructions'
+import { instructionStateForReview } from '@/lib/resolve-chapter-instructions'
+import { issueChapterReceipt } from '@/lib/chapter-receipt'
 import { getSupabaseAdmin } from '@/lib/supabase-admin'
 import { inspectChapter, SerialStateSchema } from '@/lib/serial-continuity'
 import { defaultSerialState, isReviewedShareReady } from '@/lib/serial-continuity'
@@ -59,9 +61,15 @@ export async function queueLegacyContinuityRebuild(storyId: string, locale: stri
   revalidatePath(`/share/${storyId}`)
 }
 
-export async function saveSegment(storyId: string, content: string, promptUsed: string, sequence: number, segmentId?: string, skipRevalidate?: boolean, skipReviewReceipt?: boolean, promptRequestIds: string[] = []) {
+export async function saveSegment(storyId: string, content: string, promptUsed: string, sequence: number, segmentId?: string, skipRevalidate?: boolean, confirmation?: 'confirmed-unreviewed', promptRequestIds: string[] = [], instructionState?: InstructionState, expectedCloudRevision?: number) {
   const supabase = await createClient()
   const normalizedContent = content.trim()
+  const stateInput = instructionStateSchema.optional().safeParse(instructionState)
+  if (expectedCloudRevision !== undefined && (!Number.isSafeInteger(expectedCloudRevision) || expectedCloudRevision < 0)) throw new Error('Invalid segment')
+  if (!stateInput.success || (confirmation !== undefined && confirmation !== 'confirmed-unreviewed')) throw new Error('Invalid segment')
+  const reviewedState = instructionStateForReview(stateInput.data, content)
+  const reviewStatus = confirmation ? 'skipped' : 'passed'
+  if (!segmentId) throw new Error('Invalid segment ID')
 
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) throw new Error('Not logged in')
@@ -71,7 +79,7 @@ export async function saveSegment(storyId: string, content: string, promptUsed: 
   if (!promptRequestIdsSchema.safeParse(promptRequestIds).success || (promptRequestIds.length && !segmentId)) throw new Error('Invalid segment')
 
   if (segmentId) {
-    const { data: existing } = await supabase.from('story_segments').select('id, content, sequence')
+    const { data: existing } = await supabase.from('story_segments').select('id, content, sequence, review_status')
       .eq('id', segmentId).eq('story_id', storyId).maybeSingle()
     if (existing?.content === normalizedContent && existing.sequence === sequence) {
       if (!skipRevalidate) refreshSavedStory(storyId)
@@ -80,7 +88,7 @@ export async function saveSegment(storyId: string, content: string, promptUsed: 
     }
   }
 
-  const { data: story, error: storyError } = await supabase.from('stories').select('settings, last_memory_sequence').eq('id', storyId).eq('user_id', user.id).single()
+  const { data: story, error: storyError } = await supabase.from('stories').select('settings, last_memory_sequence, review_context_version').eq('id', storyId).eq('user_id', user.id).single()
   if (storyError) console.error('[chapter.save.story]', storyError.code, storyError.message)
   if (!story) throw new Error(storyError?.code === 'PGRST116' ? 'STORY_NOT_FOUND' : 'SAVE_SERVICE_UNAVAILABLE')
   const state = SerialStateSchema.safeParse((story.settings as Record<string, unknown>)?.serialState)
@@ -101,44 +109,30 @@ export async function saveSegment(storyId: string, content: string, promptUsed: 
     if (error instanceof Error && error.message.startsWith('CONTINUITY_BLOCKED:')) throw error
     throw new Error('CONTINUITY_CONTEXT_PENDING')
   }
-  const hash = createHash('sha256').update(normalizedContent).digest('hex')
-  if (!skipReviewReceipt) {
-    const { data: receipt, error: receiptError } = await admin.from('story_review_receipts').select('created_at').eq('story_id', storyId).eq('user_id', user.id).eq('sequence', sequence).eq('content_hash', hash).eq('reviewed_memory_sequence', story.last_memory_sequence).gte('created_at', new Date(Date.now() - 60 * 60 * 1000).toISOString()).maybeSingle()
-    if (receiptError) {
-      console.error('[chapter.save.receipt]', receiptError.code, receiptError.message)
-      throw new Error('SAVE_SERVICE_UNAVAILABLE')
-    }
-    if (!receipt) throw new Error('REVIEW_REQUIRED')
-  } else {
-    const { error: receiptError } = await admin.from('story_review_receipts').upsert({
-      story_id: storyId, user_id: user.id, sequence, content_hash: hash,
-      reviewed_memory_sequence: story.last_memory_sequence, created_at: new Date().toISOString(),
+  if (confirmation) {
+    const { data: issued, error } = await issueChapterReceipt(admin, {
+      storyId, userId: user.id, chapterId: segmentId, sequence, content: normalizedContent,
+      memorySequence: story.last_memory_sequence, contextVersion: story.review_context_version,
+      input: { prompt: promptUsed, prompt_request_ids: promptRequestIds, instruction_state: reviewedState },
+      decision: 'skipped',
     })
-    if (receiptError) {
-      console.error('[chapter.save.receipt.direct]', receiptError.code, receiptError.message)
-      throw new Error('SAVE_SERVICE_UNAVAILABLE')
-    }
+    if (error) throw new Error('SAVE_SERVICE_UNAVAILABLE')
+    if (issued !== true) throw new Error('CONTINUITY_CONTEXT_PENDING')
   }
 
-  // RLS will ensure they can only insert into their own story
-  const { data, error } = await supabase
-    .from('story_segments')
-    .insert([
-      {
-        ...(segmentId ? { id: segmentId } : {}),
-        story_id: storyId,
-        sequence,
-        prompt_used: promptUsed,
-        prompt_request_ids: promptRequestIds,
-        content: normalizedContent,
-        model: aiModel,
-      }
-    ])
-    .select('id, content, sequence')
-    .single()
+  const { data, error } = expectedCloudRevision === undefined
+    ? await supabase.from('story_segments').insert([{
+      id: segmentId, story_id: storyId, sequence, prompt_used: promptUsed, prompt_request_ids: promptRequestIds,
+      instruction_state: reviewedState, review_status: reviewStatus, content: normalizedContent, model: aiModel,
+    }]).select('id, content, sequence, review_status').single()
+    : await supabase.rpc('commit_reviewed_story_segment', {
+      p_story_id: storyId, p_id: segmentId, p_sequence: sequence, p_content: normalizedContent, p_prompt: promptUsed,
+      p_request_ids: promptRequestIds, p_instruction_state: reviewedState, p_review_status: reviewStatus,
+      p_model: aiModel, p_cloud_revision: expectedCloudRevision,
+    }).single()
 
   if (error?.code === '23505' && segmentId) {
-    const { data: existing } = await supabase.from('story_segments').select('id, content, sequence')
+    const { data: existing } = await supabase.from('story_segments').select('id, content, sequence, review_status')
       .eq('id', segmentId).eq('story_id', storyId).single()
     if (existing?.content === normalizedContent && existing.sequence === sequence) {
       if (!skipRevalidate) refreshSavedStory(storyId)
@@ -152,7 +146,7 @@ export async function saveSegment(storyId: string, content: string, promptUsed: 
   }
   if (error || !data) {
     if (segmentId) {
-      const { data: confirmed } = await supabase.from('story_segments').select('id, content, sequence')
+      const { data: confirmed } = await supabase.from('story_segments').select('id, content, sequence, review_status')
         .eq('id', segmentId).eq('story_id', storyId).maybeSingle()
       if (confirmed?.content === normalizedContent && confirmed.sequence === sequence) {
         if (!skipRevalidate) refreshSavedStory(storyId)
@@ -162,6 +156,7 @@ export async function saveSegment(storyId: string, content: string, promptUsed: 
     }
     console.error('[chapter.save.insert]', { code: error?.code, message: error?.message })
     const reason = error?.message?.toLowerCase() || ''
+    if (reason.includes('cloud draft changed')) throw new Error('SAVE_DRAFT_CONFLICT')
     if (reason.includes('review receipt')) throw new Error('REVIEW_REQUIRED')
     if (reason.includes('continuity context')) throw new Error('CONTINUITY_CONTEXT_PENDING')
     if (error?.code === '42501') throw new Error('SAVE_PERMISSION_DENIED')
@@ -250,16 +245,17 @@ export async function getCommittedChapter(storyId: string, segmentId: string, ex
   if (!user) return null
   const { data: story } = await supabase.from('stories').select('id').eq('id', storyId).eq('user_id', user.id).maybeSingle()
   if (!story) return null
-  const { data } = await supabase.from('story_segments').select('id, content, sequence, title')
+  const { data } = await supabase.from('story_segments').select('id, content, sequence, title, review_status')
     .eq('id', segmentId).eq('story_id', storyId).maybeSingle()
   return data?.content === expectedContent.trim() && data.sequence === sequence ? data : null
 }
 
 const adoptionSchema = z.object({ paragraph: z.number().int().positive(), quote: z.string().trim().min(1).max(3000) })
 
+const revisionSchema = z.object({ id: uuidSchema, text: z.string().trim().min(1).max(4000) })
 const selectionPatchSchema = z.object({ prefix: z.string().max(50000), suffix: z.string().max(50000) })
 
-export async function replaceSavedSegment(storyId: string, segmentId: string, expectedContent: string, newContent: string, adoption?: z.infer<typeof adoptionSchema>, selectionPatch?: z.infer<typeof selectionPatchSchema>) {
+export async function replaceSavedSegment(storyId: string, segmentId: string, expectedContent: string, newContent: string, adoption?: z.infer<typeof adoptionSchema>, selectionPatch?: z.infer<typeof selectionPatchSchema>, revision?: z.infer<typeof revisionSchema>, restoreVersionId?: string) {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) throw new Error('SAVE_PERMISSION_DENIED')
@@ -268,11 +264,23 @@ export async function replaceSavedSegment(storyId: string, segmentId: string, ex
     throw new Error('INVALID_SEGMENT')
   }
   const patch = selectionPatchSchema.optional().safeParse(selectionPatch)
-  if (!patch.success || (patch.data && adoption !== undefined)) throw new Error('INVALID_SEGMENT')
+  const revisionInput = revisionSchema.optional().safeParse(revision)
+  if (!patch.success || !revisionInput.success || (patch.data && adoption !== undefined) ||
+    (restoreVersionId !== undefined && (!uuidSchema.safeParse(restoreVersionId).success || patch.data || adoption || revisionInput.data))) throw new Error('INVALID_SEGMENT')
   // The archive trigger is installed with this table. Refuse application writes
   // when the migration is unavailable instead of saving without a recoverable copy.
   const { error: archiveError } = await supabase.from('story_segment_versions').select('id').limit(0)
   if (archiveError) throw new Error('VERSION_ARCHIVE_UNAVAILABLE')
+  const segment = await supabase.from('story_segments').select('content, sequence, prompt_used, prompt_request_ids, instruction_state')
+    .eq('id', segmentId).eq('story_id', storyId).maybeSingle()
+  if (segment.error) throw new Error('SAVE_WRITE_FAILED')
+  if (segment.data?.content !== expectedContent) throw new Error('SOURCE_CHANGED')
+  const expectedState = instructionStateSchema.parse(segment.data.instruction_state ?? {})
+  let edit: { start: number; end: number; replacementLength: number } | undefined = patch.data ? {
+    start: patch.data.prefix.length, end: expectedContent.length - patch.data.suffix.length,
+    replacementLength: newContent.length - patch.data.prefix.length - patch.data.suffix.length,
+  } : undefined
+  if (!patch.data) newContent = newContent.trim()
   if (adoption !== undefined) {
     const anchor = adoptionSchema.safeParse(adoption)
     if (!anchor.success) throw new Error('INVALID_SUGGESTION_PATCH')
@@ -283,35 +291,40 @@ export async function replaceSavedSegment(storyId: string, segmentId: string, ex
     }
     const prefix = original.slice(0, span.start)
     const suffix = original.slice(span.end)
-    newContent = newContent.trim()
     if (newContent === original || !newContent.startsWith(prefix) || !newContent.endsWith(suffix) ||
-      !newContent.slice(prefix.length, newContent.length - suffix.length).trim()) {
-      throw new Error('INVALID_SUGGESTION_PATCH')
-    }
+      !newContent.slice(prefix.length, newContent.length - suffix.length).trim()) throw new Error('INVALID_SUGGESTION_PATCH')
+    edit = { ...span, replacementLength: newContent.length - prefix.length - suffix.length }
+  }
+  let nextState = relocateInstructionState(expectedState, expectedContent, newContent, edit) ?? {}
+  if (restoreVersionId) {
+    const { data: archived, error } = await supabase.from('story_segment_versions').select('content, instruction_state')
+      .eq('story_id', storyId).eq('segment_id', segmentId).eq('id', restoreVersionId).maybeSingle()
+    if (error || archived?.content?.trim() !== newContent) throw new Error('SOURCE_CHANGED')
+    nextState = instructionStateForReview(instructionStateSchema.parse(archived.instruction_state ?? {}), archived.content)
+  }
+  if (revisionInput.data) {
+    const range = edit ? { start: edit.start, end: edit.start + edit.replacementLength } : 'chapter' as const
+    nextState.revisions = [...(nextState.revisions ?? []), { ...revisionInput.data, range }]
+  }
+  if (!instructionStateSchema.safeParse(nextState).success) throw new Error('INVALID_SEGMENT')
+  if (adoption !== undefined) {
     const story = await supabase.from('stories').select('review_context_version').eq('id', storyId).eq('user_id', user.id).maybeSingle()
     if (story.error) throw new Error('SAVE_WRITE_FAILED')
     if (!story.data) throw new Error('SAVE_PERMISSION_DENIED')
-    const segment = await supabase.from('story_segments').select('content, sequence').eq('id', segmentId).eq('story_id', storyId).maybeSingle()
-    if (segment.error) throw new Error('SAVE_WRITE_FAILED')
-    if (segment.data?.content !== expectedContent) throw new Error('SOURCE_CHANGED')
-    const { data: issued, error: receiptError } = await getSupabaseAdmin().rpc('issue_story_review_receipt', {
-      p_story_id: storyId,
-      p_user_id: user.id,
-      p_sequence: segment.data.sequence,
-      p_content_hash: createHash('sha256').update(newContent).digest('hex'),
-      p_reviewed_memory_sequence: segment.data.sequence - 1,
-      p_context_version: story.data.review_context_version,
+    const sequence = segment.data.sequence
+    const { data: issued, error: receiptError } = await issueChapterReceipt(getSupabaseAdmin(), {
+      storyId, userId: user.id, chapterId: segmentId, sequence, content: newContent,
+      memorySequence: sequence - 1, contextVersion: story.data.review_context_version, decision: 'adopted',
+      input: { prompt: segment.data.prompt_used || '', prompt_request_ids: segment.data.prompt_request_ids, instruction_state: nextState },
     })
-    if (receiptError) {
-      console.error('[chapter.adoption.receipt]', { code: receiptError.code })
-      throw new Error('SAVE_WRITE_FAILED')
-    }
+    if (receiptError) throw new Error('SAVE_WRITE_FAILED')
     if (issued !== true) throw new Error('CONTINUITY_CONTEXT_PENDING')
   }
   const { data, error } = await supabase.rpc('replace_story_segment', {
     p_story_id: storyId, p_segment_id: segmentId,
     p_expected_content: expectedContent, p_new_content: newContent,
-    ...(patch.data && { p_selection_prefix: patch.data.prefix, p_selection_suffix: patch.data.suffix }),
+    p_selection_prefix: patch.data?.prefix ?? null, p_selection_suffix: patch.data?.suffix ?? null,
+    p_expected_instruction_state: expectedState, p_instruction_state: nextState,
   }).single()
   if (error || !data) {
     console.error('[chapter.selection-rewrite.save]', { code: error?.code, message: error?.message || 'no row returned' })
@@ -322,18 +335,18 @@ export async function replaceSavedSegment(storyId: string, segmentId: string, ex
   try { revalidatePath(`/share/${storyId}`) }
   catch (error) { console.error('[chapter.selection-rewrite.revalidate]', error instanceof Error ? error.message : 'cache refresh failed') }
   await wakeMemoryWorker()
-  const saved = data as { segment_id: string; updated_content: string; segment_sequence: number }
-  return { id: saved.segment_id, content: saved.updated_content, sequence: saved.segment_sequence }
+  const saved = data as { segment_id: string; updated_content: string; segment_sequence: number; review_status?: 'passed' | 'unverified' }
+  return { id: saved.segment_id, content: saved.updated_content, sequence: saved.segment_sequence, ...(saved.review_status && { review_status: saved.review_status }) }
 }
 
 // Expected write failures must cross the Server Action boundary as data.
 // Next.js intentionally redacts thrown error messages in production.
-export async function tryReplaceSavedSegment(storyId: string, segmentId: string, expectedContent: string, newContent: string, adoption?: z.infer<typeof adoptionSchema>, selectionPatch?: z.infer<typeof selectionPatchSchema>): Promise<
-  { ok: true; segment: { id: string; content: string; sequence: number } } |
+export async function tryReplaceSavedSegment(storyId: string, segmentId: string, expectedContent: string, newContent: string, adoption?: z.infer<typeof adoptionSchema>, selectionPatch?: z.infer<typeof selectionPatchSchema>, revision?: z.infer<typeof revisionSchema>, restoreVersionId?: string): Promise<
+  { ok: true; segment: Awaited<ReturnType<typeof replaceSavedSegment>> } |
   { ok: false; error: SavedSegmentErrorCode }
 > {
   try {
-    return { ok: true, segment: await replaceSavedSegment(storyId, segmentId, expectedContent, newContent, adoption, selectionPatch) }
+    return { ok: true, segment: await replaceSavedSegment(storyId, segmentId, expectedContent, newContent, adoption, selectionPatch, revision, restoreVersionId) }
   } catch (error) {
     const code = error instanceof Error ? error.message : ''
     return { ok: false, error: savedSegmentErrorCodes.includes(code as SavedSegmentErrorCode) ? code as SavedSegmentErrorCode : 'SAVE_WRITE_FAILED' }
@@ -452,7 +465,7 @@ export type CloudDraft = CloudDraftVersion & { updated_at?: string }
 type CloudDraftInput = Omit<DraftVersion, 'localDirty' | 'prompt_request_ids'> & { prompt_request_ids?: string[] }
 const cloudDraftSchema = z.object({
   id: uuidSchema, sequence: z.number().int().positive(), prompt: z.string().max(4000),
-  content: z.string().max(50000), deviceId: z.string().min(1).max(200), prompt_request_ids: promptRequestIdsSchema.optional(),
+  content: z.string().max(50000), deviceId: z.string().min(1).max(200), instruction_state: instructionStateSchema.nullish(), prompt_request_ids: promptRequestIdsSchema.optional(),
 })
 
 export async function saveDraftToCloud(storyId: string, draft: CloudDraftInput) {
@@ -466,6 +479,7 @@ export async function saveDraftToCloud(storyId: string, draft: CloudDraftInput) 
     p_story_id: storyId, p_id: draft.id, p_sequence: draft.sequence, p_prompt: draft.prompt,
     p_content: draft.content, p_device_id: draft.deviceId, p_expected_revision: draft.cloudRevision,
     p_prompt_request_ids: draft.prompt_request_ids ?? null,
+    p_instruction_state: draft.instruction_state ?? null,
   }).single()
 
   if (error) {
@@ -488,6 +502,7 @@ export async function replaceConflictedDraft(storyId: string, expectedCloudId: s
     p_story_id: storyId, p_expected_cloud_id: expectedCloudId, p_expected_revision: expectedRevision,
     p_id: draft.id, p_sequence: draft.sequence, p_prompt: draft.prompt, p_content: draft.content, p_device_id: draft.deviceId,
     p_prompt_request_ids: draft.prompt_request_ids ?? null,
+    p_instruction_state: draft.instruction_state ?? null,
   }).single()
   if (error) {
     console.error('Failed to replace conflicted draft', error.message)
@@ -502,7 +517,7 @@ export async function getCloudDraft(storyId: string) {
   const supabase = await createClient()
   const { data, error } = await supabase
     .from('story_drafts')
-    .select('id, sequence, prompt, content, revision, device_id, updated_at, prompt_request_ids')
+    .select('id, sequence, prompt, content, revision, device_id, updated_at, prompt_request_ids, instruction_state')
     .eq('story_id', storyId)
     .maybeSingle()
 

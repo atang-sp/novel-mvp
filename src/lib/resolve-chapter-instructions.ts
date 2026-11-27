@@ -1,0 +1,81 @@
+import { chapterDirection, relocateInstructionState, storyInstructionSources, type InstructionSource, type InstructionState } from '@/lib/chapter-instructions'
+import { legacyPromptInstruction, type PromptSnapshotMode } from '@/lib/generation-prompt'
+import type { getSupabaseAdmin } from '@/lib/supabase-admin'
+
+export type ChapterInstructionInput = {
+  prompt: string
+  prompt_request_ids?: string[]
+  instruction_state?: InstructionState | null
+}
+
+type Snapshot = {
+  request_id: string
+  mode: PromptSnapshotMode
+  author_instruction: string
+  chapter_instruction: string | null
+  supplemental_instruction: string
+  is_default: boolean
+  history_incomplete: boolean
+  scope_start: number | null
+}
+
+const legacySupplement = /\n\n\[续写补充指令\] /
+
+export async function resolveChapterInstructions(client: ReturnType<typeof getSupabaseAdmin>, input: ChapterInstructionInput & {
+  storyId: string
+  chapterId?: string
+  sequence: number
+  premise: string
+  settings: Record<string, unknown>
+  content: string
+  preferences?: string
+}) {
+  const sources: InstructionSource[] = storyInstructionSources(input.premise, input.settings, input.sequence)
+  const ids = input.prompt_request_ids ?? []
+  const prompts: Snapshot[] = []
+  if (ids.length) {
+    if (!input.chapterId) throw new Error('INVALID_PROMPT_HISTORY')
+    const byId = new Map<string, Snapshot>()
+    for (let index = 0; index < ids.length; index += 50) {
+      const { data, error } = await client.from('generation_prompt_snapshots')
+        .select('request_id, mode, author_instruction, chapter_instruction, supplemental_instruction, is_default, history_incomplete, scope_start')
+        .eq('story_id', input.storyId).eq('draft_id', input.chapterId).eq('sequence', input.sequence).in('request_id', ids.slice(index, index + 50))
+      if (error || !data) throw new Error('PROMPT_HISTORY_UNAVAILABLE')
+      for (const snapshot of data as Snapshot[]) byId.set(snapshot.request_id, snapshot)
+    }
+    for (const id of ids) {
+      const snapshot = byId.get(id)
+      if (!snapshot) throw new Error('INVALID_PROMPT_HISTORY')
+      prompts.push(snapshot)
+    }
+  }
+  const add = (source?: InstructionSource) => { if (source) sources.push(source) }
+  const [legacyBase, ...legacySupplements] = (legacyPromptInstruction(input.prompt) || '').split(legacySupplement)
+  const first = prompts[0]
+  const firstStage = first?.mode === 'stage' || first?.mode === 'stage_continuation'
+  const firstAuthor = firstStage ? first.chapter_instruction
+    : first?.is_default ? '' : first?.chapter_instruction ?? first?.author_instruction
+  // A chapter instruction supplied for this version is authoritative. Legacy
+  // default boilerplate and old stage markers are recovered through snapshots.
+  const chapter = first?.is_default && legacyBase === first.author_instruction ? ''
+    : legacyBase || firstAuthor || (firstStage && !sources.some(source => source.kind === 'opening') && first.author_instruction !== input.premise ? first.author_instruction : '')
+  add(chapterDirection('preferences', 'preferences', input.preferences))
+  add(chapterDirection('chapter', 'chapter', chapter))
+
+  const scoped = (range?: { start: number; end: number } | null) =>
+    range && range.start < range.end && range.end <= input.content.length ? range : null
+  for (const snapshot of prompts) {
+    add(chapterDirection(snapshot.request_id, 'continuation', snapshot.supplemental_instruction,
+      scoped(input.instruction_state?.ranges?.[snapshot.request_id])))
+  }
+  const extra = legacySupplements.filter(text => !prompts.some(snapshot => snapshot.supplemental_instruction === text))
+  extra.forEach((text, index) => add(chapterDirection(`legacy:${index}`, 'continuation', text, null)))
+  for (const revision of input.instruction_state?.revisions ?? []) {
+    add(chapterDirection(revision.id, 'revision', revision.text, revision.range === 'chapter' ? 'chapter' : scoped(revision.range)))
+  }
+  return { sources, historyIncomplete: !first || prompts.some(snapshot => snapshot.history_incomplete) || sources.some(source => source.range === null) }
+}
+
+export function instructionStateForReview(state: InstructionState | null | undefined, content: string) {
+  return relocateInstructionState(state, content, content.trim()) ?? {}
+}

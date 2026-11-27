@@ -21,6 +21,9 @@ export type PromptSummary = {
   author_instruction: string
   is_default: boolean
   supplemental_instruction: string
+  chapter_instruction?: string | null
+  scope_start?: number | null
+  stage_offset?: number | null
   history_incomplete: boolean
   system_version: string
 }
@@ -36,6 +39,6 @@ export type PromptDetail = { system_prompt: string; generation_prompt: string }
 export function legacyPromptInstruction(prompt: string | null) {
   const trimmed = prompt?.trim()
   if (!trimmed || /^MULTI_STAGE:[123]:\d+$/.test(trimmed) ||
-    trimmed === '[Multi-stage auto generation]' || trimmed === '[private reviewed trial import]') return null
+    trimmed === '[Multi-stage auto generation]' || trimmed === '手工编辑草稿' || trimmed === '[private reviewed trial import]') return null
   return prompt
 }

@@ -64,3 +64,9 @@ test('an in-flight cloud write never marks a newer request list clean', () => {
   assert.equal(merged.localDirty, true)
   assert.deepEqual(merged.prompt_request_ids, ['new-request'])
 })
+
+test('a cloud checkpoint cannot replace a newer chapter instruction with identical prose', () => {
+  const result = reconcileStoredDraft({ ...local, prompt: 'Use first person' }, cloud)
+  assert.equal(result.conflict, true)
+  assert.equal(result.draft.prompt, 'Use first person')
+})

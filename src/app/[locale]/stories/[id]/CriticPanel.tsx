@@ -92,9 +92,10 @@ export default function CriticPanel({
   const literaryScores = evalReport?.literaryScores
   const isIncomplete = evalReport?.reviewStatus !== 'complete'
   const rubricIncomplete = evalReport?.rubricIncomplete === true
+  const scorePending = evalReport?.scorePending === true || rubricIncomplete
   const isLegacy = !!evalReport && evalReport.rubricVersion !== CRITIC_RUBRIC_VERSION
   const paragraphScores = new Map(evalReport?.paragraphScores?.map(row => [row.paragraph, row.score]))
-  const isPassing = evalReport?.reviewStatus === 'complete' && !rubricIncomplete &&
+  const isPassing = evalReport?.reviewStatus === 'complete' &&
     !(evalReport.needsRevision ?? checkNeedsRevision(evalReport))
   const violations = (evalReport?.evaluations || []).filter(e => e.violated)
   const passings = (evalReport?.evaluations || []).filter(e => !e.violated)
@@ -160,7 +161,7 @@ export default function CriticPanel({
               导出
             </Button>
           )}
-          {(!evalReport || isIncomplete || rubricIncomplete || isLegacy) && <Button
+          {(!evalReport || isIncomplete || scorePending || isLegacy) && <Button
             id="critic-re-eval-btn"
             variant="ghost"
             size="sm"
@@ -241,6 +242,40 @@ export default function CriticPanel({
       {/* Main Content */}
       {!isEvaluating && evalReport && (
         <div className={`p-5 space-y-4 overflow-y-auto ${chapterComparison ? 'max-h-[27vh]' : 'max-h-[65vh]'}`}>
+          {evalReport.instructionHistoryIncomplete && <p className="text-xs text-stone-600 dark:text-stone-400">{t('instructionHistoryIncomplete')}</p>}
+          {!!evalReport.requirementFindings?.length && (
+            <section aria-label={t('requestAdherence')} className="space-y-2 text-xs">
+              <h4 className="font-semibold">{t('requestAdherence')}</h4>
+              {[...evalReport.requirementFindings].sort((left, right) =>
+                Number(left.status === 'met') - Number(right.status === 'met')).map(finding => (
+                <div key={finding.id} className={`rounded-lg border p-2 ${finding.status === 'met' ? '' : 'border-amber-400'}`}>
+                  <strong>{t(`requirement.${finding.status}`)}</strong>
+                  {finding.range && finding.range !== 'chapter' && <span className="ml-2 text-stone-500">{t('scopeOffsets', finding.range)}</span>}
+                  <blockquote className="my-1 border-l-2 pl-2">“{finding.quote}”</blockquote>
+                  {finding.detail && <p>{finding.detail}</p>}
+                  {finding.evidence && <blockquote className="mt-1 border-l-2 pl-2">“{finding.evidence}”</blockquote>}
+                  {finding.override && <p className="mt-1">{t('overriddenBy')} “{finding.override.quote}”</p>}
+                </div>
+              ))}
+            </section>
+          )}
+          {evalReport.planOverrides?.map(item => <p key={item.item} className="rounded-lg border p-2 text-xs">{item.item} · {t('overriddenBy')} “{item.quote}”<br />{item.detail}</p>)}
+          {!!evalReport.continuityIssues?.length && (
+            <div className="rounded-lg border border-rose-300 bg-rose-50 p-3 text-xs text-rose-900 dark:bg-rose-950/30 dark:text-rose-200">
+              <strong>{t('continuityGate')}</strong>
+              <ul className="mt-2 space-y-1 list-disc pl-4">{evalReport.continuityIssues.map((issue, index) => <li key={`${issue.code}-${index}`}>{issue.code === 'MISSING_CONTEXT' ? t('missingContext') : issue.detail}{issue.evidence ? `: ${issue.evidence}` : ''}</li>)}</ul>
+            </div>
+          )}
+          {evalReport.feedback && (
+            <div className="p-3.5 rounded-xl bg-stone-100/70 dark:bg-stone-800/60 border border-stone-200/50 dark:border-stone-700/50 text-xs">
+              <span className="font-semibold text-stone-800 dark:text-stone-200 block mb-1">
+                💬 {t('feedback')}
+              </span>
+              <p className="italic text-stone-600 dark:text-stone-400 leading-relaxed">
+                “{evalReport.feedback}”
+              </p>
+            </div>
+          )}
           {/* Score & Verdict Banner */}
           <div
             className={`p-4 rounded-xl border flex items-center justify-between gap-4 transition-colors ${
@@ -254,19 +289,19 @@ export default function CriticPanel({
                 {isPassing ? (
                   <>
                     <CheckCircle2 className="w-4 h-4 text-emerald-500" />
-                    <span className="text-emerald-700 dark:text-emerald-400">{t('passed', { score: finalScore })}</span>
+                    <span className="text-emerald-700 dark:text-emerald-400">{scorePending ? t('reviewPassed') : t('passed', { score: finalScore })}</span>
                   </>
                 ) : (
                   <>
                     <AlertTriangle className="w-4 h-4 text-rose-500" />
-                    <span className="text-rose-700 dark:text-rose-400">{isIncomplete ? t('incomplete') : rubricIncomplete ? t('partialScoring') : violations.length ? t('violations', { score: finalScore }) : t('reviewNeedsRevision', { score: finalScore })}</span>
+                    <span className="text-rose-700 dark:text-rose-400">{isIncomplete ? t('incomplete') : scorePending ? t('changesRequired') : violations.length ? t('violations', { score: finalScore }) : t('reviewNeedsRevision', { score: finalScore })}</span>
                   </>
                 )}
               </div>
               <p className="text-xs text-stone-600 dark:text-stone-400">
                 {isPassing
                   ? violations.length ? t('passedWithNotes', { count: violations.length }) : t('passedDescription')
-                  : isIncomplete ? evalReport.feedback : rubricIncomplete ? t('partialScoringDescription') : violations.length ? t('violationDescription', { count: violations.length }) : t('reviewNeedsRevisionDescription')}
+                  : isIncomplete ? t('reviewNeedsRevisionDescription') : scorePending ? t('partialScoringDescription') : violations.length ? t('violationDescription', { count: violations.length }) : t('reviewNeedsRevisionDescription')}
               </p>
             </div>
 
@@ -277,8 +312,8 @@ export default function CriticPanel({
                   isPassing ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'
                 }`}
               >
-                {isIncomplete || rubricIncomplete ? '—' : finalScore}
-                <span className="text-xs font-normal text-stone-400 ml-0.5">/100</span>
+                {scorePending || !literaryScores ? t('scorePending') : finalScore}
+                {!scorePending && literaryScores && <span className="text-xs font-normal text-stone-400 ml-0.5">/100</span>}
               </div>
             </div>
           </div>
@@ -338,7 +373,7 @@ export default function CriticPanel({
                   <div key={dimension} className="rounded-lg border border-stone-200 p-2 dark:border-stone-700">
                     <dt className="font-medium">{label}</dt>
                     <dd className="mt-1 space-y-1">
-                      <strong>{literaryScores[dimension]}/100</strong>
+                      <strong>{evalReport.pendingLiteraryDimensions?.includes(dimension) ? t('scorePending') : `${literaryScores[dimension]}/100`}</strong>
                       {evidence && <>
                         <blockquote className="border-l-2 border-stone-300 pl-2 dark:border-stone-600">“{evidence.quote}”</blockquote>
                         <p>{evidence.detail}</p>
@@ -386,12 +421,7 @@ export default function CriticPanel({
                 ))}
             </section>
           )}
-          {!!evalReport.continuityIssues?.length && (
-            <div className="rounded-lg border border-rose-300 bg-rose-50 p-3 text-xs text-rose-900 dark:bg-rose-950/30 dark:text-rose-200">
-              <strong>{t('continuityGate')}</strong>
-              <ul className="mt-2 space-y-1 list-disc pl-4">{evalReport.continuityIssues.map((issue, index) => <li key={`${issue.code}-${index}`}>{issue.code === 'MISSING_CONTEXT' ? t('missingContext') : issue.detail}{issue.evidence ? `: ${issue.evidence}` : ''}</li>)}</ul>
-            </div>
-          )}
+
           {evalReport.planEvidence && (
             <div className="rounded-lg border border-emerald-300 bg-emerald-50 p-3 text-xs text-emerald-950 dark:border-emerald-900 dark:bg-emerald-950/30 dark:text-emerald-100">
               <strong>{t('planEvidence')}</strong>
@@ -437,16 +467,7 @@ export default function CriticPanel({
           )}
 
           {/* Editor General Feedback Quote */}
-          {evalReport.feedback && (
-            <div className="p-3.5 rounded-xl bg-stone-100/70 dark:bg-stone-800/60 border border-stone-200/50 dark:border-stone-700/50 text-xs">
-              <span className="font-semibold text-stone-800 dark:text-stone-200 block mb-1">
-                💬 {t('feedback')}
-              </span>
-              <p className="italic text-stone-600 dark:text-stone-400 leading-relaxed">
-                “{evalReport.feedback}”
-              </p>
-            </div>
-          )}
+
 
           {/* Collapsible Passed Rules */}
           {passings.length > 0 && (
