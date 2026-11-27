@@ -257,7 +257,9 @@ export async function getCommittedChapter(storyId: string, segmentId: string, ex
 
 const adoptionSchema = z.object({ paragraph: z.number().int().positive(), quote: z.string().trim().min(1).max(3000) })
 
-export async function replaceSavedSegment(storyId: string, segmentId: string, expectedContent: string, newContent: string, adoption?: z.infer<typeof adoptionSchema>) {
+const selectionPatchSchema = z.object({ prefix: z.string().max(50000), suffix: z.string().max(50000) })
+
+export async function replaceSavedSegment(storyId: string, segmentId: string, expectedContent: string, newContent: string, adoption?: z.infer<typeof adoptionSchema>, selectionPatch?: z.infer<typeof selectionPatchSchema>) {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) throw new Error('SAVE_PERMISSION_DENIED')
@@ -265,6 +267,8 @@ export async function replaceSavedSegment(storyId: string, segmentId: string, ex
     || !expectedContent || expectedContent.length > 50000 || !newContent.trim() || newContent.length > 50000) {
     throw new Error('INVALID_SEGMENT')
   }
+  const patch = selectionPatchSchema.optional().safeParse(selectionPatch)
+  if (!patch.success || (patch.data && adoption !== undefined)) throw new Error('INVALID_SEGMENT')
   // The archive trigger is installed with this table. Refuse application writes
   // when the migration is unavailable instead of saving without a recoverable copy.
   const { error: archiveError } = await supabase.from('story_segment_versions').select('id').limit(0)
@@ -307,6 +311,7 @@ export async function replaceSavedSegment(storyId: string, segmentId: string, ex
   const { data, error } = await supabase.rpc('replace_story_segment', {
     p_story_id: storyId, p_segment_id: segmentId,
     p_expected_content: expectedContent, p_new_content: newContent,
+    ...(patch.data && { p_selection_prefix: patch.data.prefix, p_selection_suffix: patch.data.suffix }),
   }).single()
   if (error || !data) {
     console.error('[chapter.selection-rewrite.save]', { code: error?.code, message: error?.message || 'no row returned' })
@@ -323,12 +328,12 @@ export async function replaceSavedSegment(storyId: string, segmentId: string, ex
 
 // Expected write failures must cross the Server Action boundary as data.
 // Next.js intentionally redacts thrown error messages in production.
-export async function tryReplaceSavedSegment(storyId: string, segmentId: string, expectedContent: string, newContent: string, adoption?: z.infer<typeof adoptionSchema>): Promise<
+export async function tryReplaceSavedSegment(storyId: string, segmentId: string, expectedContent: string, newContent: string, adoption?: z.infer<typeof adoptionSchema>, selectionPatch?: z.infer<typeof selectionPatchSchema>): Promise<
   { ok: true; segment: { id: string; content: string; sequence: number } } |
   { ok: false; error: SavedSegmentErrorCode }
 > {
   try {
-    return { ok: true, segment: await replaceSavedSegment(storyId, segmentId, expectedContent, newContent, adoption) }
+    return { ok: true, segment: await replaceSavedSegment(storyId, segmentId, expectedContent, newContent, adoption, selectionPatch) }
   } catch (error) {
     const code = error instanceof Error ? error.message : ''
     return { ok: false, error: savedSegmentErrorCodes.includes(code as SavedSegmentErrorCode) ? code as SavedSegmentErrorCode : 'SAVE_WRITE_FAILED' }

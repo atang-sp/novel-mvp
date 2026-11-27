@@ -45,6 +45,7 @@ const migrations = [
   '20261120000000_allow_edits_during_memory_rebuild.sql',
   '20261120001000_story_review_preferences.sql',
   '20261121000000_advanced_story_continuity.sql',
+  '20261128000000_adopt_selection_rewrite.sql',
 ]
 ;(async () => {
   const pg = await PGlite.create({ extensions: { pgcrypto, pgtap } })
@@ -375,6 +376,24 @@ const migrations = [
     await pg.exec('set role authenticated')
     const replaced = await pg.query('select * from public.replace_story_segment($1,$2,$3,$4)', [importedId, segment.id, segment.content, `  ${revised}  `])
     assert.equal(replaced.rows[0].updated_content, revised)
+    const prefix = revised.slice(0, -'这是一句局部修改。'.length)
+    const selectionRevision = prefix + '这是作者采纳的局部改写。  '
+    const selectionArgs = [importedId, segment.id, revised, selectionRevision, prefix, '']
+    await rejects('select * from public.replace_story_segment($1,$2,$3,$4)', selectionArgs.slice(0, 4), /review required/)
+    await rejects('select * from public.replace_story_segment($1,$2,$3,$4,$5,$6)',
+      [importedId, segment.id, revised, selectionRevision, revised, ''], /invalid selection patch/)
+    for (const invalidReplacement of ['  \t', '字'.repeat(4001)]) {
+      await rejects('select * from public.replace_story_segment($1,$2,$3,$4,$5,$6)',
+        [importedId, segment.id, revised, prefix + invalidReplacement, prefix, ''], /invalid selection patch/)
+    }
+    const adopted = await pg.query('select * from public.replace_story_segment($1,$2,$3,$4,$5,$6)', selectionArgs)
+    assert.equal(adopted.rows[0].updated_content, selectionRevision)
+    await rejects('select * from public.replace_story_segment($1,$2,$3,$4,$5,$6)', selectionArgs, /chapter changed/)
+    const exact = await pg.query('select * from public.replace_story_segment($1,$2,$3,$4,$5,$6)',
+      [importedId, segment.id, selectionRevision, prefix + '这是第二次局部改写。  ', prefix, '  '])
+    assert.equal(exact.rows[0].updated_content, prefix + '这是第二次局部改写。  ')
+    const archived = await pg.query('select content from public.story_segment_versions where segment_id=$1', [segment.id])
+    assert.ok(archived.rows.some(row => row.content === revised))
     const edited = (await pg.query('select is_public,last_memory_sequence from public.stories where id=$1', [importedId])).rows[0]
     assert.equal(edited.is_public, false)
     assert.equal(edited.last_memory_sequence, 0)
@@ -383,7 +402,7 @@ const migrations = [
     const retainedSnapshots = (await pg.query('select count(*) as total from public.serial_state_snapshots where story_id=$1', [importedId])).rows[0]
     assert.equal(Number(pending.total), 5)
     assert.equal(Number(retainedSnapshots.total), 1)
-    console.log('RUNTIME reviewed saved edit stores exact reviewed bytes, hides sharing, and queues five memory rebuilds')
+    console.log('RUNTIME reviewed and local saved edits preserve exact text, archive old versions, hide sharing, and queue five memory rebuilds')
     await pg.query("select set_config('request.jwt.claims', '{\"role\":\"service_role\"}', false)")
     const loreSnapshots = structuredClone(snapshots)
     loreSnapshots[1].characters = [{ id: 'prior-character', name: '前章角色', aliases: ['旧名'], role: '调查员', evidence: { chapter: 1, quote: '前章角色找到了证据' } }]

@@ -936,6 +936,35 @@ if (fs.existsSync(localLib)) {
     assert.equal(reviewPreferencesVersion, 2);
     await preferencesPage.close();
 
+    const staleRewritePage = await browser.newPage();
+    staleRewritePage.on('pageerror', error => errors.push(error.stack || error.message));
+    let requestStarted, releaseRewrite;
+    const rewriteStarted = new Promise(resolve => { requestStarted = resolve; });
+    const delayedRewrite = new Promise(resolve => { releaseRewrite = resolve; });
+    await staleRewritePage.route('**/api/rewrite-selection', async route => {
+      requestStarted();
+      await delayedRewrite;
+      await route.fulfill({ json: { replacement: '这是旧章节的改写。' } }).catch(() => {});
+    });
+    await staleRewritePage.goto(fixtureUrl + '?chapter=1');
+    await staleRewritePage.locator('article .prose p').first().evaluate(paragraph => {
+      const range = document.createRange();
+      range.selectNodeContents(paragraph);
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      document.dispatchEvent(new Event('selectionchange'));
+    });
+    await staleRewritePage.locator('#revision-instruction').fill('缩短正文');
+    await staleRewritePage.getByRole('button', { name: '修订选中片段' }).click();
+    await rewriteStarted;
+    await staleRewritePage.locator('#chapter-select').selectOption('two');
+    releaseRewrite();
+    await staleRewritePage.getByRole('button', { name: '修订整章' }).locator(':scope:enabled').waitFor();
+    assert.equal(await staleRewritePage.getByRole('region', { name: '局部改写预览' }).count(), 0);
+    assert.match(await staleRewritePage.locator('article').innerText(), /第二章正文/);
+    await staleRewritePage.close();
+
     const revisionPage = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
     revisionPage.on('pageerror', error => errors.push(error.stack || error.message));
     const originalRevisionDraft = '医生在病历中记录了排便情况，也记下了每天排尿的次数。';
@@ -980,7 +1009,7 @@ if (fs.existsSync(localLib)) {
     await reviseChapter.click();
     await revisionPage.getByRole('alert').filter({ hasText: '模型返回的内容与原文相同' }).waitFor();
     await reviseChapter.click();
-    const revisionPreview = revisionPage.getByRole('region', { name: '局部改写预览' });
+    const revisionPreview = revisionPage.getByRole('region', { name: '整章修订预览' });
     const applyRevision = revisionPreview.getByRole('button', { name: '替换选中内容' });
     const reviewRevision = revisionPreview.getByRole('button', { name: '评审修订稿' });
     const inlineDiff = revisionPreview.locator('div:has(> ins):has(> del)');
