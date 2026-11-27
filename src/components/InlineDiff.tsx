@@ -13,7 +13,7 @@ const THEME_STYLES = {
 
 const CONTEXT_LIMIT = 120
 
-function collapseUnchanged(changes: ChangeObject[]): (ChangeObject | { collapsed: true; value: string })[] {
+function collapseUnchanged(changes: ChangeObject<string>[]): (ChangeObject<string> | { collapsed: true; value: string })[] {
   return changes.map(change => {
     if (change.added || change.removed || change.value.length <= CONTEXT_LIMIT * 2 + 20) return change
     return { collapsed: true as const, value: change.value.slice(0, CONTEXT_LIMIT) + '\n…\n' + change.value.slice(-CONTEXT_LIMIT) }
