@@ -982,7 +982,8 @@ if (fs.existsSync(localLib)) {
     const revisionPreview = revisionPage.getByRole('region', { name: '局部改写预览' });
     const applyRevision = revisionPreview.getByRole('button', { name: '替换选中内容' });
     const reviewRevision = revisionPreview.getByRole('button', { name: '评审修订稿' });
-    await revisionPreview.getByText(rejectedDraft).waitFor();
+    // Inline diff interleaves removals and additions, so assert on distinctive fragments.
+    await revisionPreview.getByText('解几次小手').waitFor();
     assert.equal(await applyRevision.isDisabled(), true);
     await reviewRevision.click();
     await revisionPreview.getByText('评审未完成，请重试。').waitFor();
@@ -993,7 +994,7 @@ if (fs.existsSync(localLib)) {
     assert.equal(await revisionPage.locator('article').getByText(originalRevisionDraft).count(), 1);
     await revisionPreview.getByRole('button', { name: '调整要求并重新生成' }).click();
     await reviseChapter.click();
-    await revisionPreview.getByText(revisedDraft).waitFor();
+    await revisionPreview.getByText('下次带来排便记录').waitFor();
     await reviewRevision.click();
     await revisionPreview.getByText('评审已确认本次修改要求已落实。').waitFor();
     await applyRevision.click();
