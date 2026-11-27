@@ -140,8 +140,11 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const [isGenerating, setIsGenerating] = useState(false)
   const [currentStage, setCurrentStage] = useState<1 | 2 | 3 | null>(null)
   const [editSelection, setEditSelection] = useState<EditSelection | null>(null)
-  const [rewritePreview, setRewritePreview] = useState<{ selection: EditSelection; replacement: string; instruction: string; review?: EvalResult; historicalScore?: number } | null>(null)
+  const [rewritePreview, setRewritePreview] = useState<{ selection: EditSelection; replacement: string; instruction: string; wholeChapter: boolean; review?: EvalResult; historicalScore?: number } | null>(null)
   const [revisionInstruction, setRevisionInstruction] = useState('')
+  const rewriteRequest = useRef<AbortController | null>(null)
+  const rewritePreviewRef = useRef<HTMLElement | null>(null)
+  const returnToRevisionInstruction = useRef(false)
   const [versions, setVersions] = useState<{ id: string; content: string; created_at: string }[] | null>(null)
   useEffect(() => { setVersions(null) }, [selectedId])
   const [diagnosis, setDiagnosis] = useState<Awaited<ReturnType<typeof getSeriesDiagnosis>> | null>(null)
@@ -1598,7 +1601,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     if (selectedChapter?.content) {
       const selection = { text: visibleText, source: visibleText, span: { start: 0, end: visibleText.length }, segmentId: selectedChapter.id,
         draftId: null, draftVersion: 0, x: 0, y: 0 }
-      setRewritePreview({ selection, replacement: chapterBest.content, instruction: '', historicalScore: chapterBest.score })
+      setRewritePreview({ selection, replacement: chapterBest.content, instruction: '', wholeChapter: true, historicalScore: chapterBest.score })
       setRewriteError('')
       setIsCriticOpen(false)
       return
@@ -1701,7 +1704,22 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     setParagraphAssessment(null)
     setParagraphCandidate(null)
     setParagraphInstruction('')
+    return () => rewriteRequest.current?.abort()
   }, [selectedId, draft?.id])
+
+  const hasRewritePreview = rewritePreview !== null
+  useEffect(() => {
+    if (hasRewritePreview) {
+      rewritePreviewRef.current?.focus()
+    } else if (returnToRevisionInstruction.current) {
+      returnToRevisionInstruction.current = false
+      document.getElementById('revision-instruction')?.focus()
+    }
+  }, [hasRewritePreview])
+
+  const isCurrentDraftSelection = (selection: EditSelection) =>
+    !!selection.draftId && liveDraft.current?.id === selection.draftId &&
+    liveDraft.current.content === selection.source && draftVersion.current === selection.draftVersion
 
   const captureSelection = useCallback(() => {
     if (busy || rewriteBusy || rewritePreview) return
@@ -1738,16 +1756,25 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const startSelectionRewrite = async (mode: RewriteMode, wholeChapter = false) => {
     const selection = wholeChapter && (selectedChapter || draft) ? { text: visibleText, source: visibleText, span: { start: 0, end: visibleText.length }, segmentId: selectedChapter?.id || null, draftId: selectedChapter ? null : draft?.id || null, draftVersion: draftVersion.current, x: 0, y: 0 } : editSelection
     if (!selection?.span || rewriteBusy || (mode === 'custom' && !revisionInstruction.trim())) return
+    if (selection.segmentId
+      ? selectedChapter?.id !== selection.segmentId || selectedChapter.content !== selection.source
+      : !isCurrentDraftSelection(selection)) {
+      setEditSelection(null)
+      setRewriteError(t('sourceChanged'))
+      return
+    }
+    const controller = new AbortController()
+    rewriteRequest.current = controller
+    const timeout = AbortSignal.timeout(wholeChapter ? 130000 : 65000)
     setRewriteBusy(true)
     setRewritePreview(null)
     setRewriteError('')
-    setRewriteStatus(wholeChapter ? t('revisionGenerating') : '')
-    const signal = wholeChapter && typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(130000) : undefined
+    setRewriteStatus(t(wholeChapter ? 'revisionGenerating' : 'selectionRewriteGenerating'))
     try {
       const response = await fetch(wholeChapter ? '/api/refine' : '/api/rewrite-selection', {
         method: 'POST',
         headers: wholeChapter ? { 'Content-Type': 'application/json', 'X-Refine-Keepalive': '1' } : { 'Content-Type': 'application/json' },
-        signal,
+        signal: AbortSignal.any([controller.signal, timeout]),
         body: JSON.stringify(wholeChapter ? {
           storyId, sequence: selectedChapter?.sequence || draft?.sequence, replacementSegmentId: selection.segmentId || undefined, scope: 'chapter',
           originalText: selection.source, feedback: '无额外质检建议',
@@ -1761,6 +1788,12 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       })
       const result = (response.ok ? await response.json() : await response.json().catch(() => null)) as
         { replacement?: string; content?: string; error?: string } | null
+      if (controller.signal.aborted) return
+      if (!selection.segmentId && !isCurrentDraftSelection(selection)) {
+        setEditSelection(null)
+        setRewriteError(t('sourceChanged'))
+        return
+      }
       if (!response.ok || result?.error) {
         setRewriteError(response.status === 429 ? t('rewriteRateLimit')
           : response.status === 401 ? t('evaluateSessionExpired')
@@ -1771,12 +1804,19 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       }
       const replacement = (result?.replacement || result?.content)?.trim()
       if (!replacement) { setRewriteError(t('rewriteEmpty')); return }
-      setRewritePreview({ selection, replacement, instruction: revisionInstruction.trim() })
+      if (replacement === selection.source.slice(selection.span.start, selection.span.end)) {
+        setRewriteError(t('revisionNoChange'))
+        return
+      }
+      setRewritePreview({ selection, replacement, instruction: revisionInstruction.trim(), wholeChapter })
       setEditSelection(null)
       window.getSelection()?.removeAllRanges()
     } catch {
-      setRewriteError(wholeChapter ? t(signal?.aborted ? 'revisionTimedOut' : 'revisionConnectionLost') : t('rewriteFailed'))
+      if (!controller.signal.aborted) {
+        setRewriteError(wholeChapter ? t(timeout.aborted ? 'revisionTimedOut' : 'revisionConnectionLost') : t('rewriteFailed'))
+      }
     } finally {
+      rewriteRequest.current = null
       setRewriteBusy(false)
       setRewriteStatus('')
     }
@@ -1784,57 +1824,66 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
 
   const reviewRewrite = async () => {
     const preview = rewritePreview
-    if (!preview || rewriteBusy || refinementController.current) return
+    if (!preview?.wholeChapter || rewriteBusy || refinementController.current) return
     const { selection, instruction, replacement } = preview
     const { span } = selection
     const chapter = selection.segmentId ? selectedChapter : draft
     if (!span || !chapter || chapter.id !== (selection.segmentId || selection.draftId)) return
+    const controller = new AbortController()
+    rewriteRequest.current = controller
     setRewriteBusy(true)
     setRewriteError('')
     try {
       const updated = replaceSourceSpan(selection.source, span, replacement)
-      const wholeChapter = span.start === 0 && span.end === selection.source.length
-      const selectedOriginal = wholeChapter ? '' : selection.source.slice(span.start, span.end)
       const response = await fetch('/api/evaluate', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        signal: AbortSignal.timeout(250000),
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(250000)]),
         body: JSON.stringify({ storyId, locale, sequence: chapter.sequence, text: updated, instruction,
           ...(selection.segmentId ? { replacementSegmentId: selection.segmentId } : { revisionOriginal: selection.source }),
-          revisionScope: wholeChapter ? 'chapter' : 'selection',
-          revisionSelection: selectedOriginal && selectedOriginal.length <= 2000 ? selectedOriginal : undefined,
+          revisionScope: 'chapter',
         }),
       })
       if (!response.ok) throw new Error(t('reviewFailed'))
       const review = await response.json() as EvalResult
+      if (controller.signal.aborted) return
       syncReviewPreferencesVersion(review.reviewPreferencesVersion)
       if (review.reviewPreferencesVersion !== undefined && review.reviewPreferencesVersion !== reviewPreferencesVersionRef.current) return
       setRewritePreview(current => current === preview ? { ...current, review } : current)
-    } catch { setRewriteError(t('reviewFailed')) } finally { setRewriteBusy(false) }
+    } catch {
+      if (!controller.signal.aborted) setRewriteError(t('reviewFailed'))
+    } finally {
+      rewriteRequest.current = null
+      setRewriteBusy(false)
+    }
   }
 
   const canApplyRewrite = !!rewritePreview &&
-    (!rewritePreview.instruction || rewritePreview.review?.requestAdherence?.followed === true) &&
-    (!rewritePreview.selection.segmentId || (rewritePreview.review?.reviewStatus === 'complete' && !rewritePreview.review.needsRevision))
+    (!rewritePreview.wholeChapter || (
+      (!rewritePreview.instruction || rewritePreview.review?.requestAdherence?.followed === true) &&
+      (!rewritePreview.selection.segmentId || (rewritePreview.review?.reviewStatus === 'complete' && !rewritePreview.review.needsRevision))))
 
   const applySelectionRewrite = async () => {
     if (!rewritePreview || !canApplyRewrite || refinementController.current || rewriteBusy) return
     const { selection, replacement } = rewritePreview
     if (!selection.span) return
-    const currentSource = selection.segmentId ? selectedChapter?.content : draftText
-    const currentId = selection.segmentId ? selectedChapter?.id : draft?.id
-    if (currentSource !== selection.source || currentId !== (selection.segmentId || selection.draftId) ||
-      (!selection.segmentId && draftVersion.current !== selection.draftVersion)) {
+    if (selection.segmentId
+      ? selectedChapter?.id !== selection.segmentId || selectedChapter.content !== selection.source
+      : !isCurrentDraftSelection(selection)) {
       setRewriteError(t('sourceChanged'))
       setRewritePreview(null)
       return
     }
     const updated = replaceSourceSpan(selection.source, selection.span, replacement)
     if (!updated.trim() || updated.length > 50000) { setRewriteError(t('rewriteTooLong')); return }
+    const reviewEpoch = evaluationRequestId.current
     setRewriteBusy(true)
     setRewriteError('')
     try {
       if (selection.segmentId) {
-        if (!rewritePreview.review || rewritePreview.review.reviewStatus !== 'complete' || rewritePreview.review.needsRevision) throw new Error(t('reviewNotPassed'))
-        const result = await tryReplaceSavedSegment(storyId, selection.segmentId, selection.source, updated)
+        const result = await tryReplaceSavedSegment(storyId, selection.segmentId, selection.source, updated, undefined,
+          rewritePreview.wholeChapter ? undefined : {
+            prefix: selection.source.slice(0, selection.span.start),
+            suffix: selection.source.slice(selection.span.end),
+          })
         if (!result.ok) throw new Error(t(result.error === 'SOURCE_CHANGED' ? 'sourceChanged'
           : result.error === 'REVIEW_REQUIRED' ? 'reviewRequired'
           : result.error === 'CONTINUITY_CONTEXT_PENDING' ? 'contextPending'
@@ -1842,10 +1891,13 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
           : result.error === 'VERSION_ARCHIVE_UNAVAILABLE' ? 'versionArchiveUnavailable' : 'suggestionSaveFailed'))
         const saved = result.segment
         setSegments(previous => previous.map(segment => segment.id === saved.id ? { ...segment, content: saved.content } : segment))
-        setEvalResult(rewritePreview.review)
-        setEvaluatedContent(saved.content.trim())
-        setEvaluatedSourceId(saved.id)
-        updateCriticHistory(saved.id, history => recordChapterReview(history, saved.content, rewritePreview.review!))
+        const review = rewritePreview.review
+        if (reviewEpoch === evaluationRequestId.current) {
+          setEvalResult(review ?? null)
+          setEvaluatedContent(review ? saved.content.trim() : null)
+          setEvaluatedSourceId(review ? saved.id : null)
+        }
+        if (review) updateCriticHistory(saved.id, history => recordChapterReview(history, saved.content, review))
         setIsPublic(false)
         setDiagnosis(null)
         // Editing a saved chapter rewinds and rebuilds this and all later memory.
@@ -2218,19 +2270,19 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         {versions && <div><h3>{t('versionHistory')}</h3>{versions.map(version => <div key={version.id} className="my-2 rounded border p-2">
           <p>{new Date(version.created_at).toLocaleString(locale)}</p>
           <Button type="button" variant="outline" onClick={() => {
-            setRewritePreview({ selection: { text: selectedChapter.content, source: selectedChapter.content, span: { start: 0, end: selectedChapter.content.length }, segmentId: selectedChapter.id, draftId: null, draftVersion: 0, x: 0, y: 0 }, replacement: version.content, instruction: '' })
+            setRewritePreview({ selection: { text: selectedChapter.content, source: selectedChapter.content, span: { start: 0, end: selectedChapter.content.length }, segmentId: selectedChapter.id, draftId: null, draftVersion: 0, x: 0, y: 0 }, replacement: version.content, instruction: '', wholeChapter: true })
             setVersions(null)
           }}>{t('useVersion')}</Button>
         </div>)}</div>}
       </section>}
       {rewriteStatus && <p role="status" className="text-sm text-emerald-700">{rewriteStatus}</p>}
       {rewriteError && <p role="alert" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">{rewriteError}</p>}
-      {rewritePreview && <section aria-label={t('rewritePreview')} className="space-y-3 rounded-xl border border-amber-200 bg-amber-50 p-4">
-        <h3 className="text-sm font-semibold text-amber-950">{t('rewritePreview')}</h3>
+      {rewritePreview && <section ref={rewritePreviewRef} tabIndex={-1} aria-label={t(rewritePreview.wholeChapter ? 'chapterRevisionPreview' : 'rewritePreview')} className="space-y-3 rounded-xl border border-amber-200 bg-amber-50 p-4">
+        <h3 className="text-sm font-semibold text-amber-950">{t(rewritePreview.wholeChapter ? 'chapterRevisionPreview' : 'rewritePreview')}</h3>
         <div className="max-h-[50vh] overflow-y-auto rounded-lg bg-white p-3">
           <InlineDiff before={rewritePreview.selection.text} after={rewritePreview.replacement} theme="paper" />
         </div>
-        {(rewritePreview.selection.segmentId || rewritePreview.instruction) && <div className="space-y-2 text-sm">
+        {rewritePreview.wholeChapter && <div className="space-y-2 text-sm">
           {rewritePreview.historicalScore !== undefined && <p>{tCritic('bestScore', { score: rewritePreview.historicalScore })} · {tCritic('historicalScore')}</p>}
           <p>{!rewritePreview.review ? t('revisionReviewPending')
             : rewritePreview.instruction && !rewritePreview.review.requestAdherence ? t('revisionReviewIncomplete')
@@ -2244,12 +2296,16 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
             {(rewritePreview.review.continuityIssues || []).map((issue, index) => <p key={`c${index}`}>{issue.detail} {issue.evidence}</p>)}
             {(rewritePreview.review.paragraphComments || []).map((comment, index) => <p key={`p${index}`}>P{comment.paragraph} “{comment.quote}” — {comment.issue} {comment.suggestion}</p>)}
           </div>}
-          {selectedChapter && selectedChapter.sequence < latestSequence && <p>{t('revisionImpact', { first: selectedChapter.sequence + 1, last: latestSequence })}</p>}
           <Button type="button" variant="outline" disabled={rewriteBusy} onClick={() => void reviewRewrite()}>{t('reviewRevision')}</Button>
         </div>}
-        <div className="flex gap-2">
-          <Button type="button" disabled={rewriteBusy || !canApplyRewrite} onClick={() => void applySelectionRewrite()}>{rewriteBusy ? t('replacing') : t('replaceSelection')}</Button>
-          <Button type="button" variant="outline" disabled={rewriteBusy} onClick={() => { setEditSelection(rewritePreview.selection); setRewritePreview(null) }}>{t('continueRevision')}</Button>
+        {selectedChapter && selectedChapter.sequence < latestSequence && <p className="text-sm">{t('revisionImpact', { first: selectedChapter.sequence + 1, last: latestSequence })}</p>}
+        <div className="flex flex-wrap gap-2">
+          <Button type="button" disabled={rewriteBusy || !canApplyRewrite} onClick={() => void applySelectionRewrite()}>{rewriteBusy ? t('replacing') : t(rewritePreview.wholeChapter ? 'replaceSelection' : 'adoptSelection')}</Button>
+          <Button type="button" variant="outline" disabled={rewriteBusy} onClick={() => {
+            returnToRevisionInstruction.current = true
+            setEditSelection(rewritePreview.wholeChapter ? null : rewritePreview.selection)
+            setRewritePreview(null)
+          }}>{t(rewritePreview.wholeChapter ? 'continueRevision' : 'adjustSelectionInstructions')}</Button>
           <Button type="button" variant="outline" disabled={rewriteBusy} onClick={() => setRewritePreview(null)}>{t('cancel')}</Button>
         </div>
       </section>}

@@ -73,6 +73,7 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
   const requests = []
   const chapterRequests = []
   const rewriteModes = []
+  let reviewRequests = 0
   let stageTwoAttempts = 0
   let echoStageThreeAttempts = 0
   let suggestionCalls = 0
@@ -123,6 +124,7 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
     if (req.url === '/api/suggest-plot') { suggestionCalls++; res.setHeader('Content-Type', 'application/json'); if (suggestionMode === 'failed') { res.writeHead(503); res.end('{\"status\":\"failed\"}'); } else if (suggestionCalls === 1) { res.writeHead(202); res.end('{\"status\":\"generating\"}'); } else res.end('{\"status\":\"complete\",\"suggestions\":[\"下一步核对证据\",\"询问负责人\",\"追查回执\"]}'); return }
     if (req.url.startsWith('/api/memory?')) { res.setHeader('Content-Type', 'application/json'); res.end('{"status":"complete"}'); return }
     if (req.url === '/api/evaluate') {
+      reviewRequests++
       let body = ''; for await (const chunk of req) body += chunk
       res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify({ final_score: 90, base_score: 100, evaluations: [], feedback: '通过', reviewStatus: 'complete', needsRevision: false, saveReviewReady: JSON.parse(body).purpose === 'save' }))
       return
@@ -149,7 +151,7 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
       document.dispatchEvent(new Event('selectionchange'))
     })
     await page.getByRole('button', { name: '补充感官细节', exact: true }).click()
-    await page.getByRole('button', { name: '替换选中内容' }).click()
+    await page.getByRole('button', { name: '采纳并替换' }).click()
     await page.waitForFunction(() => (localStorage.getItem('novel-draft:00000000-0000-4000-8000-000000000001') || '').includes('sensory1改写后的动作。'))
     await page.reload()
     await page.getByRole('button', { name: '继续当前阶段' }).first().click()
@@ -207,17 +209,55 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
       })
       await page.getByRole('toolbar', { name: '划线改写工具栏' }).waitFor()
       await page.getByRole('button', { name: label, exact: true }).click()
-      await page.getByRole('region', { name: '局部改写预览' }).waitFor()
-      const beforeReview = await page.evaluate(() => JSON.parse(localStorage.getItem('savedChapter')).content)
-      assert.equal(await page.getByRole('button', { name: '替换选中内容' }).isDisabled(), true)
-      await page.getByRole('button', { name: '评审修订稿' }).click()
-      await page.getByText('评审已完成，符合当前保存门禁。').waitFor()
-      assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('savedChapter')).content), beforeReview)
-      await page.getByRole('button', { name: '替换选中内容' }).click()
+      const preview = page.getByRole('region', { name: '局部改写预览' })
+      await preview.waitFor()
+      const beforeApply = await page.evaluate(() => JSON.parse(localStorage.getItem('savedChapter')).content)
+      const beforeReviewRequests = reviewRequests
+      assert.equal(await preview.getByRole('button', { name: '评审修订稿' }).count(), 0)
+      assert.equal(await preview.getByRole('button', { name: '采纳并替换' }).isEnabled(), true)
+      assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('savedChapter')).content), beforeApply)
+      await preview.getByRole('button', { name: '采纳并替换' }).click()
       await page.getByText('选中片段已替换。').waitFor()
+      assert.equal(reviewRequests, beforeReviewRequests)
       assert.match(await page.evaluate(() => JSON.parse(localStorage.getItem('savedChapter')).content), new RegExp(`${mode}${rewriteModes.length}改写后的动作`))
     }
     assert.deepEqual(rewriteModes, ['sensory', 'pressure', 'sensory', 'show'])
+
+    let customAttempts = 0
+    const beforeCustomReviews = reviewRequests
+    await page.route('**/api/rewrite-selection', route => {
+      const { mode, instruction, selectedText } = route.request().postDataJSON()
+      assert.equal(mode, 'custom')
+      assert.equal(instruction, customAttempts < 2 ? '把句子写得简洁些' : '保留动作，缩短句子')
+      return route.fulfill({ json: { replacement: customAttempts++ === 0 ? selectedText : '核对完毕。' } })
+    })
+    await page.locator('article .prose p').first().evaluate(paragraph => {
+      const range = document.createRange()
+      range.selectNodeContents(paragraph)
+      const selection = window.getSelection()
+      selection.removeAllRanges()
+      selection.addRange(range)
+      document.dispatchEvent(new Event('selectionchange'))
+    })
+    const revisionField = page.locator('#revision-instruction')
+    const reviseSelection = page.getByRole('button', { name: '修订选中片段' })
+    const selectionPreview = page.getByRole('region', { name: '局部改写预览' })
+    await revisionField.fill('把句子写得简洁些')
+    await reviseSelection.click()
+    await page.getByRole('alert').filter({ hasText: '模型返回的内容与原文相同' }).waitFor()
+    assert.equal(await selectionPreview.count(), 0)
+    await reviseSelection.click()
+    await selectionPreview.waitFor()
+    await selectionPreview.locator(':scope:focus').waitFor()
+    await selectionPreview.getByRole('button', { name: '返回调整要求' }).click()
+    await page.locator('#revision-instruction:focus').waitFor()
+    assert.equal(await revisionField.inputValue(), '把句子写得简洁些')
+    await revisionField.fill('保留动作，缩短句子')
+    await reviseSelection.click()
+    await selectionPreview.getByRole('button', { name: '采纳并替换' }).click()
+    await page.getByText('选中片段已替换。').waitFor()
+    assert.equal(reviewRequests, beforeCustomReviews)
+    assert.equal(await page.locator('article .prose p').first().innerText(), '核对完毕。')
 
     const echoContext = await browser.newContext()
     const earlyStage = '早先完成的阶段。\n\n'
