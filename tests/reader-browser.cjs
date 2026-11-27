@@ -941,6 +941,7 @@ if (fs.existsSync(localLib)) {
     const originalRevisionDraft = '医生在病历中记录了排便情况，也记下了每天排尿的次数。';
     const rejectedDraft = '医生详细记录了排便情况，也问她一天解几次小手。';
     const revisedDraft = '医生详细记录了排便情况，并让她下次带来排便记录。';
+    const extensivelyRevisedDraft = '新段落。'.repeat(1000);
     await revisionPage.addInitScript(content => localStorage.setItem('novel-draft:00000000-0000-4000-8000-000000000001', JSON.stringify({
       id: '00000000-0000-4000-8000-000000000003', sequence: 3, content, prompt: '', deviceId: 'revision-test', cloudRevision: 0, localDirty: true,
     })), originalRevisionDraft);
@@ -949,11 +950,11 @@ if (fs.existsSync(localLib)) {
     await revisionPage.route('**/api/refine', async route => {
       assert.equal(route.request().headers()['x-refine-keepalive'], '1');
       const body = route.request().postDataJSON();
-      assert.equal(body.originalText, originalRevisionDraft);
+      assert.equal(body.originalText, revisionAttempts === 4 ? revisedDraft : originalRevisionDraft);
       assert.equal(body.revisionInstruction, instruction);
       if (++revisionAttempts === 1) return route.abort('connectionreset');
       if (revisionAttempts === 2) return route.fulfill({ body: '\n{"error":"NO_CHANGE"}', contentType: 'application/json' });
-      const content = revisionAttempts === 3 ? rejectedDraft : revisedDraft;
+      const content = revisionAttempts === 3 ? rejectedDraft : revisionAttempts === 4 ? revisedDraft : extensivelyRevisedDraft;
       return route.fulfill({ body: '\n\n' + JSON.stringify({ content }), contentType: 'application/json' });
     });
     let reviewAttempts = 0;
@@ -999,6 +1000,11 @@ if (fs.existsSync(localLib)) {
     await revisionPreview.getByText('评审已确认本次修改要求已落实。').waitFor();
     await applyRevision.click();
     await revisionPage.locator('article').getByText(revisedDraft).waitFor();
+    await revisionField.fill(instruction);
+    await reviseChapter.click();
+    await revisionPreview.locator('ins').waitFor();
+    assert.equal(await revisionPreview.locator('del').textContent(), revisedDraft);
+    assert.equal(await revisionPreview.locator('ins').textContent(), extensivelyRevisedDraft);
     await revisionPage.close();
     assert.deepEqual(errors, []);
     console.log('PASS: reader flow, stale review isolation, review preferences, edits during review, local patches and undo, save preflight, Markdown/echo preservation, and draft/saved suggestion adoption. Fixture AI and persistence.');
