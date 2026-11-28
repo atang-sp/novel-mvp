@@ -6,7 +6,7 @@ const { defaultSerialState } = loadTS('src/lib/serial-continuity.ts')
 const storyId = '00000000-0000-4000-8000-000000000001'
 const requestId = '00000000-0000-4000-8000-000000000002'
 
-function fixture({ sequence = 1, reservationError = null, reservationStatus = 'reserved', claim = 'claimed', planOk = true, settlement = 'refunded', chunks = null, input = {}, snapshotError = null, settings = {}, premise = '设定' } = {}) {
+function fixture({ sequence = 1, reservationError = null, reservationStatus = 'reserved', claim = 'claimed', planOk = true, settlement = 'refunded', chunks = null, input = {}, snapshotError = null, settings = {}, premise = '设定', model, signal, settleDelay } = {}) {
   const calls = []
   const state = defaultSerialState('我在这里', '设定')
   state.chapterPlans = state.chapterPlans.filter(plan => plan.chapter !== 1)
@@ -21,26 +21,159 @@ function fixture({ sequence = 1, reservationError = null, reservationStatus = 'r
   }
   const admin = { rpc: async (name, args) => {
     calls.push({ name, args })
+    if (name === 'settle_generation') await settleDelay?.()
     return { data: name === 'mark_generation_running' ? claim : name === 'settle_generation' ? settlement : true, error: name === 'record_generation_prompt_snapshot' ? snapshotError : null }
   } }
   const route = loadTS('src/app/api/generate/route.ts', {
     '@/utils/supabase/server': { createClient: async () => client },
     '@/lib/supabase-admin': { getSupabaseAdmin: () => admin },
-    '@/lib/ai-provider': { getAiModel: async () => ({ model: {}, provider: 'test', modelName: 'fixture-model' }) },
+    '@/lib/ai-provider': { getAiModel: async () => ({ model: model || {}, provider: 'test', modelName: 'fixture-model' }) },
     '@/lib/chapter-planning': {
       checkChapterPlanLimit: async () => ({ ok: true, status: 200 }),
       ensureChapterPlan: async () => { calls.push('ensureChapterPlan'); return planOk ? { ok: true, state: { ...state, chapterPlans: [...state.chapterPlans, { chapter: 1, objective: '完成目标', beats: ['行动'], requiredPayoffs: [] }] } } : { ok: false, error: 'CHAPTER_PLAN_UNAVAILABLE' } },
     },
     '@/lib/prompts': { getPromptProvider: () => ({ formatChapterSegment: () => '', formatLoreCard: () => '', getVariantInstruction: () => '', getSystemPrompt: () => 'system \n  exact', buildGenerationPrompt: params => JSON.stringify(params) }) },
-    '@/lib/chapter-stream': { chapterStreamResponse: () => new Response('ok') },
-    ai: { streamText: input => { calls.push('streamText', { name: 'providerInput', args: input }); if (chunks) {
-      for (const text of chunks) input.onChunk({ chunk: { type: 'text-delta', text } })
-      calls.push({ name: 'finishPromise', promise: input.onFinish({ finishReason: 'stop', usage: { outputTokens: 1 } }) })
-    } return { fullStream: (async function* () {})() } } },
+    ...(!model && {
+      ai: { ...require('ai'), streamText: input => {
+        calls.push('streamText', { name: 'providerInput', args: input })
+        return { fullStream: (async function* () {
+          for (const text of chunks ?? []) yield { type: 'text-delta', text }
+          yield { type: 'finish', finishReason: 'stop', totalUsage: { outputTokens: 1 } }
+        })() }
+      } },
+    }),
   })
-  const request = new Request('http://localhost/api/generate', { method: 'POST', body: JSON.stringify({ requestId, storyId, instruction: '写第一章', length: 'short', sequence, ...input }) })
+  const request = new Request('http://localhost/api/generate', { method: 'POST', signal, body: JSON.stringify({ requestId, storyId, instruction: '写第一章', length: 'short', sequence, ...input }) })
   return { route, request, calls }
 }
+
+function providerSse(delta, finishReason) {
+  return `data: ${JSON.stringify({ choices: [{ index: 0, delta, finish_reason: finishReason }] })}\n\n`
+}
+
+function providerFixture(fetch) {
+  const { createOpenAICompatible } = require('@ai-sdk/openai-compatible')
+  return createOpenAICompatible({ name: 'fixture', baseURL: 'https://fixture.invalid', fetch })('fixture-model')
+}
+
+test('a transient provider rejection before prose does not fail a continuation or reserve again', async () => {
+  let attempts = 0
+  const model = providerFixture(async () => {
+    if (++attempts === 1) return Response.json({ error: { message: 'temporary', type: 'rate_limit' } }, { status: 429, headers: { 'retry-after': '0' } })
+    return new Response(providerSse({ content: '她重新打开日记。' }, null) + providerSse({}, 'stop') + 'data: [DONE]\n\n')
+  })
+  const item = fixture({ model, input: { continuation: '她合上日记。' } })
+  const response = await item.route.POST(item.request)
+  const body = await response.text()
+  assert.match(body, /她重新打开日记。/)
+  assert.match(body, /"finishReason":"stop"/)
+  assert.equal(attempts, 2)
+  assert.equal(item.calls.filter(call => call === 'reserve_generation').length, 1)
+  assert.equal(item.calls.filter(call => call.name === 'record_generation_prompt_snapshot').length, 1)
+  assert.deepEqual(item.calls.filter(call => call.name === 'settle_generation').map(call => call.args.p_had_output), [true])
+})
+
+test('expired credentials and provider errors after prose do not replay the model', async () => {
+  const prose = '她重新打开日记。'
+  const error = { error: { message: 'upstream details', type: 'fixture_error' } }
+  for (const hadOutput of [false, true]) {
+    let attempts = 0
+    const model = providerFixture(async () => {
+      attempts++
+      return hadOutput
+        ? new Response(providerSse({ content: prose }, null) + `data: ${JSON.stringify(error)}\n\n`)
+        : Response.json(error, { status: 401 })
+    })
+    const item = fixture({ model, input: { continuation: '她合上日记。' } })
+    const body = await (await item.route.POST(item.request)).text()
+    assert.equal(attempts, 1)
+    assert.equal(body.includes(prose), hadOutput)
+    assert.match(body, /"type":"error"/)
+    assert.doesNotMatch(body, /"type":"finish"|upstream details/)
+    assert.deepEqual(item.calls.filter(call => call.name === 'settle_generation').map(call => call.args.p_had_output), [hadOutput])
+  }
+})
+
+test('continuation stops at the chapter capacity and a full draft cannot reserve another request', async () => {
+  const continuation = '旧'.repeat(49996)
+  const model = providerFixture(async () =>
+    new Response(providerSse({ content: '新🌱字更多内容' }, null) + providerSse({}, 'stop') + 'data: [DONE]\n\n'))
+  const item = fixture({ model, input: { continuation } })
+  const body = await (await item.route.POST(item.request)).text()
+  assert.match(body, /"delta":"新🌱字"/)
+  assert.match(body, /CHAPTER_LENGTH_LIMIT/)
+  assert.doesNotMatch(body, /更多内容|"type":"finish"/)
+  assert.deepEqual(item.calls.filter(call => call.name === 'settle_generation').map(call => call.args.p_had_output), [true])
+
+  const full = fixture({ model, input: { continuation: continuation + '新🌱字' } })
+  const response = await full.route.POST(full.request)
+  assert.equal(response.status, 409)
+  assert.equal((await response.json()).error, 'CHAPTER_LENGTH_LIMIT')
+  assert.ok(!full.calls.includes('reserve_generation'))
+  const oversized = fixture({ model, input: { continuation: '旧'.repeat(50001) } })
+  assert.equal((await oversized.route.POST(oversized.request)).status, 400)
+  assert.ok(!oversized.calls.includes('reserve_generation'))
+})
+
+test('the chapter cap never sends a lone high surrogate to the draft', async () => {
+  const model = providerFixture(async () =>
+    new Response(providerSse({ content: '\ud83c' }, null) + providerSse({ content: '\udf31' }, null) + providerSse({}, 'stop')))
+  const item = fixture({ model, input: { continuation: '旧'.repeat(49999) } })
+  const body = await (await item.route.POST(item.request)).text()
+  assert.match(body, /CHAPTER_LENGTH_LIMIT/)
+  assert.doesNotMatch(body, /"type":"text-delta"/)
+  assert.deepEqual(item.calls.filter(call => call.name === 'settle_generation').map(call => call.args.p_had_output), [false])
+})
+
+test('slow continuation can complete beyond the previous 55-second model timeout', async t => {
+  // Advance the provider clock past 55 seconds without a wall-clock wait.
+  t.mock.method(AbortSignal, 'timeout', ms => ms <= 60000
+    ? AbortSignal.abort(new DOMException('Provider still writing', 'TimeoutError'))
+    : new AbortController().signal)
+  const model = providerFixture(async (_url, { signal }) => {
+    signal.throwIfAborted()
+    return new Response(providerSse({ content: '她读完了日记。' }, null) + providerSse({}, 'stop') + 'data: [DONE]\n\n')
+  })
+  const item = fixture({ model, input: { continuation: '她打开日记。' } })
+  const response = await item.route.POST(item.request)
+  assert.match(await response.text(), /"finishReason":"stop"/)
+  assert.ok(item.route.maxDuration > 60)
+})
+
+test('an aborted continuation settles its partial output before closing the response', async () => {
+  const abort = new AbortController()
+  const settlement = Promise.withResolvers()
+  const settleStarted = Promise.withResolvers()
+  const model = providerFixture(async (_url, { signal }) => new Response(new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode(providerSse({ content: '她打开日记。' }, null)))
+      signal.addEventListener('abort', () => controller.error(signal.reason), { once: true })
+    },
+  })))
+  const item = fixture({ model, signal: abort.signal, settleDelay: () => {
+    settleStarted.resolve()
+    return settlement.promise
+  }, input: { continuation: '她拿起日记。' } })
+  const response = await item.route.POST(item.request)
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder()
+  for (;;) {
+    const { done, value } = await reader.read()
+    assert.equal(done, false, 'expected partial prose before aborting')
+    if (decoder.decode(value).includes('她打开日记。')) break
+  }
+  abort.abort()
+  await settleStarted.promise
+  const completion = (async () => { while (!(await reader.read()).done) {} })()
+  try {
+    const closed = await Promise.race([completion.then(() => true), new Promise(resolve => setTimeout(() => resolve(false), 30))])
+    assert.equal(closed, false)
+  } finally {
+    settlement.resolve()
+    await completion
+  }
+  assert.deepEqual(item.calls.filter(call => call.name === 'settle_generation').map(call => call.args.p_had_output), [true])
+})
 
 test('advanced chapter continuation carries both the author brief and the current chapter directions', async () => {
   const brief = '用第一人称写海边灯塔的修复。'
@@ -85,8 +218,9 @@ test('zero credits and invalid chapter order never generate a free plan', async 
 
 test('whitespace-only chapter output is marked as refundable', async () => {
   const item = fixture({ chunks: [' \n', '\t '] })
-  assert.equal((await item.route.POST(item.request)).status, 200)
-  await item.calls.find(call => call.name === 'finishPromise').promise
+  const response = await item.route.POST(item.request)
+  assert.equal(response.status, 200)
+  assert.match(await response.text(), /没有收到正文/)
   assert.equal(item.calls.some(call => call.name === 'mark_generation_output'), false)
   assert.equal(item.calls.find(call => call.name === 'settle_generation').args.p_had_output, false)
 })

@@ -6,8 +6,9 @@ import { createClient } from '@/utils/supabase/server'
 import { getSupabaseAdmin } from '@/lib/supabase-admin'
 import { getAiModel } from '@/lib/ai-provider'
 import { acquireAiSlot, AiThrottleTimeoutError } from '@/lib/ai-throttle'
-import { chapterStreamResponse } from '@/lib/chapter-stream'
+import { chapterStreamResponse, GenerationMessage } from '@/lib/chapter-stream'
 import { chapterLengths } from '@/lib/chapter-lengths'
+import { MAX_CHAPTER_LENGTH, chapterLengthLimit, chapterTextWithinLimit } from '@/lib/chapter-limits'
 import { getPromptProvider } from '@/lib/prompts'
 import { activeLorePrompt } from '@/lib/lore-activation'
 import { SerialStateSchema, planContext, extractThemeDirectives, advancedSerialPromptState } from '@/lib/serial-continuity'
@@ -18,7 +19,7 @@ import { chapterEnding, chapterHandoffPrompt } from '@/lib/chapter-handoff'
 import { generationPromptReference, promptRequestIdsSchema, promptSnapshotUnavailable } from '@/lib/generation-prompt'
 import { finalizeGenerationPromptScope, recordGenerationPrompt } from '@/lib/record-generation-prompt'
 
-export const maxDuration = 60
+export const maxDuration = 120
 export const runtime = 'nodejs'
 
 const requestSchema = z.object({
@@ -32,7 +33,7 @@ const requestSchema = z.object({
   legacyInstruction: z.string().max(4000).optional(),
   length: z.enum(['initial', 'standard', 'short']),
   sequence: z.number().int().min(1).max(1000000),
-  continuation: z.string().max(50000).optional(),
+  continuation: z.string().max(MAX_CHAPTER_LENGTH).optional(),
   reservationId: z.string().uuid().optional(),
   temperature: z.number().min(0).max(1.5).optional(),
   variant: z.enum(['psychology', 'action', 'plot']).optional(),
@@ -42,12 +43,18 @@ const requestSchema = z.object({
 
 
 export async function POST(request: Request) {
+  const startedAt = Date.now()
+  // Count planning and queue time against the same deadline and leave time to settle credits.
+  const deadline = AbortSignal.timeout((maxDuration - 10) * 1000)
+  const signal = AbortSignal.any([request.signal, deadline])
   const supabase = await createClient()
   const { data: { user }, error: authError } = await supabase.auth.getUser()
   if (authError || !user) return new Response('请先登录。', { status: 401 })
   const parsed = requestSchema.safeParse(await request.json().catch(() => null))
   if (!parsed.success) return Response.json({ error: 'INVALID_REQUEST', details: parsed.error.flatten() }, { status: 400 })
   const input = parsed.data
+  const existingLength = input.continuation?.length ?? 0
+  if (existingLength >= MAX_CHAPTER_LENGTH) return Response.json({ error: chapterLengthLimit }, { status: 409 })
 
   const [{ data: story, error: storyError }, { data: recentSegments, error: segmentsError }, { data: loreCards, error: loreError }] = await Promise.all([
     supabase.from('stories').select('id, premise, long_term_outline, settings, last_memory_sequence').eq('id', input.storyId).eq('user_id', user.id).single(),
@@ -63,8 +70,8 @@ export async function POST(request: Request) {
     return Response.json({ error: 'INVALID_REQUEST' }, { status: 400 })
   }
 
-  let provider
-  let admin
+  let provider: Awaited<ReturnType<typeof getAiModel>>
+  let admin: ReturnType<typeof getSupabaseAdmin>
   try { provider = await getAiModel(); admin = getSupabaseAdmin() }
   catch (error) {
     console.error('[ai.config]', error instanceof Error ? error.message : 'unknown configuration error')
@@ -111,7 +118,7 @@ export async function POST(request: Request) {
     })
     background = sources.find(source => source.key === 'premise')?.text || ''
     const latest = chapterDirection(input.requestId, 'continuation', input.supplementalInstruction,
-      { start: input.continuation?.length ?? 0, end: 50000 })
+      { start: existingLength, end: MAX_CHAPTER_LENGTH })
     if (latest) sources.push(latest)
     directions = authorWritingDirections(sources)
   } catch {
@@ -134,7 +141,7 @@ export async function POST(request: Request) {
       : await ensureChapterPlan({
           admin, storyId: input.storyId, userId: user.id, sequence: input.sequence,
           directions, premise: background, outline: story.long_term_outline, settings,
-          recentSegments: recentSegments || [], signal: request.signal,
+          recentSegments: recentSegments || [], signal,
         })
   } catch { ensuredPlan = { ok: false, error: 'CHAPTER_PLAN_UNAVAILABLE' } }
   if (!ensuredPlan.ok) {
@@ -205,23 +212,35 @@ export async function POST(request: Request) {
 
   let characters = 0
   let hasText = false
-  let outputMarked = false
-  let settled = false
-  const settle = async (hadOutput: boolean, reason: string) => {
-    if (settled) return
-    settled = true
-    if (hadOutput && input.supplementalInstruction) {
-      await finalizeGenerationPromptScope(admin, input.requestId, (input.continuation?.length ?? 0) + characters)
-    }
-    const { data, error } = await admin.rpc('settle_generation', { p_request_id: input.requestId, p_had_output: hadOutput, p_error_code: reason })
-    if (error || data === 'refund_pending' || data === 'running') console.error('[credits.settle.pending]', { requestId: input.requestId, reason, error: error?.message || String(data) })
-  }
-
+  let settlement: Promise<void> | undefined
   let releaseSlot: (() => void) | undefined
+  const settle = (reason: string) => {
+    releaseSlot?.()
+    releaseSlot = undefined
+    return settlement ??= (async () => {
+      try {
+        if (hasText && input.supplementalInstruction) {
+          await finalizeGenerationPromptScope(admin, input.requestId, existingLength + characters)
+        }
+        const { data, error } = await admin.rpc('settle_generation', { p_request_id: input.requestId, p_had_output: hasText, p_error_code: reason })
+        if (error || data === 'refund_pending' || data === 'running') console.error('[credits.settle.pending]', { requestId: input.requestId, reason, error: error?.message || String(data) })
+      } catch {
+        console.error('[credits.settle.pending]', { requestId: input.requestId, reason })
+      }
+    })()
+  }
+  const interrupted = () => request.signal.aborted ? 'aborted' : 'timeout'
+
   try {
-    releaseSlot = await acquireAiSlot()
+    signal.throwIfAborted()
+    releaseSlot = await acquireAiSlot(undefined, signal)
+    signal.throwIfAborted()
   } catch (error) {
-    await settle(false, 'throttle_queue_timeout')
+    if (signal.aborted) {
+      await settle(interrupted())
+      return Response.json({ error: 'GENERATION_INCOMPLETE' }, { status: 408 })
+    }
+    await settle('throttle_queue_timeout')
     if (error instanceof AiThrottleTimeoutError) {
       console.warn('[ai.generate.throttle]', { requestId: input.requestId, error: error.message })
       return Response.json({ error: 'SERVER_BUSY', retryable: true }, { status: 503 })
@@ -237,53 +256,73 @@ export async function POST(request: Request) {
       model: provider.modelName,
       instruction: continuing ? input.legacyInstruction ?? input.instruction : input.instruction,
       chapterInstruction: input.legacyInstruction ?? (input.isDefaultInstruction ? undefined : input.instruction),
-      scopeStart: input.continuation?.length ?? 0,
+      scopeStart: existingLength,
       isDefault: input.isDefaultInstruction,
       historyIncomplete: continuing && !input.previousRequestId,
       system, prompt,
     })
     if (!recorded) {
-      releaseSlot?.(); releaseSlot = undefined
-      await refundPlan(promptSnapshotUnavailable)
+      await settle(promptSnapshotUnavailable)
       return Response.json({ error: promptSnapshotUnavailable, retryable: true }, { status: 503 })
     }
+    signal.throwIfAborted()
+    const modelAbort = new AbortController()
     const result = streamText({
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      model: provider.model as any, system, prompt,
+      model: provider.model, system, prompt,
       temperature: input.temperature, headers: { 'x-opencode-session': `novel-mvp-story-${story.id}` },
-      abortSignal: AbortSignal.any([request.signal, AbortSignal.timeout(55000)]),
-      maxOutputTokens: authorInstruction === undefined ? chapterLength.tokens : chapterLengths.initial.tokens, maxRetries: 0,
-      onChunk: ({ chunk }) => {
-        if (chunk.type === 'text-delta') {
-          characters += chunk.text.length
-          hasText ||= !!chunk.text.trim()
-          if (!outputMarked && hasText) {
-            outputMarked = true
-            void admin.rpc('mark_generation_output', { p_request_id: input.requestId }).then(({ error }) => {
-              if (error) console.error('[credits.output-marker.failed]', { requestId: input.requestId, error: error.message })
-            })
+      abortSignal: AbortSignal.any([signal, modelAbort.signal]),
+      maxOutputTokens: authorInstruction === undefined ? chapterLength.tokens : chapterLengths.initial.tokens,
+      maxRetries: 1,
+      onError: () => { /* Stream errors are handled and logged while consuming the result. */ },
+    })
+    async function* settledStream() {
+      let reason = 'stream_incomplete'
+      try {
+        for await (const part of result.fullStream) {
+          if (part.type === 'text-delta') {
+            const text = chapterTextWithinLimit(part.text, MAX_CHAPTER_LENGTH - existingLength - characters)
+            characters += text.length
+            if (!hasText && text.trim()) {
+              hasText = true
+              void Promise.resolve(admin.rpc('mark_generation_output', { p_request_id: input.requestId }))
+                .then(({ error }) => { if (error) throw error })
+                .catch(() => console.error('[credits.output-marker.failed]', { requestId: input.requestId }))
+            }
+            if (text) yield { ...part, text }
+            if (text.length < part.text.length) {
+              reason = chapterLengthLimit
+              modelAbort.abort()
+              throw new GenerationMessage(chapterLengthLimit)
+            }
+          } else if (part.type === 'error') {
+            throw part.error
+          } else {
+            if (part.type === 'abort') reason = interrupted()
+            if (part.type === 'finish') {
+              reason = `finish:${part.finishReason}`
+              console.info('[ai.generate.finish]', { requestId: input.requestId, provider: provider.provider, finishReason: part.finishReason, characters, elapsedMs: Date.now() - startedAt, usage: part.totalUsage })
+            }
+            yield part
           }
         }
-      },
-      onFinish: async ({ finishReason, usage }) => {
-        releaseSlot?.(); releaseSlot = undefined
-        await settle(hasText, `finish:${finishReason}`)
-        console.info('[ai.generate.finish]', { requestId: input.requestId, provider: provider.provider, finishReason, characters, usage })
-      },
-      onAbort: async () => {
-        releaseSlot?.(); releaseSlot = undefined
-        await settle(hasText, 'aborted')
-      },
-      onError: async ({ error }) => {
-        releaseSlot?.(); releaseSlot = undefined
-        await settle(hasText, 'provider_error')
-        console.error('[ai.generate.error]', { requestId: input.requestId, error: error instanceof Error ? error.message : 'unknown' })
-      },
-    })
-    return chapterStreamResponse(result.fullStream)
+      } catch (error) {
+        if (reason !== chapterLengthLimit) {
+          reason = signal.aborted ? interrupted() : 'provider_error'
+          console.error('[ai.generate.error]', { requestId: input.requestId, provider: provider.provider, reason, characters, elapsedMs: Date.now() - startedAt, error: error instanceof Error ? error.message : 'unknown' })
+        }
+        throw error
+      } finally {
+        if (reason === 'stream_incomplete' && signal.aborted) reason = interrupted()
+        if (reason === 'aborted' || reason === 'timeout') {
+          console.info('[ai.generate.interrupted]', { requestId: input.requestId, provider: provider.provider, reason, characters, elapsedMs: Date.now() - startedAt })
+        }
+        await settle(reason)
+      }
+    }
+    return chapterStreamResponse(settledStream())
   } catch (error) {
-    releaseSlot?.(); releaseSlot = undefined
-    await settle(hasText, 'synchronous_error')
+    await settle(signal.aborted ? interrupted() : 'synchronous_error')
+    if (signal.aborted) return Response.json({ error: 'GENERATION_INCOMPLETE' }, { status: 408 })
     console.error('[ai.generate.setup]', error instanceof Error ? error.message : 'unknown')
     return new Response(hasText ? '生成连接中断，已保留输出。' : '服务连接失败，未产生正文的额度将自动退还。', { status: 500 })
   }

@@ -32,10 +32,13 @@ function makeRoute(parts, authenticated = true, loreCards = [], serialState = de
       if (!state.chapterPlans.some(plan => plan.chapter === input.sequence)) state.chapterPlans.push({ chapter: input.sequence, objective: '补齐当前章节的目标', beats: ['查明关键事实', '形成可核对的结果'], requiredPayoffs: [] })
       return { ok: true, state }
     } },
-    '@/lib/ai-provider': { getAiModel: async () => ({ model: {}, modelName: 'stage-fixture-model' }) },
+    '@/lib/ai-provider': { getAiModel: async () => ({ model: options.model || {}, modelName: 'stage-fixture-model' }) },
     '@/lib/prompts': { getPromptProvider: () => ({ getSystemPrompt: () => 'system',
       formatLoreCard: name => `LORE:${name}`, buildMultiStagePrompt: ({ stage, loreText, instruction }) => `stage ${stage} ${loreText} ${instruction}` }) },
-    ai: { streamText: input => { calls.push({ name: 'streamText', args: input }); return { fullStream: (async function* () { yield* parts })() } } },
+    ...(!options.model && { ai: { streamText: input => {
+      calls.push({ name: 'streamText', args: input })
+      return { fullStream: (async function* () { yield* parts })() }
+    } } }),
   })
   return { route, calls }
 }
@@ -112,6 +115,40 @@ test('truncated stage retains text without a success event', async () => {
   assert.equal(events.at(-1).type, 'error')
   assert.ok(!events.some(event => event.type === 'finish'))
   assert.equal(calls.find(call => call.name === 'settle_generation').args.p_had_output, true)
+})
+
+test('a stage continuation retries a temporary provider rejection within the same reservation', async () => {
+  const { createOpenAICompatible } = require('@ai-sdk/openai-compatible')
+  let attempts = 0
+  const model = createOpenAICompatible({
+    name: 'fixture', baseURL: 'https://fixture.invalid',
+    fetch: async () => {
+      if (++attempts === 1) return Response.json({ error: { message: 'temporary', type: 'rate_limit' } }, { status: 429, headers: { 'retry-after': '0' } })
+      const chunks = [
+        { choices: [{ index: 0, delta: { content: '探员打开了门。' }, finish_reason: null }] },
+        { choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] },
+      ]
+      return new Response(chunks.map(chunk => `data: ${JSON.stringify(chunk)}\n\n`).join('') + 'data: [DONE]\n\n')
+    },
+  })('fixture')
+  const { route, calls } = makeRoute([], true, [], undefined, { model })
+  const response = await route.POST(request(2, '前一阶段的正文。', { partial: '第二阶段已写好的部分。' }))
+  assert.deepEqual((await response.text()).trim().split('\n').map(JSON.parse).at(-1), { type: 'finish' })
+  assert.equal(attempts, 2)
+  assert.equal(calls.filter(call => call.name === 'reserve_generation').length, 1)
+  assert.deepEqual(calls.filter(call => call.name === 'settle_generation').map(call => call.args.p_had_output), [true])
+})
+
+test('a stage continuation respects the combined chapter capacity without breaking a character', async () => {
+  const parts = [{ type: 'text-delta', text: '字🌱额外正文' }, { type: 'finish', finishReason: 'stop' }]
+  const context = '前'.repeat(49995)
+  const { route, calls } = makeRoute(parts)
+  const response = await route.POST(request(2, context, { partial: '已写成' }))
+  assert.deepEqual((await response.text()).trim().split('\n').map(JSON.parse), [
+    { type: 'delta', text: '字' },
+    { type: 'error', message: 'CHAPTER_LENGTH_LIMIT' },
+  ])
+  assert.deepEqual(calls.filter(call => call.name === 'settle_generation').map(call => call.args.p_had_output), [true])
 })
 
 test('whitespace-only output cannot complete a stage', async () => {

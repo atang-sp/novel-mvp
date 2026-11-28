@@ -3,7 +3,7 @@ const assert = require('node:assert/strict')
 const loadTS = require('./load-ts.cjs')
 const { initialSerialState } = loadTS('src/lib/serial-continuity.ts')
 
-function workerFixture(delta, { finishReason = 'stop', attempts = 1, onExtract } = {}) {
+function workerFixture(delta, { finishReason = 'stop', attempts = 1, onExtract, earlierParagraph = false } = {}) {
   const plans = Array.from({ length: 5 }, (_, index) => ({ chapter: index + 1, objective: `目标${index + 1}`, beats: ['核对凭证'], requiredPayoffs: [] }))
   const state = initialSerialState('first', '林晚', '完成书面更正', plans)
   state.lastReviewedChapter = 1
@@ -60,6 +60,7 @@ function workerFixture(delta, { finishReason = 'stop', attempts = 1, onExtract }
       return { text: typeof response === 'string' ? response : JSON.stringify(response), finishReason }
     } },
     '@/lib/supabase-admin': { getSupabaseAdmin: () => admin },
+    ...(earlierParagraph && { '@/lib/paragraph-summary': { hasEarlierParagraph: async () => true } }),
     '@/lib/ai-provider': { getAiModel: async () => ({ model: {} }) },
   })
   return { POST, state, story, lore, queries, get prompt() { return prompt }, get commit() { return commit }, get retry() { return retry }, get extractionCalls() { return extractionCalls }, get claimCalls() { return claimCalls }, get retryFilters() { return retryFilters }, wakes }
@@ -99,6 +100,14 @@ test('formal memory worker reads prior outline and lore, then retains old facts 
   assert.equal(cards.length, 1, 'facts remain in the full state snapshot without generating cards')
   assert.match(fixture.commit.p_updated_outline, /旧大纲：原始数据已经封存/)
   assert.match(fixture.commit.p_updated_outline, /新凭证已由沈见微签收/)
+})
+
+test('a repeated paragraph blocks memory immediately without queuing another attempt', async () => {
+  const fixture = workerFixture({}, { earlierParagraph: true })
+  assert.equal((await runWorker(fixture)).status, 500)
+  assert.equal(fixture.extractionCalls, 0)
+  assert.equal(fixture.retry.status, 'failed')
+  assert.match(fixture.retry.last_error, /REPEATED_PARAGRAPH/)
 })
 
 test('memory worker reads bounded recent context but commits the complete outline', async () => {

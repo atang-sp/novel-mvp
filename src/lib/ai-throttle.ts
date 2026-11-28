@@ -45,7 +45,8 @@ export class AiThrottleTimeoutError extends Error {
 /** 获取一个执行槽位。返回 release 函数。如果排队超时则抛出 AiThrottleTimeoutError。
  *  timeoutMs 可指定本次排队等待上限（例如把剩余函数预算扣掉最小生成时间后的值），
  *  缺省仍为全局 QUEUE_TIMEOUT_MS。 */
-export async function acquireAiSlot(timeoutMs: number = QUEUE_TIMEOUT_MS): Promise<() => void> {
+export async function acquireAiSlot(timeoutMs: number = QUEUE_TIMEOUT_MS, signal?: AbortSignal): Promise<() => void> {
+  signal?.throwIfAborted()
   if (_active < MAX_CONCURRENT) {
     _active++
     _totalAcquired++
@@ -60,8 +61,25 @@ export async function acquireAiSlot(timeoutMs: number = QUEUE_TIMEOUT_MS): Promi
   console.info('[ai.throttle.queued]', { position: queuePosition, active: _active, max: MAX_CONCURRENT })
 
   return new Promise<() => void>((resolve, reject) => {
+    const removeEntry = () => {
+      const index = _queue.indexOf(entry)
+      if (index < 0) return false
+      _queue.splice(index, 1)
+      return true
+    }
+    const abort = () => {
+      if (removeEntry()) {
+        cleanup()
+        reject(signal?.reason)
+      }
+    }
+    const cleanup = () => {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', abort)
+    }
     const entry: QueueEntry = {
       resolve: () => {
+        cleanup()
         _active++
         _totalAcquired++
         if (_active > _peakActive) _peakActive = _active
@@ -69,21 +87,23 @@ export async function acquireAiSlot(timeoutMs: number = QUEUE_TIMEOUT_MS): Promi
         console.info('[ai.throttle.dequeued]', { waitMs, active: _active, queue: _queue.length })
         resolve(createRelease())
       },
-      reject,
+      reject: reason => {
+        cleanup()
+        reject(reason)
+      },
       enqueuedAt: Date.now(),
       timeoutMs,
     }
     _queue.push(entry)
 
     const timer = setTimeout(() => {
-      const idx = _queue.indexOf(entry)
-      if (idx >= 0) {
-        _queue.splice(idx, 1)
+      if (removeEntry()) {
         _totalTimeout++
         console.warn('[ai.throttle.timeout]', { waitMs: timeoutMs, active: _active, queue: _queue.length, totalTimeout: _totalTimeout })
         entry.reject(new AiThrottleTimeoutError(timeoutMs, _queue.length))
       }
     }, timeoutMs)
+    signal?.addEventListener('abort', abort, { once: true })
 
     if (typeof timer === 'object' && 'unref' in timer) timer.unref()
   })

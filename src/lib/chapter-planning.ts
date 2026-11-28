@@ -69,7 +69,7 @@ ${input.directions || ''}\n\n既有全书状态：\n${JSON.stringify(context)}`
         temperature: attempt === 1 ? 0.2 : 0.4,
         abortSignal: AbortSignal.any([input.signal || new AbortController().signal, AbortSignal.timeout(30000)]),
         maxOutputTokens: 1200,
-        maxRetries: 0,
+        maxRetries: 1,
       })
       console.info('[ai.chapter-plan.finish]', { storyId: input.storyId, sequence: input.sequence, attempt, provider: ai.provider, model: ai.modelName, finishReason: result.finishReason, usage: result.usage })
       generatedPlan = GeneratedChapterPlanSchema.parse({ ...parseJsonObject(result.text) as object, chapter: input.sequence })

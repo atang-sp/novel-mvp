@@ -13,6 +13,7 @@ import { checkChapterPlanLimit, ensureChapterPlan } from '@/lib/chapter-planning
 import { acquireAiSlot, AiThrottleTimeoutError } from '@/lib/ai-throttle'
 import { generationPromptReference, promptRequestIdsSchema, promptSnapshotUnavailable } from '@/lib/generation-prompt'
 import { recordGenerationPrompt } from '@/lib/record-generation-prompt'
+import { MAX_CHAPTER_LENGTH, chapterLengthLimit, chapterTextWithinLimit } from '@/lib/chapter-limits'
 
 export const maxDuration = 120
 export const runtime = 'nodejs'
@@ -25,15 +26,16 @@ const schema = z.object({
   promptRequestIds: promptRequestIdsSchema.optional(),
   instructionState: instructionStateSchema.optional(),
   stage: z.union([z.literal(1), z.literal(2), z.literal(3)]),
-  context: z.string().max(50000),
-  partial: z.string().max(50000).default(''),
+  context: z.string().max(MAX_CHAPTER_LENGTH),
+  partial: z.string().max(MAX_CHAPTER_LENGTH).default(''),
 }).superRefine((input, ctx) => {
   if (input.stage > 1 && !input.context.trim()) ctx.addIssue({ code: 'custom', message: 'Previous stage is required' })
-  if (input.context.length + input.partial.length > 50000) ctx.addIssue({ code: 'custom', message: 'Chapter is too long' })
+  if (input.context.length + input.partial.length > MAX_CHAPTER_LENGTH) ctx.addIssue({ code: 'custom', message: 'Chapter is too long' })
 })
 
 export async function POST(request: Request) {
   const deadline = AbortSignal.timeout(110000)
+  const signal = AbortSignal.any([deadline, request.signal])
   const supabase = await createClient()
   const { data: { user }, error: authError } = await supabase.auth.getUser()
   if (authError || !user) return new Response('请先登录。', { status: 401 })
@@ -41,6 +43,8 @@ export async function POST(request: Request) {
   const parsed = schema.safeParse(await request.json().catch(() => null))
   if (!parsed.success) return Response.json({ error: 'INVALID_REQUEST' }, { status: 400 })
   const input = parsed.data
+  const existingLength = input.context.length + input.partial.length
+  if (existingLength >= MAX_CHAPTER_LENGTH) return Response.json({ error: chapterLengthLimit }, { status: 409 })
   const { data: story, error: storyError } = await supabase.from('stories')
     .select('id, premise, settings, last_memory_sequence').eq('id', input.storyId).eq('user_id', user.id).single()
   if (storyError || !story) return new Response('小说不存在或无权访问。', { status: 404 })
@@ -118,7 +122,7 @@ export async function POST(request: Request) {
       : await ensureChapterPlan({
           admin, storyId: input.storyId, userId: user.id, sequence: 1,
           directions, premise: story.premise || '', outline: '', settings,
-          recentSegments: [], signal: request.signal,
+          recentSegments: [], signal,
         })
   } catch { ensuredPlan = { ok: false, error: 'CHAPTER_PLAN_UNAVAILABLE' } }
   if (!ensuredPlan.ok) {
@@ -178,8 +182,12 @@ export async function POST(request: Request) {
 
   let releaseSlot: (() => void) | undefined
   try {
-    releaseSlot = await acquireAiSlot()
+    releaseSlot = await acquireAiSlot(undefined, signal)
   } catch (error) {
+    if (signal.aborted) {
+      await settle(request.signal.aborted ? 'aborted' : 'timeout')
+      return Response.json({ error: 'GENERATION_INCOMPLETE' }, { status: 408 })
+    }
     await settle('throttle_queue_timeout')
     if (error instanceof AiThrottleTimeoutError) {
       console.warn('[ai.stage.throttle]', { requestId: input.requestId, error: error.message })
@@ -196,7 +204,7 @@ export async function POST(request: Request) {
     model: provider.modelName,
     instruction: input.instruction || instruction,
     chapterInstruction: input.instruction,
-    scopeStart: input.context.length + input.partial.length,
+    scopeStart: existingLength,
     stageOffset: input.context.length,
     isDefault: !(input.instruction || instruction).trim(),
     historyIncomplete: !input.previousRequestId && Boolean(input.context.trim() || input.partial.trim()),
@@ -215,23 +223,34 @@ export async function POST(request: Request) {
         catch { /* The reader disconnected; settlement still runs below. */ }
       }
       try {
+        const modelAbort = new AbortController()
         const result = streamText({
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           model: provider.model as any, system, prompt,
           temperature: 0.7, maxOutputTokens: 8192,
-          maxRetries: 0,
-          abortSignal: AbortSignal.any([request.signal, deadline]),
+          maxRetries: 1,
+          abortSignal: AbortSignal.any([signal, modelAbort.signal]),
+          onError: () => { /* The stream loop handles provider errors. */ },
         })
         let finishReason: string | undefined
+        let remaining = MAX_CHAPTER_LENGTH - existingLength
         for await (const part of result.fullStream) {
           if (part.type === 'text-delta' && part.text) {
-            hasText ||= !!part.text.trim()
+            const text = chapterTextWithinLimit(part.text, remaining)
+            remaining -= text.length
+            hasText ||= !!text.trim()
             if (!hadOutput && hasText) {
               hadOutput = true
               const { error } = await admin.rpc('mark_generation_output', { p_request_id: input.requestId })
               if (error) console.error('[ai.stage.output-marker]', error.message)
             }
-            write({ type: 'delta', text: part.text })
+            if (text) write({ type: 'delta', text })
+            if (text.length < part.text.length) {
+              modelAbort.abort()
+              await settle(chapterLengthLimit)
+              write({ type: 'error', message: chapterLengthLimit })
+              return
+            }
           } else if (part.type === 'finish') finishReason = part.finishReason
           else if (part.type === 'error') throw part.error
           else if (part.type === 'abort') throw new Error('stage aborted')
