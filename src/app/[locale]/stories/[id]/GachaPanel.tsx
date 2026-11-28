@@ -1,11 +1,11 @@
 'use client'
 
-import { useCompletion } from '@ai-sdk/react'
-import { useState, useEffect, useRef } from 'react'
+import { useCallback, useState, useEffect, useRef } from 'react'
 import { Button } from '@/components/ui/button'
 import ReactMarkdown from 'react-markdown'
 import { Loader2, Check } from 'lucide-react'
-import { notifyCredits } from '@/lib/credits-client'
+import { watchBatchCredits } from '@/lib/credits-client'
+import { requestChapter } from '@/lib/chapter-generation-client'
 import { useTranslations } from 'next-intl'
 import { promptSnapshotUnavailable, type PromptVariant } from '@/lib/generation-prompt'
 
@@ -15,7 +15,7 @@ const VARIANTS: { type: PromptVariant, color: string }[] = [
   { type: 'plot', color: 'bg-purple-50/50 border-purple-200' },
 ]
 
-function GachaOption({ storyId, isDefaultInstruction, length, sequence, requestPrompt, variant, batchId, requestId, onSelect, isActive, onGenerateComplete }: {
+function GachaOption({ storyId, isDefaultInstruction, length, sequence, requestPrompt, variant, batchId, requestId, onSelect, onGenerateComplete }: {
   storyId: string
   isDefaultInstruction: boolean
   length: string
@@ -25,27 +25,47 @@ function GachaOption({ storyId, isDefaultInstruction, length, sequence, requestP
   batchId: string
   requestId: string
   onSelect: (content: string, requestId: string) => void
-  isActive: boolean
   onGenerateComplete: () => void
 }) {
   const t = useTranslations('GachaPanel')
   const tReader = useTranslations('Reader')
-  const [started, setStarted] = useState(false)
-  
-  const { completion, complete, isLoading, stop, error } = useCompletion({
-    api: '/api/generate',
-    streamProtocol: 'data',
-    body: { requestId, storyId, draftId: batchId, isDefaultInstruction, instruction: requestPrompt, length, sequence, variant: variant.type, reservationId: batchId, temperature: 0.85 },
-    onFinish: () => onGenerateComplete(),
-    onError: () => onGenerateComplete(),
-  })
+  const [request] = useState(() => ({
+    requestId, storyId, draftId: batchId, isDefaultInstruction, instruction: requestPrompt,
+    length, sequence, variant: variant.type, reservationId: batchId, temperature: 0.85,
+  }))
+  const [completion, setCompletion] = useState('')
+  const [isLoading, setIsLoading] = useState(true)
+  const [finished, setFinished] = useState(false)
+  const [error, setError] = useState('')
+  const abort = useRef<AbortController | null>(null)
 
   useEffect(() => {
-    if (isActive && !started) {
-      setStarted(true)
-      void complete('')
+    const controller = new AbortController()
+    abort.current = controller
+    let active = true
+    const generate = async () => {
+      if (controller.signal.aborted) return
+      try {
+        const complete = await requestChapter(request, controller.signal, text => {
+          if (active) setCompletion(text)
+        })
+        if (active) {
+          setFinished(complete)
+          if (!complete) setError('GENERATION_INCOMPLETE')
+        }
+      } catch (cause) {
+        if (active) setError(controller.signal.aborted ? 'GENERATION_INCOMPLETE' : cause instanceof Error ? cause.message : 'GENERATION_FAILED')
+      } finally {
+        if (active) {
+          setIsLoading(false)
+          onGenerateComplete()
+        }
+      }
     }
-  }, [isActive, started, complete, requestPrompt])
+    // React can clean up and replay this effect before the request starts.
+    queueMicrotask(() => void generate())
+    return () => { active = false; controller.abort() }
+  }, [onGenerateComplete, request])
 
   return (
     <div className={`flex flex-col h-[500px] sm:h-[600px] border rounded-xl p-4 transition-all shadow-sm ${variant.color}`}>
@@ -56,13 +76,14 @@ function GachaOption({ storyId, isDefaultInstruction, length, sequence, requestP
         </h3>
       </div>
       <div className="flex-1 overflow-auto prose prose-sm prose-stone mb-4 prose-p:indent-6">
-        {error && <p role="alert">{tReader(error.message.includes(promptSnapshotUnavailable) ? 'promptSnapshotUnavailable' : 'generationError')}</p>}
+        {error && <p role="alert">{error === 'GENERATION_INCOMPLETE' ? t('incomplete')
+          : tReader(error.includes(promptSnapshotUnavailable) ? 'promptSnapshotUnavailable' : 'generationError')}</p>}
         {(!error || completion.trim()) && <ReactMarkdown>{completion || t('connecting')}</ReactMarkdown>}
         {isLoading && <span className="writing-dot inline-block h-4 w-1 rounded-full bg-amber-600 ml-1" />}
       </div>
       <div className="flex justify-between items-center mt-auto pt-4 border-t border-stone-200/50">
-        <Button variant="outline" size="sm" onClick={() => stop()} disabled={!isLoading}>{t('stop')}</Button>
-        <Button size="sm" onClick={() => onSelect(completion, requestId)} disabled={isLoading || !completion.trim()} className="bg-stone-900 hover:bg-stone-800 text-white">
+        <Button variant="outline" size="sm" onClick={() => abort.current?.abort()} disabled={!isLoading}>{t('stop')}</Button>
+        <Button size="sm" onClick={() => onSelect(completion, requestId)} disabled={!finished || !completion.trim()} className="bg-stone-900 hover:bg-stone-800 text-white">
           <Check className="h-4 w-4 mr-1" />
           {t('choose')}
         </Button>
@@ -84,10 +105,10 @@ export default function GachaPanel({ storyId, isDefaultInstruction, length, sequ
 }) {
   const t = useTranslations('GachaPanel')
   const settledCount = useRef(0)
-  const completed = () => {
+  const completed = useCallback(() => {
     settledCount.current += 1
-    if (settledCount.current === VARIANTS.length) notifyCredits('settled')
-  }
+    if (settledCount.current === VARIANTS.length) watchBatchCredits(batchId)
+  }, [batchId])
 
   return (
     <div className="fixed inset-0 z-50 flex flex-col bg-white/80 backdrop-blur-sm p-4 sm:p-8">
@@ -111,7 +132,6 @@ export default function GachaPanel({ storyId, isDefaultInstruction, length, sequ
             batchId={batchId}
             requestId={requestIds[variant.type]}
             variant={variant}
-            isActive={true}
             onSelect={onSelect}
             onGenerateComplete={completed}
           />

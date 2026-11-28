@@ -23,8 +23,12 @@ if (fs.existsSync(localLib)) {
     import RefreshPageButton from './src/components/RefreshPageButton';
     const memoryParam = new URL(location.href).searchParams.get('memory');
     const initial=JSON.parse(localStorage.getItem('chapters') || '[{"id":"one","sequence":1,"content":"第一章正文。"},{"id":"two","sequence":2,"content":"第二章正文。"}]');
+    const cloudDraft = new URL(location.href).searchParams.has('cloud') ? {
+      id: '00000000-0000-4000-8000-000000000006', sequence: 3, prompt: '',
+      content: '另一台设备已经保存的草稿。', revision: 2, device_id: 'cloud-device',
+    } : null;
     localStorage.setItem('chapters',JSON.stringify(initial));
-    createRoot(document.getElementById('root')).render(<><RefreshPageButton /><Reader storyId="00000000-0000-4000-8000-000000000001" title="测试小说" initialSegments={initial} premise="两位成年朋友在雨夜重逢。" initAutoStart={false} initialMemoryUpdate={memoryParam === 'pending' ? {sequence:2,status:'pending'} : ['failed','prior'].includes(memoryParam) ? {sequence:2,status:'failed',failedSequence:memoryParam === 'prior' ? 1 : 2} : null} initialIsPublic={localStorage.getItem('public') === 'true'} initialChapter={Number(new URL(location.href).searchParams.get('chapter')) || undefined}/></>);
+    createRoot(document.getElementById('root')).render(<><RefreshPageButton /><Reader storyId="00000000-0000-4000-8000-000000000001" title="测试小说" initialSegments={initial} initialCloudDraft={cloudDraft} premise="两位成年朋友在雨夜重逢。" initAutoStart={false} initialMemoryUpdate={memoryParam === 'pending' ? {sequence:2,status:'pending'} : ['failed','prior'].includes(memoryParam) ? {sequence:2,status:'failed',failedSequence:memoryParam === 'prior' ? 1 : 2} : null} initialIsPublic={localStorage.getItem('public') === 'true'} initialChapter={Number(new URL(location.href).searchParams.get('chapter')) || undefined}/></>);
   `, loader: 'tsx', resolveDir: root }, bundle: true, write: false, format: 'iife', jsx: 'automatic', alias: { '@': root + '/src' }, define: { 'process.env.NEXT_PUBLIC_SUPABASE_URL': '"http://127.0.0.1:54321"', 'process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY': '"test-key"' }, plugins: [browserIntlFixture(), { name: 'mock-save', setup(build) {
     build.onResolve({ filter: /actions$/ }, args => (args.importer.endsWith('ReaderClient.tsx') || args.importer.endsWith('StoryShareModal.tsx')) ? { path: 'save', namespace: 'fixture' } : undefined);
     build.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({ loader: 'js', contents: `
@@ -33,11 +37,13 @@ if (fs.existsSync(localLib)) {
       }
       export async function saveSegment(story,content,prompt,sequence,id,_refresh,_review,prompt_request_ids,instruction_state){
         await new Promise(resolve=>setTimeout(resolve,200));
+        (window.saveModes ||= []).push(_review ?? 'ordinary');
         if(window.failReviewSave){window.failReviewSave=false;throw new Error('REVIEW_REQUIRED')}
         if(window.failDatabaseSave){window.failDatabaseSave=false;throw new Error('SAVE_WRITE_FAILED')}
+        if(window.requireSkipConfirmation && _review!=='confirmed-unreviewed')throw new Error('REVIEW_REQUIRED');
         const all=JSON.parse(localStorage.getItem('chapters'));
         const existing=all.find(item=>item.id===id);if(existing)return existing;
-        const saved={id,content,sequence,prompt,prompt_request_ids,instruction_state};all.push(saved);localStorage.setItem('chapters',JSON.stringify(all));localStorage.setItem('public','false');
+        const saved={id,content,sequence,prompt,prompt_request_ids,instruction_state,review_status:_review==='confirmed-unreviewed'?'skipped':'passed'};all.push(saved);localStorage.setItem('chapters',JSON.stringify(all));localStorage.setItem('public','false');
         if(window.failAfterSave){window.failAfterSave=false;throw new Error('lost save acknowledgement')}
         return saved;
       }
@@ -53,7 +59,12 @@ if (fs.existsSync(localLib)) {
         if(window.failReviewedSave){const error=window.failReviewedSave;window.failReviewedSave=null;return {ok:false,error}}
         try{return {ok:true,segment:await replaceSavedSegment(...args)}}catch(error){return {ok:false,error:error.message}}
       }
-      export async function saveDraftToCloud(story,draft){return {success:true,conflict:false,revision:(draft.cloudRevision||0)+1}}
+      export async function saveDraftToCloud(story,draft){
+        (window.cloudUploads ||= []).push(draft.content);
+        if(window.failNextCloudUpload){window.failNextCloudUpload=false;return {success:false,conflict:false}}
+        if(window.holdCloudUpload){await new Promise(resolve=>{window.releaseCloudUpload=resolve})}
+        return {success:true,conflict:false,revision:(draft.cloudRevision||0)+1}
+      }
       export async function replaceConflictedDraft(story,id,revision,draft){return {success:true,conflict:false,revision:revision+1}}
       export async function deleteCloudDraft(){return true}
       export async function getCloudDraft(){return null}
@@ -72,6 +83,7 @@ if (fs.existsSync(localLib)) {
   } }] });
   const chapterRefinements = [];
   const generationInputs = [];
+  const pendingCandidates = [];
   let releaseFirstResponse;
   const firstChunkShown = new Promise(resolve => { releaseFirstResponse = resolve; });
   let mode = 'success', reviewMode = 'complete', refineMode = 'target-missing', reviewDelay = false, requests = 0, reviews = 0, lastRequest = {}, lastReviewText = '';
@@ -138,6 +150,9 @@ if (fs.existsSync(localLib)) {
       res.setHeader('Content-Type', 'application/json');
       res.end(JSON.stringify({ batchId, requests })); return;
     }
+    if (/^\/api\/gacha\/[^/]+\/cancel$/.test(req.url)) {
+      res.setHeader('Content-Type', 'application/json'); res.end('{"success":true,"refunded":0}'); return;
+    }
     if (req.url === '/api/generate') {
       const thisMode = mode, number = ++requests;
       if (thisMode === 'insufficient') { res.writeHead(402, { 'Content-Type': 'application/json' }); res.end('{"error":"INSUFFICIENT_CREDITS"}'); return; }
@@ -145,31 +160,45 @@ if (fs.existsSync(localLib)) {
       const input = JSON.parse(body);
       lastRequest = input;
       generationInputs.push(input);
+      if (thisMode === 'gacha-pending' || (thisMode === 'gacha-pick' && input.variant !== 'psychology')) {
+        pendingCandidates.push({ input, res });
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        res.flushHeaders();
+        return;
+      }
       if (thisMode === 'snapshot-failure' || (thisMode === 'rule-gacha' && input.variant === 'psychology')) {
         res.writeHead(503, { 'Content-Type': 'application/json' });
         res.end('{"error":"PROMPT_SNAPSHOT_UNAVAILABLE","retryable":true}'); return;
       }
       async function* source() {
         await delay(200);
+        if (thisMode === 'over-capacity') {
+          yield { type: 'text-delta', text: '追加文字超出了本章的正文字数限制。' };
+          yield { type: 'finish', finishReason: 'stop' }; return;
+        }
         if (thisMode === 'empty') { yield { type: 'finish', finishReason: 'stop' }; return; }
         if (thisMode === 'rule-echo') {
           yield { type: 'text-delta', text: lastRequest.continuation + '\n\n雪松的冷香中，空气仿佛凝固。  \r\n她打开旧账簿。\\\n硬换行后继续。' };
           yield { type: 'finish', finishReason: 'stop' }; return;
         }
-        if (thisMode === 'rule-gacha') {
+        if (thisMode === 'rule-gacha' || thisMode === 'gacha-pick') {
           yield { type: 'text-delta', text: '雪松的冷香中，空气仿佛凝固。\n\n她核对了抽屉里的回执。' };
           yield { type: 'finish', finishReason: 'stop' }; return;
         }
         yield { type: 'text-delta', text: `第${number}次请求的第一段。雨落在车站的屋檐上，两位老朋友隔着水雾认出了彼此。\n\n` };
         if (number === 1) await firstChunkShown;
         else await delay(thisMode === 'slow' ? 3000 : 700);
-        if (res.destroyed) return;
+        if (res.destroyed || thisMode === 'eof') return;
         yield { type: 'text-delta', text: '第二段随后送达，不需要等待整章才开始阅读。' };
         yield { type: 'finish', finishReason: thisMode === 'length' ? 'length' : 'stop' };
       }
       const response = chapterStreamResponse(source());
       res.writeHead(200, Object.fromEntries(response.headers));
-      for await (const bytes of response.body) { if (res.destroyed) break; res.write(bytes); }
+      for await (const bytes of response.body) {
+        if (res.destroyed) break;
+        if (thisMode === 'eof' && new TextDecoder().decode(bytes).includes('"type":"error"')) break;
+        res.write(bytes);
+      }
       res.end(); return;
     }
     if (req.url === '/api/suggest-plot') { res.setHeader('Content-Type', 'application/json'); res.end('[]'); return; }
@@ -346,8 +375,11 @@ if (fs.existsSync(localLib)) {
     assert.equal(lastRequest.isDefaultInstruction, true);
     assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('chapters')).at(-1).prompt_request_ids), [lastRequest.requestId]);
 
-    mode = 'length'; await page.getByRole('button', { name: '创作第 4 章' }).click();
-    await page.getByRole('alert').waitFor(); assert.match(await page.getByRole('alert').innerText(), /长度上限/);
+    const reviewsBeforeDisconnect = reviews;
+    mode = 'eof'; await page.getByRole('button', { name: '创作第 4 章' }).click();
+    await page.getByRole('button', { name: '接着写本章', exact: true }).first().waitFor();
+    assert.equal(reviews, reviewsBeforeDisconnect, 'a stream without a finish event must not start review');
+    await page.getByRole('alert').waitFor(); assert.match(await page.getByRole('alert').innerText(), /本次生成未完成/);
     assert.equal(await count(), 3); await delay(350);
     await page.reload(); await page.getByText(/第2次请求的第一段/).waitFor(); assert.match(await page.locator('article').innerText(), /第2次请求的第一段/);
     assert.equal(requests, 2);
@@ -1106,6 +1138,133 @@ if (fs.existsSync(localLib)) {
     await checklist.getByRole('button', { name: '取消' }).click();
     await checklistPage.locator('#critic-panel').getByText(missingRequirement, { exact: false }).waitFor();
     await checklistPage.close();
+
+    reviewMode = 'complete';
+    reviewPreferencesVersion = 0;
+    reviewPreferences = '';
+    const storageKey = 'novel-draft:00000000-0000-4000-8000-000000000001';
+    const seedDraft = (target, content) => target.addInitScript(({key,content}) => localStorage.setItem(key, JSON.stringify({
+      id: '00000000-0000-4000-8000-000000000005', sequence: 3, prompt: '', content,
+      cloudRevision: 0, deviceId: 'fixture', localDirty: true, prompt_request_ids: [],
+    })), { key: storageKey, content });
+    const cloudPage = await browser.newPage();
+    await cloudPage.addInitScript(key => localStorage.setItem(key, '{invalid'), storageKey);
+    await cloudPage.goto(fixtureUrl + '?cloud=1');
+    await cloudPage.getByText('另一台设备已经保存的草稿。', {exact: true}).waitFor();
+    await cloudPage.waitForFunction(key => {
+      try { return JSON.parse(localStorage.getItem(key))?.cloudRevision === 2; }
+      catch { return false; }
+    }, storageKey);
+    await cloudPage.close();
+
+    const syncPage = await browser.newPage();
+    const unsynced = '跨设备暂存失败后应自动重试。';
+    await seedDraft(syncPage, unsynced);
+    await syncPage.addInitScript(() => { window.failNextCloudUpload = true; });
+    await syncPage.goto(fixtureUrl);
+    await syncPage.getByText(/草稿自动暂存失败/).waitFor();
+    await syncPage.waitForFunction(key => JSON.parse(localStorage.getItem(key)).localDirty === false, storageKey);
+    assert.deepEqual(await syncPage.evaluate(() => window.cloudUploads), [unsynced, unsynced]);
+    await syncPage.evaluate(() => { window.holdCloudUpload = true; });
+    await syncPage.getByRole('button', {name:'直接编辑草稿'}).click();
+    const syncEditor = syncPage.getByRole('textbox', {name:'编辑未提交章节草稿'});
+    await syncEditor.fill('第一版上传仍在等待。');
+    await syncPage.waitForFunction(() => typeof window.releaseCloudUpload === 'function');
+    await syncEditor.fill('第二版应在上一请求结束后自动上传。');
+    await delay(3300);
+    await syncPage.evaluate(() => { window.holdCloudUpload = false; window.releaseCloudUpload(); });
+    await syncPage.waitForFunction(key => JSON.parse(localStorage.getItem(key)).localDirty === false &&
+      window.cloudUploads.at(-1) === '第二版应在上一请求结束后自动上传。', storageKey);
+    await syncPage.close();
+
+    const bypassPage = await browser.newPage();
+    await seedDraft(bypassPage, '作者已经确认跳过质检的完整草稿。');
+    await bypassPage.addInitScript(() => { window.failDatabaseSave = true; window.requireSkipConfirmation = true; });
+    await bypassPage.goto(fixtureUrl);
+    await bypassPage.getByRole('button', {name:'跳过质检保存', exact:true}).first().click();
+    await bypassPage.getByRole('button', {name:'确认跳过并保存'}).press('Enter');
+    await bypassPage.getByRole('button', {name:'重试保存', exact:true}).first().click();
+    await bypassPage.getByText('未经质检通过', {exact:true}).waitFor();
+    assert.deepEqual(await bypassPage.evaluate(() => window.saveModes), ['confirmed-unreviewed', 'confirmed-unreviewed']);
+    await bypassPage.close();
+
+    const normalSavePage = await browser.newPage();
+    await seedDraft(normalSavePage, '这份正稿先尝试跳过评审，随后改走普通保存。');
+    await normalSavePage.goto(fixtureUrl);
+    await normalSavePage.locator('#critic-toggle-btn').click();
+    const ordinarySave = normalSavePage.locator('#critic-accept-save-btn');
+    await ordinarySave.waitFor();
+    await normalSavePage.locator('#critic-toggle-btn').click();
+    await normalSavePage.evaluate(() => { window.failDatabaseSave = true; });
+    await normalSavePage.getByRole('button', {name:'跳过质检保存', exact:true}).first().click();
+    await normalSavePage.getByRole('button', {name:'确认跳过并保存'}).press('Enter');
+    await normalSavePage.getByRole('button', {name:'重试保存', exact:true}).first().waitFor();
+    await normalSavePage.evaluate(() => { window.failDatabaseSave = true; });
+    await normalSavePage.locator('#critic-toggle-btn').click();
+    await ordinarySave.click();
+    await normalSavePage.locator('#critic-toggle-btn').click();
+    await normalSavePage.getByRole('button', {name:'重试保存', exact:true}).first().click();
+    await normalSavePage.getByText('本章已保存，可以继续创作。', {exact:true}).waitFor();
+    assert.deepEqual(await normalSavePage.evaluate(() => window.saveModes), ['confirmed-unreviewed', 'ordinary', 'ordinary']);
+    await normalSavePage.close();
+
+    const pendingPage = await browser.newPage();
+    await pendingPage.route('**/rest/v1/generation_requests?**', route => route.fulfill({json: Array(3).fill({status:'refunded'})}));
+    await pendingPage.goto(fixtureUrl);
+    mode = 'gacha-pending';
+    await pendingPage.getByRole('button', {name:'抽卡（消耗 3 点）'}).click();
+    for (let tries = 0; pendingCandidates.length < 3 && tries < 100; tries++) await delay(50);
+    assert.equal(pendingCandidates.length, 3);
+    const cancellation = pendingPage.waitForResponse(response => response.url().endsWith('/cancel') && response.ok());
+    await pendingPage.getByRole('button', {name:'放弃本次抽卡'}).click();
+    await cancellation;
+    for (let tries = 0; pendingCandidates.some(({res}) => !res.destroyed) && tries < 100; tries++) await delay(50);
+    assert.ok(pendingCandidates.every(({res}) => res.destroyed), 'closing the batch must abort every in-flight candidate');
+    assert.equal(pendingCandidates.length, 3, 'one HTTP request per candidate');
+    await pendingPage.close();
+
+    const gachaPickPage = await browser.newPage();
+    await gachaPickPage.route('**/rest/v1/generation_requests?**', route => route.fulfill({json: Array(3).fill({status:'refunded'})}));
+    await gachaPickPage.goto(fixtureUrl);
+    mode = 'gacha-pick';
+    const beforePick = pendingCandidates.length;
+    await gachaPickPage.getByRole('button', {name:'抽卡（消耗 3 点）'}).click();
+    for (let tries = 0; pendingCandidates.length - beforePick < 2 && tries < 100; tries++) await delay(50);
+    const siblings = pendingCandidates.slice(beforePick);
+    assert.equal(siblings.length, 2);
+    const pickCleanup = gachaPickPage.waitForResponse(response =>
+      response.url().endsWith(`/api/gacha/${siblings[0].input.reservationId}/cancel`) && response.ok());
+    await gachaPickPage.getByRole('button', {name:'就选这个'}).first().click();
+    await pickCleanup;
+    for (let tries = 0; siblings.some(({res}) => !res.destroyed) && tries < 100; tries++) await delay(50);
+    assert.ok(siblings.every(({res}) => res.destroyed), 'selection must abort unfinished siblings and request reservation cleanup');
+    await gachaPickPage.close();
+
+    const incompletePage = await browser.newPage();
+    await incompletePage.route('**/rest/v1/generation_requests?**', route => route.fulfill({json: Array(3).fill({status:'succeeded'})}));
+    await incompletePage.goto(fixtureUrl);
+    mode = 'eof';
+    const beforeIncompleteGacha = generationInputs.length;
+    await incompletePage.getByRole('button', {name:'抽卡（消耗 3 点）'}).click();
+    await incompletePage.getByRole('alert').filter({hasText:'此候选未完整生成'}).nth(2).waitFor();
+    for (const choice of await incompletePage.getByRole('button', {name:'就选这个'}).all()) assert.ok(await choice.isDisabled());
+    assert.equal(generationInputs.length - beforeIncompleteGacha, 3);
+    await incompletePage.close();
+
+    const capacityPage = await browser.newPage();
+    await seedDraft(capacityPage, '她'.repeat(49995));
+    mode = 'over-capacity';
+    await capacityPage.goto(fixtureUrl);
+    const beforeCapacity = generationInputs.length;
+    await capacityPage.getByRole('button', {name:'接着写本章', exact:true}).first().click();
+    await capacityPage.getByRole('alert').filter({hasText:'已触及本章正文长度上限'}).waitFor();
+    await capacityPage.waitForFunction(key => JSON.parse(localStorage.getItem(key)).content.length === 50000, storageKey);
+    await capacityPage.getByRole('button', {name:'接着写本章', exact:true}).first().click();
+    assert.equal(generationInputs.length - beforeCapacity, 1);
+    await capacityPage.getByRole('button', {name:'质检并保存章节'}).click();
+    await capacityPage.getByText('本章已保存，可以继续创作。', {exact:true}).waitFor();
+    assert.equal(await capacityPage.evaluate(() => JSON.parse(localStorage.getItem('chapters')).at(-1).content.length), 50000);
+    await capacityPage.close();
     assert.deepEqual(errors, []);
     console.log('PASS: reader flow, stale review isolation, review preferences, edits during review, local patches and undo, save preflight, Markdown/echo preservation, and draft/saved suggestion adoption. Fixture AI and persistence.');
   } finally { if (browser) await browser.close(); server.closeAllConnections(); server.close(); }

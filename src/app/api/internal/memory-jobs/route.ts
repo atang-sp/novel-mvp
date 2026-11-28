@@ -112,6 +112,7 @@ async function processOneJob(admin: ReturnType<typeof getSupabaseAdmin>, job: an
       priorState.themeDirectives = extractThemeDirectives(story.premise)
     }
     const priorContent = earlier?.[0]?.content || ''
+    phase = 'preflight'
     const preflight = inspectChapter(segment.content, priorState, segment.sequence, priorContent ? [priorContent] : [], advanced)
     if (preflight.some(item => item.blocking)) throw new Error(`Continuity blocked: ${JSON.stringify(preflight)}`)
     if (await hasEarlierParagraph(admin, job.story_id, segment.sequence, segment.content)) throw new Error('Continuity blocked: REPEATED_PARAGRAPH')
@@ -214,7 +215,8 @@ async function processOneJob(admin: ReturnType<typeof getSupabaseAdmin>, job: an
     // five times only delays the author's "force skip" escape hatch, so mark
     // these failed immediately while keeping transient AI/provider failures on
     // the durable backoff queue.
-    const irrecoverable = phase === 'validation' && /Memory conflict:|Book audit blocked:/.test(message)
+    const irrecoverable = (phase === 'preflight' && message.startsWith('Continuity blocked:')) ||
+      (phase === 'validation' && /^(Memory conflict:|Book audit blocked:)/.test(message))
     const terminal = Number(job.attempts) >= 5 || irrecoverable
     const delaySeconds = Math.min(3600, 10 * (2 ** Math.max(0, Number(job.attempts) - 1)))
     const { error: retryError } = await admin.from('memory_jobs').update({

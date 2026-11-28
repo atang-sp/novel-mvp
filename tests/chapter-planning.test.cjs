@@ -3,7 +3,7 @@ const assert = require('node:assert/strict')
 const loadTS = require('./load-ts.cjs')
 const { defaultSerialState } = loadTS('src/lib/serial-continuity.ts')
 
-function fixture({ generated = { objective: 'resolve the missing payment', beats: ['locate the source ledger', 'compare the recorded transfer'], requiredPayoffs: ['identify who approved the payment'] }, persistError = null, persistStatus = 'stored', persistedState = null } = {}) {
+function fixture({ generated = { objective: 'resolve the missing payment', beats: ['locate the source ledger', 'compare the recorded transfer'], requiredPayoffs: ['identify who approved the payment'] }, persistError = null, persistStatus = 'stored', persistedState = null, model } = {}) {
   const calls = []
   const state = defaultSerialState('I found the discrepancy.', 'A payment audit')
   const admin = {
@@ -14,8 +14,8 @@ function fixture({ generated = { objective: 'resolve the missing payment', beats
     },
   }
   const module = loadTS('src/lib/chapter-planning.ts', {
-    ai: { generateText: async () => ({ text: JSON.stringify(generated) }) },
-    '@/lib/ai-provider': { getAiModel: async () => ({ model: {} }) },
+    ...(model ? {} : { ai: { generateText: async () => ({ text: JSON.stringify(generated) }) } }),
+    '@/lib/ai-provider': { getAiModel: async () => ({ model: model || {} }) },
   })
   return { ...module, calls, state, admin }
 }
@@ -33,6 +33,29 @@ test('missing plan is generated, validated, and atomically persisted before gene
   assert.equal(testCase.calls[0].name, 'persist_story_chapter_plan')
   assert.equal(testCase.calls[0].args.p_chapter, 6)
   assert.equal(testCase.calls[0].args.p_expected_state, testCase.state)
+})
+
+test('preparing the next chapter recovers from a transient provider rejection and stores one plan', async () => {
+  const { createOpenAICompatible } = require('@ai-sdk/openai-compatible')
+  const plan = { objective: 'Resolve the missing payment', beats: ['Locate the source ledger', 'Compare the recorded transfer'], requiredPayoffs: [] }
+  let attempts = 0
+  const model = createOpenAICompatible({
+    name: 'fixture',
+    baseURL: 'https://fixture.invalid',
+    fetch: async () => {
+      if (++attempts === 1) return Response.json({ error: { message: 'temporary', type: 'rate_limit' } }, { status: 429, headers: { 'retry-after': '0' } })
+      return Response.json({ choices: [{ message: { role: 'assistant', content: JSON.stringify(plan) }, finish_reason: 'stop' }] })
+    },
+  })('fixture-model')
+  const { ensureChapterPlan, admin, state, calls } = fixture({ model })
+  const result = await ensureChapterPlan({
+    admin, storyId: 'story-1', userId: 'user-1', sequence: 6,
+    premise: 'Audit story', settings: { serialState: state }, recentSegments: [],
+  })
+  assert.equal(result.ok, true)
+  assert.equal(attempts, 2)
+  assert.equal(calls.length, 1)
+  assert.deepEqual(calls[0].args.p_plan, { ...plan, chapter: 6 })
 })
 
 test('invalid generated plans and persistence failures return retryable unavailability without claiming success', async () => {

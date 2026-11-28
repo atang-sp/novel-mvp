@@ -22,11 +22,16 @@ process.env.LD_LIBRARY_PATH = [path.join(process.env.HOME || '', '.local/lib'), 
     build.onLoad({ filter: /^client$/, namespace: 'fixture' }, () => ({ loader: 'js', contents: `
       window.testCredits = 10;
       window.batchStatuses = ['reserved', 'reserved', 'reserved'];
+      window.batchStatusReads = 0;
       export function createClient() { return {
         auth: { getUser: async () => ({ data: { user: { id: 'owner' } } }) },
         from: table => ({ select: () => ({ eq: () => ({
           single: async () => ({ data: { credits: window.testCredits } }),
-          then: resolve => Promise.resolve({ data: window.batchStatuses.map(status => ({ status })) }).then(resolve)
+          abortSignal() { return this },
+          then: resolve => {
+            window.batchStatusReads++;
+            return Promise.resolve({ data: window.batchStatuses.map(status => ({ status })) }).then(resolve);
+          }
         }) }) })
       } }
     ` }))
@@ -63,6 +68,7 @@ process.env.LD_LIBRARY_PATH = [path.join(process.env.HOME || '', '.local/lib'), 
       window.testCredits = 5
       window.dispatchEvent(new CustomEvent('credits-changed', { detail: { phase: 'reserved' } }))
       window.watchBatchCredits('batch-1')
+      window.watchBatchCredits('batch-1')
     })
     await page.getByText('可用 5 点').waitFor()
     await page.getByText('结算中').waitFor()
@@ -72,6 +78,7 @@ process.env.LD_LIBRARY_PATH = [path.join(process.env.HOME || '', '.local/lib'), 
     })
     await page.getByText('可用 6 点').waitFor({ timeout: 10000 })
     await page.getByText('结算中').waitFor({ state: 'detached', timeout: 10000 })
+    assert.equal(await page.evaluate(() => window.batchStatusReads), 2, 'one poller per batch')
     assert.deepEqual(errors, [])
     console.log('PASS: balance refreshes after reservation and final settlement')
   } finally { if (browser) await browser.close(); server.closeAllConnections(); server.close() }
