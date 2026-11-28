@@ -1139,6 +1139,9 @@ if (fs.existsSync(localLib)) {
     await checklistPage.locator('#critic-panel').getByText(missingRequirement, { exact: false }).waitFor();
     await checklistPage.close();
 
+    reviewMode = 'complete';
+    reviewPreferencesVersion = 0;
+    reviewPreferences = '';
     const storageKey = 'novel-draft:00000000-0000-4000-8000-000000000001';
     const seedDraft = (target, content) => target.addInitScript(({key,content}) => localStorage.setItem(key, JSON.stringify({
       id: '00000000-0000-4000-8000-000000000005', sequence: 3, prompt: '', content,
@@ -1251,9 +1254,6 @@ if (fs.existsSync(localLib)) {
     const capacityPage = await browser.newPage();
     await seedDraft(capacityPage, '她'.repeat(49995));
     mode = 'over-capacity';
-    reviewMode = 'complete';
-    reviewPreferencesVersion = 0;
-    reviewPreferences = '';
     await capacityPage.goto(fixtureUrl);
     const beforeCapacity = generationInputs.length;
     await capacityPage.getByRole('button', {name:'接着写本章', exact:true}).first().click();
