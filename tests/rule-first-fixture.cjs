@@ -34,7 +34,7 @@ function createReviewFixture(options, load = loadTS) {
     from(table) {
       if (table === 'author_requirement_extractions') return cache
       const data = table === 'stories' ? {
-        premise: '核查档案', settings: { serialState: state }, last_memory_sequence: options.memorySequence ?? chapter - 1,
+        premise: '', settings: { serialState: state }, last_memory_sequence: options.memorySequence ?? chapter - 1,
         review_context_version: 7,
       } : table === 'story_segments' && priorSequence > 0 ? [{ sequence: priorSequence, content: '前章记下了需要查明的账目。' }] : []
       const result = { data, error: null }

@@ -57,11 +57,15 @@ async function evaluate(modelResult, content = chapter, locale = 'zh', options =
     '@/lib/paragraph-summary': { hasEarlierParagraph: async () => false },
     '@/lib/ai-request-guard': { acquireAiRequestGuard: async () => ({ ok: true, release: async () => { released++ } }) },
   })
-  const response = await route.POST(new Request('http://localhost/api/evaluate', {
-    method: 'POST', body: JSON.stringify({ text: content, locale, ...(options.storyContext ? {storyId: '11111111-1111-4111-8111-111111111111', sequence: 1, draftId} : {}) }),
-  }))
+  const request = async confirmation => (await route.POST(new Request('http://localhost/api/evaluate', {
+    method: 'POST', body: JSON.stringify({ text: content, locale, requirementConfirmation: confirmation,
+      ...(options.storyContext ? {storyId: '11111111-1111-4111-8111-111111111111', sequence: 1, draftId} : {}) }),
+  }))).json()
+  const result = await request()
   assert.equal(released, 1)
-  return response.json()
+  if (!result.requirementChecklist) return result
+  const { version, sources } = result.requirementChecklist
+  return request({ version, items: sources.flatMap(source => source.suggestions.map(({ quote }) => ({ sourceKey: source.key, quote }))) })
 }
 
 test('body wording alone does not cause a fixed deduction', async () => {
@@ -388,7 +392,14 @@ function contextualReview({ replacement = false, issueReceipt = true, blocking =
     '@/lib/ai-provider': { getAiModel: async () => ({ model: {} }) },
     '@/lib/ai-request-guard': { acquireAiRequestGuard: async () => ({ ok: true, release: async () => {} }) },
   })
-  return { run: async () => (await POST(new Request('http://localhost/api/evaluate', { method: 'POST', body: JSON.stringify({ storyId, sequence, purpose, text, revisionSuggestion, ...(replacement ? { replacementSegmentId: segmentId } : { draftId }), ...requestInput }) }))).json(),
+  const request = async overrides => (await POST(new Request('http://localhost/api/evaluate', { method: 'POST', body: JSON.stringify({ storyId, sequence, purpose, text, revisionSuggestion, ...(replacement ? { replacementSegmentId: segmentId } : { draftId }), ...requestInput, ...overrides }) }))).json()
+  return { run: async (overrides, confirm = true) => {
+    const result = await request(overrides)
+    const checklist = result.requirementChecklist
+    return confirm && checklist ? request({ ...overrides, requirementConfirmation: {
+      version: checklist.version, items: checklist.sources.flatMap(source => source.suggestions.map(({ quote }) => ({ sourceKey: source.key, quote }))),
+    } }) : result
+  },
     get prompt() { return prompt }, get system() { return system }, get receipt() { return receipt } }
 }
 
@@ -747,6 +758,80 @@ test('save preflight requires a verdict and verbatim prose evidence for every se
     assert.equal(fixture.receipt, null)
     if (finding.status === 'unmet') assert.equal(result.literaryScores.continuity, 79)
   }
+})
+
+test('only drafts without the prohibited closing line receive a passing receipt', async () => {
+  for (const [suffix, passes] of [['全剧终。她关上门。', true], ['她关上门。全剧终。', false]]) {
+    const fixture = contextualReview({ text: `${chapter}${suffix}`,
+      requestInput: { purpose: 'save', instruction: '不要以『全剧终。』结尾' } })
+    await fixture.run()
+    assert.equal(fixture.receipt?.p_decision === 'passed', passes)
+  }
+})
+
+test('empty extraction is pending until the author adds the missed direction or confirms no hard requirements', async () => {
+  const direction = '请在最后一幕交代为何退信。'
+  const fixture = contextualReview({ premise: '', requestInput: { purpose: 'save', instruction: direction }, requirements: [] })
+  const pending = await fixture.run({}, false)
+  assert.equal(fixture.receipt, null)
+  assert.equal(fixture.prompt, '')
+  assert.equal(pending.saveReviewReady, undefined)
+  assert.equal(pending.requirementStatus, 'pending')
+  assert.equal(pending.requirementChecklist.sources[0].text, direction)
+  assert.deepEqual(pending.requirementChecklist.sources[0].suggestions, [])
+  const result = await fixture.run({ requirementConfirmation: { version: pending.requirementChecklist.version, items: [
+    { sourceKey: 'chapter', quote: direction },
+  ] } }, false)
+  assert.deepEqual(result.requirementFindings.map(item => [item.quote, item.status]), [[direction, 'unverified']])
+  assert.equal(fixture.receipt, null)
+
+  const soft = contextualReview({ premise: '', requestInput: { purpose: 'save', instruction: '语气可以自然些。' } })
+  const empty = await soft.run({}, false)
+  assert.equal(soft.receipt, null)
+  const confirmed = await soft.run({ requirementConfirmation: { version: empty.requirementChecklist.version, items: [] } }, false)
+  assert.equal(confirmed.saveReviewReady, true)
+  assert.equal(confirmed.requirementStatus, 'confirmed-empty')
+  assert.deepEqual(confirmed.requirementFindings, [])
+  assert.equal(soft.receipt?.p_decision, 'passed')
+})
+
+test('an explicit choice of one closing line accepts either alternative in the required position', async () => {
+  const instruction = '以「门关上了。」或「灯熄灭了。」结尾，二选一。'
+  for (const [ending, passes] of [['门关上了。', true], ['灯熄灭了。', true], ['门关上了。我回头看了一眼。', false]]) {
+    const fixture = contextualReview({ text: `${chapter}${ending}`, requestInput: { purpose: 'save', instruction } })
+    await fixture.run()
+    assert.equal(fixture.receipt?.p_decision === 'passed', passes)
+  }
+})
+
+test('a conditional closing constraint keeps both branches in one semantic review', async () => {
+  const instruction = '如果信已寄出，就不要以「全剧终。」结尾；否则以「退回。」结尾。'
+  for (const [ending, passes] of [['她寄出了信。门关上了。', true], ['她寄出了信。全剧终。', false], ['她没有寄信。退回。', true]]) {
+    const fixture = contextualReview({ text: `${chapter}${ending}`, requestInput: { purpose: 'save', instruction },
+      requirements: [{ quote: '不要以「全剧终。」结尾' }],
+      modelReview: ({ prompt }) => {
+        const [item] = JSON.parse(/\[逐条核查清单\]\n([^\n]*)/.exec(prompt)[1])
+        assert.equal(item.quote, instruction)
+        return { requirementFindings: [{ id: item.id, status: passes ? 'met' : 'unmet', evidence: ending, detail: '按正文中的寄信结果判断结尾。' }] }
+      },
+    })
+    await fixture.run()
+    assert.equal(fixture.receipt?.p_decision === 'passed', passes)
+  }
+})
+
+test('changing the author direction invalidates an empty confirmation and locked format rules must remain', async () => {
+  const fixture = contextualReview({ premise: '', requestInput: { purpose: 'save', instruction: '语气可以自然些。' } })
+  const first = await fixture.run({}, false)
+  const requirementConfirmation = { version: first.requirementChecklist.version, items: [] }
+  const instruction = '不要以『全剧终。』结尾'
+  const changed = await fixture.run({ instruction, requirementConfirmation }, false)
+  assert.equal(changed.requirementStatus, 'pending')
+  assert.notEqual(changed.requirementChecklist.version, requirementConfirmation.version)
+  assert.deepEqual(changed.requirementChecklist.sources[0].suggestions, [{ quote: instruction, required: true }])
+  const empty = await fixture.run({ instruction, requirementConfirmation: { version: changed.requirementChecklist.version, items: [] } }, false)
+  assert.equal(empty.error, 'INVALID_REQUIREMENT_CONFIRMATION')
+  assert.equal(fixture.receipt, null)
 })
 
 test('one character and generic praise cannot receive a verified high score', async () => {

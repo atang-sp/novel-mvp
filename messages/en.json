@@ -653,6 +653,22 @@
     "loading": "Opening story…",
     "loadingHint": "Loading story settings and saved chapters."
   },
+  "RequirementChecklist": {
+    "title": "Confirm writing requirements",
+    "description": "Select the hard requirements to check. Add any missing requirement using the exact words from its source.",
+    "premise": "Story premise",
+    "opening": "Opening directions",
+    "chapter": "Chapter directions",
+    "continuation": "Continuation directions",
+    "revision": "Revision directions",
+    "preferences": "Review preferences",
+    "missingQuote": "Missing requirement from this source",
+    "add": "Add to checklist",
+    "useExactQuote": "Copy an exact passage from this source.",
+    "confirm": "Confirm checklist and review",
+    "confirmEmpty": "Confirm no hard requirements and review",
+    "confirmedEmpty": "No hard requirements confirmed."
+  },
   "CriticPanel": {
     "generateParagraphComments": "Generate paragraph comments",
     "retryParagraphComments": "Retry paragraph comments",

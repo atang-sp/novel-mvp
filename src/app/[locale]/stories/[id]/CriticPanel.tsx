@@ -61,6 +61,7 @@ export default function CriticPanel({
 }: CriticPanelProps) {
   const t = useTranslations('CriticPanel')
   const tReader = useTranslations('Reader')
+  const tChecklist = useTranslations('RequirementChecklist')
   const locale = useLocale()
   const [copyStatus, setCopyStatus] = useState<'copied' | 'copyFailed' | null>(null)
   const [showAllRules, setShowAllRules] = useState(false)
@@ -243,6 +244,7 @@ export default function CriticPanel({
       {!isEvaluating && evalReport && (
         <div className={`p-5 space-y-4 overflow-y-auto ${chapterComparison ? 'max-h-[27vh]' : 'max-h-[65vh]'}`}>
           {evalReport.instructionHistoryIncomplete && <p className="text-xs text-stone-600 dark:text-stone-400">{t('instructionHistoryIncomplete')}</p>}
+          {evalReport.requirementStatus === 'confirmed-empty' && <p className="text-xs text-stone-600 dark:text-stone-400">{tChecklist('confirmedEmpty')}</p>}
           {!!evalReport.requirementFindings?.length && (
             <section aria-label={t('requestAdherence')} className="space-y-2 text-xs">
               <h4 className="font-semibold">{t('requestAdherence')}</h4>

@@ -653,6 +653,22 @@
     "loading": "正在開啟小說…",
     "loadingHint": "正在載入小說設定與已保存的正文。"
   },
+  "RequirementChecklist": {
+    "title": "確認硬性要求",
+    "description": "勾選這次要逐項核查的硬性要求。若有遺漏，請從對應的指令原文補入。",
+    "premise": "故事設定",
+    "opening": "開場要求",
+    "chapter": "本章指令",
+    "continuation": "續寫指令",
+    "revision": "修訂指令",
+    "preferences": "質檢偏好",
+    "missingQuote": "遺漏的要求原文",
+    "add": "加入清單",
+    "useExactQuote": "請複製該指令中的連續原文。",
+    "confirm": "確認清單並檢查",
+    "confirmEmpty": "確認沒有硬性要求並檢查",
+    "confirmedEmpty": "已確認沒有硬性要求。"
+  },
   "CriticPanel": {
     "generateParagraphComments": "產生逐段意見",
     "retryParagraphComments": "重試產生逐段意見",

@@ -653,6 +653,22 @@
     "loading": "正在打开小说…",
     "loadingHint": "正在加载小说设定和已保存的正文。"
   },
+  "RequirementChecklist": {
+    "title": "确认硬性要求",
+    "description": "勾选这次要逐项核查的硬性要求。若有遗漏，请从对应的指令原文补入。",
+    "premise": "故事设定",
+    "opening": "开场要求",
+    "chapter": "本章指令",
+    "continuation": "续写指令",
+    "revision": "修订指令",
+    "preferences": "质检偏好",
+    "missingQuote": "遗漏的要求原文",
+    "add": "加入清单",
+    "useExactQuote": "请复制该指令中的连续原文。",
+    "confirm": "确认清单并质检",
+    "confirmEmpty": "确认没有硬性要求并质检",
+    "confirmedEmpty": "已确认没有硬性要求。"
+  },
   "CriticPanel": {
     "generateParagraphComments": "生成逐段意见",
     "retryParagraphComments": "重试生成逐段意见",

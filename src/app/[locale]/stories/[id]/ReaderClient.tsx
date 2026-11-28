@@ -21,6 +21,8 @@ import InlineReviewCard from './InlineReviewCard'
 import InlineDiff from '@/components/InlineDiff'
 import ParagraphRevisionPanel, { type ParagraphComparison } from './ParagraphRevisionPanel'
 import ChapterPromptPanel from './ChapterPromptPanel'
+import RequirementChecklistDialog from './RequirementChecklistDialog'
+import type { RequirementChecklist, RequirementConfirmation } from '@/lib/author-requirements'
 import { reviewReportText } from '@/lib/review-report'
 import { CRITIC_RUBRIC_VERSION, reviewParagraphs, type EvalResult, type EvaluationPurpose, type ParagraphComment } from '@/lib/eval-judge'
 import type { CloudDraft } from './actions'
@@ -70,30 +72,44 @@ const incompleteReview = (message: string): EvalResult => ({ base_score: 100, ev
 
 type ChapterReviewResponse = { result: EvalResult } | { error: string; reviewPreferencesVersion?: number }
 
-async function requestChapterReview(body: string, isCurrent: () => boolean, signal?: AbortSignal): Promise<ChapterReviewResponse | null> {
-  for (let attempt = 0; attempt < 2; attempt++) {
+async function requestChapterReview(body: string, isCurrent: () => boolean, signal: AbortSignal | undefined,
+  previous: RequirementConfirmation | undefined, confirm: (checklist: RequirementChecklist) => Promise<RequirementConfirmation | undefined>): Promise<ChapterReviewResponse | null> {
+  let confirmation = previous
+  let prompted = false
+  let retried = false
+  for (;;) {
     const timeout = AbortSignal.timeout(250000)
     try {
       const response = await fetch('/api/evaluate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
-        body,
+        body: confirmation ? JSON.stringify({ ...JSON.parse(body), requirementConfirmation: confirmation }) : body,
       })
       if (!response.ok) {
         const data = await response.json().catch(() => null) as { error?: string; reviewPreferencesVersion?: number } | null
         return { error: data?.error || String(response.status), reviewPreferencesVersion: data?.reviewPreferencesVersion }
       }
-      const result = await response.json() as EvalResult
+      const result = await response.json() as EvalResult & { requirementChecklist?: RequirementChecklist }
+      if (result.requirementChecklist) {
+        if (!isCurrent()) return null
+        if (prompted) return { error: 'SOURCE_CHANGED' }
+        prompted = true
+        confirmation = await confirm(result.requirementChecklist)
+        if (!confirmation || !isCurrent()) return null
+        continue
+      }
       const serverAlreadyRetried = ['REVIEW_TIMEOUT', 'REVIEW_THROTTLED', 'REVIEW_INVALID_JSON', 'REVIEW_INVALID_EVIDENCE'].includes(result.errorCode || '')
-      if (result.reviewStatus === 'incomplete' && result.retryable === true && !serverAlreadyRetried && attempt === 0 && isCurrent()) continue
+      if (result.reviewStatus === 'incomplete' && result.retryable === true && !serverAlreadyRetried && !retried && isCurrent()) {
+        retried = true
+        continue
+      }
       return { result }
     } catch {
       if (signal?.aborted) return null
       return { error: timeout.aborted ? 'REVIEW_TIMEOUT' : 'REVIEW_CONNECTION_FAILED' }
     }
   }
-  return null
 }
 
 type PendingChapterReview = { requestId: number; signal?: AbortSignal; response: Promise<ChapterReviewResponse | null> }
@@ -277,7 +293,39 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   }, [evaluatedContent, evaluatedSourceId, evalResult, storyId])
   const [isCriticOpen, setIsCriticOpen] = useState(false)
   const evaluationRequestId = useRef(0)
-  useEffect(() => () => { evaluationRequestId.current++ }, [])
+  const [requirementChecklist, setRequirementChecklist] = useState<RequirementChecklist | null>(null)
+  const resolveRequirementChecklist = useRef<((confirmation?: RequirementConfirmation) => void) | null>(null)
+  const requirementConfirmations = useRef(new Map<string, RequirementConfirmation>())
+  const finishRequirementChecklist = useCallback((confirmation?: RequirementConfirmation) => {
+    const resolve = resolveRequirementChecklist.current
+    if (!resolve) return
+    resolveRequirementChecklist.current = null
+    setRequirementChecklist(null)
+    resolve(confirmation)
+  }, [])
+  useEffect(() => () => {
+    evaluationRequestId.current++
+    resolveRequirementChecklist.current?.()
+    resolveRequirementChecklist.current = null
+  }, [])
+  const requestConfirmedReview = useCallback((body: string, chapterId: string | null,
+    isCurrent: () => boolean, signal?: AbortSignal) => requestChapterReview(body, isCurrent, signal,
+    chapterId ? requirementConfirmations.current.get(chapterId) : undefined, async checklist => {
+      if (signal?.aborted || !isCurrent()) return
+      finishRequirementChecklist()
+      let ownResolve: typeof resolveRequirementChecklist.current
+      const cancel = () => { if (ownResolve === resolveRequirementChecklist.current) finishRequirementChecklist() }
+      try {
+        const confirmation = await new Promise<RequirementConfirmation | undefined>(resolve => {
+          ownResolve = resolve
+          resolveRequirementChecklist.current = resolve
+          signal?.addEventListener('abort', cancel, { once: true })
+          setRequirementChecklist(checklist)
+        })
+        if (confirmation && chapterId && isCurrent() && !signal?.aborted) requirementConfirmations.current.set(chapterId, confirmation)
+        return confirmation
+      } finally { signal?.removeEventListener('abort', cancel) }
+    }), [finishRequirementChecklist])
   const evaluationQueue = useRef({ tail: Promise.resolve<unknown>(null), pending: new Map<string, PendingChapterReview>() })
   const reviewAndSaveInFlight = useRef(false)
   const generating = useRef(false)
@@ -322,6 +370,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
 
   const invalidateDraftReview = useCallback(() => {
     evaluationRequestId.current++
+    finishRequirementChecklist()
     saveReviewedVersion.current = null
     setIsEvaluating(false)
     setEvalResult(null)
@@ -329,7 +378,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     setEvaluatedSourceId(null)
     setSaveRequiresReview(true)
     try { localStorage.removeItem(`novel_eval_${storyId}`) } catch {}
-  }, [storyId])
+  }, [finishRequirementChecklist, storyId])
 
   const syncReviewPreferencesVersion = useCallback((version: number | undefined) => {
     if (version === undefined || !Number.isSafeInteger(version) || version <= reviewPreferencesVersionRef.current) return false
@@ -565,6 +614,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
 
   const selectChapter = useCallback((chapter: Segment) => {
     evaluationRequestId.current += 1
+    finishRequirementChecklist()
     refinementController.current?.abort()
     setIsEvaluating(false)
     setSelectedId(chapter.id)
@@ -575,7 +625,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     url.searchParams.set('chapter', String(chapter.sequence))
     url.searchParams.delete('init')
     window.history.replaceState(null, '', url)
-  }, [])
+  }, [finishRequirementChecklist])
 
   const openChapter = useCallback(async (sequence: number) => {
     if (!Number.isSafeInteger(sequence) || sequence < 1 || sequence > latestSequence) return
@@ -810,9 +860,10 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         response: queue.tail.then(() => {
           // Only the latest queued request should start. A request already on
           // the server can still be reused when returning to the same chapter.
-          const isCurrent = () => queued.requestId === evaluationRequestId.current && !signal?.aborted
+          const isCurrent = () => queued.requestId === evaluationRequestId.current && !signal?.aborted && (!followsLiveDraft || (
+            draftVersion.current === currentSource.version && liveDraft.current?.id === sourceId))
           if (!isCurrent()) return null
-          return requestChapterReview(body, isCurrent, signal)
+          return requestConfirmedReview(body, sourceId, isCurrent, signal)
         }).finally(() => {
           if (queue.pending.get(body) === queued) queue.pending.delete(body)
         }),
@@ -852,7 +903,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     } finally {
       if (publish && requestId === evaluationRequestId.current) setIsEvaluating(false)
     }
-  }, [storyId, draft?.id, draft?.sequence, draft?.prompt, getDraftSource, latestSequence, locale, t, updateCriticHistory, syncReviewPreferencesVersion])
+  }, [storyId, draft?.id, draft?.sequence, draft?.prompt, getDraftSource, latestSequence, locale, t, updateCriticHistory, syncReviewPreferencesVersion, requestConfirmedReview])
 
   const handleRefine = useCallback(async () => {
     if (!draft || refinementController.current || isRefining || isEvaluating || isSaving || generating.current || rewriteBusy || reviewAndSaveInFlight.current || evalResult?.reviewStatus !== 'complete' || evalResult.rubricVersion !== CRITIC_RUBRIC_VERSION || evaluatedSourceId !== draft.id || evaluatedContent !== draftText) return
@@ -1545,19 +1596,17 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       checkActive()
       if (automatic && baseline?.reviewStatus !== 'complete') throw new Error('REVIEW_INCOMPLETE')
       const quote = candidate.comment?.quote ?? normalizeProseNewlines(candidate.before).slice(0, 240)
-      const response = await fetch('/api/evaluate', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        signal: AbortSignal.any([signal, AbortSignal.timeout(250000)]),
-        body: JSON.stringify({ storyId, locale, sequence: target.sequence, replacementSegmentId: target.id, text: content, revisionId: revision?.id,
-          revisionSuggestion: { paragraph: target.number, quote, issue: tCritic('paragraphEdit'),
-            suggestion: candidate.instruction.slice(0, 2000) || tCritic('restoreBest'),
-            revisionInstruction: candidate.instruction || undefined },
-        }),
-      }).catch(() => null)
+      const response = await requestConfirmedReview(JSON.stringify({ storyId, locale, sequence: target.sequence,
+        replacementSegmentId: target.id, text: content, revisionId: revision?.id,
+        revisionSuggestion: { paragraph: target.number, quote, issue: tCritic('paragraphEdit'),
+          suggestion: candidate.instruction.slice(0, 2000) || tCritic('restoreBest'),
+          revisionInstruction: candidate.instruction || undefined },
+      }), target.id, () => epoch === evaluationRequestId.current && paragraphTargetIsCurrent(target), signal)
       checkActive()
-      const reviewed = await response?.json().catch(() => null) as (EvalResult & { error?: string }) | null
-      checkActive()
-      if (!response?.ok || reviewed?.reviewStatus !== 'complete') throw new Error(reviewed?.error ?? 'REVIEW_INCOMPLETE')
+      if (!response) { setSuggestionStatus(''); return }
+      if ('error' in response) throw new Error(response.error)
+      const reviewed = response.result
+      if (reviewed.reviewStatus !== 'complete') throw new Error('REVIEW_INCOMPLETE')
       if (syncReviewPreferencesVersion(reviewed.reviewPreferencesVersion) ||
           (reviewed.reviewPreferencesVersion ?? 0) !== reviewPreferencesVersionRef.current) throw new Error('REVIEW_INCOMPLETE')
       if (automatic && hasNewBlockingFindings(baseline, reviewed)) {
@@ -1898,22 +1947,23 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     const chapter = selection.segmentId ? selectedChapter : draft
     if (!span || !chapter || chapter.id !== (selection.segmentId || selection.draftId)) return
     const controller = new AbortController()
+    const epoch = evaluationRequestId.current
     rewriteRequest.current = controller
     setRewriteBusy(true)
     setRewriteError('')
     try {
       const updated = replaceSourceSpan(selection.source, span, replacement)
-      const response = await fetch('/api/evaluate', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(250000)]),
-        body: JSON.stringify({ storyId, locale, sequence: chapter.sequence, text: updated, instruction, revisionId: preview.revisionId, restoreVersionId: preview.restoreVersionId,
-          ...(selection.segmentId ? { replacementSegmentId: selection.segmentId } : { revisionOriginal: selection.source, ...draftInstructionContext(draft),
-            instructionState: relocateInstructionState(draft?.instruction_state, selection.source, updated) }),
-          revisionScope: 'chapter',
-        }),
-      })
-      if (!response.ok) throw new Error(t('reviewFailed'))
-      const review = await response.json() as EvalResult
-      if (controller.signal.aborted) return
+      const isCurrent = () => !controller.signal.aborted && epoch === evaluationRequestId.current &&
+        (selection.segmentId ? visibleRevision.current.id === selection.segmentId : isCurrentDraftSelection(selection))
+      const response = await requestConfirmedReview(JSON.stringify({ storyId, locale, sequence: chapter.sequence, text: updated,
+        instruction, revisionId: preview.revisionId, restoreVersionId: preview.restoreVersionId,
+        ...(selection.segmentId ? { replacementSegmentId: selection.segmentId } : { revisionOriginal: selection.source, ...draftInstructionContext(draft),
+          instructionState: relocateInstructionState(draft?.instruction_state, selection.source, updated) }),
+        revisionScope: 'chapter',
+      }), chapter.id, isCurrent, controller.signal)
+      if (!response || !isCurrent()) return
+      if ('error' in response) throw new Error(t('reviewFailed'))
+      const review = response.result
       syncReviewPreferencesVersion(review.reviewPreferencesVersion)
       if (review.reviewPreferencesVersion !== undefined && review.reviewPreferencesVersion !== reviewPreferencesVersionRef.current) return
       setRewritePreview(current => current === preview ? { ...current, review } : current)
@@ -2245,6 +2295,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       {busy && <ProgressStatus compact label={statusLabel} activeText={!!draftText && !isSaving}
         hint={isSaving ? t('savingCurrent') : draftText ? t('streamingHint') : t('connectingHint')} />}
       {selectedChapter?.review_status === 'skipped' && <p role="status" className="py-2 text-sm text-amber-700 dark:text-amber-300">{t('savedWithoutReview')}</p>}
+      {requirementChecklist && <RequirementChecklistDialog key={requirementChecklist.version} checklist={requirementChecklist} onFinish={finishRequirementChecklist} />}
       <AlertDialog open={confirmUnreviewed !== null} onOpenChange={open => { if (!open) setConfirmUnreviewed(null) }}>
         <AlertDialogContent>
           <AlertDialogTitle>{t('directSave')}</AlertDialogTitle>

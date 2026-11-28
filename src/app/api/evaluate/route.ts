@@ -18,7 +18,7 @@ import { PARAGRAPH_REVIEW_PROMPT, paragraphReplacement, validateParagraphReview 
 import { promptRequestIdsSchema } from '@/lib/generation-prompt'
 import { chapterDirection, instructionStateSchema, instructionsForPrompt, relocateInstructionState } from '@/lib/chapter-instructions'
 import { instructionStateForReview, resolveChapterInstructions, type ChapterInstructionInput } from '@/lib/resolve-chapter-instructions'
-import { EXTRACTION_PROMPT, REQUIREMENT_REVIEW_PROMPT, extractAuthorRequirements, hash, verifyRequirementFindings, verifiedPlanOverrides } from '@/lib/author-requirements'
+import { EXTRACTION_PROMPT, REQUIREMENT_REVIEW_PROMPT, confirmedAuthorRequirements, extractAuthorRequirements, hash, requirementChecklistVersion, requirementConfirmationSchema, verifyRequirementFindings, verifiedPlanOverrides, type RequirementChecklist } from '@/lib/author-requirements'
 import { issueChapterReceipt } from '@/lib/chapter-receipt'
 
 export const maxDuration = 240
@@ -41,6 +41,7 @@ const requestSchema = z.object({
   promptRequestIds: promptRequestIdsSchema.optional(),
   instructionState: instructionStateSchema.optional(),
   revisionId: z.string().uuid().optional(),
+  requirementConfirmation: requirementConfirmationSchema.optional(),
   restoreVersionId: z.string().uuid().optional(),
   replacementSegmentId: z.string().uuid().optional(),
   locale: z.enum(['zh', 'zh-TW', 'en', 'ja']).optional(),
@@ -365,7 +366,27 @@ export async function POST(request: Request) {
         return extracted.sources
       } finally { release() }
     })
-    const requirements = await extractRequirements(effective.sources)
+    const needsConfirmation = effective.sources.length > 0 && !paragraph && !reviewingSavedText
+    const checklistVersion = needsConfirmation ? requirementChecklistVersion(effective.sources,
+      [user.id, parsed.data.storyId, chapterId, parsed.data.sequence, reviewedContextVersion, reviewPreferencesVersion]) : undefined
+    const confirmation = parsed.data.requirementConfirmation
+    const confirmed = checklistVersion && confirmation?.version === checklistVersion
+      ? confirmedAuthorRequirements(effective.sources, confirmation) : undefined
+    if (confirmed === null) {
+      resultCode = 'INVALID_REQUIREMENT_CONFIRMATION'
+      return Response.json({ error: resultCode }, { status: 422 })
+    }
+    const requirements = confirmed ?? await extractRequirements(effective.sources)
+    if (checklistVersion && !confirmed) {
+      const requirementChecklist: RequirementChecklist = {
+        version: checklistVersion,
+        sources: effective.sources.map(source => ({ ...source, suggestions: requirements
+          .filter(item => item.source === source).map(item => ({ quote: item.quote, required: !!item.check })) })),
+      }
+      resultCode = 'REQUIREMENTS_PENDING_CONFIRMATION'
+      return Response.json({ reviewStatus: 'incomplete', needsRevision: true, requirementStatus: 'pending',
+        requirementChecklist, reviewPreferencesVersion })
+    }
     const reviewSources: ReviewSources = {
       premise: [savedPremise],
       chapterInstruction: effective.sources.filter(source => ['chapter', 'opening', 'continuation'].includes(source.kind)).map(source => source.text),
@@ -503,6 +524,7 @@ ${JSON.stringify(instructionsForPrompt(effective.sources))}
 ${JSON.stringify(Object.fromEntries(scopes))}
 [逐条核查清单]
 ${JSON.stringify(requirements.map(({ id, quote, source }) => ({ id, quote, source: source.kind, scope: source.range })))}
+${confirmed ? '这份清单已经作者确认，是逐条核查写作硬性要求的依据。照常检查独立的既定事实和连续性问题。' : ''}
 ${REQUIREMENT_REVIEW_PROMPT}
 只给有明确问题的段落写批注，最多 12 条，严重问题优先；每个有批注的段落给一次三项评分。引用从目标段逐字复制，优先用 30 字以内的原句。
 plotEvidence.quote 复制能证明剧情推进的原句，找不到时留空。${advanced ? '作者允许静态场景、抒情和氛围段落。仅缺少情节推进不足以判为硬伤。' : ''}人物的认知、关系、风险或行动方向发生实质变化，也可作为推进证据。resolvedPromises 只填写已兑现承诺的原 ID 和原句。
@@ -621,6 +643,7 @@ ${chapterPlan ? `
     const planProgressQuote = evalResult.planEvidence?.objectiveQuote || evalResult.planEvidence?.beats.find(item => item.quote)?.quote
     if (!evidence.quote && planProgressQuote) evidence.quote = planProgressQuote
     evalResult.requirementFindings = verifyRequirementFindings(requirements, reported.requirementFindings, rawText)
+    if (confirmed) evalResult.requirementStatus = confirmed.length ? 'confirmed' : 'confirmed-empty'
     if (parsed.data.revisionId && manualRevisionInstruction) {
       const ids = new Set(requirements.filter(item => item.source.key === parsed.data.revisionId).map(item => item.id))
       const revisionFindings = evalResult.requirementFindings.filter(item => ids.has(item.id))
@@ -636,6 +659,7 @@ ${chapterPlan ? `
       if (known.length) return known.some(item => item.status !== 'met')
       const source = [...effective.sources].reverse().find(item => item.text.includes(basis.quote))
       if (!source) return true
+      if (confirmed) return false
       findings.push({ id: hash(JSON.stringify([source.key, basis.quote])).slice(0, 24), quote: basis.quote,
         source: source.kind, range: source.range, detail, status: 'unverified' })
       return true

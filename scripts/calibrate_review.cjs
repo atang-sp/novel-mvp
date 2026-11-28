@@ -56,10 +56,22 @@ async function run(label, evaluate) {
     const results = {}
     for (const key of ['preferred', 'other']) {
       const { text, hardMiss } = sample[key]
-      const response = await evaluate(new Request('http://localhost/api/evaluate', {
-        method: 'POST', body: JSON.stringify({ storyId, draftId, sequence: 1, purpose: 'save', instruction: sample.direction, text }),
+      const submit = requirementConfirmation => evaluate(new Request('http://localhost/api/evaluate', {
+        method: 'POST', body: JSON.stringify({ storyId, draftId, sequence: 1, purpose: 'save', instruction: sample.direction,
+          text, requirementConfirmation }),
       }))
-      const result = await response.json().catch(() => ({}))
+      let response = await submit()
+      let result = await response.json().catch(() => ({}))
+      if (result.requirementChecklist) {
+        const { version, sources } = result.requirementChecklist
+        const items = sources.flatMap(source => {
+          const locked = source.suggestions.filter(item => item.required)
+          const selected = source.key === 'chapter' && !locked.length ? [{ quote: sample.direction }] : locked
+          return selected.map(({ quote }) => ({ sourceKey: source.key, quote }))
+        })
+        response = await submit({ version, items })
+        result = await response.json().catch(() => ({}))
+      }
       const available = response.ok && (result.reviewStatus === 'complete' || !!result.requirementFindings?.length)
       const row = { sample: sample.id, version: key, hardMiss, available,
         preventedSave: available ? result.saveReviewReady !== true : null,

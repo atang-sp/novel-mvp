@@ -2,6 +2,8 @@
 
 基于 Next.js 15、React 18、Supabase 与 Vercel AI SDK 的成人虚构小说创作应用。快速捏脸支持通过预设标签和自定义内容组合故事；进阶创作支持自由输入完整的故事设定。
 
+参见[创作工作台路线图](docs/CREATION_ROADMAP.md)。
+
 ## 本地开发
 
 要求 Node.js 22.14 或更新版本、Docker 和 Supabase CLI。`.nvmrc` 与 Web/mobile CI 使用同一 Node 版本；当前 Supabase SDK 要求 Node 22+ 及原生 WebSocket。

@@ -6,7 +6,16 @@ import type { getSupabaseAdmin } from '@/lib/supabase-admin'
 
 const quoteSchema = z.string().min(1).max(4000).refine(quote => !!quote.trim())
 const extractionSchema = z.array(z.object({ quote: quoteSchema })).max(120)
-type LiteralCheck = { kind: 'include' | 'exclude'; values: string[]; position?: 'start' | 'end' }
+export const requirementConfirmationSchema = z.object({
+  version: z.string().regex(/^[a-f0-9]{64}$/),
+  items: z.array(z.object({ sourceKey: z.string().min(1).max(100), quote: quoteSchema })).max(1200),
+})
+export type RequirementConfirmation = z.infer<typeof requirementConfirmationSchema>
+export type RequirementChecklist = {
+  version: string
+  sources: (InstructionSource & { suggestions: { quote: string; required: boolean }[] })[]
+}
+type LiteralCheck = { kind: 'include' | 'exclude'; values: string[]; position?: 'start' | 'end'; exactlyOne?: true }
 type CountCheck = { kind: 'paragraphs' | 'characters' | 'words'; min: number; max: number }
 type Check = LiteralCheck | CountCheck
 export type Requirement = { id: string; source: InstructionSource; quote: string; check?: Check }
@@ -21,7 +30,7 @@ export type RequirementFinding = {
   override?: { id: string; quote: string }
 }
 
-const version = 'author-hard-requirements-v4'
+const version = 'author-hard-requirements-v5'
 export const hash = (text: string) => createHash('sha256').update(text).digest('hex')
 
 const chineseDigits = '零一二三四五六七八九'
@@ -34,43 +43,76 @@ function explicitNumber(text: string) {
   const units: Record<string, number> = { 十: 10, 百: 100, 千: 1000 }
   for (const char of text) {
     if (units[char]) { value += (digit || 1) * units[char]; digit = 0 }
-    else digit = chineseDigits.indexOf(char)
+    else digit = char === '两' || char === '兩' ? 2 : chineseDigits.indexOf(char)
   }
   return value + digit
 }
 
 function programCheck(quote: string): Check | undefined {
-  const literals = [...quote.matchAll(literalQuotes)]
-  const wording = quote.replace(literalQuotes, match => ' '.repeat(match.length))
-  if ([...wording.matchAll(jointCommand)].length > 0 || /第[零一二三四五六七八九十\d]+段|首段|末段|(?:first|last) paragraph|if (?:they|she|he)|如果|若是/i.test(wording)) return
-  const quoted = literals.map(item => item[1] || item[2])
-  if (quoted.length) {
-    const banned = /禁词|禁詞|不得(?:使用|出现|出現)|禁止|不要(?:写|寫|用|使用|出现|出現)|不能出现|避免使用|must not (?:include|use)|do not (?:include|use|write)|forbid|never (?:write|use|include)|banned word|禁止語|使わない/i.test(wording)
-    const required = /原句|逐字|一字不|必须(?:写|写出|包含|出现|使用)|必須(?:寫|包含|出現|使用)|保留|must (?:include|contain|use)|(?:include|use|keep|retain).*(?:exact|verbatim)|verbatim|そのまま/i.test(wording)
-    if (banned && required) return
-    const position = /最后一句|最後一句|末句|(?:结尾|結尾).*(?:用|是|保留)|以.+(?:结尾|結尾)|end with|last sentence/i.test(wording)
-      ? 'end' : /第一句|首句|开篇第一句|開頭第一句|start with|first sentence/i.test(wording) ? 'start' : undefined
-    if (position && quoted.length !== 1) return
-    if (banned) return { kind: 'exclude', values: quoted, position }
-    if (required || position) return { kind: 'include', values: quoted, position }
+  const values = [...quote.matchAll(literalQuotes)].map(match => match.slice(1).find(value => value !== undefined)!)
+  const wording = quote.replace(literalQuotes, '□').trim().replace(/[。.!！]$/, '').trim()
+  if (values.length) {
+    const list = String.raw`□(?:\s*(?:、|或|或者|和|及|and|or)\s*□)*`
+    // Recognize complete commands. A quoted example, exception or conditional
+    // must never turn into a literal requirement based on a keyword match.
+    const rules: [RegExp, LiteralCheck['kind'], LiteralCheck['position']?][] = [
+      [/^(?:请|請)?(?:不要|不得|禁止|不能)\s*以\s*□\s*(?:结尾|結尾|收尾)$/, 'exclude', 'end'],
+      [/^(?:please )?(?:do not|never|must not) end with □$/i, 'exclude', 'end'],
+      [/^(?:请|請)?(?:不要|不得|禁止|不能)\s*以\s*□\s*(?:开头|開頭)$/, 'exclude', 'start'],
+      [/^(?:please )?(?:do not|never|must not) (?:start|begin) with □$/i, 'exclude', 'start'],
+      [/^(?:请|請)?(?:必须|必須|务必|務必)?\s*以\s*□\s*(?:结尾|結尾|收尾)$/, 'include', 'end'],
+      [/^(?:请|請)?(?:必须|必須|务必|務必)?\s*以\s*□\s*(?:开头|開頭)$/, 'include', 'start'],
+      [/^(?:please |must )?(?:end|close) with □$/i, 'include', 'end'],
+      [/^(?:please |must )?(?:start|begin) with □$/i, 'include', 'start'],
+      [/^(?:本章|全文)?(?:最后一句|最後一句|末句)(?:必须|必須)?(?:用|是|写成|寫成|保留(?:原句)?)\s*□$/, 'include', 'end'],
+      [/^(?:本章|全文)?(?:第一句|首句)(?:必须|必須)?(?:用|是|写成|寫成|保留(?:原句)?)\s*□$/, 'include', 'start'],
+      [new RegExp(String.raw`^(?:本章|全章|全文)?\s*(?:禁止|禁用|不得|不要|不能)(?:写|寫|用|使用|出现|出現|包含)\s*${list}$`), 'exclude'],
+      [new RegExp(String.raw`^(?:(?:please )?(?:do not|never|must not) (?:include|write|use)|forbid) ${list}$`, 'i'), 'exclude'],
+      [new RegExp(String.raw`^(?:本章|全章|全文)?\s*(?:必须|必須|务必|務必)\s*(?:逐字)?(?:写出|寫出|写|寫|包含|使用|保留(?:原句)?)\s*${list}$`), 'include'],
+      [new RegExp(String.raw`^(?:(?:must|please) (?:include|contain|use) ${list}|(?:include|use|keep|retain) ${list} verbatim)$`, 'i'), 'include'],
+    ]
+    if (values.length === 2 && values[0] !== values[1]) {
+      const choice = wording.match(/^(?:请|請)?(?:必须|必須)?\s*(以|包含|使用|写出|寫出)\s*□\s*(?:或|或者|、)\s*□\s*(结尾|結尾|收尾|开头|開頭)?\s*[,，]?\s*(?:二选一|二選一|任选其一|任選其一)$/)
+      if (choice && (choice[1] === '以') === Boolean(choice[2])) {
+        const position = /开头|開頭/.test(choice[2] || '') ? 'start' : choice[2] ? 'end' : undefined
+        return { kind: 'include', values, position, exactlyOne: true }
+      }
+      const englishChoice = wording.match(/^(?:please )?(?:must )?(end with|start with|include) (?:exactly one of|either) □ or □(?:,? but not both)?$/i)
+      if (englishChoice && (englishChoice[1].toLowerCase() !== 'include' || /exactly one of|but not both/i.test(wording))) {
+        const position = /^start/i.test(englishChoice[1]) ? 'start' : /^end/i.test(englishChoice[1]) ? 'end' : undefined
+        return { kind: 'include', values, position, exactlyOne: true }
+      }
+    }
+    for (const [pattern, kind, position] of rules) {
+      if (!pattern.test(wording)) continue
+      if (values.length !== (wording.match(/□/g) ?? []).length) return
+      // Positive conjunctions require every quoted value. Unqualified alternatives
+      // are semantic, including an ambiguous negation over an English "and".
+      if (kind === 'include' && /或|\bor\b/i.test(wording)) return
+      if (kind === 'exclude' && /和|及|\band\b/i.test(wording)) return
+      return { kind, values, position }
+    }
+    return
   }
-  if (/开头|開頭|结尾|結尾|(?:first|last) sentence/.test(wording)) return
-  const count = quote.match(/(\d+|[零一二三四五六七八九十百千两兩]+)\s*(?:(?:[-–—~～至到]|to)\s*(\d+|[零一二三四五六七八九十百千两兩]+)\s*)?(段(?:落)?|个字|個字|字符|字元|字|paragraphs?\b|characters?\b|words?\b)/i)
-  if (!count || /约|約|大概|左右|around|about|approximately/i.test(quote)) return
-  const number = explicitNumber(count[1])
-  const upper = count[2] === undefined ? undefined : explicitNumber(count[2])
+  const count = wording.match(/^(?:(?:本章|全文|全章|整章|请|請)\s*)*(整整|恰好|正好|共|写成|寫成|分成|写|寫|须有|須有|至少|不少[于於]|不低[于於]|至多|最多|不超过|不超過|不多[于於]|(?:write |must (?:be|have) )?(?:exactly|at least|at most|no more than)|write)?\s*(\d+|[零一二三四五六七八九十百千两兩]+)\s*(?:(?:[-–—~～至到]|to)\s*(\d+|[零一二三四五六七八九十百千两兩]+)\s*)?(段(?:落)?|个字|個字|字符|字元|字|paragraphs?|characters?|words?)\s*(以上|以内|以內|以下)?$/i)
+  if (!count) return
+  const [, prefix = '', lower, upperText, unit, suffix] = count
+  const number = explicitNumber(lower)
+  const upper = upperText === undefined ? undefined : explicitNumber(upperText)
   if (!Number.isSafeInteger(number) || number < 0 || (upper !== undefined && (!Number.isSafeInteger(upper) || upper < number))) return
-  const unit = count[3].toLowerCase()
-  const kind = /段|paragraph/.test(unit) ? 'paragraphs' : /word/.test(unit) ? 'words' : 'characters'
-  const before = quote.slice(0, count.index)
-  const after = quote.slice((count.index ?? 0) + count[0].length)
-  if (upper !== undefined) return { kind, min: number, max: upper }
-  if (/(?:至少|不少[于於]|不低[于於]|at least|minimum(?: of)?)\s*$/i.test(before) || /^(?:以上|起)/.test(after)) return { kind, min: number, max: Infinity }
-  if (/(?:至多|最多|不超过|不超過|不多[于於]|at most|no more than|maximum(?: of)?)\s*$/i.test(before) || /^(?:以内|以內|以下)/.test(after)) return { kind, min: 0, max: number }
-  if (/(?:整整|恰好|正好|exactly|ちょうど|共|写成|寫成|分成|写|寫|须有|須有|must (?:be|have)|write)\s*$/i.test(before)) return { kind, min: number, max: number }
+  const kind = /段|paragraph/i.test(unit) ? 'paragraphs' : /word/i.test(unit) ? 'words' : 'characters'
+  const minimum = /至少|不少|不低|at least/i.test(prefix) || suffix === '以上'
+  const maximum = /至多|最多|不超过|不超過|不多|at most|no more than/i.test(prefix) || !!suffix && suffix !== '以上'
+  if (upper !== undefined) return minimum || maximum ? undefined : { kind, min: number, max: upper }
+  if (minimum && maximum) return
+  if (minimum) return { kind, min: number, max: Infinity }
+  if (maximum) return { kind, min: 0, max: number }
+  if (prefix) return { kind, min: number, max: number }
 }
 
-const literalQuotes = /["“「『](.+?)["”」』]|(?:^|\s)'([^']+)'/gu
+const literalQuotes = /"([^"\n]+)"|“([^”\n]+)”|「([^」\n]+)」|『([^』\n]+)』|(?<![\p{L}\p{N}])'([^'\n]+)'/gu
+const conditional = /如果|假如|若是|若|倘|除非|否则|否則|例如|举例|舉例|(?:場合|なら|とき)|\b(?:if|unless|otherwise|provided that|in case|for example)\b/i
+const alternatives = /或|二选一|二選一|任选|任選|いずれか|\b(?:either|or)\b/i
 const jointCommand = /(?:(?:，|,)?\s*(?:并且|並且|而且|同时|同時|(?=且(?:必须|必須|务必))且|and (?=(?:must|include|explain|show|do not)\b))\s*|[，,]\s*(?=必须|必須|务必|不得|不要|最后一句|最後一句|末句))/gi
 
 function splitExplicitClauses(clause: string) {
@@ -86,18 +128,71 @@ function splitExplicitClauses(clause: string) {
 }
 
 function explicitClauses(source: InstructionSource) {
-  const clauses = source.text.match(/(?:["“「『][^"”」』]*["”」』]|[^\n。！？!?；;。])+[。！？!?；;]?/gu) ?? []
+  const clauses = sourceClauses(source.text)
   const direct = /^(?:(?:本章|整章|全文|全章|本段|此段|后续|後續|(?:this chapter|throughout)\b)[\s，,:：]*)*(?:必须|必須|务必|務必|严禁|嚴禁|禁止|不得|不要|只能|只写|只寫|交代|说明|說明|保留|用(?:第[一二三]人称|第[一二三]人稱)|(?:please |you must |must |do not |never |explain |show |keep |retain |include )|必ず|禁止)/i
-  return clauses.flatMap(splitExplicitClauses).map(clause => clause.trim().replace(/^[*-]\s+/, ''))
+  return clauses.flatMap(clause => {
+    const wording = clause.replace(literalQuotes, '□')
+    return conditional.test(wording) || alternatives.test(wording) ? [clause] : splitExplicitClauses(clause)
+  }).map(clause => clause.trim().replace(/^[*-]\s+/, ''))
     .filter(clause => clause && clause.length <= 4000 && (programCheck(clause) ||
       (source.kind !== 'preferences' && direct.test(clause))))
+}
+
+function sourceClauses(text: string) {
+  const wording = text.replace(literalQuotes, match => ' '.repeat(match.length))
+  if (conditional.test(wording)) return [text]
+  return [...wording.matchAll(/[^\n。！？!?；;]+[。！？!?；;]?/gu)]
+    .map(match => text.slice(match.index, match.index + match[0].length))
+}
+
+function completeQuote(source: InstructionSource, quote: string) {
+  const explicit = explicitClauses(source)
+  if (explicit.includes(quote)) return quote
+  const clauses = sourceClauses(source.text).map(clause => clause.trim().replace(/^[*-]\s+/, ''))
+  return clauses.find(clause => clause.length <= 4000 && clause.includes(quote.trim()) &&
+    (conditional.test(clause.replace(literalQuotes, '□')) || alternatives.test(clause.replace(literalQuotes, '□')) ||
+      !!programCheck(clause) || !!programCheck(quote))) ?? quote
+}
+
+function sourceVersion(source: InstructionSource) {
+  return hash(JSON.stringify([version, source.kind, source.text]))
+}
+
+function requirementsFor(source: InstructionSource, quotes: string[]): Requirement[] {
+  const explicit = new Set(explicitClauses(source))
+  const revision = sourceVersion(source)
+  return [...new Set(quotes)].map(quote => ({
+    id: hash(JSON.stringify([source.key, revision, quote])).slice(0, 24), source, quote,
+    check: explicit.has(quote) ? programCheck(quote) : undefined,
+  }))
+}
+
+export function requirementChecklistVersion(sources: InstructionSource[], context: unknown[]) {
+  return hash(JSON.stringify([version, context, sources.map(source => [source.key, sourceVersion(source),
+    typeof source.range === 'object' && source.range !== null ? 'scoped' : source.range])]))
+}
+
+export function confirmedAuthorRequirements(sources: InstructionSource[], confirmation: RequirementConfirmation): Requirement[] | null {
+  const bySource = new Map(sources.map(source => [source.key, { source, quotes: new Set<string>() }]))
+  if (bySource.size !== sources.length) return null
+  for (const { sourceKey, quote } of confirmation.items) {
+    const entry = bySource.get(sourceKey)
+    if (!entry || !entry.source.text.includes(quote)) return null
+    entry.quotes.add(completeQuote(entry.source, quote))
+  }
+  const requirements: Requirement[] = []
+  for (const { source, quotes } of bySource.values()) {
+    if (explicitClauses(source).some(quote => programCheck(quote) && !quotes.has(quote))) return null
+    requirements.push(...requirementsFor(source, [...quotes]))
+  }
+  return requirements
 }
 
 export async function extractAuthorRequirements(
   admin: ReturnType<typeof getSupabaseAdmin>, sources: InstructionSource[],
   extract: (sources: { version: string; kind: InstructionSource['kind']; text: string }[]) => Promise<unknown>,
 ) {
-  const entries = sources.map(source => ({ source, version: hash(JSON.stringify([version, source.kind, source.text])) }))
+  const entries = sources.map(source => ({ source, version: sourceVersion(source) }))
   const unique = [...new Map(entries.map(entry => [entry.version, entry])).values()]
   if (!unique.length) return []
   const { data, error } = await admin.from('author_requirement_extractions').select('source_version, requirements')
@@ -119,7 +214,7 @@ export async function extractAuthorRequirements(
         throw new Error('Incomplete requirement extraction')
       }
       const explicit = explicitClauses(entry.source)
-      const extracted = matches[0].requirements.filter(item => explicit.filter(quote => item.quote.includes(quote)).length < 2)
+      const extracted = matches[0].requirements.map(({ quote }) => ({ quote: completeQuote(entry.source, quote) })).filter(item => explicit.filter(quote => item.quote.includes(quote)).length < 2)
       for (const quote of explicit) {
         if (!extracted.some(item => item.quote === quote || (quote.includes(item.quote) &&
           (programCheck(quote) ? !!programCheck(item.quote) : !programCheck(item.quote))))) extracted.push({ quote })
@@ -132,10 +227,7 @@ export async function extractAuthorRequirements(
     )
     if (saveError) throw new Error('Requirement cache write failed')
   }
-  return entries.flatMap(({ source, version }) => {
-    const quotes = [...new Set((byVersion.get(version) ?? []).map(entry => entry.quote))]
-    return quotes.map(quote => ({ id: hash(JSON.stringify([source.key, version, quote])).slice(0, 24), source, quote, check: programCheck(quote) }))
-  })
+  return entries.flatMap(({ source, version }) => requirementsFor(source, (byVersion.get(version) ?? []).map(entry => entry.quote)))
 }
 
 type ModelFinding = {
@@ -152,7 +244,7 @@ function verdict(check: Check, texts: string[]) {
     const relevant = check.position === 'start' ? texts.slice(0, 1) : check.position === 'end' ? texts.slice(-1) : texts
     const found = check.values.filter(value => relevant.some(text => check.position === 'start' ? text.trimStart().startsWith(value)
       : check.position === 'end' ? text.trimEnd().endsWith(value) : text.includes(value)))
-    const met = check.kind === 'include' ? found.length === check.values.length : found.length === 0
+    const met = check.kind === 'include' ? found.length === (check.exactlyOne ? 1 : check.values.length) : found.length === 0
     return { met, detail: check.values.join(' / '), evidence: found[0] }
   }
   const count = texts.reduce((total, content) => total + (check.kind === 'paragraphs' ? reviewParagraphs(content).length
@@ -168,7 +260,7 @@ function covers(outer: InstructionSource['range'], inner: InstructionSource['ran
 
 function checksCanConflict(earlier?: Check, later?: Check) {
   if (!earlier || !later) return true
-  if ('values' in earlier && 'values' in later) return earlier.kind !== later.kind && (!earlier.position || !later.position || earlier.position === later.position) &&
+  if ('values' in earlier && 'values' in later) return !earlier.exactlyOne && !later.exactlyOne && earlier.kind !== later.kind && (!earlier.position || !later.position || earlier.position === later.position) &&
     earlier.values.some(value => later.values.includes(value))
   if ('min' in earlier && 'min' in later) return earlier.kind === later.kind &&
     (earlier.max < later.min || later.max < earlier.min)

@@ -653,6 +653,22 @@
     "loading": "小説を開いています…",
     "loadingHint": "小説の設定と保存済みの本文を読み込んでいます。"
   },
+  "RequirementChecklist": {
+    "title": "必須要件を確認",
+    "description": "今回確認する必須要件を選んでください。抜けている要件は該当する指示の原文から追加できます。",
+    "premise": "物語の設定",
+    "opening": "冒頭の指示",
+    "chapter": "章の指示",
+    "continuation": "続きの指示",
+    "revision": "修正の指示",
+    "preferences": "チェックの好み",
+    "missingQuote": "抜けている要件の原文",
+    "add": "一覧に追加",
+    "useExactQuote": "この指示から続いた一節をそのままコピーしてください。",
+    "confirm": "一覧を確認してチェック",
+    "confirmEmpty": "必須要件がないことを確認してチェック",
+    "confirmedEmpty": "必須要件がないことを確認済みです。"
+  },
   "CriticPanel": {
     "generateParagraphComments": "段落ごとの指摘を生成",
     "retryParagraphComments": "段落ごとの指摘を再生成",
