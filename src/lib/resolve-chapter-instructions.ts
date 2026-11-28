@@ -74,7 +74,10 @@ export async function resolveChapterInstructions(client: ReturnType<typeof getSu
     if (source) sources.push({ ...source, ...(activeAtBreakpoint && { activeAtBreakpoint }) })
   }
   const extra = legacySupplements.filter(text => !prompts.some(snapshot => snapshot.supplemental_instruction === text))
-  extra.forEach((text, index) => add(chapterDirection(`legacy:${index}`, 'continuation', text, null)))
+  extra.forEach((text, index) => {
+    const key = `legacy:${index}`
+    add(chapterDirection(key, 'continuation', text, scoped(input.instruction_state?.ranges?.[key])))
+  })
   for (const revision of input.instruction_state?.revisions ?? []) {
     add(chapterDirection(revision.id, 'revision', revision.text, revision.range === 'chapter' ? 'chapter' : scoped(revision.range)))
   }

@@ -75,6 +75,8 @@ export interface EvalResult {
   final_score: number
   feedback: string
   requestAdherence?: { followed: boolean; detail: string; basis?: ReviewBasis }
+  revisionGoal?: { status: 'met' | 'unmet' | 'unverified'; detail: string; evidence?: string }
+  revisionAdoptionReady?: boolean
   paragraphComments?: ParagraphComment[]
   needsRevision?: boolean
   reviewStatus?: 'complete' | 'incomplete'

@@ -708,7 +708,12 @@
     "confirm": "一覧を確認してチェック",
     "confirmEmpty": "必須要件がないことを確認してチェック",
     "confirmedEmpty": "必須要件がないことを確認済みです。",
-    "edit": "チェック一覧を編集"
+    "edit": "チェック一覧を編集",
+    "locateScope": "指示の適用範囲を選び直す",
+    "scopeDescription": "この指示が適用される本文の範囲を選択してください。",
+    "scopeProse": "対象となる本文",
+    "confirmScope": "選択範囲を使う",
+    "scopeUpdated": "適用範囲を更新しました。もう一度チェックしてください。"
   },
   "CriticPanel": {
     "generateParagraphComments": "段落ごとの指摘を生成",

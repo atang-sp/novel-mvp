@@ -708,7 +708,12 @@
     "confirm": "Confirm checklist and review",
     "confirmEmpty": "Confirm no hard requirements and review",
     "confirmedEmpty": "No hard requirements confirmed.",
-    "edit": "Edit the checklist"
+    "edit": "Edit the checklist",
+    "locateScope": "Locate instruction scope",
+    "scopeDescription": "Select the passage this instruction applies to.",
+    "scopeProse": "Select the passage",
+    "confirmScope": "Use selected passage",
+    "scopeUpdated": "Instruction scope updated. Run the review again."
   },
   "CriticPanel": {
     "generateParagraphComments": "Generate paragraph comments",

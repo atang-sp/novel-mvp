@@ -708,7 +708,12 @@
     "confirm": "確認清單並檢查",
     "confirmEmpty": "確認沒有硬性要求並檢查",
     "confirmedEmpty": "已確認沒有硬性要求。",
-    "edit": "修改核查清單"
+    "edit": "修改核查清單",
+    "locateScope": "重新定位範圍",
+    "scopeDescription": "在正文中選擇這條指令適用的片段。",
+    "scopeProse": "選擇適用正文",
+    "confirmScope": "使用所選範圍",
+    "scopeUpdated": "已更新指令範圍，請重新檢查。"
   },
   "CriticPanel": {
     "generateParagraphComments": "產生逐段意見",

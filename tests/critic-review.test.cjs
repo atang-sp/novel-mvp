@@ -325,6 +325,7 @@ test('a blocking paragraph comment prevents approval even with a perfect score a
 
 function contextualReview({ replacement = false, issueReceipt = true, blocking = false,
   original = chapter, text = chapter, revisionSuggestion, modelReview, requestInput, requirements,
+  promptSnapshots = [], promises = [],
   premise = blocking ? '核查数据，必须确认凭证来源。' : '故事围绕核查数据和凭证展开。', preferences = '', preferencesVersion = 0,
   latestPreferencesVersion = preferencesVersion,
   sequence = 1, purpose, priorEnding = '', planOnlyInLiveState = false, missingPlan = false,
@@ -334,6 +335,7 @@ function contextualReview({ replacement = false, issueReceipt = true, blocking =
   const { initialSerialState } = loadTS('src/lib/serial-continuity.ts')
   const state = initialSerialState('first', '林晚', '完成调查', Array.from({ length: 5 }, (_, i) => ({ chapter: i + 1, objective, beats, requiredPayoffs })))
   state.lastReviewedChapter = sequence - 1
+  state.promises = promises
   const snapshot = planOnlyInLiveState || missingPlan ? { ...state, chapterPlans: [] } : state
   if (missingPlan) state.chapterPlans = []
   state.facts.push({ key: '凭证', value: '前章保留的封存记录', evidence: { chapter: 1, quote: '封存记录' } })
@@ -353,9 +355,10 @@ function contextualReview({ replacement = false, issueReceipt = true, blocking =
         : table === 'lore_cards' ? [
           { name: '凭证', aliases: [], category: 'rule', content: '未来第五章的结案结论', entity_state: { source: 'memory-worker' }, pinned: true },
           { name: '核对', aliases: [], category: 'rule', content: '用户手写核验要求', entity_state: {}, pinned: true },
-        ] : table === 'serial_state_snapshots' ? { state: snapshot } : { id: segmentId, content: original, prompt_used: '核对账本，保留事实' }
+        ] : table === 'serial_state_snapshots' ? { state: snapshot } : table === 'generation_prompt_snapshots' ? promptSnapshots
+          : { id: segmentId, content: original, prompt_used: '核对账本，保留事实' }
       let versionOnly = false
-      const q = { select(columns) { versionOnly = columns === 'review_preferences_version'; return this }, eq() { return this }, lt() { return this }, order() { return this }, limit() { return this },
+      const q = { select(columns) { versionOnly = columns === 'review_preferences_version'; return this }, eq() { return this }, lt() { return this }, order() { return this }, limit() { return this }, in() { return this },
         single: async () => ({ data, error: null }),
         maybeSingle: async () => ({ data: versionOnly ? { review_preferences_version: latestPreferencesVersion } : data, error: null }),
         then(resolve, reject) { return Promise.resolve({ data: table === 'story_segments' ? (priorEnding ? [{ sequence: sequence - 1, content: priorEnding }] : []) : data, error: null }).then(resolve, reject) },
@@ -941,4 +944,61 @@ test('a real length or format constraint cannot cover an unrelated chapter plan 
   const result = await fixture.run()
   assert.deepEqual(result.planOverrides, [])
   assert.equal(fixture.receipt, null)
+})
+
+test('a continuation can supersede a future plan item with proof inside its range, while due promises still block', async () => {
+  const id = '00000000-0000-4000-8000-000000000065'
+  const direction = '接下来不要再核账，先把账册封存。'
+  const proof = '我放下算盘，决定先把散落的账册全部封存。'
+  const plan = '完成当晚核账'
+  for (const variant of ['valid', 'outside', 'fulfilled', 'due']) {
+    const scoped = variant === 'outside' ? '我把最后一份原始凭证留在桌上。' : proof
+    const prefix = variant === 'outside' ? chapter + proof : chapter
+    const text = prefix + '\n\n' + scoped
+    const fixture = contextualReview({ text, objective: plan, requirements: [{ quote: direction, status: 'met', evidence: scoped }],
+      requestInput: { purpose: 'save', promptRequestIds: [id], instructionState: { ranges: { [id]: { start: prefix.length + 2, end: text.length } } } },
+      promptSnapshots: [{ request_id: id, mode: 'continuation', supplemental_instruction: direction, is_default: true }],
+      promises: variant === 'due' ? [{ id: 'due', description: '当晚查明旧账去向', dueChapter: 1,
+        evidence: { chapter: 1, quote: '把旧账查清楚。' } }] : [],
+      modelReview: ({ requirementFindings }) => ({
+        planEvidence: { objectiveQuote: variant === 'fulfilled' ? chapter : '', beats: [{ beat: '核对原始凭证', quote: chapter }], requiredPayoffs: [] },
+        planOverrides: [{ item: plan, requirementId: requirementFindings[0].id, quote: direction,
+          replacementQuote: proof, detail: '作者要求把停止核账写成当前方向。' }],
+      }),
+    })
+    const review = await fixture.run()
+    assert.equal(review.planOverrides?.length, variant === 'valid' || variant === 'due' ? 1 : 0, variant)
+    assert.equal(fixture.receipt?.p_decision === 'passed', variant === 'valid' || variant === 'fulfilled', variant)
+    if (variant === 'due') assert.ok(review.continuityIssues.some(issue => issue.code === 'OVERDUE_PROMISE'))
+  }
+})
+
+test('a soft whole-chapter goal has its own adoption verdict and a saved edit still requires continuity', async () => {
+  const goal = '让语气更自然一点'
+  const proof = '对完凭证，我才发现报表和流水其实是一致的。'
+  const text = chapter + proof
+  const revisionGoal = { status: 'met', evidence: proof, detail: '把核账结果改成更口语的第一人称叙述。' }
+  for (const { replacement, result, passes } of [
+    { replacement: false, result: revisionGoal, passes: true },
+    { replacement: true, result: revisionGoal, passes: true },
+    { replacement: true, result: { ...revisionGoal, evidence: '这句正文不存在。' }, passes: false },
+    { replacement: true, result: { ...revisionGoal, status: 'unmet' }, passes: false },
+  ]) {
+    const fixture = contextualReview({ replacement, text, requirements: [],
+      requestInput: { revisionScope: 'chapter', revisionId: draftId, instruction: goal, ...(replacement ? {} : { revisionOriginal: chapter }) },
+      modelReview: { revisionGoal: result },
+    })
+    const review = await fixture.run()
+    assert.equal(review.revisionGoal?.status === 'met', passes)
+    assert.equal(review.revisionAdoptionReady, passes)
+    assert.equal(fixture.receipt?.p_decision === 'passed', replacement && passes)
+  }
+  const blocked = contextualReview({ replacement: true, text, objective: '保全账本原件', requirements: [],
+    requestInput: { revisionScope: 'chapter', revisionId: draftId, instruction: goal },
+    modelReview: { revisionGoal, planEvidence: { objectiveQuote: '', beats: [{ beat: '核对原始凭证', quote: chapter }], requiredPayoffs: [] } },
+  })
+  const review = await blocked.run()
+  assert.equal(review.revisionGoal?.status, 'met')
+  assert.equal(review.revisionAdoptionReady, false)
+  assert.equal(blocked.receipt, null)
 })

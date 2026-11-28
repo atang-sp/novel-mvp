@@ -1336,6 +1336,67 @@ if (fs.existsSync(localLib)) {
     await capacityPage.getByText('本章已保存，可以继续创作。', {exact:true}).waitFor();
     assert.equal(await capacityPage.evaluate(() => JSON.parse(localStorage.getItem('chapters')).at(-1).content.length), 50000);
     await capacityPage.close();
+
+    const scopePage = await browser.newPage();
+    scopePage.on('pageerror', error => errors.push(error.stack || error.message));
+    const continuationKey = '00000000-0000-4000-8000-000000000071';
+    const prefix = '她核对了最后一份凭证，前文在这里收住。';
+    const scopedProse = '她把剩下的账册全部封存。';
+    await scopePage.addInitScript(({ content, key }) => localStorage.setItem('novel-draft:00000000-0000-4000-8000-000000000001', JSON.stringify({
+      id: '00000000-0000-4000-8000-000000000032', sequence: 3, prompt: '', content, prompt_request_ids: [key],
+      instruction_state: { ranges: { [key]: null } }, deviceId: 'range-test', cloudRevision: 0, localDirty: true,
+    })), { content: prefix + '\r\n\r\n' + scopedProse, key: continuationKey });
+    let scopedRequest;
+    await scopePage.route('**/api/evaluate', route => {
+      const body = route.request().postDataJSON();
+      const range = body.instructionState.ranges[continuationKey];
+      if (range) {
+        scopedRequest = body;
+        return route.fulfill({ json: { ...reviewPayload(), saveReviewReady: true, reviewPreferencesVersion: 0 } });
+      }
+      return route.fulfill({ json: { ...reviewPayload(), reviewStatus: 'incomplete', needsRevision: true, reviewPreferencesVersion: 0,
+        requirementFindings: [{ id: 'scope', sourceKey: continuationKey, source: 'continuation', range: null,
+          quote: '接下来封存账册。', status: 'unverified', detail: '' }],
+      } });
+    });
+    await scopePage.goto(fixtureUrl);
+    const scopeSave = scopePage.getByRole('button', { name: /^完成第 \d+ 章$/ });
+    await scopeSave.click();
+    await scopePage.getByRole('button', { name: '重新定位范围' }).click();
+    const scopePicker = scopePage.getByRole('dialog', { name: '重新定位范围' });
+    const input = scopePicker.getByLabel('选择适用正文');
+    await input.press('Control+End');
+    await input.press('Shift+Home');
+    await scopePicker.getByRole('button', { name: '使用所选范围' }).click();
+    await scopePage.getByText('已更新指令范围，请重新质检。').waitFor();
+    await scopeSave.click();
+    await scopePage.getByText('本章已保存，可以继续创作。', { exact: true }).waitFor();
+    const newRange = scopedRequest.instructionState.ranges[continuationKey];
+    assert.deepEqual(newRange, { start: prefix.length + 4, end: scopedRequest.text.length });
+    assert.equal(scopedRequest.text.slice(newRange.start, newRange.end), scopedProse);
+    await scopePage.close();
+
+    const softPage = await browser.newPage();
+    softPage.on('pageerror', error => errors.push(error.stack || error.message));
+    const natural = '我对完凭证才发现，两个账本上记的是同一笔钱。';
+    await softPage.addInitScript(content => localStorage.setItem('novel-draft:00000000-0000-4000-8000-000000000001', JSON.stringify({
+      id: '00000000-0000-4000-8000-000000000033', sequence: 3, prompt: '', content, deviceId: 'soft-test', cloudRevision: 0, localDirty: true,
+    })), '经过核查确认，账本所载两笔款项实际为同一项付款。');
+    await softPage.route('**/api/refine', route => route.fulfill({ body: '\n\n' + JSON.stringify({ content: natural }), contentType: 'application/json' }));
+    await softPage.route('**/api/evaluate', route => route.fulfill({ json: { ...reviewPayload(), reviewPreferencesVersion: 0,
+      revisionGoal: { status: 'met', evidence: natural, detail: '把核查结论改成了更自然的第一人称叙述。' }, revisionAdoptionReady: true,
+    } }));
+    await softPage.goto(fixtureUrl);
+    await softPage.locator('#revision-instruction').fill('让语气更自然一点');
+    await softPage.getByRole('button', { name: '修订整章' }).click();
+    const polishPreview = softPage.getByRole('region', { name: '整章修订预览' });
+    const adoptPolish = polishPreview.getByRole('button', { name: '替换选中内容' });
+    assert.equal(await adoptPolish.isEnabled(), false);
+    await polishPreview.getByRole('button', { name: '评审修订稿' }).click();
+    await polishPreview.getByText('把核查结论改成了更自然的第一人称叙述。').waitFor();
+    await adoptPolish.click();
+    await softPage.locator('article').getByText(natural).waitFor();
+    await softPage.close();
     assert.deepEqual(errors, []);
     console.log('PASS: reader flow, stale review isolation, review preferences, edits during review, local patches and undo, save preflight, Markdown/echo preservation, and draft/saved suggestion adoption. Fixture AI and persistence.');
   } finally { if (browser) await browser.close(); server.closeAllConnections(); server.close(); }

@@ -68,6 +68,17 @@ test('snapshot lookup fences chapter identity and keeps old supplemental text pe
   ])
 })
 
+test('an author can restore the range of a legacy continuation without a snapshot', async () => {
+  const { instructionStateSchema } = loadTS('src/lib/chapter-instructions.ts')
+  const input = { storyId: first, chapterId: first, sequence: 1, settings: {}, premise: '',
+    prompt: '用第一人称。\n\n[续写补充指令] 让她把账册封存。', content: '前文。她把账册封存了。' }
+  const state = instructionStateSchema.parse({ ranges: { 'legacy:0': { start: 3, end: input.content.length } } })
+  const before = await resolveChapterInstructions({}, input)
+  const after = await resolveChapterInstructions({}, { ...input, instruction_state: state })
+  assert.equal(before.sources.find(item => item.kind === 'continuation').range, null)
+  assert.deepEqual(after.sources.find(item => item.kind === 'continuation').range, state.ranges['legacy:0'])
+})
+
 test('an override of one literal still requires all other literals and extraction reuses source versions', async () => {
   const source = [
     { key: 'opening', text: 'Use “First” and “Second” verbatim', kind: 'opening', range: 'chapter' },

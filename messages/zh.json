@@ -708,7 +708,12 @@
     "confirm": "确认清单并质检",
     "confirmEmpty": "确认没有硬性要求并质检",
     "confirmedEmpty": "已确认没有硬性要求。",
-    "edit": "修改核查清单"
+    "edit": "修改核查清单",
+    "locateScope": "重新定位范围",
+    "scopeDescription": "在正文中选择这条指令适用的片段。",
+    "scopeProse": "选择适用正文",
+    "confirmScope": "使用所选范围",
+    "scopeUpdated": "已更新指令范围，请重新质检。"
   },
   "CriticPanel": {
     "generateParagraphComments": "生成逐段意见",

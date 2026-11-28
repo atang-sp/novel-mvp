@@ -32,6 +32,11 @@ export const runtime = 'nodejs'
 const REVIEW_BUDGET_MS = Number(process.env.REVIEW_BUDGET_MS) || 220_000
 const MIN_GENERATION_MS = Number(process.env.MIN_GENERATION_MS) || 45_000
 const PLAN_EVIDENCE_GUIDANCE = '按叙事作用核查计划目标和节拍。若正文以不同方式实现了同等叙事效果，引用实际实现的原句。角色改变方向可以推动剧情，但若目标是建立明确的短期目标，须有可追踪的行动方向。必需回收点须有同一承诺实际兑现的引文。'
+const revisionGoalSchema = z.object({
+  status: z.enum(['met', 'unmet', 'unverified']),
+  detail: z.string().trim().min(1).max(2000),
+  evidence: z.string().trim().min(3).max(4000).optional(),
+})
 
 const requestSchema = z.object({
   purpose: z.enum(['save', 'critique', 'paragraph']).optional(),
@@ -411,6 +416,8 @@ export async function POST(request: Request) {
       return Response.json({ reviewStatus: 'incomplete', needsRevision: true, requirementStatus: 'pending',
         requirementChecklist, reviewPreferencesVersion })
     }
+    const softRevision = !!confirmed && !!manualRevisionInstruction && !!parsed.data.revisionId &&
+      parsed.data.revisionScope === 'chapter' && !requirements.some(item => item.source.key === parsed.data.revisionId)
     const reviewSources: ReviewSources = {
       premise: [savedPremise],
       chapterInstruction: effective.sources.filter(source => ['chapter', 'opening', 'continuation'].includes(source.kind)).map(source => source.text),
@@ -503,7 +510,9 @@ Return beforeRequirementFindings and afterRequirementFindings for the correspond
       ? `[单条批注与对应段落的修订前后对照]\n${suggestionContext}\n请照常完成整章评审，并重点核查改后段落是否引入或加重硬伤。批注是编辑建议，revisionInstruction 是用户提供的该段修订要求。已存在且未被加重的问题继续写入整章评审。\n`
       : revisionOriginal && (parsed.data.revisionScope || parsed.data.revisionSelection || rawText !== revisionOriginal.trim())
         ? `[修订范围]\n${parsed.data.revisionScope || '未指定'}\n[修订前正文]\n${revisionOriginal}\n${parsed.data.revisionSelection ? `[允许修改的原文片段]\n${parsed.data.revisionSelection}\n` : ''}比较修订前后，核查本次要求、指定保留内容及范围外是否出现未经要求的实质改动。\n` : ''
-    const revisionAdherenceGuidance = manualRevisionInstruction
+    const revisionAdherenceGuidance = softRevision
+      ? '[本次润色目标]\n' + manualRevisionInstruction + '\n作者确认本次润色目标没有新的硬性要求。比较原稿与改稿，独立判断改稿是否实现了该目标。返回 revisionGoal {status:"met"|"unmet"|"unverified",detail,evidence}。detail 解释具体变化，met 必须附逐字摘自改稿的 evidence。继续核查原有写作要求、既定事实及连续性。'
+      : manualRevisionInstruction
       ? `[本次修订的要求与需保留的内容]
 ${manualRevisionInstruction}
 requestAdherence 必须在指定范围内逐项核查上述要求。范围外原有内容不计为违反本次排除要求，并须检查范围外是否被擅自改动。
@@ -560,7 +569,7 @@ ${chapterPlan ? `
 计划节拍：${JSON.stringify(chapterPlan.beats)}
 必需回收点：${JSON.stringify(chapterPlan.requiredPayoffs)}` : ''}`
     // Leave time to return a response within the route's maxDuration.
-    let reported: { requirementFindings?: unknown; planOverrides?: unknown } = {}
+    let reported: { requirementFindings?: unknown; planOverrides?: unknown; revisionGoal?: unknown } = {}
     let modelReview: ReturnType<typeof validateCriticChapter> | undefined
     let correction = ''
     for (let attempt = 1; attempt <= 2; attempt++) {
@@ -650,7 +659,7 @@ ${chapterPlan ? `
           if (attempt === 2 || request.signal.aborted || reviewDeadline - Date.now() < MIN_GENERATION_MS) throw error
           // The model cannot see its previous output, so the retry restates the
           // output contract instead of narrating the failure category.
-          correction = `\n\n[重试提醒] 重新生成完整 JSON。literaryScores 包含三个 0–100 整数；${chapterPlan ? 'planEvidence 按计划原文逐项列出节拍与回收点，缺少证据时填空字符串；' : ''}所有引用逐字复制原文；resolvedPromises 只列出能引证的已兑现承诺。${manualRevisionInstruction ? '必须返回 requestAdherence；如未落实，逐字引用本次要求并使用 basis.source="instruction"。' : ''}`
+          correction = `\n\n[重试提醒] 重新生成完整 JSON。literaryScores 包含三个 0–100 整数；${chapterPlan ? 'planEvidence 按计划原文逐项列出节拍与回收点，缺少证据时填空字符串；' : ''}所有引用逐字复制原文；resolvedPromises 只列出能引证的已兑现承诺。${softRevision ? '返回 revisionGoal，判定为 met 时逐字引用改稿。' : manualRevisionInstruction ? '必须返回 requestAdherence；如未落实，逐字引用本次要求并使用 basis.source="instruction"。' : ''}`
         }
       } finally {
         clearTimeout(attemptTimer)
@@ -679,6 +688,12 @@ ${chapterPlan ? `
         ...(missed && { basis: { kind: 'requirement' as const, source: 'instruction' as const, quote: missed.quote } }),
       } : undefined
     }
+    if (softRevision) {
+      const goal = revisionGoalSchema.safeParse(reported.revisionGoal).data
+      const evidence = goal?.evidence && rawText.includes(goal.evidence) ? goal.evidence : undefined
+      evalResult.revisionGoal = goal && (goal.status !== 'met' || evidence && !!revisionOriginal && revisionOriginal.trim() !== rawText)
+        ? { ...goal, evidence } : { status: 'unverified', detail: '' }
+    }
     const preserveUnmatched = (basis: { quote: string }, detail: string) => {
       const findings = evalResult.requirementFindings!
       const known = findings.filter(item => item.quote.includes(basis.quote) || basis.quote.includes(item.quote))
@@ -687,7 +702,7 @@ ${chapterPlan ? `
       if (!source) return true
       if (confirmed) return false
       findings.push({ id: hash(JSON.stringify([source.key, basis.quote])).slice(0, 24), quote: basis.quote,
-        source: source.kind, range: source.range, detail, status: 'unverified' })
+        sourceKey: source.key, source: source.kind, range: source.range, detail, status: 'unverified' })
       return true
     }
     evalResult.paragraphComments = evalResult.paragraphComments?.filter(comment =>
@@ -696,8 +711,14 @@ ${chapterPlan ? `
       !preserveUnmatched(evalResult.requestAdherence.basis, evalResult.requestAdherence.detail)) delete evalResult.requestAdherence
     evalResult.instructionHistoryIncomplete = effective.historyIncomplete
     if (chapterPlan && evalResult.planEvidence) {
+      const { objectiveQuote, beats, requiredPayoffs } = evalResult.planEvidence
+      const outstanding = [
+        ...(!objectiveQuote ? [chapterPlan.objective] : []),
+        ...beats.flatMap(item => item.quote ? [] : [item.beat]),
+        ...requiredPayoffs.flatMap(item => item.quote ? [] : [item.payoff]),
+      ]
       evalResult.planOverrides = verifiedPlanOverrides(reported.planOverrides, requirements,
-        evalResult.requirementFindings, [chapterPlan.objective, ...chapterPlan.beats, ...chapterPlan.requiredPayoffs], rawText)
+        evalResult.requirementFindings, outstanding, rawText)
       continuityIssues.push(...missingPlanEvidenceIssues(chapterPlan, evalResult.planEvidence, outputLocale === 'ja' ? 'en' : outputLocale,
         new Set(evalResult.planOverrides.map(item => item.item))))
     }
@@ -714,7 +735,9 @@ ${chapterPlan ? `
     evalResult.reviewStatus = reviewStatus
     calibrateLiteraryScores(evalResult)
     const needsRevision = checkNeedsRevision(evalResult, false)
-    const canSave = !needsRevision && !!chapterId && (!manualRevisionInstruction || (!!parsed.data.revisionId && evalResult.requestAdherence?.followed === true))
+    const revisionVerified = softRevision ? evalResult.revisionGoal?.status === 'met' : evalResult.requestAdherence?.followed === true
+    const canSave = !needsRevision && !!chapterId && (!manualRevisionInstruction || (!!parsed.data.revisionId && revisionVerified))
+    if (softRevision) evalResult.revisionAdoptionReady = revisionVerified && (!parsed.data.replacementSegmentId || canSave)
     const adoptionReceipt = !!revisionSuggestion && reviewStatus === 'complete' && !!chapterId
     if ((canSave || adoptionReceipt) && contextComplete && !reviewingSavedText && !parsed.data.revisionOriginal &&
       parsed.data.storyId && parsed.data.sequence && chapterId) {
