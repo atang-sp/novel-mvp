@@ -1365,8 +1365,9 @@ if (fs.existsSync(localLib)) {
     await scopePage.getByRole('button', { name: '重新定位范围' }).click();
     const scopePicker = scopePage.getByRole('dialog', { name: '重新定位范围' });
     const input = scopePicker.getByLabel('选择适用正文');
-    await input.press('Control+End');
-    await input.press('Shift+Home');
+    await input.focus();
+    await input.evaluate((element, size) => element.setSelectionRange(element.value.length - size, element.value.length), scopedProse.length);
+    await input.press('Shift');
     await scopePicker.getByRole('button', { name: '使用所选范围' }).click();
     await scopePage.getByText('已更新指令范围，请重新质检。').waitFor();
     await scopeSave.click();

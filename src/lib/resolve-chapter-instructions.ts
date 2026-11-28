@@ -1,4 +1,4 @@
-import { chapterDirection, relocateInstructionState, storyInstructionSources, type InstructionSource, type InstructionState } from '@/lib/chapter-instructions'
+import { chapterDirection, relocateInstructionState, storyInstructionSources, type InstructionRange, type InstructionSource, type InstructionState } from '@/lib/chapter-instructions'
 import { legacyPromptInstruction, type PromptSnapshotMode } from '@/lib/generation-prompt'
 import type { getSupabaseAdmin } from '@/lib/supabase-admin'
 
@@ -64,20 +64,30 @@ export async function resolveChapterInstructions(client: ReturnType<typeof getSu
 
   const scoped = (range?: { start: number; end: number } | null) =>
     range && range.start < range.end && range.end <= input.content.length ? range : null
-  for (const snapshot of prompts) {
-    const id = snapshot.request_id
+  const pushContinuation = (id: string, text?: string | null, customRange?: InstructionRange | null) => {
     const throughEnd = input.instruction_state?.continuationThroughEnd?.includes(id)
     const activeAtBreakpoint = throughEnd || input.instruction_state?.unfinishedContinuation === id
-    const range = scoped(input.instruction_state?.ranges?.[id])
-    const source = chapterDirection(id, 'continuation', snapshot.supplemental_instruction,
+    const range = customRange ?? scoped(input.instruction_state?.ranges?.[id])
+    const source = chapterDirection(id, 'continuation', text ?? undefined,
       throughEnd && range ? { ...range, end: input.content.length } : range)
     if (source) sources.push({ ...source, ...(activeAtBreakpoint && { activeAtBreakpoint }) })
   }
-  const extra = legacySupplements.filter(text => !prompts.some(snapshot => snapshot.supplemental_instruction === text))
-  extra.forEach((text, index) => {
-    const key = `legacy:${index}`
-    add(chapterDirection(key, 'continuation', text, scoped(input.instruction_state?.ranges?.[key])))
+  const mirrored = new Set<string>()
+  legacySupplements.forEach((text, index) => {
+    const legacyKey = `legacy:${index}`
+    const legacyRange = scoped(input.instruction_state?.ranges?.[legacyKey])
+    // Older releases stored a direction both in the draft prompt and in a
+    // snapshot without offsets. A modern scoped snapshot is a new occurrence.
+    const old = prompts.find(snapshot => snapshot.scope_start == null && snapshot.supplemental_instruction === text &&
+      !mirrored.has(snapshot.request_id))
+    if (old) mirrored.add(old.request_id)
+    const key = old && !legacyRange ? old.request_id : legacyKey
+    pushContinuation(key, text, legacyRange)
   })
+  for (const snapshot of prompts) {
+    if (mirrored.has(snapshot.request_id)) continue
+    pushContinuation(snapshot.request_id, snapshot.supplemental_instruction)
+  }
   for (const revision of input.instruction_state?.revisions ?? []) {
     add(chapterDirection(revision.id, 'revision', revision.text, revision.range === 'chapter' ? 'chapter' : scoped(revision.range)))
   }

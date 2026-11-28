@@ -948,10 +948,10 @@ test('a real length or format constraint cannot cover an unrelated chapter plan 
 
 test('a continuation can supersede a future plan item with proof inside its range, while due promises still block', async () => {
   const id = '00000000-0000-4000-8000-000000000065'
-  const direction = '接下来不要再核账，先把账册封存。'
   const proof = '我放下算盘，决定先把散落的账册全部封存。'
   const plan = '完成当晚核账'
-  for (const variant of ['valid', 'outside', 'fulfilled', 'due']) {
+  for (const variant of ['valid', 'outside', 'fulfilled', 'due', 'style']) {
+    const direction = variant === 'style' ? '接下来尽量用更自然的语气。' : '接下来不要再核账，先把账册封存。'
     const scoped = variant === 'outside' ? '我把最后一份原始凭证留在桌上。' : proof
     const prefix = variant === 'outside' ? chapter + proof : chapter
     const text = prefix + '\n\n' + scoped

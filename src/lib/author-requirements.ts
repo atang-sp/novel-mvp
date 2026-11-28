@@ -296,6 +296,8 @@ function checksCanConflict(earlier?: Check, later?: Check) {
   return false
 }
 
+const styleOnlyDirection = /^(?:(?:接下来|接下來|后续|後續|本章|整章|请|請|尽量|盡量|用|使用|保持|让|讓)\s*)*(?:更?(?:自然|轻快|輕快|简洁|簡潔|流畅|流暢|口语化|口語化)的?(?:语气|語氣|措辞|措辭|文风|文風)|(?:语气|語氣|措辞|措辭|文风|文風)(?:变得|變得)?更?(?:自然|轻快|輕快|简洁|簡潔|流畅|流暢|口语化|口語化)(?:一[点點]|些)?)\s*[。.!！]?$/u
+
 export function verifyRequirementFindings(requirements: Requirement[], reported: unknown, content: string): RequirementFinding[] {
   const rows = (Array.isArray(reported) ? reported : []).map(row => modelFinding.safeParse(row)).flatMap(row => row.success ? [row.data as ModelFinding] : [])
   return requirements.map((requirement, index) => {
@@ -369,7 +371,7 @@ export function verifiedPlanOverrides(value: unknown, requirements: Requirement[
     const requirement = requirements.find(item => item.id === row.requirementId && item.source.range !== null
       && ['chapter', 'continuation', 'revision'].includes(item.source.kind) && item.quote === row.quote)
     const range = requirement?.source.range
-    if (!requirement || !range) return false
+    if (!requirement || !range || styleOnlyDirection.test(requirement.quote.trim())) return false
     const scopedContent = range === 'chapter' ? content : content.slice(range.start, range.end)
     if (!scopedContent.includes(row.replacementQuote)) return false
     if (requirement.check) {
