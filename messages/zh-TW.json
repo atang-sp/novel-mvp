@@ -369,7 +369,7 @@
     "stage": "第 {stage} 階段 · 第 {number} 次生成",
     "stageContinuation": "第 {stage} 階段 · 第 {number} 次生成（續寫）",
     "candidate": "三選一 · {direction}",
-    "continuation": "第 {number} 次生成（續寫）",
+    "continuation": "第 {number} 次續寫",
     "request": "第 {number} 次生成",
     "openingInstruction": "開篇要求",
     "authorInstruction": "創作指令",
@@ -377,7 +377,7 @@
     "noInstruction": "無",
     "supplementalInstruction": "補充指令",
     "systemVersion": "系統提示詞 · {version}",
-    "context": "生成脈絡",
+    "context": "傳送給模型的提示詞",
     "notRecorded": "當時未記錄"
   },
   "Reader": {
