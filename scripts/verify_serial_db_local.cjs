@@ -8,6 +8,7 @@ const crypto = require('node:crypto')
 const { paragraphHashes } = require('../tests/load-ts.cjs')('src/lib/paragraph-summary.ts')
 const root = path.resolve(__dirname, '..')
 const trialArtifact = process.argv.includes('--trial-artifact')
+const releaseTransition = process.argv.includes('--release-transition')
 const migrations = [
   '20260920000000_security_baseline.sql',
   '20260921010000_require_invite_for_admin_created_users.sql',
@@ -68,7 +69,35 @@ const migrations = [
       insert into cron.job(jobname,schedule,command) values('memory-worker-every-5-minutes','*/5 * * * *','select public.invoke_memory_worker();');`)
     // The local cron shim only lets the real migrations create their functions.
     // Scheduling behavior requires the hosted Supabase database.
-    for (const name of migrations) await pg.exec(fs.readFileSync(path.join(root, 'supabase/migrations', name), 'utf8'))
+    const apply = name => pg.exec(fs.readFileSync(path.join(root, 'supabase/migrations', name), 'utf8'))
+    for (const name of migrations.slice(0, -1)) await apply(name)
+    if (releaseTransition) {
+      const owner = crypto.randomUUID()
+      const storyId = crypto.randomUUID()
+      const draftId = crypto.randomUUID()
+      const draft = '旧应用留下了一个已经评审过的续写草稿。'
+      const hash = crypto.createHash('sha256').update(draft).digest('hex')
+      const legacyReceipt = () => pg.query('select public.issue_story_review_receipt($1,$2,1,$3,0,0) as issued', [storyId, owner, hash])
+      const receiptCount = async () => Number((await pg.query('select count(*) as count from public.story_review_receipts where story_id=$1', [storyId])).rows[0].count)
+      await pg.exec('begin')
+      await pg.query("insert into public.invitation_codes(code) values ('RELEASETRANSITIONFIXTURE01')")
+      await pg.query("insert into auth.users(id, raw_user_meta_data) values ($1, '{\"invite_code\":\"RELEASETRANSITIONFIXTURE01\"}')", [owner])
+      await pg.query("insert into public.stories(id,user_id,title,premise) values($1,$2,'演练','原始设定')", [storyId, owner])
+      await pg.query("insert into public.story_drafts(id,story_id,sequence,prompt,content,device_id) values ($1,$2,1,'旧指令',$3,'old-app')", [draftId, storyId, draft])
+      assert.equal((await legacyReceipt()).rows[0].issued, true)
+      await pg.exec('savepoint before_review_schema')
+      await apply(migrations.at(-1))
+      assert.equal(await receiptCount(), 0)
+      assert.deepEqual((await pg.query('select content,instruction_state from public.story_drafts where id=$1', [draftId])).rows[0], { content: draft, instruction_state: {} })
+      assert.equal((await pg.query("select to_regprocedure('public.issue_story_review_receipt(uuid,uuid,integer,text,integer,bigint)') as function")).rows[0].function, null)
+      await pg.exec('rollback to before_review_schema')
+      assert.equal(await receiptCount(), 1)
+      assert.equal((await legacyReceipt()).rows[0].issued, true)
+      assert.deepEqual((await pg.query('select content from public.story_drafts where id=$1', [draftId])).rows[0], { content: draft })
+      await pg.exec('rollback')
+      console.log('RELEASE old draft survives schema cutover and the uncommitted rollback restores the legacy receipt contract')
+    }
+    await apply(migrations.at(-1))
     console.log(`APPLIED ${migrations.length} migrations in ephemeral PostgreSQL`)
     const memorySchedule = (await pg.query("select jobname,schedule,command from cron.job where jobname like 'memory-worker-%'")).rows
     assert.deepEqual(memorySchedule, [{ jobname: 'memory-worker-every-minute', schedule: '* * * * *', command: 'select public.invoke_memory_worker();' }])
