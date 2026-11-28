@@ -77,7 +77,6 @@ if (fs.existsSync(localLib)) {
       export async function submitFeedback(){return {success:true}}
       export async function toggleStoryPublic(story,input){const isPublic=typeof input==='boolean'?input:input.isPublic;localStorage.setItem('public',String(isPublic));return {success:true,isPublic}}
       export async function getChapterVersions(){return []}
-      export async function getSeriesDiagnosis(){return {findings:[],truncated:false,memoryPending:false}}
       export async function getStoryShareStatus(){const isPublic=localStorage.getItem('public')==='true';return {isPublic,reason:isPublic?'':'章节记忆更新或连续性复核尚未完成。'}}
     ` }));
   } }] });
@@ -1091,6 +1090,48 @@ if (fs.existsSync(localLib)) {
     assert.equal(await revisionPreview.locator('del').textContent(), revisedDraft);
     assert.equal(await revisionPreview.locator('ins').textContent(), extensivelyRevisedDraft);
     await revisionPage.close();
+
+    const impactPage = await browser.newPage();
+    impactPage.on('pageerror', error => errors.push(error.stack || error.message));
+    const impactChapterId = '00000000-0000-4000-8000-000000000034';
+    const setup = '林晚从叔父那里拿到了库房唯一的钥匙。';
+    const revisedSetup = '叔父把库房唯一的钥匙留在了老宅。';
+    const laterPassage = '林晚掏出叔父给她的钥匙，打开了库房。';
+    await impactPage.addInitScript(chapters => localStorage.setItem('chapters', JSON.stringify(chapters)), [
+      { id: impactChapterId, sequence: 1, content: setup },
+      { id: 'two', sequence: 2, content: laterPassage },
+    ]);
+    await impactPage.route('**/api/refine', route => route.fulfill({ json: { content: revisedSetup } }));
+    let impactChecks = 0;
+    await impactPage.route('**/api/revision-impact', async route => {
+      assert.deepEqual(route.request().postDataJSON(), {
+        storyId: '00000000-0000-4000-8000-000000000001', segmentId: impactChapterId, expectedContent: setup, text: revisedSetup, locale: 'zh',
+      });
+      impactChecks++;
+      await route.fulfill({ json: { findings: [
+        { chapter: 2, originalQuote: setup, revisedQuote: revisedSetup, laterQuote: laterPassage, detail: '改稿删去了林晚拿到钥匙的情节。' },
+      ], checked: 1, through: 2, partial: false } });
+    });
+    await impactPage.goto(fixtureUrl + '?chapter=1');
+    assert.equal(await impactPage.getByRole('button', { name: '系列初步诊断' }).count(), 0);
+    await impactPage.locator('#revision-instruction').fill('改成叔父把钥匙留在老宅。');
+    await impactPage.getByRole('button', { name: '修订整章' }).click();
+    const impactPreview = impactPage.getByRole('region', { name: '整章修订预览' });
+    await impactPreview.getByText(laterPassage, { exact: true }).waitFor();
+    assert.equal(impactChecks, 1);
+    assert.equal(await impactPreview.getByRole('button', { name: '替换选中内容' }).isDisabled(), true);
+    const laterPage = await Promise.all([
+      impactPage.waitForEvent('popup'),
+      impactPreview.getByRole('link', { name: '打开第 2 章（新标签页）' }).click(),
+    ]).then(([popup]) => popup);
+    await laterPage.locator('article').getByText(laterPassage).waitFor();
+    assert.equal(new URL(laterPage.url()).searchParams.get('chapter'), '2');
+    await laterPage.close();
+    assert.equal(await impactPreview.isVisible(), true);
+    await impactPreview.getByRole('button', { name: '取消' }).click();
+    await impactPreview.waitFor({ state: 'hidden' });
+    await impactPage.locator('article').getByText(setup).waitFor();
+    await impactPage.close();
 
     const checklistPage = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
     checklistPage.on('pageerror', error => errors.push(error.stack || error.message));

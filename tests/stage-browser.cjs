@@ -70,7 +70,6 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
       export async function submitFeedback() { return { success: true }; }
       export async function toggleStoryPublic() { return { success: true, isPublic: false }; }
       export async function getChapterVersions(){return []}
-      export async function getSeriesDiagnosis(){return {findings:[],truncated:false,memoryPending:false}}
       export async function getStoryShareStatus() { return { isPublic: false, reason: '章节记忆更新尚未完成。' }; }
     ` }))
   } }] })

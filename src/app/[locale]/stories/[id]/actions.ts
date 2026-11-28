@@ -561,21 +561,3 @@ export async function getChapterVersions(storyId: string, segmentId: string) {
   if (error) throw new Error('VERSION_LOAD_FAILED')
   return data as { id: string; content: string; created_at: string }[]
 }
-
-export async function getSeriesDiagnosis(storyId: string) {
-  if (!uuidSchema.safeParse(storyId).success) throw new Error('INVALID_STORY')
-  const supabase = await createClient()
-  const { data: { user } } = await supabase.auth.getUser()
-  if (!user) throw new Error('SAVE_PERMISSION_DENIED')
-  const { data: story, error: storyError } = await supabase.from('stories').select('settings, last_memory_sequence')
-    .eq('id', storyId).eq('user_id', user.id).single()
-  if (storyError || !story) throw new Error('STORY_NOT_FOUND')
-  const { data: chapters, error } = await supabase.from('story_segments').select('sequence, content')
-    .eq('story_id', storyId).order('sequence').limit(201)
-  if (error) throw new Error('DIAGNOSIS_FAILED')
-  const state = SerialStateSchema.safeParse((story.settings as Record<string, unknown>)?.serialState)
-  const { diagnoseSeries } = await import('@/lib/series-diagnosis')
-  const inspected = (chapters || []).slice(0, 200)
-  return { findings: diagnoseSeries(inspected, state.success ? state.data.promises : []),
-    truncated: (chapters || []).length > 200, memoryPending: !state.success || story.last_memory_sequence < (inspected.at(-1)?.sequence || 0) }
-}
