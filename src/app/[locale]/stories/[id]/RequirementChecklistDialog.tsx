@@ -1,30 +1,42 @@
 'use client'
 
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslations } from 'next-intl'
-import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogTitle } from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import type { RequirementChecklist, RequirementConfirmation } from '@/lib/author-requirements'
 
 type Selection = RequirementConfirmation['items'][number] & { checked: boolean; required: boolean }
 
-export default function RequirementChecklistDialog({ checklist, onFinish }: {
+export default function RequirementChecklistDialog({ checklist, previous, onFinish }: {
   checklist: RequirementChecklist
+  previous?: RequirementConfirmation
   onFinish: (confirmation?: RequirementConfirmation) => void
 }) {
   const t = useTranslations('RequirementChecklist')
   const reader = useTranslations('Reader')
-  const [selections, setSelections] = useState<Selection[]>(() => checklist.sources.flatMap(source => source.suggestions.map(item => ({
-    ...item, sourceKey: source.key, checked: true,
-  }))))
+  const dialog = useRef<HTMLDialogElement>(null)
+  useEffect(() => {
+    const element = dialog.current
+    element?.showModal()
+    return () => element?.close()
+  }, [])
+  const [selections, setSelections] = useState<Selection[]>(() => checklist.sources.flatMap(source => {
+    const selected = new Set(previous?.items.filter(item => item.sourceKey === source.key).map(item => item.quote))
+    const suggestions = source.suggestions.map(item => ({
+      ...item, sourceKey: source.key, checked: item.required || !previous || selected.has(item.quote),
+    }))
+    return [...suggestions, ...[...selected].filter(quote => !suggestions.some(item => item.quote === quote))
+      .map(quote => ({ sourceKey: source.key, quote, checked: true, required: false }))]
+  }))
   const [unaddedQuotes, setUnaddedQuotes] = useState<Record<string, string>>({})
   const items = selections.filter(item => item.checked).map(({ sourceKey, quote }) => ({ sourceKey, quote }))
 
-  return <AlertDialog open onOpenChange={open => { if (!open) onFinish() }}>
-    <AlertDialogContent className="max-h-[90dvh] w-[calc(100%_-_1rem)] grid-rows-[auto_auto_minmax(0,1fr)_auto] sm:data-[size=default]:max-w-xl">
-      <AlertDialogTitle>{t('title')}</AlertDialogTitle>
-      <AlertDialogDescription>{t('description')}</AlertDialogDescription>
+  return <dialog ref={dialog} aria-labelledby="requirement-checklist-title" aria-describedby="requirement-checklist-description"
+    className="m-auto max-h-[90dvh] w-[calc(100%_-_1rem)] max-w-xl grid-rows-[auto_auto_minmax(0,1fr)_auto] gap-3 overflow-hidden rounded-xl border bg-popover p-4 text-popover-foreground backdrop:bg-black/40 open:grid"
+    onCancel={event => { event.preventDefault(); onFinish() }}>
+      <h2 id="requirement-checklist-title" className="font-medium">{t('title')}</h2>
+      <p id="requirement-checklist-description" className="text-sm text-muted-foreground">{t('description')}</p>
       <div className="min-h-0 space-y-4 overflow-y-auto pr-1">
         {checklist.sources.map((source, index) => <section key={source.key} className="space-y-2 rounded-md border p-3">
           <details open>
@@ -64,13 +76,12 @@ export default function RequirementChecklistDialog({ checklist, onFinish }: {
           </form>
         </section>)}
       </div>
-      <AlertDialogFooter>
-        <AlertDialogCancel>{reader('cancel')}</AlertDialogCancel>
+      <div className="flex flex-wrap justify-end gap-2 border-t pt-3">
+        <Button type="button" variant="outline" onClick={() => onFinish()}>{reader('cancel')}</Button>
         <Button type="button" disabled={Object.values(unaddedQuotes).some(quote => quote.trim())}
           onClick={() => onFinish({ version: checklist.version, items })}>
           {items.length ? t('confirm') : t('confirmEmpty')}
         </Button>
-      </AlertDialogFooter>
-    </AlertDialogContent>
-  </AlertDialog>
+      </div>
+  </dialog>
 }

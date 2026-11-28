@@ -293,7 +293,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   }, [evaluatedContent, evaluatedSourceId, evalResult, storyId])
   const [isCriticOpen, setIsCriticOpen] = useState(false)
   const evaluationRequestId = useRef(0)
-  const [requirementChecklist, setRequirementChecklist] = useState<RequirementChecklist | null>(null)
+  const [requirementChecklist, setRequirementChecklist] = useState<{ checklist: RequirementChecklist; previous?: RequirementConfirmation } | null>(null)
   const resolveRequirementChecklist = useRef<((confirmation?: RequirementConfirmation) => void) | null>(null)
   const requirementConfirmations = useRef(new Map<string, RequirementConfirmation>())
   const finishRequirementChecklist = useCallback((confirmation?: RequirementConfirmation) => {
@@ -308,9 +308,10 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     resolveRequirementChecklist.current?.()
     resolveRequirementChecklist.current = null
   }, [])
-  const requestConfirmedReview = useCallback((body: string, chapterId: string | null,
-    isCurrent: () => boolean, signal?: AbortSignal) => requestChapterReview(body, isCurrent, signal,
-    chapterId ? requirementConfirmations.current.get(chapterId) : undefined, async checklist => {
+  const requestConfirmedReview = useCallback(async (body: string, chapterId: string | null,
+    isCurrent: () => boolean, signal?: AbortSignal, reopenChecklist = false) => {
+    const previous = chapterId ? requirementConfirmations.current.get(chapterId) : undefined
+    const response = await requestChapterReview(body, isCurrent, signal, reopenChecklist ? undefined : previous, async checklist => {
       if (signal?.aborted || !isCurrent()) return
       finishRequirementChecklist()
       let ownResolve: typeof resolveRequirementChecklist.current
@@ -320,12 +321,17 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
           ownResolve = resolve
           resolveRequirementChecklist.current = resolve
           signal?.addEventListener('abort', cancel, { once: true })
-          setRequirementChecklist(checklist)
+          setRequirementChecklist({ checklist, previous: previous?.version === checklist.version ? previous : undefined })
         })
         if (confirmation && chapterId && isCurrent() && !signal?.aborted) requirementConfirmations.current.set(chapterId, confirmation)
         return confirmation
       } finally { signal?.removeEventListener('abort', cancel) }
-    }), [finishRequirementChecklist])
+    })
+    if (chapterId && response && 'error' in response && response.error === 'INVALID_REQUIREMENT_CONFIRMATION') {
+      requirementConfirmations.current.delete(chapterId)
+    }
+    return response
+  }, [finishRequirementChecklist])
   const evaluationQueue = useRef({ tail: Promise.resolve<unknown>(null), pending: new Map<string, PendingChapterReview>() })
   const reviewAndSaveInFlight = useRef(false)
   const generating = useRef(false)
@@ -814,7 +820,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     return true
   }, [installDraft, storyId, storageKey, selectChapter, fetchSuggestions, isPublic, latestSequence, t, updateLiveDraft])
 
-  const runEvaluation = useCallback(async (text: string, saved?: { id: string; sequence: number }, draftTarget?: Pick<Draft, 'id' | 'sequence' | 'content' | 'prompt' | 'prompt_request_ids' | 'instruction_state'>, signal?: AbortSignal, purpose: EvaluationPurpose = 'critique', publish = true): Promise<EvalResult | null> => {
+  const runEvaluation = useCallback(async (text: string, saved?: { id: string; sequence: number }, draftTarget?: Pick<Draft, 'id' | 'sequence' | 'content' | 'prompt' | 'prompt_request_ids' | 'instruction_state'>, signal?: AbortSignal, purpose: EvaluationPurpose = 'critique', publish = true, reopenChecklist = false): Promise<EvalResult | null> => {
     const requestId = publish ? ++evaluationRequestId.current : evaluationRequestId.current
     const sourceId = saved?.id || draftTarget?.id || draft?.id || null
     const sequence = saved?.sequence || draftTarget?.sequence || draft?.sequence || latestSequence + 1
@@ -838,9 +844,11 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     }
     if (publish) {
       setIsEvaluating(true)
-      setEvalResult(null)
-      setEvaluatedContent(null)
-      setEvaluatedSourceId(null)
+      if (!reopenChecklist) {
+        setEvalResult(null)
+        setEvaluatedContent(null)
+        setEvaluatedSourceId(null)
+      }
       setIsCriticOpen(true)
     }
     const target = draftTarget ?? liveDraft.current
@@ -863,7 +871,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
           const isCurrent = () => queued.requestId === evaluationRequestId.current && !signal?.aborted && (!followsLiveDraft || (
             draftVersion.current === currentSource.version && liveDraft.current?.id === sourceId))
           if (!isCurrent()) return null
-          return requestConfirmedReview(body, sourceId, isCurrent, signal)
+          return requestConfirmedReview(body, sourceId, isCurrent, signal, reopenChecklist)
         }).finally(() => {
           if (queue.pending.get(body) === queued) queue.pending.delete(body)
         }),
@@ -2295,7 +2303,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       {busy && <ProgressStatus compact label={statusLabel} activeText={!!draftText && !isSaving}
         hint={isSaving ? t('savingCurrent') : draftText ? t('streamingHint') : t('connectingHint')} />}
       {selectedChapter?.review_status === 'skipped' && <p role="status" className="py-2 text-sm text-amber-700 dark:text-amber-300">{t('savedWithoutReview')}</p>}
-      {requirementChecklist && <RequirementChecklistDialog key={requirementChecklist.version} checklist={requirementChecklist} onFinish={finishRequirementChecklist} />}
+      {requirementChecklist && <RequirementChecklistDialog key={requirementChecklist.checklist.version} {...requirementChecklist} onFinish={finishRequirementChecklist} />}
       <AlertDialog open={confirmUnreviewed !== null} onOpenChange={open => { if (!open) setConfirmUnreviewed(null) }}>
         <AlertDialogContent>
           <AlertDialogTitle>{t('directSave')}</AlertDialogTitle>
@@ -2677,6 +2685,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         onClose={() => setIsCriticOpen(false)}
         onRefine={() => void handleRefine()}
         onReEvaluate={() => { setRefineMessage(''); setRefineFailed(false); void runEvaluation(visibleText, selectedChapter) }}
+        onEditRequirements={draft && !selectedChapter ? () => void runEvaluation(visibleText, undefined, undefined, undefined, 'critique', true, true) : undefined}
         onAcceptAndSave={draft && !selectedChapter ? () => void handleAcceptAndSave() : undefined}
         onDirectSave={draft && !selectedChapter ? () => void handleDirectSave() : undefined}
         isSaving={isSaving}

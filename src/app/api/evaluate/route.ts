@@ -707,7 +707,8 @@ ${chapterPlan ? `
       throw new Error('Review preferences changed during evaluation')
     }
 
-    resultCode = reviewStatus === 'incomplete' ? 'MISSING_CONTEXT' : evalResult.rubricIncomplete ? 'PARTIAL_RUBRIC' : needsRevision ? 'NEEDS_REVISION' : 'COMPLETE'
+    resultCode = !contextComplete ? 'MISSING_CONTEXT' : !requirementReviewComplete ? 'REQUIREMENTS_UNVERIFIED'
+      : evalResult.rubricIncomplete ? 'PARTIAL_RUBRIC' : needsRevision ? 'NEEDS_REVISION' : 'COMPLETE'
     return Response.json({
       ...evalResult,
       needsRevision,

@@ -771,7 +771,14 @@ test('only drafts without the prohibited closing line receive a passing receipt'
 
 test('empty extraction is pending until the author adds the missed direction or confirms no hard requirements', async () => {
   const direction = '请在最后一幕交代为何退信。'
-  const fixture = contextualReview({ premise: '', requestInput: { purpose: 'save', instruction: direction }, requirements: [] })
+  const proof = '信封上标着查无此人，她只能将信退回。'
+  const fixture = contextualReview({ premise: '', requestInput: { purpose: 'save', instruction: direction }, requirements: [],
+    modelReview: ({ prompt }) => {
+      if (!prompt.includes(proof)) return {}
+      const [item] = JSON.parse(/\[逐条核查清单\]\n([^\n]*)/.exec(prompt)[1])
+      return { requirementFindings: [{ id: item.id, status: 'met', evidence: proof, detail: '写明信件因收件人无法找到而退回。' }] }
+    },
+  })
   const pending = await fixture.run({}, false)
   assert.equal(fixture.receipt, null)
   assert.equal(fixture.prompt, '')
@@ -779,11 +786,15 @@ test('empty extraction is pending until the author adds the missed direction or 
   assert.equal(pending.requirementStatus, 'pending')
   assert.equal(pending.requirementChecklist.sources[0].text, direction)
   assert.deepEqual(pending.requirementChecklist.sources[0].suggestions, [])
-  const result = await fixture.run({ requirementConfirmation: { version: pending.requirementChecklist.version, items: [
+  const requirementConfirmation = { version: pending.requirementChecklist.version, items: [
     { sourceKey: 'chapter', quote: direction },
-  ] } }, false)
+  ] }
+  const result = await fixture.run({ requirementConfirmation }, false)
   assert.deepEqual(result.requirementFindings.map(item => [item.quote, item.status]), [[direction, 'unverified']])
   assert.equal(fixture.receipt, null)
+  const corrected = await fixture.run({ text: `${chapter}${proof}`, requirementConfirmation }, false)
+  assert.equal(corrected.saveReviewReady, true)
+  assert.equal(fixture.receipt?.p_decision, 'passed')
 
   const soft = contextualReview({ premise: '', requestInput: { purpose: 'save', instruction: '语气可以自然些。' } })
   const empty = await soft.run({}, false)
@@ -796,8 +807,17 @@ test('empty extraction is pending until the author adds the missed direction or 
 })
 
 test('an explicit choice of one closing line accepts either alternative in the required position', async () => {
-  const instruction = '以「门关上了。」或「灯熄灭了。」结尾，二选一。'
-  for (const [ending, passes] of [['门关上了。', true], ['灯熄灭了。', true], ['门关上了。我回头看了一眼。', false]]) {
+  const instruction = '以「全剧终。」或「剧终。」结尾，二选一。'
+  for (const [ending, passes] of [['全剧终。', true], ['剧终。', true], ['全剧终。我回头看了一眼。', false]]) {
+    const fixture = contextualReview({ text: `${chapter}${ending}`, requestInput: { purpose: 'save', instruction } })
+    await fixture.run()
+    assert.equal(fixture.receipt?.p_decision === 'passed', passes)
+  }
+})
+
+test('a required last sentence must begin at a sentence boundary', async () => {
+  const instruction = '最后一句保留原句“她关上门。”'
+  for (const [ending, passes] of [['她关上门。', true], ['火光落在她脸上，最后她关上门。', false]]) {
     const fixture = contextualReview({ text: `${chapter}${ending}`, requestInput: { purpose: 'save', instruction } })
     await fixture.run()
     assert.equal(fixture.receipt?.p_decision === 'passed', passes)
@@ -805,7 +825,7 @@ test('an explicit choice of one closing line accepts either alternative in the r
 })
 
 test('a conditional closing constraint keeps both branches in one semantic review', async () => {
-  const instruction = '如果信已寄出，就不要以「全剧终。」结尾；否则以「退回。」结尾。'
+  const instruction = '要是信已寄出，\n不要以「全剧终。」结尾；否则以「退回。」结尾。'
   for (const [ending, passes] of [['她寄出了信。门关上了。', true], ['她寄出了信。全剧终。', false], ['她没有寄信。退回。', true]]) {
     const fixture = contextualReview({ text: `${chapter}${ending}`, requestInput: { purpose: 'save', instruction },
       requirements: [{ quote: '不要以「全剧终。」结尾' }],
@@ -818,6 +838,35 @@ test('a conditional closing constraint keeps both branches in one semantic revie
     await fixture.run()
     assert.equal(fixture.receipt?.p_decision === 'passed', passes)
   }
+})
+
+test('a closing restriction split across lines keeps its condition or exception', async () => {
+  const ban = '不要以『全剧终。』结尾'
+  for (const instruction of [`如果她还没有醒\n${ban}`, `${ban}\r\n除非她已经醒了。`]) {
+    const ending = '她从梦里惊醒。全剧终。'
+    const fixture = contextualReview({ text: `${chapter}${ending}`, requestInput: { purpose: 'save', instruction },
+      requirements: [{ quote: ban }], modelReview: ({ prompt }) => {
+        const [item] = JSON.parse(/\[逐条核查清单\]\n([^\n]*)/.exec(prompt)[1])
+        assert.equal(item.quote, instruction)
+        return { requirementFindings: [{ id: item.id, status: 'met', evidence: ending, detail: '正文已经写明她醒来。' }] }
+      },
+    })
+    await fixture.run()
+    assert.equal(fixture.receipt?.p_decision, 'passed')
+  }
+})
+
+test('an unrelated conditional sentence does not expand the author-selected requirement', async () => {
+  const direction = '请在最后一幕交代为何退信。'
+  const instruction = `她想，如果下雨就带伞。\n${direction}\n风格尽量轻快。`
+  const fixture = contextualReview({ premise: '', requestInput: { purpose: 'save', instruction }, requirements: [] })
+  const pending = await fixture.run({}, false)
+  assert.deepEqual(pending.requirementChecklist.sources[0].suggestions, [])
+  const result = await fixture.run({ requirementConfirmation: { version: pending.requirementChecklist.version,
+    items: [{ sourceKey: 'chapter', quote: direction }],
+  } }, false)
+  assert.deepEqual(result.requirementFindings.map(item => item.quote), [direction])
+  assert.equal(fixture.receipt, null)
 })
 
 test('changing the author direction invalidates an empty confirmation and locked format rules must remain', async () => {

@@ -15,7 +15,7 @@ export type RequirementChecklist = {
   version: string
   sources: (InstructionSource & { suggestions: { quote: string; required: boolean }[] })[]
 }
-type LiteralCheck = { kind: 'include' | 'exclude'; values: string[]; position?: 'start' | 'end'; exactlyOne?: true }
+type LiteralCheck = { kind: 'include' | 'exclude'; values: string[]; position?: 'start' | 'end'; choice?: 'one' | 'any'; sentence?: true }
 type CountCheck = { kind: 'paragraphs' | 'characters' | 'words'; min: number; max: number }
 type Check = LiteralCheck | CountCheck
 export type Requirement = { id: string; source: InstructionSource; quote: string; check?: Check }
@@ -30,7 +30,7 @@ export type RequirementFinding = {
   override?: { id: string; quote: string }
 }
 
-const version = 'author-hard-requirements-v5'
+const version = 'author-hard-requirements-v6'
 export const hash = (text: string) => createHash('sha256').update(text).digest('hex')
 
 const chineseDigits = '零一二三四五六七八九'
@@ -48,49 +48,53 @@ function explicitNumber(text: string) {
   return value + digit
 }
 
+const literalList = String.raw`□(?:\s*(?:、|或|或者|和|及|and|or)\s*□)*`
+// Recognize complete commands. A quoted example, exception or conditional
+// must never turn into a literal requirement based on a keyword match.
+const literalCommands: [RegExp, LiteralCheck['kind'], LiteralCheck['position']?, LiteralCheck['sentence']?][] = [
+  [/^(?:请|請)?(?:不要|不得|禁止|不能)\s*以\s*□\s*(?:结尾|結尾|收尾)$/, 'exclude', 'end'],
+  [/^(?:please )?(?:do not|never|must not) end with □(?: or □)*$/i, 'exclude', 'end'],
+  [/^(?:本章|全文)?(?:最后一句|最後一句|末句)(?:不要|不得|禁止|不能)(?:用|使用|写成|寫成)\s*□$/, 'exclude', 'end', true],
+  [/^(?:请|請)?(?:不要|不得|禁止|不能)\s*以\s*□\s*(?:开头|開頭)$/, 'exclude', 'start'],
+  [/^(?:please )?(?:do not|never|must not) (?:start|begin) with □(?: or □)*$/i, 'exclude', 'start'],
+  [/^(?:本章|全文)?(?:第一句|首句)(?:不要|不得|禁止|不能)(?:用|使用|写成|寫成)\s*□$/, 'exclude', 'start', true],
+  [/^(?:请|請)?(?:必须|必須|务必|務必)?\s*以\s*□\s*(?:结尾|結尾|收尾)$/, 'include', 'end'],
+  [/^(?:请|請)?(?:必须|必須|务必|務必)?\s*以\s*□\s*(?:开头|開頭)$/, 'include', 'start'],
+  [/^(?:please |must )?(?:end|close) with □$/i, 'include', 'end'],
+  [/^(?:please |must )?(?:start|begin) with □$/i, 'include', 'start'],
+  [/^(?:本章|全文)?(?:最后一句|最後一句|末句)(?:必须|必須)?(?:用|是|写成|寫成|保留(?:原句)?)\s*□$/, 'include', 'end', true],
+  [/^(?:本章|全文)?(?:第一句|首句)(?:必须|必須)?(?:用|是|写成|寫成|保留(?:原句)?)\s*□$/, 'include', 'start', true],
+  [new RegExp(String.raw`^(?:本章|全章|全文)?\s*(?:禁止|禁用|不得|不要|不能)(?:写|寫|用|使用|出现|出現|包含)\s*${literalList}$`), 'exclude'],
+  [new RegExp(String.raw`^(?:(?:please )?(?:do not|never|must not) (?:include|write|use)|forbid) ${literalList}$`, 'i'), 'exclude'],
+  [new RegExp(String.raw`^(?:本章|全章|全文)?\s*(?:必须|必須|务必|務必)\s*(?:逐字)?(?:写出|寫出|写|寫|包含|使用|保留(?:原句)?)\s*${literalList}$`), 'include'],
+  [new RegExp(String.raw`^(?:(?:must|please) (?:include|contain|use) ${literalList}|(?:include|use|keep|retain) ${literalList} verbatim)$`, 'i'), 'include'],
+]
+
 function programCheck(quote: string): Check | undefined {
   const values = [...quote.matchAll(literalQuotes)].map(match => match.slice(1).find(value => value !== undefined)!)
-  const wording = quote.replace(literalQuotes, '□').trim().replace(/[。.!！]$/, '').trim()
+  const wording = quote.replace(literalQuotes, '□').trim().replace(/[。.!！；;]$/, '').trim()
   if (values.length) {
-    const list = String.raw`□(?:\s*(?:、|或|或者|和|及|and|or)\s*□)*`
-    // Recognize complete commands. A quoted example, exception or conditional
-    // must never turn into a literal requirement based on a keyword match.
-    const rules: [RegExp, LiteralCheck['kind'], LiteralCheck['position']?][] = [
-      [/^(?:请|請)?(?:不要|不得|禁止|不能)\s*以\s*□\s*(?:结尾|結尾|收尾)$/, 'exclude', 'end'],
-      [/^(?:please )?(?:do not|never|must not) end with □$/i, 'exclude', 'end'],
-      [/^(?:请|請)?(?:不要|不得|禁止|不能)\s*以\s*□\s*(?:开头|開頭)$/, 'exclude', 'start'],
-      [/^(?:please )?(?:do not|never|must not) (?:start|begin) with □$/i, 'exclude', 'start'],
-      [/^(?:请|請)?(?:必须|必須|务必|務必)?\s*以\s*□\s*(?:结尾|結尾|收尾)$/, 'include', 'end'],
-      [/^(?:请|請)?(?:必须|必須|务必|務必)?\s*以\s*□\s*(?:开头|開頭)$/, 'include', 'start'],
-      [/^(?:please |must )?(?:end|close) with □$/i, 'include', 'end'],
-      [/^(?:please |must )?(?:start|begin) with □$/i, 'include', 'start'],
-      [/^(?:本章|全文)?(?:最后一句|最後一句|末句)(?:必须|必須)?(?:用|是|写成|寫成|保留(?:原句)?)\s*□$/, 'include', 'end'],
-      [/^(?:本章|全文)?(?:第一句|首句)(?:必须|必須)?(?:用|是|写成|寫成|保留(?:原句)?)\s*□$/, 'include', 'start'],
-      [new RegExp(String.raw`^(?:本章|全章|全文)?\s*(?:禁止|禁用|不得|不要|不能)(?:写|寫|用|使用|出现|出現|包含)\s*${list}$`), 'exclude'],
-      [new RegExp(String.raw`^(?:(?:please )?(?:do not|never|must not) (?:include|write|use)|forbid) ${list}$`, 'i'), 'exclude'],
-      [new RegExp(String.raw`^(?:本章|全章|全文)?\s*(?:必须|必須|务必|務必)\s*(?:逐字)?(?:写出|寫出|写|寫|包含|使用|保留(?:原句)?)\s*${list}$`), 'include'],
-      [new RegExp(String.raw`^(?:(?:must|please) (?:include|contain|use) ${list}|(?:include|use|keep|retain) ${list} verbatim)$`, 'i'), 'include'],
-    ]
     if (values.length === 2 && values[0] !== values[1]) {
       const choice = wording.match(/^(?:请|請)?(?:必须|必須)?\s*(以|包含|使用|写出|寫出)\s*□\s*(?:或|或者|、)\s*□\s*(结尾|結尾|收尾|开头|開頭)?\s*[,，]?\s*(?:二选一|二選一|任选其一|任選其一)$/)
       if (choice && (choice[1] === '以') === Boolean(choice[2])) {
         const position = /开头|開頭/.test(choice[2] || '') ? 'start' : choice[2] ? 'end' : undefined
-        return { kind: 'include', values, position, exactlyOne: true }
+        return { kind: 'include', values, position, choice: position ? 'any' : 'one' }
       }
       const englishChoice = wording.match(/^(?:please )?(?:must )?(end with|start with|include) (?:exactly one of|either) □ or □(?:,? but not both)?$/i)
       if (englishChoice && (englishChoice[1].toLowerCase() !== 'include' || /exactly one of|but not both/i.test(wording))) {
         const position = /^start/i.test(englishChoice[1]) ? 'start' : /^end/i.test(englishChoice[1]) ? 'end' : undefined
-        return { kind: 'include', values, position, exactlyOne: true }
+        return { kind: 'include', values, position, choice: position ? 'any' : 'one' }
       }
     }
-    for (const [pattern, kind, position] of rules) {
+    for (const [pattern, kind, position, sentence] of literalCommands) {
       if (!pattern.test(wording)) continue
       if (values.length !== (wording.match(/□/g) ?? []).length) return
       // Positive conjunctions require every quoted value. Unqualified alternatives
       // are semantic, including an ambiguous negation over an English "and".
       if (kind === 'include' && /或|\bor\b/i.test(wording)) return
       if (kind === 'exclude' && /和|及|\band\b/i.test(wording)) return
-      return { kind, values, position }
+      if (sentence && !/^[^。！？!?\n]+[。！？!?]$/u.test(values[0])) return
+      return { kind, values, position, sentence }
     }
     return
   }
@@ -111,16 +115,20 @@ function programCheck(quote: string): Check | undefined {
 }
 
 const literalQuotes = /"([^"\n]+)"|“([^”\n]+)”|「([^」\n]+)」|『([^』\n]+)』|(?<![\p{L}\p{N}])'([^'\n]+)'/gu
-const conditional = /如果|假如|若是|若|倘|除非|否则|否則|例如|举例|舉例|(?:場合|なら|とき)|\b(?:if|unless|otherwise|provided that|in case|for example)\b/i
+const conditional = /如果|要是|假如|假[设設]|若|倘|一旦|只要|只有|除非|否则|否則|(?:[时時](?:候)?|以[后後]|之[后後])\s*[，,：:]|的情[况況]下|例如|比如|举例|舉例|場合|なら|とき|\b(?:if|unless|when|whenever|otherwise|assuming|except|until|depending on|provided that|in case|for example)\b/i
 const alternatives = /或|二选一|二選一|任选|任選|いずれか|\b(?:either|or)\b/i
 const jointCommand = /(?:(?:，|,)?\s*(?:并且|並且|而且|同时|同時|(?=且(?:必须|必須|务必))且|and (?=(?:must|include|explain|show|do not)\b))\s*|[，,]\s*(?=必须|必須|务必|不得|不要|最后一句|最後一句|末句))/gi
+
+const directCommand = /^(?:(?:本章|整章|全文|全章|本段|此段|后续|後續|(?:this chapter|throughout)\b)[\s，,:：]*)*(?:必须|必須|务必|務必|严禁|嚴禁|禁止|不得|不要|只能|只写|只寫|交代|说明|說明|保留|用(?:第[一二三]人称|第[一二三]人稱)|(?:please |you must |must |do not |never |explain |show |keep |retain |include )|必ず|禁止)/i
 
 function splitExplicitClauses(clause: string) {
   const wording = clause.replace(literalQuotes, match => ' '.repeat(match.length))
   const parts: string[] = []
   let start = 0
   for (const match of wording.matchAll(jointCommand)) {
-    parts.push(clause.slice(start, match.index))
+    const part = clause.slice(start, match.index)
+    if (!programCheck(part) && !directCommand.test(part.trim())) return [clause]
+    parts.push(part)
     start = match.index + match[0].length
   }
   parts.push(clause.slice(start))
@@ -129,20 +137,31 @@ function splitExplicitClauses(clause: string) {
 
 function explicitClauses(source: InstructionSource) {
   const clauses = sourceClauses(source.text)
-  const direct = /^(?:(?:本章|整章|全文|全章|本段|此段|后续|後續|(?:this chapter|throughout)\b)[\s，,:：]*)*(?:必须|必須|务必|務必|严禁|嚴禁|禁止|不得|不要|只能|只写|只寫|交代|说明|說明|保留|用(?:第[一二三]人称|第[一二三]人稱)|(?:please |you must |must |do not |never |explain |show |keep |retain |include )|必ず|禁止)/i
   return clauses.flatMap(clause => {
     const wording = clause.replace(literalQuotes, '□')
     return conditional.test(wording) || alternatives.test(wording) ? [clause] : splitExplicitClauses(clause)
   }).map(clause => clause.trim().replace(/^[*-]\s+/, ''))
     .filter(clause => clause && clause.length <= 4000 && (programCheck(clause) ||
-      (source.kind !== 'preferences' && direct.test(clause))))
+      (source.kind !== 'preferences' && directCommand.test(clause))))
 }
 
 function sourceClauses(text: string) {
   const wording = text.replace(literalQuotes, match => ' '.repeat(match.length))
-  if (conditional.test(wording)) return [text]
-  return [...wording.matchAll(/[^\n。！？!?；;]+[。！？!?；;]?/gu)]
-    .map(match => text.slice(match.index, match.index + match[0].length))
+  const clauses: string[] = []
+  let start = 0
+  for (const boundary of wording.matchAll(/[。！？!?；;\n]+|\.(?=\s|$)/gu)) {
+    const end = boundary.index + boundary[0].length
+    const clause = wording.slice(start, boundary.index)
+    // A line break can belong to a qualifier or example. Keep an explicit
+    // alternative branch with the clause that establishes it.
+    if (/^\n/.test(boundary[0]) && (/[,，:：]\s*$/.test(clause) || conditional.test(clause))) continue
+    if (/^\s*(?:除非|否则|否則|\b(?:unless|except|otherwise|provided that)\b)/i.test(wording.slice(end))) continue
+    if (conditional.test(clause) && /^[；;]/.test(boundary[0])) continue
+    clauses.push(text.slice(start, end))
+    start = end
+  }
+  clauses.push(text.slice(start))
+  return clauses
 }
 
 function completeQuote(source: InstructionSource, quote: string) {
@@ -242,9 +261,16 @@ const modelFinding = z.object({
 function verdict(check: Check, texts: string[]) {
   if ('values' in check) {
     const relevant = check.position === 'start' ? texts.slice(0, 1) : check.position === 'end' ? texts.slice(-1) : texts
-    const found = check.values.filter(value => relevant.some(text => check.position === 'start' ? text.trimStart().startsWith(value)
-      : check.position === 'end' ? text.trimEnd().endsWith(value) : text.includes(value)))
-    const met = check.kind === 'include' ? found.length === (check.exactlyOne ? 1 : check.values.length) : found.length === 0
+    const found = check.values.filter(value => relevant.some(text => {
+      if (check.position === 'start') return text.trimStart().startsWith(value)
+      if (check.position !== 'end') return text.includes(value)
+      const ending = text.trimEnd()
+      if (!ending.endsWith(value)) return false
+      const before = ending.slice(0, -value.length)
+      return !check.sentence || !before || /(?:[。！？!?][”’」』）)]*\s*|\n\s*\n[\t ]*)$/u.test(before)
+    }))
+    const met = check.kind === 'exclude' ? found.length === 0 : check.choice === 'any' ? found.length > 0
+      : found.length === (check.choice === 'one' ? 1 : check.values.length)
     return { met, detail: check.values.join(' / '), evidence: found[0] }
   }
   const count = texts.reduce((total, content) => total + (check.kind === 'paragraphs' ? reviewParagraphs(content).length
@@ -260,7 +286,7 @@ function covers(outer: InstructionSource['range'], inner: InstructionSource['ran
 
 function checksCanConflict(earlier?: Check, later?: Check) {
   if (!earlier || !later) return true
-  if ('values' in earlier && 'values' in later) return !earlier.exactlyOne && !later.exactlyOne && earlier.kind !== later.kind && (!earlier.position || !later.position || earlier.position === later.position) &&
+  if ('values' in earlier && 'values' in later) return !earlier.choice && !later.choice && earlier.kind !== later.kind && (!earlier.position || !later.position || earlier.position === later.position) &&
     earlier.values.some(value => later.values.includes(value))
   if ('min' in earlier && 'min' in later) return earlier.kind === later.kind &&
     (earlier.max < later.min || later.max < earlier.min)

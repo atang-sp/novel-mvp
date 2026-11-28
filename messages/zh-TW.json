@@ -667,7 +667,8 @@
     "useExactQuote": "請複製該指令中的連續原文。",
     "confirm": "確認清單並檢查",
     "confirmEmpty": "確認沒有硬性要求並檢查",
-    "confirmedEmpty": "已確認沒有硬性要求。"
+    "confirmedEmpty": "已確認沒有硬性要求。",
+    "edit": "修改核查清單"
   },
   "CriticPanel": {
     "generateParagraphComments": "產生逐段意見",

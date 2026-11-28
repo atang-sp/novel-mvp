@@ -1071,7 +1071,7 @@ if (fs.existsSync(localLib)) {
     let confirmedRequests = 0;
     await checklistPage.route('**/api/evaluate', async route => {
       const body = route.request().postDataJSON();
-      assert.equal(body.purpose, 'save');
+      assert.ok(['save', 'critique'].includes(body.purpose));
       assert.equal(body.instruction, missingRequirement);
       if (!body.requirementConfirmation) return route.fulfill({ json: { reviewStatus: 'incomplete', needsRevision: true,
         requirementStatus: 'pending', requirementChecklist: { version: checklistVersion, sources: [
@@ -1080,13 +1080,13 @@ if (fs.existsSync(localLib)) {
       } });
       confirmedRequests++;
       assert.deepEqual(body.requirementConfirmation, { version: checklistVersion, items: [{ sourceKey: 'chapter', quote: missingRequirement }] });
-      return route.fulfill({ json: { ...reviewPayload(80, '还没有写明退信的原因。'), needsRevision: true,
+      return route.fulfill({ json: { ...reviewPayload(80, '还没有写明退信的原因。'), needsRevision: true, reviewPreferencesVersion: 0,
         requirementStatus: 'confirmed', requirementFindings: [{ id: 'missing', quote: missingRequirement, status: 'unmet', detail: '还没有写明退信的原因。' }],
       } });
     });
     await checklistPage.goto(fixtureUrl);
     const checklistSave = checklistPage.getByRole('button', { name: '质检并保存章节' });
-    const checklist = checklistPage.getByRole('alertdialog', { name: '确认硬性要求' });
+    const checklist = checklistPage.getByRole('dialog', { name: '确认硬性要求' });
     await checklistSave.click();
     await checklist.getByText(missingRequirement, { exact: true }).waitFor();
     await checklist.getByRole('button', { name: '取消' }).click();
@@ -1101,6 +1101,10 @@ if (fs.existsSync(localLib)) {
     await checklistPage.locator('#critic-panel').getByText(missingRequirement, { exact: false }).waitFor();
     assert.equal(confirmedRequests, 1);
     assert.equal(await checklistPage.evaluate(() => JSON.parse(localStorage.getItem('chapters')).length), 2);
+    await checklistPage.getByRole('button', { name: '修改核查清单' }).click();
+    assert.equal(await checklist.getByRole('checkbox', { name: missingRequirement }).isChecked(), true);
+    await checklist.getByRole('button', { name: '取消' }).click();
+    await checklistPage.locator('#critic-panel').getByText(missingRequirement, { exact: false }).waitFor();
     await checklistPage.close();
     assert.deepEqual(errors, []);
     console.log('PASS: reader flow, stale review isolation, review preferences, edits during review, local patches and undo, save preflight, Markdown/echo preservation, and draft/saved suggestion adoption. Fixture AI and persistence.');

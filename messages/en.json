@@ -667,7 +667,8 @@
     "useExactQuote": "Copy an exact passage from this source.",
     "confirm": "Confirm checklist and review",
     "confirmEmpty": "Confirm no hard requirements and review",
-    "confirmedEmpty": "No hard requirements confirmed."
+    "confirmedEmpty": "No hard requirements confirmed.",
+    "edit": "Edit the checklist"
   },
   "CriticPanel": {
     "generateParagraphComments": "Generate paragraph comments",

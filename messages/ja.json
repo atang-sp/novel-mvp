@@ -667,7 +667,8 @@
     "useExactQuote": "この指示から続いた一節をそのままコピーしてください。",
     "confirm": "一覧を確認してチェック",
     "confirmEmpty": "必須要件がないことを確認してチェック",
-    "confirmedEmpty": "必須要件がないことを確認済みです。"
+    "confirmedEmpty": "必須要件がないことを確認済みです。",
+    "edit": "チェック一覧を編集"
   },
   "CriticPanel": {
     "generateParagraphComments": "段落ごとの指摘を生成",

@@ -21,6 +21,7 @@ interface CriticPanelProps {
   stopRefineLabel?: string
   onRefine: () => void
   onReEvaluate: () => void
+  onEditRequirements?: () => void
   onAcceptAndSave?: () => void
   onDirectSave?: () => void
   onJumpToQuote?: (paragraph: number, quote: string) => void
@@ -47,6 +48,7 @@ export default function CriticPanel({
   onStopRefine,
   stopRefineLabel,
   onReEvaluate,
+  onEditRequirements,
   onAcceptAndSave,
   onDirectSave,
   onJumpToQuote,
@@ -245,6 +247,8 @@ export default function CriticPanel({
         <div className={`p-5 space-y-4 overflow-y-auto ${chapterComparison ? 'max-h-[27vh]' : 'max-h-[65vh]'}`}>
           {evalReport.instructionHistoryIncomplete && <p className="text-xs text-stone-600 dark:text-stone-400">{t('instructionHistoryIncomplete')}</p>}
           {evalReport.requirementStatus === 'confirmed-empty' && <p className="text-xs text-stone-600 dark:text-stone-400">{tChecklist('confirmedEmpty')}</p>}
+          {onEditRequirements && (evalReport.requirementStatus === 'confirmed' || evalReport.requirementStatus === 'confirmed-empty') &&
+            <Button type="button" variant="outline" size="sm" disabled={isRefining || isSaving} onClick={onEditRequirements}>{tChecklist('edit')}</Button>}
           {!!evalReport.requirementFindings?.length && (
             <section aria-label={t('requestAdherence')} className="space-y-2 text-xs">
               <h4 className="font-semibold">{t('requestAdherence')}</h4>
