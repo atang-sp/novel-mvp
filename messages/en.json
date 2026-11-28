@@ -369,7 +369,7 @@
     "stage": "Stage {stage} · Generation {number}",
     "stageContinuation": "Stage {stage} · Generation {number} (continued)",
     "candidate": "Candidate · {direction}",
-    "continuation": "Generation {number} (continued)",
+    "continuation": "Continuation {number}",
     "request": "Generation {number}",
     "openingInstruction": "Opening instructions",
     "authorInstruction": "Writing instructions",
@@ -377,7 +377,7 @@
     "noInstruction": "None",
     "supplementalInstruction": "Additional instructions",
     "systemVersion": "System prompt · {version}",
-    "context": "Generation context",
+    "context": "Prompt sent to the model",
     "notRecorded": "No prompt was recorded"
   },
   "Reader": {

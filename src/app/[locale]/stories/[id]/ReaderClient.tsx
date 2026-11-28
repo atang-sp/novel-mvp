@@ -2362,10 +2362,15 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
           <label htmlFor="chapter-select" className="shrink-0 text-sm font-medium">{t('chapterDirectory')}</label>
           <select id="chapter-select" value={selectedChapter?.id || ''} disabled={busy}
             onChange={event => { const chapter = segments.find(segment => segment.id === event.target.value); if (chapter) selectChapter(chapter); else { evaluationRequestId.current += 1; setIsEvaluating(false); setSelectedId(null) } }}
-            className="min-w-0 flex-1 rounded-lg border border-stone-200 bg-stone-50 p-2 text-sm disabled:opacity-60">
+            className="min-w-28 flex-1 rounded-lg border border-stone-200 bg-stone-50 p-2 text-sm disabled:opacity-60">
             {segments.map(segment => <option key={segment.id} value={segment.id}>{t('chapterOption', { sequence: segment.sequence.toLocaleString(locale) })} {segment.title ? `- ${segment.title}` : ''}</option>)}
             {draft && <option value="">{t('draftOption', { sequence: draft.sequence.toLocaleString(locale), status: busy ? t('generating') : t('draft') })}</option>}
           </select>
+          {selectedChapter ? <ChapterPromptPanel key={`chapter:${selectedChapter.id}`} storyId={storyId} sequence={selectedChapter.sequence}
+            source={{ segmentId: selectedChapter.id }} theme={theme} /> : draft && (
+            <ChapterPromptPanel key={`draft:${draft.id}`} storyId={storyId} sequence={draft.sequence}
+              source={{ draftId: draft.id, requestIds: draft.prompt_request_ids, legacyPrompt: draft.content.trim() ? draft.prompt : null }} theme={theme} />
+          )}
           {segments.length > 0 && segments.at(-1)!.sequence < latestSequence && <Button variant="outline" size="sm" disabled={directoryBusy || busy} onClick={() => void loadDirectory('newer')}>{t('loadNewer')}</Button>}
           <input type="number" min={1} max={latestSequence} value={jumpSequence} onChange={event => setJumpSequence(event.target.value)} aria-label={t('jumpChapter')} className="w-20 rounded-lg border border-stone-200 p-2 text-sm" />
           <Button variant="outline" size="sm" disabled={directoryBusy || busy || !Number.isSafeInteger(Number(jumpSequence)) || Number(jumpSequence) < 1 || Number(jumpSequence) > latestSequence} onClick={() => void openChapter(Number(jumpSequence))}>{t('jump')}</Button>
@@ -2535,7 +2540,6 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
               <h2 className={`min-w-0 break-words text-xl font-semibold ${theme === 'night' ? 'text-stone-100' : 'text-stone-800'}`}>
                 {selectedChapter?.title || t('chapterSequence', { sequence: (selectedChapter?.sequence || draft?.sequence || 0).toLocaleString(locale) })}
               </h2>
-              {selectedChapter && <ChapterPromptPanel storyId={storyId} segmentId={selectedChapter.id} theme={theme} />}
             </div>
             {paragraphCommentsList.length > 0 && (
               <div className="mt-3 flex items-center justify-center">

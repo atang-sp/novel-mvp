@@ -40,13 +40,20 @@ function fixture({ userId = 'owner', references = [first, second], legacy = 'Rec
       },
     }),
   }
-  const { GET } = loadTS('src/app/api/stories/[id]/chapters/[segmentId]/prompts/route.ts', {
+  const mocks = {
     '@/utils/supabase/server': { createClient: async () => client },
-  })
+  }
+  const { GET } = loadTS('src/app/api/stories/[id]/chapters/[segmentId]/prompts/route.ts', mocks)
+  const { POST } = loadTS('src/app/api/stories/[id]/draft/prompts/route.ts', mocks)
   const get = (requestId, params = { id, segmentId }) => GET(
     new Request('https://example.test/prompts' + (requestId ? '?requestId=' + requestId : '')), { params: Promise.resolve(params) },
   )
-  return { get, selections }
+  const post = (overrides = {}, requestId, storyId = id) => POST(
+    new Request('https://example.test/prompts' + (requestId ? '?requestId=' + requestId : ''), {
+      method: 'POST', body: JSON.stringify({ draftId: segmentId, sequence: 1, requestIds: [first, second], ...overrides }),
+    }), { params: Promise.resolve({ id: storyId }) },
+  )
+  return { get, post, selections }
 }
 
 test('owners get only the adopted requests in draft order and load full input by request ID', async () => {
@@ -97,4 +104,30 @@ test('a temporarily unavailable detail produces a private retryable error', asyn
   assert.equal(response.status, 503)
   assert.equal(response.headers.get('cache-control'), 'private, no-store')
   assert.deepEqual(await response.json(), { error: 'PROMPT_SNAPSHOT_UNAVAILABLE', retryable: true })
+})
+
+test('draft history reads the current device references before cloud sync', async () => {
+  const { post, selections } = fixture({ references: [] })
+  const response = await post({ requestIds: [second, first] })
+  assert.equal(response.status, 200)
+  assert.equal(response.headers.get('cache-control'), 'private, no-store')
+  const { history } = await response.json()
+  assert.deepEqual(history.requests.map(row => row.request_id), [second, first])
+  assert.equal(history.legacyInstruction, null)
+  assert.deepEqual(selections.map(selection => selection.table), ['stories', 'generation_prompt_snapshots'])
+  assert.equal(selections.at(-1).columns.includes('generation_prompt'), false)
+  const detail = await post({}, second)
+  assert.equal(detail.headers.get('cache-control'), 'private, no-store')
+  assert.equal((await detail.json()).detail.generation_prompt, 'Original private context\n\nLast line')
+  assert.equal((await post({}, unused)).status, 404)
+})
+
+test('draft prompt snapshots are scoped to the owner, story, draft and chapter number', async () => {
+  assert.equal((await fixture({ userId: null }).post()).status, 401)
+  assert.equal((await fixture({ userId: 'other account' }).post({}, first)).status, 404)
+  const { post } = fixture()
+  for (const response of [await post({ draftId: randomUUID() }), await post({ sequence: 2 }, first), await post({}, first, foreignStory)]) {
+    assert.equal(response.status, 503)
+    assert.deepEqual(await response.json(), { error: 'PROMPT_SNAPSHOT_UNAVAILABLE', retryable: true })
+  }
 })

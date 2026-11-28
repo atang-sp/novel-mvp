@@ -335,6 +335,7 @@ if (fs.existsSync(localLib)) {
           ...promptRecord, request_id: '00000000-0000-4000-8000-000000000006', mode: 'continuation', supplemental_instruction: '把旧回执交给侦探',
         }], incomplete: false, legacyInstruction: null } } });
       }
+      assert.equal(new URL(route.request().url()).searchParams.get('requestId'), '00000000-0000-4000-8000-000000000006');
       if (++detailCalls === 1) return route.fulfill({ status: 503, json: { error: 'PROMPT_SNAPSHOT_UNAVAILABLE' } });
       return route.fulfill({ json: { detail: { system_prompt: '原始系统提示', generation_prompt: '第一行\n  第二行' } } });
     });
@@ -344,9 +345,10 @@ if (fs.existsSync(localLib)) {
     const promptPanel = page.getByRole('dialog', { name: '生成提示词' });
     await promptPanel.getByText('系统默认', { exact: true }).waitFor();
     assert.equal(detailCalls, 0);
+    assert.equal(await promptPanel.getByText('把旧回执交给侦探').count(), 0);
+    await promptPanel.getByRole('combobox', { name: '生成记录' }).selectOption({ label: '第 1 次续写' });
     await promptPanel.getByText('把旧回执交给侦探').waitFor();
-    await promptPanel.getByRole('combobox', { name: '生成记录' }).selectOption('1');
-    await promptPanel.getByText('生成上下文', { exact: true }).focus();
+    await promptPanel.getByText('发送给模型的提示词', { exact: true }).focus();
     await page.keyboard.press('Enter');
     await promptPanel.getByRole('alert').filter({ hasText: '暂时无法读取提示词原文。' }).waitFor();
     await promptPanel.getByRole('button', { name: '重试' }).press('Enter');
@@ -930,6 +932,34 @@ if (fs.existsSync(localLib)) {
     assert.equal(continued.instruction, failed.instruction);
     assert.notEqual(continued.requestId, failed.requestId);
     await continuationPage.locator('#chapter-instruction').fill('对照收件日期');
+
+    await continuationPage.route('**/draft/prompts*', route => {
+      assert.equal(route.request().method(), 'POST');
+      assert.deepEqual(route.request().postDataJSON(), {
+        draftId: original.draftId, sequence: original.sequence, requestIds: [original.requestId, continued.requestId],
+      });
+      const requestId = new URL(route.request().url()).searchParams.get('requestId');
+      if (requestId) {
+        assert.equal(requestId, continued.requestId);
+        return route.fulfill({ json: { detail: { system_prompt: '当次系统提示词', generation_prompt: '当次续写原文' } } });
+      }
+      return route.fulfill({ json: { history: { requests: [
+        { ...promptRecord, request_id: original.requestId, is_default: false, author_instruction: '让侦探找到信封' },
+        { ...promptRecord, request_id: continued.requestId, is_default: false, author_instruction: '让侦探找到信封', mode: 'continuation', supplemental_instruction: '检查封蜡' },
+      ], incomplete: false, legacyInstruction: null } } });
+    });
+    await continuationPage.getByRole('button', { name: '生成提示词', exact: true }).click();
+    const draftPromptPanel = continuationPage.getByRole('dialog', { name: '生成提示词' });
+    await draftPromptPanel.getByText('检查封蜡', { exact: true }).waitFor();
+    assert.equal(await draftPromptPanel.getByText('对照收件日期', { exact: true }).count(), 0);
+    await draftPromptPanel.getByText('发送给模型的提示词', { exact: true }).press('Enter');
+    await draftPromptPanel.getByText('当次续写原文', { exact: true }).waitFor();
+    const draftPromptRecords = draftPromptPanel.getByRole('combobox', { name: '生成记录' });
+    await draftPromptRecords.selectOption({ label: '第 1 次生成' });
+    assert.equal(await draftPromptPanel.getByText('检查封蜡', { exact: true }).count(), 0);
+    assert.equal(await draftPromptPanel.getByText('当次续写原文', { exact: true }).count(), 0);
+    await draftPromptPanel.getByRole('button', { name: '关闭' }).press('Enter');
+
     mode = 'success';
     await resume.click();
     await continuationPage.getByRole('button', { name: '质检并保存章节' }).click();
