@@ -30,7 +30,6 @@ const chapters = Array.from({ length: 1201 }, (_, index) => ({ id: `chapter-${in
     build.onResolve({ filter: /actions$/ }, args => args.importer.endsWith('ReaderClient.tsx') || args.importer.endsWith('StoryShareModal.tsx') ? { path: 'actions', namespace: 'fixture' } : undefined)
     build.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({ loader: 'js', contents: `
       export async function getChapterVersions(){return []}
-      export async function getSeriesDiagnosis(){return {findings:[],truncated:false,memoryPending:false}}
       export async function getStoryShareStatus(){return {isPublic:false,reason:''}}
       export async function toggleStoryPublic(){return {success:true,isPublic:false}}
       export async function trySaveSegment(...args){

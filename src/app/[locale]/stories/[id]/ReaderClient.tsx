@@ -4,7 +4,7 @@ import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { Button } from '@/components/ui/button'
 import { AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogTitle } from '@/components/ui/alert-dialog'
 import { Textarea } from '@/components/ui/textarea'
-import { trySaveSegment, submitFeedback, saveDraftToCloud, replaceConflictedDraft, deleteCloudDraft, getCloudDraft, tryReplaceSavedSegment, retryMemoryUpdate, forceSkipMemory, wakeStuckMemoryJob, getCommittedChapter, getStoryShareStatus, getChapterVersions, getSeriesDiagnosis } from './actions'
+import { trySaveSegment, submitFeedback, saveDraftToCloud, replaceConflictedDraft, deleteCloudDraft, getCloudDraft, tryReplaceSavedSegment, retryMemoryUpdate, forceSkipMemory, wakeStuckMemoryJob, getCommittedChapter, getStoryShareStatus, getChapterVersions } from './actions'
 import ReactMarkdown from 'react-markdown'
 import { BookOpen, ChevronLeft, ChevronRight, Loader2, Square, RotateCcw, Check, Copy, Share2, Download, Dices, Sparkles, MessageSquare, MessageSquareQuote, ThumbsUp, ThumbsDown, Flame , FoldVertical, UnfoldVertical, Save } from 'lucide-react'
 import ProgressStatus from '@/components/ProgressStatus'
@@ -22,6 +22,7 @@ import InlineReviewCard from './InlineReviewCard'
 import InlineDiff from '@/components/InlineDiff'
 import ParagraphRevisionPanel, { type ParagraphComparison } from './ParagraphRevisionPanel'
 import ChapterPromptPanel from './ChapterPromptPanel'
+import RevisionImpact from './RevisionImpact'
 import RequirementChecklistDialog from './RequirementChecklistDialog'
 import type { RequirementChecklist, RequirementConfirmation } from '@/lib/author-requirements'
 import { reviewReportText } from '@/lib/review-report'
@@ -172,7 +173,6 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const returnToRevisionInstruction = useRef(false)
   const [versions, setVersions] = useState<{ id: string; content: string; created_at: string }[] | null>(null)
   useEffect(() => { setVersions(null) }, [selectedId])
-  const [diagnosis, setDiagnosis] = useState<Awaited<ReturnType<typeof getSeriesDiagnosis>> | null>(null)
   const [rewriteBusy, setRewriteBusy] = useState(false)
   const [rewriteError, setRewriteError] = useState('')
   const [rewriteStatus, setRewriteStatus] = useState('')
@@ -1668,7 +1668,6 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       written = result.segment.content
       setSegments(previous => previous.map(segment => segment.id === target.id ? { ...segment, content: written, review_status: result.segment.review_status } : segment))
       setIsPublic(false)
-      setDiagnosis(null)
       setMemoryUpdate({ sequence: latestSequence, status: 'pending' })
     } else {
       setSuggestionStatus(t('suggestionCheckingDraft'))
@@ -1705,7 +1704,6 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       fullReview = reviewed
       setSegments(previous => previous.map(segment => segment.id === target.id ? { ...segment, content: written, review_status: result.segment.review_status } : segment))
       setIsPublic(false)
-      setDiagnosis(null)
       setMemoryUpdate({ sequence: latestSequence, status: 'pending' })
     }
     updateCriticHistory(target.id, history => {
@@ -2102,7 +2100,6 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         }
         if (review) updateCriticHistory(saved.id, history => recordChapterReview(history, saved.content, review))
         setIsPublic(false)
-        setDiagnosis(null)
         // Editing a saved chapter rewinds and rebuilds this and all later memory.
         setMemoryUpdate({ sequence: latestSequence, status: 'pending' })
         setNotice(t('rewriteSaved'))
@@ -2465,20 +2462,6 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
           <Button type="button" variant="outline" disabled={busy || rewriteBusy || !editSelection?.span || !revisionInstruction.trim()} onClick={() => void startSelectionRewrite('custom')}>{t('reviseSelection')}</Button>
         </div>
       </section>}
-      <section className="space-y-2">
-        <Button type="button" variant="outline" disabled={rewriteBusy} onClick={() => {
-          setRewriteBusy(true)
-          void getSeriesDiagnosis(storyId).then(setDiagnosis).catch(() => setRewriteError(t('diagnosisFailed'))).finally(() => setRewriteBusy(false))
-        }}>{t('seriesDiagnosis')}</Button>
-        {diagnosis && <div className="space-y-2 text-sm">
-          {diagnosis.truncated && <p>{t('diagnosisTruncated')}</p>}{diagnosis.memoryPending && <p>{t('diagnosisMemoryPending')}</p>}
-          {!diagnosis.findings.length && <p>{t('diagnosisEmpty')}</p>}
-          {diagnosis.findings.map((finding, index) => <div key={index} className="rounded border p-2">
-            <p>{finding.kind === 'repetition' ? t('seriesRepetition') : t('seriesOverdue')} · {t('chapterLabel')} {finding.chapters.join(' / ')}</p>
-            <p>{finding.detail}</p><blockquote className="whitespace-pre-wrap">{finding.evidence}</blockquote>
-          </div>)}
-        </div>}
-      </section>
       {selectedChapter && !rewritePreview && <section className="space-y-2">
         <Button type="button" variant="outline" disabled={rewriteBusy} onClick={() => {
           setRewriteBusy(true)
@@ -2515,7 +2498,13 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
           </div>}
           <Button type="button" variant="outline" disabled={rewriteBusy} onClick={() => void reviewRewrite()}>{t('reviewRevision')}</Button>
         </div>}
-        {selectedChapter && selectedChapter.sequence < latestSequence && <p className="text-sm">{t('revisionImpact', { first: selectedChapter.sequence + 1, last: latestSequence })}</p>}
+        {selectedChapter && selectedChapter.id === rewritePreview.selection.segmentId && selectedChapter.sequence < latestSequence &&
+          rewritePreview.selection.span && <RevisionImpact
+            storyId={storyId}
+            segmentId={selectedChapter.id}
+            expectedContent={rewritePreview.selection.source}
+            text={replaceSourceSpan(rewritePreview.selection.source, rewritePreview.selection.span, rewritePreview.replacement)}
+          />}
         <div className="flex flex-wrap gap-2">
           <Button type="button" disabled={rewriteBusy || !canApplyRewrite} onClick={() => void applySelectionRewrite()}>{rewriteBusy ? t('replacing') : t(rewritePreview.wholeChapter ? 'replaceSelection' : 'adoptSelection')}</Button>
           <Button type="button" variant="outline" disabled={rewriteBusy} onClick={() => {
