@@ -17,16 +17,20 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
     const query=new URL(location.href).searchParams;
     const library=query.has('library');
     const advanced=query.has('advanced');
-    createRoot(document.getElementById('root')).render(<Reader storyId="00000000-0000-4000-8000-000000000001" title="三阶段测试" initialSegments={[]} initialCloudDraft={cloud} premise="成年人在办公室对峙。" initMultiStage={!library} initAutoStart={library} advanced={advanced} initialLength={advanced ? 'short' : undefined} />);
+    const manual=query.has('manual');
+    createRoot(document.getElementById('root')).render(<Reader storyId="00000000-0000-4000-8000-000000000001" title="三阶段测试" initialSegments={[]} initialCloudDraft={cloud} premise="成年人在办公室对峙。" initMultiStage={!library&&!manual} initAutoStart={library} advanced={advanced} initialLength={advanced ? 'short' : undefined} />);
   `, loader: 'tsx', resolveDir: root }, bundle: true, write: false, format: 'iife', jsx: 'automatic',
   alias: { '@': root + '/src' },
   define: { 'process.env.NEXT_PUBLIC_SUPABASE_URL': '"http://127.0.0.1:54321"', 'process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY': '"test-key"' },
   plugins: [browserIntlFixture(), { name: 'mock-actions', setup(build) {
     build.onResolve({ filter: /actions$/ }, args => args.importer.endsWith('ReaderClient.tsx') || args.importer.endsWith('StoryShareModal.tsx') ? { path: 'actions', namespace: 'fixture' } : undefined)
     build.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({ loader: 'js', contents: `
-      export async function saveSegment(story, content, prompt, sequence, id, _refresh, _review, prompt_request_ids) {
-        localStorage.setItem('savedChapter', JSON.stringify({ content, prompt, sequence, id, prompt_request_ids }));
-        return { id, content, sequence };
+      export async function trySaveSegment(...args){
+        try { return {ok:true,chapter:await saveSegment(...args)}; } catch(error) { return {ok:false,error:error.message}; }
+      }
+      export async function saveSegment(story, content, prompt, sequence, id, _refresh, confirmation, prompt_request_ids, instruction_state) {
+        localStorage.setItem('savedChapter', JSON.stringify({ content, prompt, sequence, id, prompt_request_ids, instruction_state, review_status: confirmation ? 'skipped' : 'passed' }));
+        return { id, content, sequence, review_status: confirmation ? 'skipped' : 'passed' };
       }
       export async function replaceSavedSegment(story, id, expectedContent, newContent) {
         const saved = JSON.parse(localStorage.getItem('savedChapter'));
@@ -42,7 +46,7 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
         const cloud=JSON.parse(localStorage.getItem('cloudDraft') || 'null');
         if(cloud && (cloud.revision!==draft.cloudRevision || cloud.id!==draft.id)) return {success:false,conflict:true,serverDraft:cloud};
         if(!cloud && draft.cloudRevision!==0) return {success:false,conflict:true};
-        const saved={id:draft.id,content:draft.content,prompt:draft.prompt,sequence:draft.sequence,prompt_request_ids:draft.prompt_request_ids,revision:(cloud?.revision || 0)+1,device_id:draft.deviceId};
+        const saved={id:draft.id,content:draft.content,prompt:draft.prompt,sequence:draft.sequence,prompt_request_ids:draft.prompt_request_ids,instruction_state:draft.instruction_state,revision:(cloud?.revision || 0)+1,device_id:draft.deviceId};
         localStorage.setItem('cloudDraft',JSON.stringify(saved));
         return {success:true,conflict:false,revision:saved.revision};
       }
@@ -50,7 +54,7 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
         const cloud=JSON.parse(localStorage.getItem('cloudDraft') || 'null');
         if(!cloud) return {success:false,conflict:false,missing:true};
         if(cloud.id!==expectedCloudId || cloud.revision!==expectedRevision) return {success:false,conflict:true,serverDraft:cloud};
-        const saved={id:draft.id,content:draft.content,prompt:draft.prompt,sequence:draft.sequence,prompt_request_ids:draft.prompt_request_ids,revision:cloud.revision+1,device_id:draft.deviceId};
+        const saved={id:draft.id,content:draft.content,prompt:draft.prompt,sequence:draft.sequence,prompt_request_ids:draft.prompt_request_ids,instruction_state:draft.instruction_state,revision:cloud.revision+1,device_id:draft.deviceId};
         localStorage.setItem('cloudDraft',JSON.stringify(saved));
         return {success:true,conflict:false,revision:saved.revision};
       }
@@ -74,6 +78,7 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
   const chapterRequests = []
   const rewriteModes = []
   let reviewRequests = 0
+  const reviewed = []
   let stageTwoAttempts = 0
   let echoStageThreeAttempts = 0
   let suggestionCalls = 0
@@ -86,7 +91,7 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'x-vercel-ai-ui-message-stream': 'v1' })
       for (const event of [
         { type: 'start' }, { type: 'text-start', id: '1' },
-        { type: 'text-delta', id: '1', delta: '我走进灯塔，听见阵阵潮声。' },
+        { type: 'text-delta', id: '1', delta: chapterRequests.at(-1).supplementalInstruction ? `新正文，${chapterRequests.at(-1).supplementalInstruction}` : '我走进灯塔，听见阵阵潮声。' },
         { type: 'text-end', id: '1' }, { type: 'finish', finishReason: 'stop' },
       ]) res.write('data: ' + JSON.stringify(event) + '\n\n')
       res.end('data: [DONE]\n\n'); return
@@ -126,10 +131,11 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
     if (req.url === '/api/evaluate') {
       reviewRequests++
       let body = ''; for await (const chunk of req) body += chunk
+      reviewed.push(JSON.parse(body))
       res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify({ final_score: 90, base_score: 100, evaluations: [], feedback: '通过', reviewStatus: 'complete', needsRevision: false, saveReviewReady: JSON.parse(body).purpose === 'save' }))
       return
     }
-    res.setHeader('Content-Type', 'text/html'); res.end('<html lang="zh-CN"><meta charset="utf-8"><style>[role="toolbar"]{position:fixed;background:white;z-index:40}</style><div id="root"></div><script src="/bundle.js"></script></html>')
+    res.setHeader('Content-Type', 'text/html'); res.end('<html lang="zh-CN"><meta charset="utf-8"><style>[role="toolbar"]{position:fixed;background:white;z-index:40}[data-slot="alert-dialog-content"]{position:fixed;top:30%;left:30%;padding:24px;background:white;z-index:10000}[data-slot="alert-dialog-overlay"]{position:fixed;inset:0;z-index:9999}</style><div id="root"></div><script src="/bundle.js"></script></html>')
   })
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   let browser
@@ -137,7 +143,10 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
     browser = await chromium.launch({ headless: true, args: ['--no-sandbox'] })
     const page = await browser.newPage()
     const errors = []; page.on('pageerror', error => errors.push(error.message))
-    await page.goto(`http://127.0.0.1:${server.address().port}`)
+    const firstChapterInstruction = '用第三人称写，最后一句保留“灯灭了。”'
+    await page.goto(`http://127.0.0.1:${server.address().port}/?manual`)
+    await page.locator('#chapter-instruction').fill(firstChapterInstruction)
+    await page.getByRole('button', { name: '开始第一章（三阶段）', exact: true }).click()
     await page.getByText('已完成 1/3 阶段；当前为第 2 阶段。').waitFor({ timeout: 10000 })
     await page.getByRole('alert').filter({ hasText: '阶段连接中断' }).waitFor({ timeout: 10000 })
     assert.equal(requests.length, 2)
@@ -157,6 +166,8 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
     await page.getByRole('button', { name: '继续当前阶段' }).first().click()
     await page.getByRole('alert').filter({ hasText: /暂时无法保存生成提示词/ }).waitFor()
     const draftBeforeRetry = await page.evaluate(() => JSON.parse(localStorage.getItem('novel-draft:00000000-0000-4000-8000-000000000001')))
+    assert.equal(draftBeforeRetry.prompt, firstChapterInstruction)
+    assert.equal(draftBeforeRetry.instruction_state.stage.number, 2)
     assert.deepEqual(draftBeforeRetry.prompt_request_ids, requests.slice(0, 2).map(item => item.requestId))
     await page.getByRole('button', { name: '继续当前阶段' }).first().click()
     await page.waitForFunction(() => JSON.parse(localStorage.getItem('cloudDraft') || 'null')?.revision >= 1, null, { timeout: 10000 })
@@ -190,6 +201,10 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
     assert.equal(suggestionCalls, callsBeforeFailure + 1, 'an explicit failure must stop suggestion polling')
     assert.equal(await page.evaluate(() => localStorage.getItem('cloudDraft')), null)
     assert.deepEqual(requests.map(item => item.stage), [1, 2, 2, 2, 3])
+    assert.ok(requests.every(item => item.instruction === firstChapterInstruction))
+    assert.equal(reviewed.at(-1).instruction, firstChapterInstruction)
+    assert.equal(reviewed.at(-1).instructionState.stage, undefined)
+    assert.equal(reviewed.at(-1).draftId, draftBeforeRetry.id)
     assert.equal(requests[2].partial, 'sensory1改写后的动作。')
     assert.equal(requests[3].partial, requests[2].partial)
     assert.notEqual(requests[3].requestId, requests[2].requestId)
@@ -306,7 +321,8 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
     await recoveryPage.addInitScript(() => {
       localStorage.setItem('cloudDraft', JSON.stringify({
         id: '00000000-0000-4000-8000-000000000055', content: '现有的高级小说草稿。',
-        prompt: 'MULTI_STAGE:1:0', sequence: 1, revision: 1, device_id: 'other', prompt_request_ids: [],
+        prompt: '继续用第一人称。', instruction_state: { stage: { number: 1, offset: 0 } },
+        sequence: 1, revision: 1, device_id: 'other', prompt_request_ids: [],
       }))
     })
     await recoveryPage.goto(`http://127.0.0.1:${server.address().port}/?advanced`)
@@ -314,7 +330,38 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
     await recoveryPage.getByRole('button', { name: '质检并保存章节' }).waitFor({ timeout: 12000 })
     assert.deepEqual(requests.slice(beforeAdvanced).map(item => item.stage), [1])
     assert.equal(requests.at(-1).partial, '现有的高级小说草稿。')
+    assert.equal(requests.at(-1).instruction, '继续用第一人称。')
+    assert.equal(reviewed.at(-1).instruction, '继续用第一人称。')
     await recoveryContext.close()
+    const continuationsContext = await browser.newContext()
+    const continuations = await continuationsContext.newPage()
+    await continuations.goto(`http://127.0.0.1:${server.address().port}/?library&advanced`)
+    await continuations.getByRole('button', { name: '质检并保存章节' }).waitFor({ timeout: 12000 })
+    for (const instruction of ['后续只能描写海雾。', '后续不要出现船。']) {
+      const priorGeneration = chapterRequests.length
+      await continuations.locator('#chapter-instruction').fill(instruction)
+      await continuations.getByRole('button', { name: '接着写本章', exact: true }).last().click()
+      await continuations.waitForFunction(() => document.querySelector('#chapter-instruction')?.value === '')
+      await continuations.waitForFunction(() => !document.querySelector('#chapter-instruction')?.disabled)
+      assert.equal(chapterRequests.length, priorGeneration + 1)
+      assert.equal(chapterRequests.at(-1).supplementalInstruction, instruction)
+    }
+    const scopedReview = reviewed.at(-1)
+    const [first, second] = chapterRequests.slice(-2)
+    const ranges = scopedReview.instructionState.ranges
+    assert.equal(ranges[first.requestId].start, first.continuation.length)
+    assert.equal(ranges[second.requestId].start, second.continuation.length)
+    assert.equal(ranges[first.requestId].end, ranges[second.requestId].start)
+    await continuations.getByRole('button', { name: '跳过质检保存', exact: true }).last().click()
+    const confirmation = continuations.getByRole('alertdialog')
+    await confirmation.getByRole('button', { name: '取消' }).click()
+    assert.equal(await continuations.evaluate(() => localStorage.getItem('savedChapter')), null)
+    await continuations.getByRole('button', { name: '跳过质检保存', exact: true }).last().click()
+    await confirmation.getByRole('button', { name: '确认跳过并保存' }).click()
+    await continuations.getByText('未经质检通过', { exact: true }).waitFor()
+    assert.equal(await continuations.evaluate(() => JSON.parse(localStorage.getItem('savedChapter')).review_status), 'skipped')
+    await continuationsContext.close()
+
     const seedConflict = () => {
       const localId='00000000-0000-4000-8000-0000000000b1'
       localStorage.setItem('cloudDraft', JSON.stringify({id:'00000000-0000-4000-8000-0000000000a1',content:'云端初版',prompt:'',sequence:1,revision:1,device_id:'other',prompt_request_ids:['00000000-0000-4000-8000-0000000000a2']}))

@@ -1,3 +1,4 @@
+import type { RequirementFinding } from './author-requirements'
 import { normalizeProseNewlines, proseMarkdownParagraphs } from './prose-paragraphs'
 
 const requirementSources = ['premise', 'chapterInstruction', 'instruction', 'revisionInstruction'] as const
@@ -34,6 +35,7 @@ export interface ParagraphComment {
   severity: 'blocking' | 'major' | 'minor'
   priorQuote?: string
   basis?: ReviewBasis
+  dimension?: LiteraryDimension
 }
 
 export type LiteraryScores = { prose: number; continuity: number; plotProgress: number }
@@ -45,6 +47,7 @@ const highScore = 90
 export interface ParagraphScore {
   paragraph: number
   literaryScores: LiteraryScores
+  literaryEvidence?: LiteraryEvidence
   score: number
 }
 
@@ -87,6 +90,12 @@ export interface EvalResult {
   paragraphScores?: ParagraphScore[]
   continuityIssues?: { code: string; detail: string; evidence?: string; blocking: boolean }[]
   plotEvidence?: { quote: string; resolvedPromises: { id: string; quote: string }[]; localArcPayoffQuote?: string }
+  requirementFindings?: RequirementFinding[]
+  requirementStatus?: 'pending' | 'confirmed' | 'confirmed-empty'
+  instructionHistoryIncomplete?: boolean
+  planOverrides?: { item: string; requirementId: string; quote: string; replacementQuote: string; detail: string }[]
+  scorePending?: boolean
+  pendingLiteraryDimensions?: LiteraryDimension[]
   planEvidence?: PlanEvidence
 }
 
@@ -101,7 +110,7 @@ export function applyDirectLanguageRule(result: EvalResult): EvalResult { return
 export const EVAL_JUDGE_PROMPT = `你是小说编辑。依据作品设定、题材、风格与用户明确要求评审，不预设特定题材、措辞、情绪或桥段是通用缺陷。分别检查指令与设定、人物动机与关系、章节作用与推进、事实与连续性、语言节奏与重复。区分有证据的事实冲突、未满足的明确要求、主观建议和证据不足；主观偏好不得标为阻断问题。引用必须逐字来自正文，无法证明时明确说明，不得编造。不要要求机械增加细节或重复桥段。
 返回纯 JSON：base_score、final_score（0-100），evaluations（恰好以下五项，每项包含 rule、violated、detail、deduction：指令与设定、人物动机与关系、章节作用与推进、事实与连续性、语言节奏与重复），literaryScores（prose、continuity、plotProgress，各0-100），plotEvidence（quote、resolvedPromises、localArcPayoffQuote），planEvidence（objectiveQuote、beats、requiredPayoffs），paragraphComments（paragraph、quote、issue、suggestion、severity），requestAdherence（followed、detail），feedback。段落从1开始编号；每条意见的 quote 必须逐字来自对应段落，且是对应段落内部连续的一段原文——不要改写、不要用省略号省略中间文字、不要跨段拼接；优先复制单独一句话（30字以内）。severity 为 blocking、major 或 minor。仅明确事实冲突或违反明确要求可标 blocking。未能证明剧情推进时 plotEvidence.quote 为空字符串，未兑现承诺返回空数组。主观建议和证据不足在说明中标明。`
 
-export const CRITIC_RUBRIC_VERSION = 4
+export const CRITIC_RUBRIC_VERSION = 5
 export const CRITIC_RUBRIC = `先根据作者设定和正文判断当前范围承担的任务（如开篇、推进、铺垫、余波或收束），再独立评三个维度。每项给 0–100 的整数，只在当前范围内判断。
 continuity（设定与连续性）：核对人物、规则、时间、空间、知情范围和明确指令。区分叙述事实、角色说法和推测。判事实冲突前核对是否为同一事件、时间、适用对象和信息状态。规则变更、不同案例、获得新证据后的更正均可能成立。人物违背自己一贯做法时，找压力、动机或新信息带来的可理解原因。缺少动机过渡通常是叙事问题，只有可证实的矛盾才算事实硬伤。
 plotProgress（叙事作用）：看读者被引导期待什么，本段或本章实际交付什么。核查关键变化如何由先前信息、压力和人物选择引发，又如何改变认知、关系、风险或下一步。心理深度看因果和变化，具体到矛盾顾虑如何影响行动。开篇要给读者可追随的人物、处境或问题；连载章给本章可辨认的收获，并在适用时留下具体的后续期待；收束核查到期承诺及后果。留白、情绪余波、关系重估和有指向的铺垫都能发挥作用。只对已经到期的承诺判未兑现。突发中断、强行反转、固定结构和每章高潮都不是高分条件。
@@ -115,8 +124,8 @@ export const REVIEW_BASIS_GUIDANCE = `阻断问题必须有 basis 对象（kind�
 事实冲突用 kind="conflict"。第一处依据是对应正文的 quote；basis.quote 引用冲突的另一条陈述，source 可以是 chapter（本章正文）、surroundingText（逐段评审的邻段）、priorChapter（上一章结尾）、premise（原始设定）、lore（相关设定卡）或 serialFacts（全书上下文中的已确立事实）。计划、推测和未经证实的说法不作为既成事实。证据不足或仅属编辑判断时，给非阻断建议。`
 
 export const CRITIC_CHAPTER_PROMPT = `你是小说编辑。${CRITIC_RUBRIC}
-返回纯 JSON：literaryScores（上述三项）、literaryEvidence（以维度为键，值为 {quote, detail}）、feedback、requestAdherence（followed、detail，仅在 followed 为 false 时提供 requirement 类型的 basis）、plotEvidence（quote、resolvedPromises、可选 localArcPayoffQuote）、有章节计划时的 planEvidence（objectiveQuote、beats、requiredPayoffs）、paragraphComments（paragraph、quote、issue、suggestion、severity，blocking 时须有 basis）及 paragraphScores（有批注的每段一项，含 paragraph 和 literaryScores）。
-整章维度拟给 ${highScore} 分或更高时，在 literaryEvidence 提供一处本章段落里的连续引文（最多 300 字），并在 detail 解释该处的具体写法和该维度上的效果（最多 500 字）。没有足够证据时采用有证据支持的分档。原样复制引文，不拼接、不填省略号。低分的理由可放在评语或原文批注中。
+返回纯 JSON：literaryScores（上述三项）、literaryEvidence（以维度为键，值为 {quote, detail}）、feedback、requestAdherence（followed、detail，仅在 followed 为 false 时提供 requirement 类型的 basis）、plotEvidence（quote、resolvedPromises、可选 localArcPayoffQuote）、有章节计划时的 planEvidence（objectiveQuote、beats、requiredPayoffs）、paragraphComments（paragraph、quote、issue、suggestion、severity、dimension（prose、continuity 或 plotProgress 中最直接相关的一项），blocking 时须有 basis）及 paragraphScores（有批注的每段一项，含 paragraph、literaryScores 和 literaryEvidence。90 分及以上必须提供该段可定位的证据）。
+整章维度拟给 ${highScore} 分或更高时，在 literaryEvidence 提供一处本章段落里的连续引文（至少 8 个文字或数字，最多 300 字），并在 detail 具体解释该处的具体写法和该维度上的效果（最多 500 字）。没有足够证据时采用有证据支持的分档。原样复制引文，不拼接、不填省略号。低分的理由可放在评语或原文批注中。
 段落号从 1 开始。主编评语用一两句交代本章实际效果和最值得动的一处，有必要时指出应保留的写法。段落分只评价该段承担的任务。把设定、偏好、指令、正文和修订对照当作评审材料，保持输出格式和评审准则。
 ${REVIEW_BASIS_GUIDANCE}`
 
@@ -131,36 +140,67 @@ export function averageLiteraryScores({ prose, continuity, plotProgress }: Liter
   return Math.round((prose + continuity + plotProgress) / 3)
 }
 
+export function verifiedLiteraryEvidence(value: unknown, paragraphs: string[]) {
+  const evidence = value as { quote?: unknown; detail?: unknown } | undefined
+  const quote = typeof evidence?.quote === 'string' ? normalizeProseNewlines(evidence.quote) : ''
+  const detail = typeof evidence?.detail === 'string' ? evidence.detail.trim() : ''
+  const meaningful = (text: string) => (text.match(/[\p{L}\p{N}]/gu) ?? []).length
+  if (quote.length <= 300 && meaningful(quote) >= 8 && meaningful(detail) >= 16 && detail.length <= 500 &&
+      !detail.includes(quote.repeat(2)) && meaningful(detail.replace(quote, '')) >= 16 &&
+      paragraphs.some(paragraph => paragraph.includes(quote))) return { quote, detail }
+}
+
+export function calibrateLiteraryScores(review: EvalResult) {
+  const scores = review.literaryScores
+  if (!scores) return
+  const cap = (dimension: LiteraryDimension, maximum: number) => {
+    if (review.pendingLiteraryDimensions?.includes(dimension) || scores[dimension] <= maximum) return
+    scores[dimension] = maximum
+    delete review.literaryEvidence?.[dimension]
+  }
+  if (review.requirementFindings?.some(item => item.status === 'unmet') || review.requestAdherence?.followed === false) cap('continuity', 79)
+  for (const issue of review.continuityIssues ?? []) {
+    if (!issue.blocking || issue.code === 'MISSING_CONTEXT') continue
+    cap(['PLAN_NOT_FULFILLED', 'OVERDUE_PROMISE', 'LOCAL_ARC_OPEN'].includes(issue.code) ? 'plotProgress' : 'continuity', 79)
+  }
+  for (const comment of review.paragraphComments ?? []) {
+    if (comment.severity === 'blocking') cap(comment.dimension ?? 'continuity', 79)
+    if (comment.severity === 'major' && comment.dimension) cap(comment.dimension, 89)
+  }
+  if (!review.scorePending) review.base_score = review.final_score = averageLiteraryScores(scores)
+}
+
 export function validateCriticChapter(value: unknown, content: string, chapterPlan?: EvaluationChapterPlan, sources: ReviewSources = {}, allowPartialScores = false): EvalResult {
   if (!value || typeof value !== 'object') throw new Error('Invalid chapter review')
   const payload = value as Partial<EvalResult>
-  const literaryScores = checkedLiteraryScores(payload.literaryScores)
-  if (!literaryScores && !allowPartialScores) throw new Error('Invalid chapter scores')
-  const literaryEvidence: LiteraryEvidence = {}
+  const modelScores = payload.literaryScores
+  const dimensions = {} as LiteraryScores
+  const pendingLiteraryDimensions: LiteraryDimension[] = []
   const unverifiedHighScores: LiteraryDimension[] = []
-  if (literaryScores) {
-    const paragraphs = reviewParagraphs(content)
-    for (const dimension of literaryDimensions) {
-      if (literaryScores[dimension] < highScore) continue
-      const evidence = payload.literaryEvidence?.[dimension]
-      const quote = typeof evidence?.quote === 'string' ? normalizeProseNewlines(evidence.quote.trim()) : ''
-      const detail = typeof evidence?.detail === 'string' ? evidence.detail.trim() : ''
-      if (quote.length <= 300 && /[\p{L}\p{N}]/u.test(quote) && detail && detail.length <= 500 &&
-        paragraphs.some(paragraph => paragraph.includes(quote))) {
-        literaryEvidence[dimension] = { quote, detail }
-      } else {
-        literaryScores[dimension] = highScore - 1
-        unverifiedHighScores.push(dimension)
-      }
+  const literaryEvidence: LiteraryEvidence = {}
+  const paragraphs = reviewParagraphs(content)
+  for (const dimension of literaryDimensions) {
+    const score = modelScores?.[dimension]
+    if (typeof score !== 'number' || !Number.isInteger(score) || score < 0 || score > 100) {
+      pendingLiteraryDimensions.push(dimension)
+      dimensions[dimension] = 0
+      continue
+    }
+    dimensions[dimension] = score
+    if (score < highScore) continue
+    const evidence = verifiedLiteraryEvidence(payload.literaryEvidence?.[dimension], paragraphs)
+    if (evidence) literaryEvidence[dimension] = evidence
+    else {
+      dimensions[dimension] = 0
+      unverifiedHighScores.push(dimension)
+      pendingLiteraryDimensions.push(dimension)
     }
   }
-  const score = literaryScores ? averageLiteraryScores(literaryScores) : 0
-  const result = validateEvalEvidence({ ...payload, literaryScores: literaryScores || { prose: 0, continuity: 0, plotProgress: 0 },
-    literaryEvidence, unverifiedHighScores, base_score: score, final_score: score, evaluations: [] }, content, chapterPlan, sources.priorChapter?.[0])
-  if (!literaryScores) {
-    result.literaryScores = undefined
-    result.rubricIncomplete = true
-  }
+  const scorePending = pendingLiteraryDimensions.length > 0
+  const total = scorePending ? 0 : averageLiteraryScores(dimensions)
+  const result = validateEvalEvidence({ ...payload, literaryScores: dimensions, literaryEvidence, unverifiedHighScores,
+    pendingLiteraryDimensions, scorePending, base_score: total, final_score: total, evaluations: [] }, content, chapterPlan, sources.priorChapter?.[0])
+  if (pendingLiteraryDimensions.length === literaryDimensions.length && !allowPartialScores && !modelScores) result.rubricIncomplete = true
   const adherence = result.requestAdherence
   if (adherence?.followed === false) {
     const basis = verifiedReviewBasis(adherence.basis, 'requirement', sources)
@@ -187,6 +227,17 @@ export function validateCriticChapter(value: unknown, content: string, chapterPl
     seen.add(row.paragraph)
     const dimensions = checkedLiteraryScores(row.literaryScores)
     if (!dimensions) continue
+    const comments = result.paragraphComments?.filter(comment => comment.paragraph === row.paragraph) ?? []
+    for (const comment of comments) {
+      if (comment.severity === 'blocking') {
+        const dimension = comment.dimension ?? 'continuity'
+        dimensions[dimension] = Math.min(dimensions[dimension], 79)
+      } else if (comment.severity === 'major' && comment.dimension) {
+        dimensions[comment.dimension] = Math.min(dimensions[comment.dimension], 89)
+      }
+    }
+    if (literaryDimensions.some(dimension => dimensions[dimension] >= highScore &&
+        !verifiedLiteraryEvidence(row.literaryEvidence?.[dimension], [paragraphs[row.paragraph - 1]]))) continue
     scores.set(row.paragraph, { paragraph: row.paragraph, literaryScores: dimensions, score: averageLiteraryScores(dimensions) })
   }
   return { ...result, rubricVersion: CRITIC_RUBRIC_VERSION, paragraphScores: [...scores.values()].filter(row => !duplicates.has(row.paragraph)) }
@@ -195,7 +246,7 @@ export function validateCriticChapter(value: unknown, content: string, chapterPl
 export const REVISION_PROMPT = `你是小说修订编辑。结合用户明确要求、作品设定和有证据的评审意见修改，保留无需修改的内容。主观建议由作者决定，不要机械增加细节。输出完整正文。`
 
 export function checkNeedsRevision(evalData: Partial<EvalResult>, requirePlotProgress = true): boolean {
-  if (evalData.reviewStatus === 'incomplete' || evalData.rubricIncomplete || evalData.final_score == null || !Number.isFinite(evalData.final_score)) return true
+  if (evalData.reviewStatus === 'incomplete' || evalData.requirementFindings?.some(item => item.status !== 'met')) return true
   if (evalData.requestAdherence?.followed === false) return true
   if (requirePlotProgress && !evalData.plotEvidence?.quote) return true
   if (evalData.continuityIssues?.some(issue => issue.blocking)) return true
@@ -209,11 +260,11 @@ export function checkNeedsRevision(evalData: Partial<EvalResult>, requirePlotPro
   return false
 }
 
-export function missingPlanEvidenceIssues(plan: EvaluationChapterPlan, evidence: PlanEvidence, locale: 'zh' | 'zh-TW' | 'en' = 'zh'): NonNullable<EvalResult['continuityIssues']> {
+export function missingPlanEvidenceIssues(plan: EvaluationChapterPlan, evidence: PlanEvidence, locale: 'zh' | 'zh-TW' | 'en' = 'zh', covered = new Set<string>()): NonNullable<EvalResult['continuityIssues']> {
   const missing = [
-    ...(!evidence.objectiveQuote ? [plan.objective] : []),
-    ...evidence.beats.filter(item => !item.quote).map(item => item.beat),
-    ...evidence.requiredPayoffs.filter(item => !item.quote).map(item => item.payoff),
+    ...(!evidence.objectiveQuote && !covered.has(plan.objective) ? [plan.objective] : []),
+    ...evidence.beats.filter(item => !item.quote && !covered.has(item.beat)).map(item => item.beat),
+    ...evidence.requiredPayoffs.filter(item => !item.quote && !covered.has(item.payoff)).map(item => item.payoff),
   ]
   const prefix = locale === 'en' ? 'No evidence for chapter plan item: ' : locale === 'zh-TW' ? '本章計畫缺少完成證據：' : '本章计划缺少完成证据：'
   return missing.map(detail => ({ code: 'PLAN_NOT_FULFILLED', detail: prefix + detail, blocking: true }))
@@ -276,6 +327,7 @@ export function validateEvalEvidence(value: unknown, content: string, chapterPla
         console.warn('[eval.paragraph-quote-drop]', { paragraph: item.paragraph, severity: item.severity, quote: item.quote.slice(0, 40) })
         continue
       }
+      if (!literaryDimensions.includes(item.dimension!)) delete item.dimension
       item.quote = exact
       kept.push(item)
     }

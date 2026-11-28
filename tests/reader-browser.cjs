@@ -28,13 +28,16 @@ if (fs.existsSync(localLib)) {
   `, loader: 'tsx', resolveDir: root }, bundle: true, write: false, format: 'iife', jsx: 'automatic', alias: { '@': root + '/src' }, define: { 'process.env.NEXT_PUBLIC_SUPABASE_URL': '"http://127.0.0.1:54321"', 'process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY': '"test-key"' }, plugins: [browserIntlFixture(), { name: 'mock-save', setup(build) {
     build.onResolve({ filter: /actions$/ }, args => (args.importer.endsWith('ReaderClient.tsx') || args.importer.endsWith('StoryShareModal.tsx')) ? { path: 'save', namespace: 'fixture' } : undefined);
     build.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({ loader: 'js', contents: `
-      export async function saveSegment(story,content,prompt,sequence,id,_refresh,_review,prompt_request_ids){
+      export async function trySaveSegment(...args){
+        try { return {ok:true,chapter:await saveSegment(...args)}; } catch(error) { return {ok:false,error:error.message}; }
+      }
+      export async function saveSegment(story,content,prompt,sequence,id,_refresh,_review,prompt_request_ids,instruction_state){
         await new Promise(resolve=>setTimeout(resolve,200));
         if(window.failReviewSave){window.failReviewSave=false;throw new Error('REVIEW_REQUIRED')}
         if(window.failDatabaseSave){window.failDatabaseSave=false;throw new Error('SAVE_WRITE_FAILED')}
         const all=JSON.parse(localStorage.getItem('chapters'));
         const existing=all.find(item=>item.id===id);if(existing)return existing;
-        const saved={id,content,sequence,prompt_request_ids};all.push(saved);localStorage.setItem('chapters',JSON.stringify(all));localStorage.setItem('public','false');
+        const saved={id,content,sequence,prompt,prompt_request_ids,instruction_state};all.push(saved);localStorage.setItem('chapters',JSON.stringify(all));localStorage.setItem('public','false');
         if(window.failAfterSave){window.failAfterSave=false;throw new Error('lost save acknowledgement')}
         return saved;
       }
@@ -84,7 +87,7 @@ if (fs.existsSync(localLib)) {
       auth: { getUser: async () => ({data: {user: {id: 'owner'}}}) },
       from(table) {
         const filters = {};
-        const query = { select: () => query, eq(key,value) { filters[key] = value; return query; }, async maybeSingle() {
+        const query = { select: () => query, eq(key,value) { filters[key] = value; return query; }, single: () => query.maybeSingle(), async maybeSingle() {
           return { data: table === 'stories' ? { premise: '测试原始设定' }
             : filters.id ? { content: passageInput.originalText } : { content: '第一章正文。' } };
         } };
@@ -123,7 +126,7 @@ if (fs.existsSync(localLib)) {
       result = { ...result, saveReviewReady: true };
     }
     if (input?.replacementSegmentId && result.reviewStatus === 'complete' &&
-      result.needsRevision === false) revisionReceipts.add(revisionKey(input));
+      (result.needsRevision === false || !!input.revisionSuggestion)) revisionReceipts.add(revisionKey(input));
     res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(result));
   };
   const server = http.createServer(async (req, res) => {
@@ -185,7 +188,7 @@ if (fs.existsSync(localLib)) {
     if (req.url === '/fixture/replace-saved') {
       let body = ''; for await (const chunk of req) body += chunk;
       const input = JSON.parse(body);
-      const approved = input.adoption?.paragraph === 1 && input.adoption.quote === paragraphQuote || revisionReceipts.has(revisionKey({storyId:input.story,replacementSegmentId:input.id,sequence:input.sequence,text:input.newContent}));
+      const approved = !input.adoption?.reviewed && input.adoption?.paragraph === 1 && input.adoption.quote === paragraphQuote || revisionReceipts.has(revisionKey({storyId:input.story,replacementSegmentId:input.id,sequence:input.sequence,text:input.newContent}));
       res.setHeader('Content-Type', 'application/json');
       if (!approved) { res.statusCode=422; res.end('{"error":"REVIEW_REQUIRED"}'); return; }
       reviewedWrites++;
@@ -210,6 +213,11 @@ if (fs.existsSync(localLib)) {
       if (reviewDelay) { pendingReviews.push({ res, input }); return; }
       if (reviewMode === 'saved-blocking' && input.revisionSuggestion) { sendReview(res, savedBlockingReport()); return; }
       if (reviewMode === 'lower-passes') { sendReview(res, reviewPayload(65)); return; }
+      if (reviewMode === 'lower-same-blocker') {
+        sendReview(res, { ...reviewPayload(65), needsRevision: true,
+          requestAdherence: { followed: false, detail: '草稿没有落实具体要求。' } });
+        return;
+      }
       if (reviewMode === 'preflight') {
         sendReview(res, input.purpose === 'save' ? {
           ...reviewPayload(0, '请先生成或补齐本章计划，再重新质检。'),
@@ -249,8 +257,8 @@ if (fs.existsSync(localLib)) {
       res.setHeader('Content-Type', 'application/json');
       if (refineMode === 'target-missing') { res.statusCode = 422; res.end('{"error":"TARGET_NOT_UNIQUE"}'); }
       else {
-        if (refineMode === 'success-pass') reviewMode = 'complete';
-        if (refineMode === 'success-lower') reviewMode = 'lower-passes';
+        if (refineMode === 'success-pass') reviewMode = 'lower-passes';
+        if (refineMode === 'success-lower') reviewMode = 'lower-same-blocker';
         const updated = input.originalText.replace('草稿片段需要修改。', '草稿片段已经修复。');
         res.end(JSON.stringify({ content: updated === input.originalText ? updated + '再次修订。' : updated }));
       }
@@ -350,7 +358,9 @@ if (fs.existsSync(localLib)) {
     await saveCurrentDraft(); assert.equal(await count(), 4); assert.match(lastRequest.continuation, /第2次请求的第一段/);
     assert.equal(lastRequest.previousRequestId, firstContinuation.requestId);
     assert.equal(lastRequest.supplementalInstruction, '交代接头人的来历');
-    assert.match(lastRequest.instruction, /继续推进剧情.*续写补充指令.*交代接头人的来历/s);
+    assert.equal(lastRequest.instruction, '交代接头人的来历');
+    assert.equal(lastRequest.legacyInstruction, '');
+    assert.deepEqual(lastRequest.promptRequestIds, [firstContinuation.requestId]);
     assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('chapters')).at(-1).prompt_request_ids), [firstContinuation.requestId, lastRequest.requestId]);
     assert.match(await page.locator('article').innerText(), /第2次请求的第一段/);
     assert.match(await page.locator('article').innerText(), /第3次请求的第一段/);
@@ -477,7 +487,7 @@ if (fs.existsSync(localLib)) {
     await chapterReview.getByText('本章质检通过（91 分）').waitFor();
     await chapterReview.getByText('“复核期间的新编辑。”').waitFor();
     await chapterReview.getByText('这一句准确交代了编辑发生的时点。').waitFor();
-    await chapterReview.getByText('高分引文未能在本章核实，本项按 89 分计。').waitFor();
+    await chapterReview.getByText('高分引文未能在本章核实。').waitFor();
     assert.equal(reviews, reviewsBeforeReuse, 'reuse the active review and skip the superseded queued review');
 
     await page.getByRole('button', { name: '上一章' }).click();
@@ -499,7 +509,7 @@ if (fs.existsSync(localLib)) {
       ...reviewPayload(92, '当前章节的复核'), rubricIncomplete: true, needsRevision: true,
       paragraphComments: [{ paragraph: 1, quote: '正文证据', issue: '可以交代道具来源', suggestion: '补一处简短的动作', severity: 'major' }],
     });
-    await page.locator('#critic-panel').getByText('评审意见已生成', { exact: true }).waitFor();
+    await page.locator('#critic-panel').getByText('待评分', { exact: true }).waitFor();
     await page.locator('#critic-panel').getByText('可以交代道具来源').waitFor();
     assert.equal(await page.locator('#critic-panel').getByText('92/100', { exact: true }).count(), 0);
     await page.locator('#critic-re-eval-btn').click();
@@ -779,24 +789,22 @@ if (fs.existsSync(localLib)) {
     await savedAdoptionPage.locator('[data-cr-paragraph="1"]').getByRole('alert').getByText(/章节记忆正在更新/).waitFor();
     assert.equal(reviewedWrites, 0);
     assert.equal(await savedAdoptionPage.evaluate(() => JSON.parse(localStorage.getItem('chapters'))[1].content), adoptionSource);
-    // Delaying or failing the post-save review must not hold up the write.
+    // Automatic adoption waits until the revised chapter has been checked.
     reviewDelay = true;
     await savedAdoptionPage.getByRole('button', {name: '按建议改稿', exact: true}).click();
-    await savedAdoptionPage.getByRole('status').getByText(/建议已采纳并保存/).waitFor();
-    assert.equal(reviewedWrites, 1);
-    assert.equal(await savedAdoptionPage.evaluate(() => JSON.parse(localStorage.getItem('chapters'))[1].content), adoptionUpdated);
     const isAdoptionReview = item => item.input.replacementSegmentId === savedChapterId && item.input.text === adoptionUpdated;
     for (let i=0; !pendingReviews.some(isAdoptionReview) && i<100; i++) await delay(50);
     assert.equal(pendingReviews.filter(isAdoptionReview).length,1);
+    assert.equal(reviewedWrites, 0);
     const [pendingAdoption] = pendingReviews.splice(pendingReviews.findIndex(isAdoptionReview),1);
-    assert.equal(pendingAdoption.input.purpose, 'critique');
     assert.equal(pendingAdoption.input.sequence,2);
-    assert.equal(pendingAdoption.input.revisionSuggestion,undefined);
+    assert.equal(pendingAdoption.input.revisionSuggestion.paragraph,1);
     assert.equal(passageRequests.at(-1).replacementSegmentId,savedChapterId);
     assert.equal(passageRequests.at(-1).sequence,2);
     reviewDelay = false;
-    sendReview(pendingAdoption.res, { ...reviewPayload(0), reviewStatus: 'incomplete', needsRevision: true, retryable: false });
-    await savedAdoptionPage.getByRole('button', {name: '未完成评审', exact: true}).waitFor();
+    sendReview(pendingAdoption.res, reviewPayload(88, '已核查改后章节。'));
+    await savedAdoptionPage.getByRole('status').getByText(/建议已采纳并保存/).waitFor();
+    assert.equal(await savedAdoptionPage.evaluate(() => JSON.parse(localStorage.getItem('chapters'))[1].content), adoptionUpdated);
     assert.equal(await savedAdoptionPage.locator('#novel-paragraph-1').innerText(), adoptionUpdated.split('\n\n')[0]);
     assert.equal(reviewedWrites,1);
     assert.equal(passageRequests.length,4);
@@ -858,7 +866,8 @@ if (fs.existsSync(localLib)) {
     assert.equal(reviewRequests.length, gachaReviewStart + 1);
     assert.equal(reviewRequests.at(-1).purpose, 'save');
     assert.equal(reviewRequests.at(-1).sequence, 3);
-    assert.equal(reviewRequests.at(-1).instruction, lastRequest.instruction);
+    assert.equal(reviewRequests.at(-1).instruction, '');
+    assert.equal(lastRequest.isDefaultInstruction, true);
     const chosen = generationInputs.slice(-3).find(input => input.variant === 'action');
     const adopted = await gachaPage.evaluate(() => JSON.parse(localStorage.getItem('novel-draft:00000000-0000-4000-8000-000000000001')));
     assert.equal(adopted.id, chosen.draftId);
@@ -895,7 +904,11 @@ if (fs.existsSync(localLib)) {
     await continuationPage.getByRole('button', { name: '质检并保存章节' }).click();
     await continuationPage.getByText('本章已保存，可以继续创作。', { exact: true }).waitFor();
     assert.equal(lastRequest.supplementalInstruction, '对照收件日期');
-    assert.equal(lastRequest.instruction, '让侦探找到信封\n\n[续写补充指令] 检查封蜡\n\n[续写补充指令] 对照收件日期');
+    assert.equal(lastRequest.instruction, '对照收件日期');
+    assert.equal(lastRequest.legacyInstruction, '让侦探找到信封');
+    assert.deepEqual(lastRequest.promptRequestIds, [original.requestId, continued.requestId]);
+    assert.equal(reviewRequests.at(-1).instructionState.ranges[continued.requestId].start, continued.continuation.length);
+    assert.equal(reviewRequests.at(-1).instructionState.ranges[lastRequest.requestId].start, lastRequest.continuation.length);
     assert.deepEqual(await continuationPage.evaluate(() => JSON.parse(localStorage.getItem('chapters')).at(-1).prompt_request_ids),
       [original.requestId, continued.requestId, lastRequest.requestId]);
     await continuationPage.close();
@@ -909,7 +922,7 @@ if (fs.existsSync(localLib)) {
     await preferencesPage.goto(fixtureUrl);
     reviewMode = 'complete';
     await preferencesPage.locator('#critic-toggle-btn').click();
-    await preferencesPage.locator('#critic-panel').getByText('“通过”', {exact: true}).waitFor();
+    await preferencesPage.locator('#critic-panel').getByText('通过', {exact: true}).waitFor();
     const oldHistory = 'novel-critic:00000000-0000-4000-8000-000000000001:two:0';
     await preferencesPage.waitForFunction(key => JSON.parse(localStorage.getItem(key) || 'null')?.chapter?.score === 90, oldHistory);
     await preferencesPage.locator('#critic-toggle-btn').click();
@@ -922,7 +935,7 @@ if (fs.existsSync(localLib)) {
     await preferencesDialog.getByRole('button', { name: '关闭我的设定' }).click();
     assert.match(await preferencesPage.locator('#critic-toggle-btn').innerText(), /生成逐段意见/);
     await preferencesPage.locator('#critic-toggle-btn').click();
-    await preferencesPage.locator('#critic-panel').getByText('“通过”', {exact: true}).waitFor();
+    await preferencesPage.locator('#critic-panel').getByText('通过', {exact: true}).waitFor();
     const newHistory = oldHistory.replace(/:0$/, ':1');
     await preferencesPage.waitForFunction(key => JSON.parse(localStorage.getItem(key) || 'null')?.chapter?.score === 90, newHistory);
     await preferencesPage.reload();
@@ -1046,6 +1059,53 @@ if (fs.existsSync(localLib)) {
     assert.equal(await revisionPreview.locator('del').textContent(), revisedDraft);
     assert.equal(await revisionPreview.locator('ins').textContent(), extensivelyRevisedDraft);
     await revisionPage.close();
+
+    const checklistPage = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+    checklistPage.on('pageerror', error => errors.push(error.stack || error.message));
+    const missingRequirement = '请在最后一幕交代为何退信。';
+    await checklistPage.addInitScript(prompt => localStorage.setItem('novel-draft:00000000-0000-4000-8000-000000000001', JSON.stringify({
+      id: '00000000-0000-4000-8000-000000000031', sequence: 3, prompt,
+      content: '她把信封放在窗边，最后决定原样退回。', deviceId: 'requirements-test', cloudRevision: 0, localDirty: true,
+    })), missingRequirement);
+    const checklistVersion = '1'.repeat(64);
+    let confirmedRequests = 0;
+    await checklistPage.route('**/api/evaluate', async route => {
+      const body = route.request().postDataJSON();
+      assert.ok(['save', 'critique'].includes(body.purpose));
+      assert.equal(body.instruction, missingRequirement);
+      if (!body.requirementConfirmation) return route.fulfill({ json: { reviewStatus: 'incomplete', needsRevision: true,
+        requirementStatus: 'pending', requirementChecklist: { version: checklistVersion, sources: [
+          { key: 'chapter', kind: 'chapter', range: 'chapter', text: missingRequirement, suggestions: [] },
+        ] },
+      } });
+      confirmedRequests++;
+      assert.deepEqual(body.requirementConfirmation, { version: checklistVersion, items: [{ sourceKey: 'chapter', quote: missingRequirement }] });
+      return route.fulfill({ json: { ...reviewPayload(80, '还没有写明退信的原因。'), needsRevision: true, reviewPreferencesVersion: 0,
+        requirementStatus: 'confirmed', requirementFindings: [{ id: 'missing', quote: missingRequirement, status: 'unmet', detail: '还没有写明退信的原因。' }],
+      } });
+    });
+    await checklistPage.goto(fixtureUrl);
+    const checklistSave = checklistPage.getByRole('button', { name: '质检并保存章节' });
+    const checklist = checklistPage.getByRole('dialog', { name: '确认硬性要求' });
+    await checklistSave.click();
+    await checklist.getByText(missingRequirement, { exact: true }).waitFor();
+    await checklist.getByRole('button', { name: '取消' }).click();
+    await checklist.waitFor({ state: 'hidden' });
+    assert.equal(confirmedRequests, 0);
+    await checklistSave.click();
+    await checklist.getByLabel('遗漏的要求原文').fill(missingRequirement);
+    assert.equal(await checklist.getByRole('button', { name: '确认没有硬性要求并质检' }).isEnabled(), false);
+    await checklist.getByRole('button', { name: '加入清单' }).click();
+    assert.equal(await checklist.getByRole('checkbox', { name: missingRequirement }).isChecked(), true);
+    await checklist.getByRole('button', { name: '确认清单并质检' }).click();
+    await checklistPage.locator('#critic-panel').getByText(missingRequirement, { exact: false }).waitFor();
+    assert.equal(confirmedRequests, 1);
+    assert.equal(await checklistPage.evaluate(() => JSON.parse(localStorage.getItem('chapters')).length), 2);
+    await checklistPage.getByRole('button', { name: '修改核查清单' }).click();
+    assert.equal(await checklist.getByRole('checkbox', { name: missingRequirement }).isChecked(), true);
+    await checklist.getByRole('button', { name: '取消' }).click();
+    await checklistPage.locator('#critic-panel').getByText(missingRequirement, { exact: false }).waitFor();
+    await checklistPage.close();
     assert.deepEqual(errors, []);
     console.log('PASS: reader flow, stale review isolation, review preferences, edits during review, local patches and undo, save preflight, Markdown/echo preservation, and draft/saved suggestion adoption. Fixture AI and persistence.');
   } finally { if (browser) await browser.close(); server.closeAllConnections(); server.close(); }

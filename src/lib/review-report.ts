@@ -16,11 +16,11 @@ export function reviewReportText(report: EvalResult, locale = 'zh'): string {
       : locale === 'ja'
         ? ['チェック結果', '審査状況', '編集者コメント', '減点内訳', '段落ごとの提案', '設定と指示', '整合性の問題', '章の計画', '問題', '修正案', '設定と整合性', '物語上の役割', '表現とテンポ', '未採点']
         : ['质检报告', '评审状态', '主编评语', '扣分明细', '逐段修复建议', '设定与指令', '连续性问题', '章节计划', '问题', '修改建议', '设定与连续性', '叙事作用', '表达与节奏', '待评分']
-  const lines = [`# ${labels[0]} (${report.reviewStatus === 'complete' && !report.rubricIncomplete ? report.final_score : '—'}/100)`, '',
+  const lines = [`# ${labels[0]} (${report.literaryScores && !report.scorePending && !report.rubricIncomplete ? `${report.final_score}/100` : labels[13]})`, '',
     `${labels[1]}: ${report.reviewStatus || 'incomplete'}`, '']
   if (report.literaryScores) {
     for (const [dimension, label] of [['continuity', labels[10]], ['plotProgress', labels[11]], ['prose', labels[12]]] as const) {
-      lines.push(`- ${label} ${report.literaryScores[dimension]}/100`)
+      lines.push(`- ${label} ${report.pendingLiteraryDimensions?.includes(dimension) ? labels[13] : `${report.literaryScores[dimension]}/100`}`)
       const evidence = report.literaryEvidence?.[dimension]
       if (evidence) lines.push('', `  > ${evidence.quote.replace(/\n/g, '\n  > ')}`, '', `  ${evidence.detail.replace(/\n/g, '\n  ')}`, '')
       if (report.unverifiedHighScores?.includes(dimension)) lines.push('', `  ${highScoreWithoutEvidence[locale] || highScoreWithoutEvidence.zh}`, '')
@@ -31,6 +31,15 @@ export function reviewReportText(report: EvalResult, locale = 'zh'): string {
   if (report.requestAdherence) {
     lines.push(`## ${labels[5]}`, `${report.requestAdherence.followed ? '✓' : '✗'} ${report.requestAdherence.detail}`)
     if (report.requestAdherence.basis) lines.push('', `> ${report.requestAdherence.basis.quote}`)
+    lines.push('')
+  }
+  if (report.requirementFindings?.length) {
+    lines.push(`## ${labels[5]}`)
+    for (const item of report.requirementFindings) {
+      lines.push(`- [${item.status}] ${item.quote}`, `  ${item.detail}`)
+      if (item.evidence) lines.push(`  > ${item.evidence}`)
+      if (item.override) lines.push(`  > ${item.override.quote}`)
+    }
     lines.push('')
   }
   if (report.continuityIssues?.length) {
@@ -58,6 +67,7 @@ export function reviewReportText(report: EvalResult, locale = 'zh'): string {
   if (report.planEvidence) {
     lines.push(`## ${labels[7]}`, `> ${report.planEvidence.objectiveQuote}`)
     for (const item of report.planEvidence.beats) lines.push(`- ${item.beat}\n  > ${item.quote}`)
+    for (const item of report.planOverrides ?? []) lines.push(`- ${item.item} — ${item.detail}\n  > ${item.quote}`)
     for (const item of report.planEvidence.requiredPayoffs) lines.push(`- ${item.payoff}\n  > ${item.quote}`)
   }
   return lines.join('\n').trimEnd() + '\n'

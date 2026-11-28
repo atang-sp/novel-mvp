@@ -12,11 +12,17 @@ function setup(error, options = {}) {
   const actions = loadTS('src/app/[locale]/stories/[id]/actions.ts', {
     '@/utils/supabase/server': { createClient: async () => ({
       auth: { getUser: async () => ({ data: {user: options.anonymous ? null : {id: 'owner'}} }) },
-      from: () => ({ select: () => ({ limit: async () => ({ error: options.archiveError ? { code: 'PGRST205' } : null }) }) }),
+      from() {
+        const query = { select: () => query, eq: () => query,
+          limit: async () => ({ error: options.archiveError ? { code: 'PGRST205' } : null }),
+          maybeSingle: async () => ({ data: { content: original, sequence: 2 } }) }
+        return query
+      },
       rpc: (name, input) => {
         calls++
         assert.equal(name, 'replace_story_segment')
-        assert.deepEqual(input, {p_story_id: story, p_segment_id: segment, p_expected_content: original, p_new_content: revised})
+        assert.deepEqual(input, {p_story_id: story, p_segment_id: segment, p_expected_content: original, p_new_content: revised,
+          p_selection_prefix: null, p_selection_suffix: null, p_expected_instruction_state: {}, p_instruction_state: {}})
         return {single: async () => ({error, data: error ? null : {segment_id: segment, updated_content: revised, segment_sequence: 2}})}
       },
     }) },
@@ -91,6 +97,7 @@ test('a saved annotation writes its verified paragraph without an editorial revi
       assert.equal(args.p_reviewed_memory_sequence, 7)
       assert.equal(args.p_content_hash, require('node:crypto').createHash('sha256').update(after).digest('hex'))
       assert.equal(args.p_context_version, 7)
+      assert.equal(args.p_decision, 'adopted')
       return { data: contextUnchanged }
     } }) },
     'next/cache': { revalidatePath() {} },

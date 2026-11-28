@@ -1,11 +1,11 @@
 import { advancedStoryInstruction } from '@/lib/prompts/advanced'
-import { Output, streamText } from 'ai'
+import { generateText, Output, streamText } from 'ai'
 import { z } from 'zod'
 import { createHash } from 'node:crypto'
 import { createClient } from '@/utils/supabase/server'
 import { getSupabaseAdmin } from '@/lib/supabase-admin'
 import { getAiModel } from '@/lib/ai-provider'
-import { CRITIC_CHAPTER_PROMPT, checkNeedsRevision, missingPlanEvidenceIssues, reviewParagraphs, validateCriticChapter, type ReviewSources } from '@/lib/eval-judge'
+import { CRITIC_CHAPTER_PROMPT, calibrateLiteraryScores, checkNeedsRevision, missingPlanEvidenceIssues, reviewParagraphs, validateCriticChapter, type ReviewSources } from '@/lib/eval-judge'
 import { inspectChapter, parseJsonObject, serialPromptState, advancedSerialPromptState, SerialStateSchema, type ContinuityIssue, type SerialState } from '@/lib/serial-continuity'
 import { acquireAiRequestGuard } from '@/lib/ai-request-guard'
 import { acquireAiSlot, AiThrottleTimeoutError } from '@/lib/ai-throttle'
@@ -15,7 +15,11 @@ import { serialMemoryCards } from '@/lib/memory-context'
 import { chapterEnding } from '@/lib/chapter-handoff'
 import { refineParagraphSpan } from '@/lib/refine-patch'
 import { PARAGRAPH_REVIEW_PROMPT, paragraphReplacement, validateParagraphReview } from '@/lib/paragraph-review'
-import { legacyPromptInstruction } from '@/lib/generation-prompt'
+import { promptRequestIdsSchema } from '@/lib/generation-prompt'
+import { chapterDirection, instructionStateSchema, instructionsForPrompt, relocateInstructionState } from '@/lib/chapter-instructions'
+import { instructionStateForReview, resolveChapterInstructions, type ChapterInstructionInput } from '@/lib/resolve-chapter-instructions'
+import { EXTRACTION_PROMPT, REQUIREMENT_REVIEW_PROMPT, confirmedAuthorRequirements, extractAuthorRequirements, hash, requirementChecklistVersion, requirementConfirmationSchema, verifyRequirementFindings, verifiedPlanOverrides, type RequirementChecklist } from '@/lib/author-requirements'
+import { issueChapterReceipt } from '@/lib/chapter-receipt'
 
 export const maxDuration = 240
 export const runtime = 'nodejs'
@@ -33,10 +37,17 @@ const requestSchema = z.object({
   purpose: z.enum(['save', 'critique', 'paragraph']).optional(),
   storyId: z.string().uuid().optional(),
   sequence: z.number().int().positive().optional(),
+  draftId: z.string().uuid().optional(),
+  promptRequestIds: promptRequestIdsSchema.optional(),
+  instructionState: instructionStateSchema.optional(),
+  revisionId: z.string().uuid().optional(),
+  requirementConfirmation: requirementConfirmationSchema.optional(),
+  restoreVersionId: z.string().uuid().optional(),
   replacementSegmentId: z.string().uuid().optional(),
   locale: z.enum(['zh', 'zh-TW', 'en', 'ja']).optional(),
   content: z.string().max(50000).optional(),
   text: z.string().max(50000).optional(),
+  chapterInstruction: z.string().max(4000).optional(),
   instruction: z.string().max(4000).optional(),
   revisionScope: z.enum(['selection', 'chapter']).optional(),
   revisionSelection: z.string().max(2000).optional(),
@@ -59,7 +70,8 @@ const requestSchema = z.object({
   message: 'storyId and sequence must be supplied together; replacement requires story context'
 }).refine(data => data.purpose !== 'save' || (!!data.storyId && !data.replacementSegmentId), {
   message: 'save preflight requires a new chapter in story context'
-}).refine(data => !data.revisionSuggestion || (!!data.replacementSegmentId && !data.revisionScope), {
+}).refine(data => !data.restoreVersionId || (!!data.replacementSegmentId && data.revisionScope === 'chapter' && !data.revisionId))
+.refine(data => !data.revisionSuggestion || (!!data.replacementSegmentId && !data.revisionScope), {
   message: 'suggestion review requires a saved chapter'
 }).refine(data => data.revisionOriginal === undefined || (!!data.revisionScope && !!data.storyId &&
   !data.replacementSegmentId && data.purpose !== 'save'), {
@@ -91,7 +103,8 @@ export async function POST(request: Request) {
     return Response.json({ error: 'INVALID_REQUEST', details: parsed.error.flatten() }, { status: 400 })
   }
 
-  const rawText = (parsed.data.content || parsed.data.text || '').trim()
+  const submittedText = parsed.data.content || parsed.data.text || ''
+  const rawText = submittedText.trim()
   const { revisionSuggestion, paragraph } = parsed.data
   const manualRevisionInstruction = parsed.data.revisionScope && parsed.data.instruction?.trim()
   if (!paragraph && rawText.length < 10) {
@@ -153,6 +166,15 @@ export async function POST(request: Request) {
       continuityIssues: issues, needsRevision: true, reviewPreferencesVersion })
   }
   let savedPremise = ''
+  let instructionInput: ChapterInstructionInput = {
+    prompt: parsed.data.chapterInstruction ?? (parsed.data.revisionScope ? '' : parsed.data.instruction || ''),
+    prompt_request_ids: parsed.data.promptRequestIds ?? [],
+    instruction_state: instructionStateForReview(parsed.data.instructionState, submittedText),
+  }
+  const chapterId = parsed.data.replacementSegmentId ?? parsed.data.draftId
+  let effective: Awaited<ReturnType<typeof resolveChapterInstructions>> = {
+    sources: [chapterDirection('chapter', 'chapter', instructionInput.prompt)].filter(source => source !== undefined), historyIncomplete: false,
+  }
   let savedChapterInstruction = ''
   let reviewPreferences = ''
   let priorChapterExcerpt = ''
@@ -180,6 +202,7 @@ export async function POST(request: Request) {
       supabase.from('lore_cards')
         .select('name, aliases, category, content, entity_state, pinned, archived').eq('story_id', parsed.data.storyId),
     ])
+    const settings = story.settings || {}
     const authorInstruction = advancedStoryInstruction(story.settings || {}, story.premise || '')
     advanced = authorInstruction !== undefined
     savedPremise = authorInstruction ?? (story.premise || '')
@@ -189,12 +212,15 @@ export async function POST(request: Request) {
     }
     let rawState: unknown = (story.settings as Record<string, unknown>)?.serialState
     if (parsed.data.replacementSegmentId) {
-      const { data: segment } = await supabase.from('story_segments').select('id, content, prompt_used').eq('id', parsed.data.replacementSegmentId).eq('story_id', parsed.data.storyId).eq('sequence', parsed.data.sequence).single()
+      const { data: segment } = await supabase.from('story_segments').select('id, content, prompt_used, prompt_request_ids, instruction_state').eq('id', parsed.data.replacementSegmentId).eq('story_id', parsed.data.storyId).eq('sequence', parsed.data.sequence).single()
       if (!segment) return Response.json({ error: 'SEGMENT_NOT_FOUND' }, { status: 404 })
       revisionOriginal = segment.content
-      savedChapterInstruction = legacyPromptInstruction(segment.prompt_used)?.slice(0, 4000) || ''
+      instructionInput = {
+        prompt: segment.prompt_used || '', prompt_request_ids: segment.prompt_request_ids ?? [],
+        instruction_state: relocateInstructionState(instructionStateSchema.parse(segment.instruction_state ?? {}), segment.content, rawText) ?? {},
+      }
       if (paragraph && revisionOriginal.trim() !== rawText) return Response.json({ error: 'SOURCE_CHANGED' }, { status: 409 })
-      reviewingSavedText = rawText === revisionOriginal.trim()
+      reviewingSavedText = rawText === revisionOriginal.trim() && !parsed.data.restoreVersionId && !manualRevisionInstruction
       if (revisionSuggestion) {
         const original = revisionOriginal.trim()
         const span = refineParagraphSpan(original, revisionSuggestion.paragraph)
@@ -209,11 +235,36 @@ export async function POST(request: Request) {
         if (paragraphReplacement(original, revisionSuggestion.paragraph, after)?.content !== rawText) {
           return Response.json({ error: 'INVALID_SUGGESTION_PATCH' }, { status: 422 })
         }
+        instructionInput.instruction_state = relocateInstructionState(instructionStateSchema.parse(segment.instruction_state ?? {}),
+          original, rawText, { ...span, replacementLength: after.length }) ?? {}
         suggestionContext = JSON.stringify({ ...revisionSuggestion, before, after })
+      }
+      if (parsed.data.restoreVersionId) {
+        const { data: archived, error } = await supabase.from('story_segment_versions').select('content, instruction_state')
+          .eq('story_id', parsed.data.storyId).eq('segment_id', segment.id).eq('id', parsed.data.restoreVersionId).maybeSingle()
+        if (error || archived?.content?.trim() !== rawText) return Response.json({ error: 'SOURCE_CHANGED' }, { status: 409 })
+        instructionInput.instruction_state = instructionStateForReview(instructionStateSchema.parse(archived.instruction_state ?? {}), archived.content)
       }
       const { data: snapshot } = await getSupabaseAdmin().from('serial_state_snapshots').select('state').eq('story_id', parsed.data.storyId).eq('chapter', parsed.data.sequence - 1).single()
       rawState = snapshot?.state
     }
+    const revisionText = manualRevisionInstruction || revisionSuggestion?.revisionInstruction
+    if (revisionText && parsed.data.revisionId) {
+      const range = revisionSuggestion ? refineParagraphSpan(rawText, revisionSuggestion.paragraph) : 'chapter' as const
+      if (!range || parsed.data.revisionScope === 'selection') return Response.json({ error: 'INVALID_SUGGESTION_PATCH' }, { status: 422 })
+      instructionInput.instruction_state = { ...instructionInput.instruction_state,
+        revisions: [...(instructionInput.instruction_state?.revisions ?? []), { id: parsed.data.revisionId, text: revisionText, range }] }
+    }
+    try {
+      effective = await resolveChapterInstructions(supabase, {
+        ...instructionInput, storyId: parsed.data.storyId, chapterId, sequence: parsed.data.sequence,
+        premise: story.premise || '', settings, content: rawText, preferences: reviewPreferences,
+      })
+    } catch (cause) {
+      const code = cause instanceof Error ? cause.message : 'PROMPT_HISTORY_UNAVAILABLE'
+      return Response.json({ error: code }, { status: code === 'INVALID_PROMPT_HISTORY' ? 422 : 503 })
+    }
+    savedChapterInstruction = effective.sources.find(source => source.kind === 'chapter')?.text || ''
     const stateResult = SerialStateSchema.safeParse(rawState)
     const { data: prior, error: priorError } = priorResult
     priorChapterExcerpt = chapterEnding(prior?.[0]?.content)
@@ -298,11 +349,49 @@ export async function POST(request: Request) {
       ? advanced ? advancedSerialPromptState(serialState, parsed.data.sequence!, 4000)
         : serialPromptState(serialState, parsed.data.sequence!, 4000)
       : undefined
+    const extractRequirements = (sources: typeof effective.sources) => sources.length === 0 ? Promise.resolve([]) : extractAuthorRequirements(getSupabaseAdmin(), sources, async missing => {
+      const remaining = Math.min(60000, reviewDeadline - Date.now() - MIN_GENERATION_MS)
+      if (remaining <= 0) throw new Error('Requirement extraction budget exhausted')
+      const signal = AbortSignal.any([request.signal, AbortSignal.timeout(remaining)])
+      const release = await acquireAiSlot(Math.min(15000, remaining))
+      try {
+        modelCalls++
+        const response = await generateText({
+          model: ai.model as Parameters<typeof generateText>[0]['model'],
+          output: Output.json(), system: EXTRACTION_PROMPT, prompt: JSON.stringify(missing),
+          temperature: 0, maxRetries: 0, maxOutputTokens: 8000, abortSignal: signal,
+        })
+        if (response.finishReason !== 'stop') throw new Error('Requirement extraction incomplete')
+        const extracted = parseJsonObject(response.text) as { sources?: unknown }
+        return extracted.sources
+      } finally { release() }
+    })
+    const needsConfirmation = effective.sources.length > 0 && !paragraph && !reviewingSavedText
+    const checklistVersion = needsConfirmation ? requirementChecklistVersion(effective.sources,
+      [user.id, parsed.data.storyId, chapterId, parsed.data.sequence, reviewedContextVersion, reviewPreferencesVersion]) : undefined
+    const confirmation = parsed.data.requirementConfirmation
+    const confirmed = checklistVersion && confirmation?.version === checklistVersion
+      ? confirmedAuthorRequirements(effective.sources, confirmation) : undefined
+    if (confirmed === null) {
+      resultCode = 'INVALID_REQUIREMENT_CONFIRMATION'
+      return Response.json({ error: resultCode }, { status: 422 })
+    }
+    const requirements = confirmed ?? await extractRequirements(effective.sources)
+    if (checklistVersion && !confirmed) {
+      const requirementChecklist: RequirementChecklist = {
+        version: checklistVersion,
+        sources: effective.sources.map(source => ({ ...source, suggestions: requirements
+          .filter(item => item.source === source).map(item => ({ quote: item.quote, required: !!item.check })) })),
+      }
+      resultCode = 'REQUIREMENTS_PENDING_CONFIRMATION'
+      return Response.json({ reviewStatus: 'incomplete', needsRevision: true, requirementStatus: 'pending',
+        requirementChecklist, reviewPreferencesVersion })
+    }
     const reviewSources: ReviewSources = {
       premise: [savedPremise],
-      chapterInstruction: [savedChapterInstruction],
+      chapterInstruction: effective.sources.filter(source => ['chapter', 'opening', 'continuation'].includes(source.kind)).map(source => source.text),
       instruction: [parsed.data.instruction || ''],
-      revisionInstruction: [revisionSuggestion?.revisionInstruction || ''],
+      revisionInstruction: [...effective.sources.filter(source => source.kind === 'revision').map(source => source.text), revisionSuggestion?.revisionInstruction || ''],
       lore: [relevantLore],
       priorChapter: [priorChapterExcerpt],
       serialFacts: plan ? [
@@ -318,6 +407,19 @@ export async function POST(request: Request) {
         ? '所有面向使用者的說明、評語和細節都請使用繁體中文。證據引文須逐字引用正文，並保留原文語言。'
         : '所有面向使用者的说明、评语和细节都请使用简体中文。证据引文须逐字引用正文，并保留原文语言。'
     if (paragraph && targetSpan) {
+      const applicable = requirements.filter(item => item.source.range === null || item.source.range === 'chapter' ||
+        (item.source.range.start < targetSpan.end && targetSpan.start < item.source.range.end))
+      const edited = paragraph.replacement ? paragraphReplacement(rawText, paragraph.number, paragraph.replacement) : null
+      const revisedRequirements = edited && paragraph.replacement ? applicable.map(item => {
+        if (item.source.range === 'chapter' || !item.source.range) return item
+        const id = '00000000-0000-4000-8000-000000000000'
+        const range = relocateInstructionState({ ranges: { [id]: item.source.range } }, rawText, edited.content,
+          { ...targetSpan, replacementLength: paragraph.replacement!.length })?.ranges?.[id] ?? null
+        return { ...item, source: { ...item.source, range } }
+      }) : applicable
+      const revisionSource = edited && chapterDirection('paragraph-revision', 'revision', paragraph.revisionInstruction,
+        { start: targetSpan.start, end: targetSpan.start + (paragraph.replacement?.length ?? 0) })
+      const additional = revisionSource ? await extractRequirements([revisionSource]) : []
       const releaseSlot = await acquireAiSlot(15000)
       let result: ReturnType<typeof validateParagraphReview>
       try {
@@ -330,21 +432,41 @@ export async function POST(request: Request) {
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           model: ai.model as any,
           output: Output.json(),
-          system: `${PARAGRAPH_REVIEW_PROMPT}\n${languageInstruction}`,
+          system: `${PARAGRAPH_REVIEW_PROMPT}\n${languageInstruction}
+${REQUIREMENT_REVIEW_PROMPT}
+Return beforeRequirementFindings and afterRequirementFindings for the corresponding checklists. Use exact evidence from the applicable full version. The after version differs from the before version only at the supplied paragraph.`,
           prompt: JSON.stringify({
             premise: savedPremise, chapterInstruction, reviewPreferences, lore: relevantLore,
             plan, priorChapter: priorChapterExcerpt, precedingText, followingText,
             paragraph: paragraph.number, before, after: paragraph.replacement,
             revisionInstruction: paragraph.revisionInstruction,
+            authorSources: instructionsForPrompt(effective.sources),
+            ...(applicable.length || additional.length ? {
+              chapter: rawText,
+              beforeRequirements: applicable.map(({ id, quote, source }) => ({ id, quote, range: source.range })),
+              afterRequirements: [...revisedRequirements, ...additional].map(({ id, quote, source }) => ({ id, quote, range: source.range })),
+            } : {}),
           }),
-          temperature: 0.1, maxOutputTokens: 3000, maxRetries: 0,
+          temperature: 0.1, maxOutputTokens: 6000, maxRetries: 0,
           abortSignal: AbortSignal.any([request.signal, AbortSignal.timeout(55000)]),
         })
         const responseText = await response.text
         if (await response.finishReason !== 'stop') throw new Error('Paragraph review incomplete')
-        result = validateParagraphReview(parseJsonObject(responseText), before, paragraph.replacement, {
+        const reported = parseJsonObject(responseText) as { beforeRequirementFindings?: unknown; afterRequirementFindings?: unknown }
+        result = validateParagraphReview(reported, before, paragraph.replacement, {
           ...reviewSources, chapterInstruction: [chapterInstruction], instruction: [], surroundingText: [precedingText, followingText],
         })
+        if (edited && result.after) {
+          const previous = verifyRequirementFindings(applicable, reported.beforeRequirementFindings, rawText)
+          const revised = verifyRequirementFindings([...revisedRequirements, ...additional], reported.afterRequirementFindings, edited.content)
+          const missed = new Set(previous.filter(item => item.status === 'unmet').map(item => item.id))
+          const missedNow = new Set(revised.filter(item => item.status === 'unmet').map(item => item.id))
+          const addedIds = new Set(additional.map(item => item.id))
+          result.requirementsComplete = [...previous, ...revised].every(item => item.status !== 'unverified')
+          if (additional.length) result.instructionMet = revised.filter(item => addedIds.has(item.id)).every(item => item.status === 'met')
+          result.introducedBlocking ||= [...missedNow].some(id => !missed.has(id))
+          result.resolvedBlocking ||= [...missed].some(id => !missedNow.has(id))
+        }
       } finally { releaseSlot() }
       if (!await reviewPreferencesAreCurrent()) {
         resultCode = 'REVIEW_PREFERENCES_CHANGED'
@@ -364,6 +486,15 @@ requestAdherence 必须在指定范围内逐项核查上述要求。范围外原
 范围内冲突的旧写法要求以本次要求为准，不因删去被明确排除的内容而扣分。只有改稿落实全部要求、保留指定内容且未漏掉无关的必要情节时，才返回 followed=true。
 明确排除的内容即使换成同义词、间接描写或相同情节，仍应判为未落实。followed=false 时，basis.source 必须是 "instruction"，basis.quote 逐字引用未落实的要求，detail 指出遗漏或引用改稿里仍有冲突的原句。`
       : 'requestAdherence 只核查适用的明确要求；有依据的遗漏或违背才设 followed 为 false，说明要求如何适用并附 basis。'
+    const scopes = new Map<string, string>()
+    let remainingScopeText = 50000
+    for (const { source: { range } } of requirements) {
+      if (!range || range === 'chapter' || range.end - range.start > remainingScopeText) continue
+      const key = `${range.start}:${range.end}`
+      if (scopes.has(key)) continue
+      scopes.set(key, rawText.slice(range.start, range.end))
+      remainingScopeText -= range.end - range.start
+    }
     const reviewPrompt = `[用户保存的原始设定]
 ${savedPremise || '无'}
 
@@ -387,6 +518,14 @@ ${plan ? JSON.stringify(plan) : '无'}
 ${reviewParagraphs(rawText).map((paragraph, index) => `[P${index + 1}] ${paragraph}`).join('\n\n')}
 
 ${revisionAdherenceGuidance}
+[生效指令原文及适用范围]
+${JSON.stringify(instructionsForPrompt(effective.sources))}
+[适用范围对应的逐字正文]
+${JSON.stringify(Object.fromEntries(scopes))}
+[逐条核查清单]
+${JSON.stringify(requirements.map(({ id, quote, source }) => ({ id, quote, source: source.kind, scope: source.range })))}
+${confirmed ? '这份清单已经作者确认，是逐条核查写作硬性要求的依据。照常检查独立的既定事实和连续性问题。' : ''}
+${REQUIREMENT_REVIEW_PROMPT}
 只给有明确问题的段落写批注，最多 12 条，严重问题优先；每个有批注的段落给一次三项评分。引用从目标段逐字复制，优先用 30 字以内的原句。
 plotEvidence.quote 复制能证明剧情推进的原句，找不到时留空。${advanced ? '作者允许静态场景、抒情和氛围段落。仅缺少情节推进不足以判为硬伤。' : ''}人物的认知、关系、风险或行动方向发生实质变化，也可作为推进证据。resolvedPromises 只填写已兑现承诺的原 ID 和原句。
 ${chapterPlan ? `
@@ -395,6 +534,7 @@ ${chapterPlan ? `
 计划节拍：${JSON.stringify(chapterPlan.beats)}
 必需回收点：${JSON.stringify(chapterPlan.requiredPayoffs)}` : ''}`
     // Leave time to return a response within the route's maxDuration.
+    let reported: { requirementFindings?: unknown; planOverrides?: unknown } = {}
     let modelReview: ReturnType<typeof validateCriticChapter> | undefined
     let correction = ''
     for (let attempt = 1; attempt <= 2; attempt++) {
@@ -466,13 +606,14 @@ ${chapterPlan ? `
           failureCode = 'REVIEW_INVALID_EVIDENCE'
           const reviewed = validateCriticChapter(parsedReview, rawText, chapterPlan, reviewSources, reviewingSavedText)
           const adherence = reviewed.requestAdherence
-          if (manualRevisionInstruction && (!adherence || (!adherence.followed && adherence.basis?.source !== 'instruction'))) {
+          if (manualRevisionInstruction && !parsed.data.revisionId && (!adherence || (!adherence.followed && adherence.basis?.source !== 'instruction'))) {
             throw new Error('Missing verified adherence verdict for the requested revision')
           }
           if (manualRevisionInstruction && adherence?.followed) {
             const conflict = reviewed.paragraphComments?.find(comment => comment.severity === 'blocking' && comment.basis?.source === 'instruction')
             if (conflict) reviewed.requestAdherence = { followed: false, detail: conflict.issue, basis: conflict.basis }
           }
+          reported = parsedReview as typeof reported
           modelReview = reviewed
           break
         } catch (error) {
@@ -501,33 +642,61 @@ ${chapterPlan ? `
     // chapter static; quotes here are already verified verbatim.
     const planProgressQuote = evalResult.planEvidence?.objectiveQuote || evalResult.planEvidence?.beats.find(item => item.quote)?.quote
     if (!evidence.quote && planProgressQuote) evidence.quote = planProgressQuote
-    if (!advanced && !evidence.quote) continuityIssues.push({ code: 'NO_PLOT_PROGRESS', detail: outputLocale === 'en' ? 'No story evidence of plot progress was found.' : outputLocale === 'zh-TW' ? '正文缺少劇情推進的證據。' : '正文缺少剧情推进的证据。', blocking: true })
-    if (chapterPlan && evalResult.planEvidence) continuityIssues.push(...missingPlanEvidenceIssues(chapterPlan, evalResult.planEvidence, outputLocale === 'ja' ? 'en' : outputLocale))
-    if (!advanced && serialState && parsed.data.sequence) {
+    evalResult.requirementFindings = verifyRequirementFindings(requirements, reported.requirementFindings, rawText)
+    if (confirmed) evalResult.requirementStatus = confirmed.length ? 'confirmed' : 'confirmed-empty'
+    if (parsed.data.revisionId && manualRevisionInstruction) {
+      const ids = new Set(requirements.filter(item => item.source.key === parsed.data.revisionId).map(item => item.id))
+      const revisionFindings = evalResult.requirementFindings.filter(item => ids.has(item.id))
+      const missed = revisionFindings.find(item => item.status !== 'met')
+      evalResult.requestAdherence = revisionFindings.length ? {
+        followed: !missed, detail: missed?.detail || revisionFindings[0].detail,
+        ...(missed && { basis: { kind: 'requirement' as const, source: 'instruction' as const, quote: missed.quote } }),
+      } : undefined
+    }
+    const preserveUnmatched = (basis: { quote: string }, detail: string) => {
+      const findings = evalResult.requirementFindings!
+      const known = findings.filter(item => item.quote.includes(basis.quote) || basis.quote.includes(item.quote))
+      if (known.length) return known.some(item => item.status !== 'met')
+      const source = [...effective.sources].reverse().find(item => item.text.includes(basis.quote))
+      if (!source) return true
+      if (confirmed) return false
+      findings.push({ id: hash(JSON.stringify([source.key, basis.quote])).slice(0, 24), quote: basis.quote,
+        source: source.kind, range: source.range, detail, status: 'unverified' })
+      return true
+    }
+    evalResult.paragraphComments = evalResult.paragraphComments?.filter(comment =>
+      comment.severity !== 'blocking' || comment.basis?.kind !== 'requirement' || preserveUnmatched(comment.basis, comment.issue))
+    if (!manualRevisionInstruction && evalResult.requestAdherence?.followed === false && evalResult.requestAdherence.basis &&
+      !preserveUnmatched(evalResult.requestAdherence.basis, evalResult.requestAdherence.detail)) delete evalResult.requestAdherence
+    evalResult.instructionHistoryIncomplete = effective.historyIncomplete
+    if (chapterPlan && evalResult.planEvidence) {
+      evalResult.planOverrides = verifiedPlanOverrides(reported.planOverrides, requirements,
+        evalResult.requirementFindings, [chapterPlan.objective, ...chapterPlan.beats, ...chapterPlan.requiredPayoffs], rawText)
+      continuityIssues.push(...missingPlanEvidenceIssues(chapterPlan, evalResult.planEvidence, outputLocale === 'ja' ? 'en' : outputLocale,
+        new Set(evalResult.planOverrides.map(item => item.item))))
+    }
+    if (serialState && parsed.data.sequence) {
       const due = serialState.promises.filter(item => !item.resolvedBy && item.dueChapter <= parsed.data.sequence!)
       for (const item of due) if (!evidence.resolvedPromises.some(paid => paid.id === item.id && !!paid.quote && rawText.includes(paid.quote))) continuityIssues.push({ code: 'OVERDUE_PROMISE', detail: item.description, evidence: item.evidence.quote, blocking: true })
-      if (parsed.data.sequence >= serialState.localArc.dueChapter && !serialState.localArc.resolvedBy &&
+      if (!advanced && parsed.data.sequence >= serialState.localArc.dueChapter && !serialState.localArc.resolvedBy &&
         (!evidence.localArcPayoffQuote || !rawText.includes(evidence.localArcPayoffQuote))) continuityIssues.push({ code: 'LOCAL_ARC_OPEN', detail: serialState.localArc.goal, blocking: true })
     }
-    const reviewStatus = contextComplete ? 'complete' : 'incomplete'
+    const requirementReviewComplete = evalResult.requirementFindings.every(item => item.status !== 'unverified')
+    const reviewStatus = contextComplete && requirementReviewComplete ? 'complete' : 'incomplete'
     if (!contextComplete) continuityIssues.push({ code: 'MISSING_CONTEXT', detail: advanced ? '缺少前情，未完成连续性评审' : '缺少全书计划或前情，未完成连续性评审', blocking: true })
     evalResult.continuityIssues = continuityIssues
     evalResult.reviewStatus = reviewStatus
-    const needsRevision = checkNeedsRevision(evalResult, !advanced)
-    // An annotation adoption is a user-approved patch: this review is the next
-    // iteration's report, not a gate. Its exact bytes get a receipt so the
-    // fenced write can proceed, and the fresh findings stay in the report.
-    const canSave = !needsRevision
-    const adoptionReceipt = !!revisionSuggestion && contextComplete
+    calibrateLiteraryScores(evalResult)
+    const needsRevision = checkNeedsRevision(evalResult, false)
+    const canSave = !needsRevision && !!chapterId && (!manualRevisionInstruction || (!!parsed.data.revisionId && evalResult.requestAdherence?.followed === true))
+    const adoptionReceipt = !!revisionSuggestion && reviewStatus === 'complete' && !!chapterId
     if ((canSave || adoptionReceipt) && contextComplete && !reviewingSavedText && !parsed.data.revisionOriginal &&
-      parsed.data.storyId && parsed.data.sequence) {
+      parsed.data.storyId && parsed.data.sequence && chapterId) {
       failureCode = 'REVIEW_RECEIPT_FAILED'
-      const admin = getSupabaseAdmin()
-      const { data: issued, error: receiptError } = await admin.rpc('issue_story_review_receipt', {
-        p_story_id: parsed.data.storyId, p_user_id: user.id, p_sequence: parsed.data.sequence,
-        p_content_hash: createHash('sha256').update(rawText).digest('hex'),
-        p_reviewed_memory_sequence: reviewedMemorySequence,
-        p_context_version: reviewedContextVersion,
+      const { data: issued, error: receiptError } = await issueChapterReceipt(getSupabaseAdmin(), {
+        storyId: parsed.data.storyId, userId: user.id, chapterId, sequence: parsed.data.sequence, content: rawText,
+        memorySequence: reviewedMemorySequence, contextVersion: reviewedContextVersion, input: instructionInput,
+        sources: effective.sources, decision: canSave ? 'passed' : 'adopted',
       })
       if (receiptError) throw new Error(`Review receipt failed: ${receiptError.message}`)
       if (issued !== true) {
@@ -538,12 +707,13 @@ ${chapterPlan ? `
       throw new Error('Review preferences changed during evaluation')
     }
 
-    resultCode = reviewStatus === 'incomplete' ? 'MISSING_CONTEXT' : evalResult.rubricIncomplete ? 'PARTIAL_RUBRIC' : needsRevision ? 'NEEDS_REVISION' : 'COMPLETE'
+    resultCode = !contextComplete ? 'MISSING_CONTEXT' : !requirementReviewComplete ? 'REQUIREMENTS_UNVERIFIED'
+      : evalResult.rubricIncomplete ? 'PARTIAL_RUBRIC' : needsRevision ? 'NEEDS_REVISION' : 'COMPLETE'
     return Response.json({
       ...evalResult,
       needsRevision,
       reviewPreferencesVersion,
-      retryable: false,
+      retryable: !requirementReviewComplete,
       saveReviewReady: (savePreflight && canSave && contextComplete) || undefined,
     })
   } catch (error) {

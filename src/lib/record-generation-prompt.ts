@@ -14,6 +14,9 @@ export async function recordGenerationPrompt(admin: ReturnType<typeof getSupabas
   model: string
   instruction: string
   isDefault: boolean
+  chapterInstruction?: string
+  scopeStart?: number
+  stageOffset?: number
   supplementalInstruction?: string
   historyIncomplete: boolean
   system: string
@@ -32,6 +35,9 @@ export async function recordGenerationPrompt(admin: ReturnType<typeof getSupabas
         variant: snapshot.variant ?? null,
         model: snapshot.model,
         author_instruction: snapshot.instruction,
+        chapter_instruction: snapshot.chapterInstruction ?? null,
+        scope_start: snapshot.scopeStart ?? null,
+        stage_offset: snapshot.stageOffset ?? null,
         is_default: snapshot.isDefault,
         supplemental_instruction: snapshot.supplementalInstruction ?? '',
         history_incomplete: snapshot.historyIncomplete,
@@ -46,4 +52,11 @@ export async function recordGenerationPrompt(admin: ReturnType<typeof getSupabas
   } catch { /* Map transport failures to the same retryable result. */ }
   console.error('[generation.prompt.write]', { requestId: snapshot.requestId, code: code || promptSnapshotUnavailable })
   return false
+}
+
+export async function finalizeGenerationPromptScope(admin: ReturnType<typeof getSupabaseAdmin>, requestId: string, end: number) {
+  try {
+    const { error } = await admin.rpc('finalize_generation_prompt_scope', { p_request_id: requestId, p_scope_end: Math.min(end, 50000) })
+    if (error) console.error('[generation.prompt.scope]', { requestId, code: error.code })
+  } catch { console.error('[generation.prompt.scope]', { requestId, code: promptSnapshotUnavailable }) }
 }

@@ -16,7 +16,7 @@ test('an exported review preserves blocking reasons even when no rubric points w
 
 test('incomplete reviews export an unavailable score rather than a passing score', () => {
   const text = reviewReportText({ reviewStatus: 'incomplete', final_score: 100, evaluations: [], feedback: 'Evidence unavailable' }, 'en')
-  assert.match(text, /—\/100/)
+  assert.match(text, /Review report \(Unscored\)/)
   assert.match(text, /Review status: incomplete/)
 })
 

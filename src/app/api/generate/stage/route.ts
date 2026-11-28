@@ -1,3 +1,5 @@
+import { resolveChapterInstructions } from '@/lib/resolve-chapter-instructions'
+import { authorWritingDirections, instructionStateSchema } from '@/lib/chapter-instructions'
 import { streamText } from 'ai'
 import { z } from 'zod'
 import { createClient } from '@/utils/supabase/server'
@@ -9,7 +11,7 @@ import { SerialStateSchema, planContext, extractThemeDirectives, advancedSerialP
 import { advancedStoryInstruction, advancedWritingSystem, buildAdvancedWritingPrompt } from '@/lib/prompts/advanced'
 import { checkChapterPlanLimit, ensureChapterPlan } from '@/lib/chapter-planning'
 import { acquireAiSlot, AiThrottleTimeoutError } from '@/lib/ai-throttle'
-import { generationPromptReference, promptSnapshotUnavailable } from '@/lib/generation-prompt'
+import { generationPromptReference, promptRequestIdsSchema, promptSnapshotUnavailable } from '@/lib/generation-prompt'
 import { recordGenerationPrompt } from '@/lib/record-generation-prompt'
 
 export const maxDuration = 120
@@ -19,6 +21,9 @@ const schema = z.object({
   requestId: z.string().uuid(),
   storyId: z.string().uuid(),
   ...generationPromptReference,
+  instruction: z.string().trim().max(4000).optional(),
+  promptRequestIds: promptRequestIdsSchema.optional(),
+  instructionState: instructionStateSchema.optional(),
   stage: z.union([z.literal(1), z.literal(2), z.literal(3)]),
   context: z.string().max(50000),
   partial: z.string().max(50000).default(''),
@@ -85,6 +90,18 @@ export async function POST(request: Request) {
     } catch { console.error('[credits.stage-plan-settle.pending]', { requestId: input.requestId, code: reason }) }
   }
 
+  let directions: string
+  try {
+    const { sources } = await resolveChapterInstructions(supabase, {
+      storyId: input.storyId, chapterId: input.draftId, sequence: 1, settings, premise: story.premise || '',
+      prompt: input.instruction || '', content: input.context + input.partial,
+      prompt_request_ids: input.promptRequestIds, instruction_state: input.instructionState,
+    })
+    directions = authorWritingDirections(sources)
+  } catch {
+    await refundPlan(promptSnapshotUnavailable)
+    return Response.json({ error: promptSnapshotUnavailable, retryable: true }, { status: 503 })
+  }
   const authorInstruction = advancedStoryInstruction(settings, story.premise || '')
   const missingPlan = !serialState.data.chapterPlans.some(plan => plan.chapter === 1)
   let ensuredPlan: Awaited<ReturnType<typeof ensureChapterPlan>>
@@ -100,7 +117,7 @@ export async function POST(request: Request) {
       ? { ok: true, state: serialState.data }
       : await ensureChapterPlan({
           admin, storyId: input.storyId, userId: user.id, sequence: 1,
-          premise: story.premise || '', outline: '', settings,
+          directions, premise: story.premise || '', outline: '', settings,
           recentSegments: [], signal: request.signal,
         })
   } catch { ensuredPlan = { ok: false, error: 'CHAPTER_PLAN_UNAVAILABLE' } }
@@ -125,10 +142,10 @@ export async function POST(request: Request) {
   const prompts = getPromptProvider(locale)
   const system = authorInstruction === undefined ? prompts.getSystemPrompt() : advancedWritingSystem(locale)
   const instruction = authorInstruction ?? (typeof settings.opening === 'string' ? settings.opening.slice(0, 4000).toWellFormed() : '')
-  const searchText = `${instruction}\n${input.context}\n${input.partial}`
+  const searchText = `${input.instruction || ''}\n${instruction}\n${input.context}\n${input.partial}`
   const loreText = activeLorePrompt(loreCards || [], searchText, card =>
     `${card.pinned && authorInstruction === undefined ? `[全局常驻角色：${card.name}。即使只出现代词，也应保持身份与性格；不要擅自改名。]\n` : ''}${prompts.formatLoreCard(card.name, card.category, card.content, card.entity_state)}`)
-  const prompt = authorInstruction !== undefined
+  let prompt = authorInstruction !== undefined
     ? buildAdvancedWritingPrompt({
       authorInstruction,
       continuity: JSON.stringify(advancedSerialPromptState(currentState.data, 1)),
@@ -139,7 +156,7 @@ export async function POST(request: Request) {
     : (prompts.buildMultiStagePrompt({
       stage: input.stage,
       premise: `${story.premise || ''}${themeBlock}`,
-      instruction,
+      instruction: input.instruction || instruction,
       context: input.context,
       loreText: `${loreText}\n\n[全书约束及本章专属计划]\n${planContext(currentState.data, 1)}`,
       storyLength: (settings.storyLength as 'long' | 'short') || 'long',
@@ -171,13 +188,17 @@ export async function POST(request: Request) {
     throw error
   }
 
+  if (input.instruction) prompt += `\n\n${directions}`
   const recorded = await recordGenerationPrompt(admin, {
     ...input,
     sequence: 1,
     mode: input.partial ? 'stage_continuation' : 'stage',
     model: provider.modelName,
-    instruction,
-    isDefault: !instruction.trim(),
+    instruction: input.instruction || instruction,
+    chapterInstruction: input.instruction,
+    scopeStart: input.context.length + input.partial.length,
+    stageOffset: input.context.length,
+    isDefault: !(input.instruction || instruction).trim(),
     historyIncomplete: !input.previousRequestId && Boolean(input.context.trim() || input.partial.trim()),
     system, prompt,
   })

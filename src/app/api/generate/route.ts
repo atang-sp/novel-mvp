@@ -1,3 +1,5 @@
+import { authorWritingDirections, chapterDirection, instructionStateSchema } from '@/lib/chapter-instructions'
+import { resolveChapterInstructions } from '@/lib/resolve-chapter-instructions'
 import { streamText } from 'ai'
 import { z } from 'zod'
 import { createClient } from '@/utils/supabase/server'
@@ -13,8 +15,8 @@ import { advancedStoryInstruction, advancedWritingSystem, buildAdvancedWritingPr
 import { checkChapterPlanLimit, ensureChapterPlan } from '@/lib/chapter-planning'
 import { recentOutline } from '@/lib/memory-context'
 import { chapterEnding, chapterHandoffPrompt } from '@/lib/chapter-handoff'
-import { generationPromptReference, promptSnapshotUnavailable } from '@/lib/generation-prompt'
-import { recordGenerationPrompt } from '@/lib/record-generation-prompt'
+import { generationPromptReference, promptRequestIdsSchema, promptSnapshotUnavailable } from '@/lib/generation-prompt'
+import { finalizeGenerationPromptScope, recordGenerationPrompt } from '@/lib/record-generation-prompt'
 
 export const maxDuration = 60
 export const runtime = 'nodejs'
@@ -25,6 +27,8 @@ const requestSchema = z.object({
   instruction: z.string().trim().max(4000),
   isDefaultInstruction: z.boolean().default(false),
   supplementalInstruction: z.string().trim().max(4000).optional(),
+  promptRequestIds: promptRequestIdsSchema.optional(),
+  instructionState: instructionStateSchema.optional(),
   legacyInstruction: z.string().max(4000).optional(),
   length: z.enum(['initial', 'standard', 'short']),
   sequence: z.number().int().min(1).max(1000000),
@@ -96,6 +100,24 @@ export async function POST(request: Request) {
     } catch { console.error('[credits.plan-settle.pending]', { requestId: input.requestId, code: reason }) }
   }
 
+  const { promptRequestIds } = input
+  let directions: string
+  let background: string
+  try {
+    const { sources } = await resolveChapterInstructions(admin, {
+      storyId: input.storyId, chapterId: input.draftId, sequence: input.sequence, settings, premise: story.premise || '',
+      prompt: input.legacyInstruction ?? (input.isDefaultInstruction ? '' : input.instruction), content: input.continuation || '',
+      prompt_request_ids: promptRequestIds, instruction_state: input.instructionState,
+    })
+    background = sources.find(source => source.key === 'premise')?.text || ''
+    const latest = chapterDirection(input.requestId, 'continuation', input.supplementalInstruction,
+      { start: input.continuation?.length ?? 0, end: 50000 })
+    if (latest) sources.push(latest)
+    directions = authorWritingDirections(sources)
+  } catch {
+    await refundPlan(promptSnapshotUnavailable)
+    return Response.json({ error: promptSnapshotUnavailable, retryable: true }, { status: 503 })
+  }
   const authorInstruction = advancedStoryInstruction(settings, story.premise || '')
   const missingPlan = !initialState.data.chapterPlans.some(plan => plan.chapter === input.sequence)
   let ensuredPlan: Awaited<ReturnType<typeof ensureChapterPlan>>
@@ -111,7 +133,7 @@ export async function POST(request: Request) {
       ? { ok: true, state: initialState.data }
       : await ensureChapterPlan({
           admin, storyId: input.storyId, userId: user.id, sequence: input.sequence,
-          premise: story.premise || '', outline: story.long_term_outline, settings,
+          directions, premise: background, outline: story.long_term_outline, settings,
           recentSegments: recentSegments || [], signal: request.signal,
         })
   } catch { ensuredPlan = { ok: false, error: 'CHAPTER_PLAN_UNAVAILABLE' } }
@@ -143,6 +165,7 @@ export async function POST(request: Request) {
   const previousChapter = orderedSegments.at(-1)
   const priorText = orderedSegments.map(segment => prompts.formatChapterSegment(segment.sequence, segment.title, chapterEnding(segment.content))).join('\n\n')
   const olderChapterText = orderedSegments.slice(0, -1).map(segment => prompts.formatChapterSegment(segment.sequence, segment.title, chapterEnding(segment.content))).join('\n\n')
+  const mainInstruction = input.supplementalInstruction ? input.legacyInstruction || '' : input.instruction
   const searchText = `${authorInstruction ?? ''}\n${input.instruction}\n${input.continuation || ''}\n${orderedSegments.at(-1)?.content || ''}`.toLowerCase()
   const loreText = activeLorePrompt(loreCards || [], searchText, card =>
     `${card.pinned && authorInstruction === undefined ? `[全局常驻角色：${card.name}。即使只出现代词，也应保持身份与性格；不要擅自改名。]\n` : ''}${prompts.formatLoreCard(card.name, card.category, card.content, card.entity_state)}`)
@@ -153,31 +176,32 @@ export async function POST(request: Request) {
   const outline = recentOutline(story.long_term_outline)
   const chapterPrompt = authorInstruction !== undefined
     ? buildAdvancedWritingPrompt({
-      authorInstruction,
+      authorInstruction: input.sequence === 1 ? authorInstruction : background,
       continuity: JSON.stringify(advancedSerialPromptState(serialState.data, input.sequence)),
       outline,
       lore: loreText,
       previousChapters: priorText,
       existingProse: input.continuation,
-      chapterInstruction: input.isDefaultInstruction ? undefined : input.instruction,
+      chapterInstruction: input.isDefaultInstruction ? undefined : mainInstruction,
       variantInstruction,
       task: `Write only chapter ${input.sequence}. Use ${lengthRange} as a pacing target unless the author specifies a different length. End at a natural break with a complete paragraph.`,
     })
     : (prompts.buildGenerationPrompt({
-      premise: `${story.premise || ''}${themeBlock}`,
+      premise: `${background}${themeBlock}`,
       longTermOutline: `${outline}\n\n[全书约束及第${input.sequence}章专属计划]\n${planContext(serialState.data, input.sequence)}`,
       loreText,
       priorText: olderChapterText || '无',
-      instruction: input.instruction,
+      instruction: mainInstruction,
       continuation: input.continuation,
       variantInstruction,
       sequence: input.sequence,
       lengthRange,
       storyLength: (settings.storyLength as 'long' | 'short') || 'long',
     }) + chapterHandoffPrompt(chapterEnding(previousChapter?.content))).toWellFormed()
+  const scopedPrompt = directions ? `${chapterPrompt}\n\n${directions}` : chapterPrompt
   const prompt = latestDirection
-    ? `${chapterPrompt}\n\n[Latest author directions for the continuation]\n${latestDirection}`.toWellFormed()
-    : chapterPrompt
+    ? `${scopedPrompt}\n\n[Latest author directions for the continuation]\n${latestDirection}`.toWellFormed()
+    : scopedPrompt
 
   let characters = 0
   let hasText = false
@@ -186,6 +210,9 @@ export async function POST(request: Request) {
   const settle = async (hadOutput: boolean, reason: string) => {
     if (settled) return
     settled = true
+    if (hadOutput && input.supplementalInstruction) {
+      await finalizeGenerationPromptScope(admin, input.requestId, (input.continuation?.length ?? 0) + characters)
+    }
     const { data, error } = await admin.rpc('settle_generation', { p_request_id: input.requestId, p_had_output: hadOutput, p_error_code: reason })
     if (error || data === 'refund_pending' || data === 'running') console.error('[credits.settle.pending]', { requestId: input.requestId, reason, error: error?.message || String(data) })
   }
@@ -209,6 +236,8 @@ export async function POST(request: Request) {
       mode: input.variant ? 'candidate' : continuing ? 'continuation' : 'chapter',
       model: provider.modelName,
       instruction: continuing ? input.legacyInstruction ?? input.instruction : input.instruction,
+      chapterInstruction: input.legacyInstruction ?? (input.isDefaultInstruction ? undefined : input.instruction),
+      scopeStart: input.continuation?.length ?? 0,
       isDefault: input.isDefaultInstruction,
       historyIncomplete: continuing && !input.previousRequestId,
       system, prompt,
@@ -240,6 +269,10 @@ export async function POST(request: Request) {
         releaseSlot?.(); releaseSlot = undefined
         await settle(hasText, `finish:${finishReason}`)
         console.info('[ai.generate.finish]', { requestId: input.requestId, provider: provider.provider, finishReason, characters, usage })
+      },
+      onAbort: async () => {
+        releaseSlot?.(); releaseSlot = undefined
+        await settle(hasText, 'aborted')
       },
       onError: async ({ error }) => {
         releaseSlot?.(); releaseSlot = undefined

@@ -73,7 +73,7 @@ export function recordParagraphVersion(history: CriticHistory, source: string, n
 
 export function recordChapterReview(history: CriticHistory, content: string, review: EvalResult, prompt?: string): CriticHistory {
   if (review.reviewStatus !== 'complete' || review.rubricVersion !== CRITIC_RUBRIC_VERSION) return history
-  const chapter = !history.chapter || review.final_score > history.chapter.score ? { content, score: review.final_score, prompt } : history.chapter
+  const chapter = !review.scorePending && (!history.chapter || review.final_score > history.chapter.score) ? { content, score: review.final_score, prompt } : history.chapter
   if (!review.paragraphScores?.length) return chapter === history.chapter ? history : { ...history, chapter }
   const entries = { ...paragraphVersionsFor(history, content) }
   const texts = paragraphs(content)

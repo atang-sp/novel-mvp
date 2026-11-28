@@ -16,7 +16,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
   if (!user) return Response.json({ error: 'UNAUTHORIZED' }, { status: 401 })
   const { data: story } = await client.from('stories').select('id').eq('id', id).eq('user_id', user.id).maybeSingle()
   if (!story) return Response.json({ error: 'NOT_FOUND' }, { status: 404 })
-  let query = client.from('story_segments').select(directory ? 'id, sequence, title' : 'id, sequence, title, content').eq('story_id', id)
+  let query = client.from('story_segments').select(directory ? 'id, sequence, title' : 'id, sequence, title, content, review_status').eq('story_id', id)
   query = before === undefined ? query.gt('sequence', after) : query.lt('sequence', before)
   const { data, error } = await query.order('sequence', { ascending: before === undefined }).limit(limit)
   if (error) return Response.json({ error: 'CHAPTERS_UNAVAILABLE' }, { status: 503 })

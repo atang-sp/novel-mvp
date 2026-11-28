@@ -1,3 +1,6 @@
+import { authorWritingDirections, instructionStateSchema } from '@/lib/chapter-instructions'
+import { promptRequestIdsSchema } from '@/lib/generation-prompt'
+import { resolveChapterInstructions } from '@/lib/resolve-chapter-instructions'
 import { advancedStoryInstruction } from '@/lib/prompts/advanced'
 import { z } from 'zod'
 import { createClient } from '@/utils/supabase/server'
@@ -11,6 +14,15 @@ export const runtime = 'nodejs'
 
 const schema = z.object({
   storyId: z.string().uuid(),
+  sequence: z.number().int().positive().optional(),
+  replacementSegmentId: z.string().uuid().optional(),
+  draftId: z.string().uuid().optional(),
+  chapterInstruction: z.string().max(4000).optional(),
+  promptRequestIds: promptRequestIdsSchema.optional(),
+  instructionState: instructionStateSchema.optional(),
+  content: z.string().max(50000).optional(),
+  selectionStart: z.number().int().min(0).max(50000).optional(),
+  selectionEnd: z.number().int().min(1).max(50000).optional(),
   selectedText: z.string().trim().min(2).max(2000),
   before: z.string().max(300),
   after: z.string().max(300),
@@ -52,6 +64,26 @@ export async function POST(request: Request) {
   if (!minute.data || !daily.data) return new Response('局部改写请求过于频繁，请稍后再试。', { status: 429 })
 
   try {
+    const segment = input.replacementSegmentId && input.sequence ? await supabase.from('story_segments')
+      .select('content, prompt_used, prompt_request_ids, instruction_state').eq('id', input.replacementSegmentId)
+      .eq('story_id', input.storyId).eq('sequence', input.sequence).maybeSingle() : null
+    if (input.replacementSegmentId && !segment?.data) return Response.json({ error: 'SEGMENT_NOT_FOUND' }, { status: 404 })
+    const chapter = segment?.data
+    const content = chapter?.content ?? input.content ?? ''
+    if (input.selectionStart !== undefined && input.selectionEnd !== undefined &&
+      content.slice(input.selectionStart, input.selectionEnd).trim() !== input.selectedText) {
+      return Response.json({ error: 'SOURCE_CHANGED' }, { status: 409 })
+    }
+    const { sources } = await resolveChapterInstructions(supabase, {
+      storyId: input.storyId, chapterId: input.replacementSegmentId ?? input.draftId, sequence: input.sequence ?? 1,
+      premise: story.premise || '', settings: story.settings || {}, content,
+      prompt: chapter?.prompt_used ?? input.chapterInstruction ?? '',
+      prompt_request_ids: chapter?.prompt_request_ids ?? input.promptRequestIds,
+      instruction_state: chapter?.instruction_state ?? input.instructionState,
+    })
+    const directions = authorWritingDirections(sources.filter(source => source.range === 'chapter' ||
+      (source.range && input.selectionEnd !== undefined && input.selectionStart !== undefined &&
+        source.range.start < input.selectionEnd && input.selectionStart < source.range.end)))
     const provider = await getAiModel()
     const result = await throttledGenerateText({
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -59,7 +91,7 @@ export async function POST(request: Request) {
       system: '你是小说局部精修编辑。只输出可直接替换选中文本的正文，不要标题、引号、解释或前后文。保持原文语言和用户未要求改变的人称、角色、事件及事实；明确要求改变剧情时可在选中范围内修改。' +
         REVISION_INSTRUCTION_PRIORITY +
         (authorInstruction === undefined ? '严格保持成年人、虚构与明确同意边界。' : '遵守适用的安全要求。'),
-      prompt: `${authorInstruction === undefined ? '' : `【作者创作要求】\n${authorInstruction}\n\n`}【局部改写任务】\n${instructions[input.mode]}\n\n【选中片段前文】\n${input.before || '无'}\n\n【仅改写这段】\n${input.selectedText}\n\n【选中片段后文】\n${input.after || '无'}\n\n【用户本次要求（包括需保留内容）】\n${input.instruction || '无'}\n\n仅输出选中片段的替换文本。`,
+      prompt: `${authorInstruction === undefined ? '' : `【作者创作要求】\n${authorInstruction}\n\n`}${directions}\n\n【局部改写任务】\n${instructions[input.mode]}\n\n【选中片段前文】\n${input.before || '无'}\n\n【仅改写这段】\n${input.selectedText}\n\n【选中片段后文】\n${input.after || '无'}\n\n【用户本次要求（包括需保留内容）】\n${input.instruction || '无'}\n\n仅输出选中片段的替换文本。`,
       temperature: 0.5, maxOutputTokens: 2000, maxRetries: 0,
       abortSignal: AbortSignal.any([request.signal, AbortSignal.timeout(50000)]),
     })

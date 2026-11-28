@@ -12,6 +12,7 @@ type PlanInput = {
   storyId: string
   userId: string
   sequence: number
+  directions?: string
   premise: string
   outline?: string | null
   settings: Record<string, unknown>
@@ -55,7 +56,9 @@ export async function ensureChapterPlan(input: PlanInput): Promise<PlanResult> {
       outline: recentOutline(input.outline),
     }
     const everyDirectives = current.themeDirectives.filter(d => d.frequency === 'every')
-    const basePrompt = `请为第${input.sequence}章生成一个可由正文核验的专属计划。给出 objective、2 至 5 个 beats，以及 0 至 6 个 requiredPayoffs。每个节拍和回收点都必须能在本章正文中通过明确事件或原句验证。不要复写旧章目标。${current.themeDirectives.length ? `\n\n【题材核心指令——必须遵守，违反将导致章节重写】\n${current.themeDirectives.map(d => `- [${d.id}] ${d.description}（频率: ${d.frequency === 'every' ? '每章必须出现' : d.frequency === 'most' ? '大多数章' : '弧线级'}）`).join('\n')}\n上述指令是本书的题材根基。频率为「每章必须出现」的指令，其对应的具体情节或后果必须出现在 beats 中至少一项。如果 beats 中没有任何一项与核心指令相关，计划将被驳回。` : ''}\n\n故事设定：\n${input.premise.slice(0, 6000)}\n\n既有全书状态：\n${JSON.stringify(context)}`
+    const basePrompt = `请为第${input.sequence}章生成一个可由正文核验的专属计划。给出 objective、2 至 5 个 beats，以及 0 至 6 个 requiredPayoffs。每个节拍和回收点都必须能在本章正文中通过明确事件或原句验证。不要复写旧章目标。${current.themeDirectives.length ? `\n\n【题材核心指令——必须遵守，违反将导致章节重写】\n${current.themeDirectives.map(d => `- [${d.id}] ${d.description}（频率: ${d.frequency === 'every' ? '每章必须出现' : d.frequency === 'most' ? '大多数章' : '弧线级'}）`).join('\n')}\n上述指令是本书的题材根基。频率为「每章必须出现」的指令，其对应的具体情节或后果必须出现在 beats 中至少一项。如果 beats 中没有任何一项与核心指令相关，计划将被驳回。` : ''}\n\n故事设定：\n${input.premise.slice(0, 6000)}
+
+${input.directions || ''}\n\n既有全书状态：\n${JSON.stringify(context)}`
     let missedIds: string[] = []
     for (let attempt = 1; attempt <= 2; attempt++) {
       const result = await generateText({

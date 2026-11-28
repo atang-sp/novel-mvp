@@ -399,9 +399,8 @@ test('evaluation retries invalid evidence once and never accepts an unverified r
   for (const recover of [true, false]) {
     const prompts = []
     let released = 0
-    // A structurally broken review (missing literaryScores) still triggers the
-    // correction retry; unverifiable evidence now self-heals instead.
-    const invalid = { ...valid, literaryScores: undefined }
+    // Missing required plot findings trigger the correction retry.
+    const invalid = { ...valid, plotEvidence: undefined }
     const { POST } = loadTS('src/app/api/evaluate/route.ts', {
       ai: { Output: require('ai').Output, streamText: options => {
         prompts.push(options.prompt)

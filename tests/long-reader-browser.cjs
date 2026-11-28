@@ -33,6 +33,9 @@ const chapters = Array.from({ length: 1201 }, (_, index) => ({ id: `chapter-${in
       export async function getSeriesDiagnosis(){return {findings:[],truncated:false,memoryPending:false}}
       export async function getStoryShareStatus(){return {isPublic:false,reason:''}}
       export async function toggleStoryPublic(){return {success:true,isPublic:false}}
+      export async function trySaveSegment(...args){
+        try { return {ok:true,chapter:await saveSegment(...args)}; } catch(error) { return {ok:false,error:error.message}; }
+      }
       export async function saveSegment(){throw new Error('not used')}
       export async function replaceSavedSegment(){throw new Error('not used')}
       export async function tryReplaceSavedSegment(){throw new Error('not used')}

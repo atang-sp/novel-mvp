@@ -1,6 +1,9 @@
+import { sameInstructionState, type InstructionState } from './chapter-instructions'
+
 export type DraftVersion = {
   id: string
   sequence: number
+  instruction_state?: InstructionState | null
   prompt: string
   content: string
   prompt_request_ids: string[]
@@ -12,6 +15,7 @@ export type DraftVersion = {
 export type CloudDraftVersion = {
   id: string
   sequence: number
+  instruction_state?: InstructionState | null
   prompt: string
   content: string
   prompt_request_ids?: string[]
@@ -30,12 +34,14 @@ export function samePromptRequests(local: string[] = [], cloud: string[] = []) {
 export function sameDraftContent(local: DraftVersion, cloud: CloudDraftVersion): boolean {
   return local.id === cloud.id && local.sequence === cloud.sequence &&
     local.prompt === cloud.prompt && local.content === cloud.content &&
-    samePromptRequests(local.prompt_request_ids, cloud.prompt_request_ids)
+    samePromptRequests(local.prompt_request_ids, cloud.prompt_request_ids) &&
+    sameInstructionState(local.instruction_state, cloud.instruction_state)
 }
 
 export function canFastForwardDraft(local: DraftVersion, cloud: CloudDraftVersion): boolean {
   return local.id === cloud.id && local.deviceId === cloud.device_id &&
-    local.sequence === cloud.sequence && local.content.startsWith(cloud.content) &&
+    local.sequence === cloud.sequence && local.prompt === cloud.prompt &&
+    sameInstructionState(local.instruction_state, cloud.instruction_state) && local.content.startsWith(cloud.content) &&
     startsWithRequests(local.prompt_request_ids ?? [], cloud.prompt_request_ids)
 }
 
@@ -43,6 +49,7 @@ export function cloudAsDraft(cloud: CloudDraftVersion): DraftVersion {
   return {
     id: cloud.id, sequence: cloud.sequence, prompt: cloud.prompt, content: cloud.content,
     prompt_request_ids: cloud.prompt_request_ids ?? [],
+    ...(cloud.instruction_state && { instruction_state: cloud.instruction_state }),
     cloudRevision: cloud.revision, deviceId: cloud.device_id, localDirty: false,
   }
 }
@@ -63,6 +70,7 @@ export function applyCloudSave<T extends DraftVersion>(current: T | null, sent: 
   if (!current || current.id !== sent.id) return current
   const unchanged = latest?.id === sent.id && latest.sequence === sent.sequence &&
     latest.prompt === sent.prompt && latest.content === sent.content &&
-    samePromptRequests(latest.prompt_request_ids, sent.prompt_request_ids)
+    samePromptRequests(latest.prompt_request_ids, sent.prompt_request_ids) &&
+    sameInstructionState(latest.instruction_state, sent.instruction_state)
   return { ...current, cloudRevision: revision, localDirty: !unchanged }
 }
