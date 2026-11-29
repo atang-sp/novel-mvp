@@ -1,4 +1,5 @@
 import { composeStoryPremise } from '@/lib/story-starters'
+import { sameChapterContinuationTask } from '@/lib/chapter-boundary'
 
 const languages = {
   zh: 'Simplified Chinese',
@@ -25,6 +26,10 @@ export function advancedWritingSystem(locale: string) {
   return `You are a fiction writing assistant. Follow the author's directions for the story and this chapter, including the requested style, format, and length. Preserve established facts and continue from the supplied prose without repeating it. Default to ${language} when the author has not specified an output language. Return only the requested text. Follow applicable safety requirements and keep depictions of harm non-instructional.`
 }
 
+export function advancedContinuationTask(sequence: number, locale = 'zh') {
+  return sameChapterContinuationTask(sequence, locale)
+}
+
 export function buildAdvancedWritingPrompt(input: {
   authorInstruction: string
   continuity: string
@@ -32,7 +37,10 @@ export function buildAdvancedWritingPrompt(input: {
   outline?: string | null
   lore?: string
   previousChapters?: string
+  reviewPreferences?: string
   existingProse?: string
+  activeDirections?: string
+  continuationInstruction?: string
   chapterInstruction?: string
   variantInstruction?: string
 }) {
@@ -43,8 +51,11 @@ export function buildAdvancedWritingPrompt(input: {
     input.outline && `[Recent story summary]\n${input.outline}`,
     input.lore && `[Relevant story notes]\n${input.lore}`,
     input.previousChapters && `[Previous chapters]\n${input.previousChapters}`,
+    input.reviewPreferences?.trim() && `[Author's story preferences]\n${input.reviewPreferences.trim()}`,
     input.existingProse && `[Prose already written in this chapter]\n${input.existingProse}`,
     input.existingProse ? 'Continue from the end of the supplied prose. Do not repeat it.' : '',
+    input.activeDirections?.trim() && `[Active chapter-wide constraints]\n${input.activeDirections.trim()}`,
+    input.continuationInstruction?.trim() && `[Latest author directions for the continuation — HIGHEST PRIORITY]\n${input.continuationInstruction.trim()}`,
     input.variantInstruction && `[Requested emphasis]\n${input.variantInstruction}`,
     `[Writing task]\n${input.task}`,
   ].filter(Boolean).join('\n\n').toWellFormed()

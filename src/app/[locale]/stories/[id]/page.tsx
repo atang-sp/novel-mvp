@@ -53,7 +53,11 @@ export default async function StoryReaderPage({
   const segments = directory.map(segment => ({ ...segment, title: segment.title || undefined, content: segment.id === body?.id ? body.content : '' }))
   const settings = story.settings as Record<string, unknown> | null
   const advanced = isAdvancedStory(settings)
-  const hasSerialState = SerialStateSchema.safeParse(settings?.serialState).success
+  const serialParsed = SerialStateSchema.safeParse(settings?.serialState)
+  const hasSerialState = serialParsed.success
+  const initialChapterPlan = !advanced && serialParsed.success
+    ? serialParsed.data.chapterPlans.find(plan => plan.chapter === latestSequence + 1) ?? null
+    : null
   const memoryPending = hasSerialState && latestSequence > Number(story.last_memory_sequence || 0)
   const { data: failedMemory } = memoryPending
     ? await supabase.from('memory_jobs').select('sequence').eq('story_id', id).eq('status', 'failed').order('sequence').limit(1).maybeSingle()
@@ -88,6 +92,7 @@ export default async function StoryReaderPage({
         initialCloudDraft={cloudDraft || null}
         premise={story.premise || ''}
         initialOutline={story.long_term_outline || ''}
+        initialChapterPlan={initialChapterPlan}
         initialReviewPreferencesVersion={story.review_preferences_version}
         initialChapter={Number(query.chapter) || undefined}
         advanced={advanced}

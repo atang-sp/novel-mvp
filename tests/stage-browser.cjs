@@ -18,19 +18,29 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
     const library=query.has('library');
     const advanced=query.has('advanced');
     const manual=query.has('manual');
-    createRoot(document.getElementById('root')).render(<Reader storyId="00000000-0000-4000-8000-000000000001" title="三阶段测试" initialSegments={[]} initialCloudDraft={cloud} premise="成年人在办公室对峙。" initMultiStage={!library&&!manual} initAutoStart={library} advanced={advanced} initialLength={advanced ? 'short' : undefined} />);
+    const saved=query.has('split') && JSON.parse(localStorage.getItem('savedChapter') || 'null');
+    createRoot(document.getElementById('root')).render(<Reader storyId="00000000-0000-4000-8000-000000000001" title="三阶段测试" initialSegments={saved ? [saved] : []} initialCloudDraft={cloud} premise="成年人在办公室对峙。" initMultiStage={!library&&!manual} initAutoStart={library && !saved} advanced={advanced} initialLength={advanced ? 'short' : undefined} />);
   `, loader: 'tsx', resolveDir: root }, bundle: true, write: false, format: 'iife', jsx: 'automatic',
   alias: { '@': root + '/src' },
   define: { 'process.env.NEXT_PUBLIC_SUPABASE_URL': '"http://127.0.0.1:54321"', 'process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY': '"test-key"' },
   plugins: [browserIntlFixture(), { name: 'mock-actions', setup(build) {
     build.onResolve({ filter: /actions$/ }, args => args.importer.endsWith('ReaderClient.tsx') || args.importer.endsWith('StoryShareModal.tsx') ? { path: 'actions', namespace: 'fixture' } : undefined)
     build.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({ loader: 'js', contents: `
+      import { partitionChapter } from '@/lib/chapter-boundary'
       export async function trySaveSegment(...args){
         try { return {ok:true,chapter:await saveSegment(...args)}; } catch(error) { return {ok:false,error:error.message}; }
       }
-      export async function saveSegment(story, content, prompt, sequence, id, _refresh, confirmation, prompt_request_ids, instruction_state) {
-        localStorage.setItem('savedChapter', JSON.stringify({ content, prompt, sequence, id, prompt_request_ids, instruction_state, review_status: confirmation ? 'skipped' : 'passed' }));
-        return { id, content, sequence, review_status: confirmation ? 'skipped' : 'passed' };
+      export async function saveSegment(story, content, prompt, sequence, id, _refresh, confirmation, prompt_request_ids, instruction_state, revision, split) {
+        const parts = split && partitionChapter(split.content, sequence, split.offset, split.promptRequestIds, split.state)
+        const nextDraft = parts ? {
+          id: split.nextId, content: parts.next,
+          prompt: '', sequence: sequence + 1, revision: 1, device_id: split.deviceId, prompt_request_ids: [],
+          instruction_state: { splitFromChapterId: id },
+        } : undefined;
+        const saved = { id, content, sequence, prompt, prompt_request_ids, instruction_state, review_status: confirmation ? 'skipped' : 'passed' };
+        localStorage.setItem('savedChapter', JSON.stringify(saved));
+        if (nextDraft) localStorage.setItem('cloudDraft', JSON.stringify(nextDraft));
+        return { ...saved, nextDraft };
       }
       export async function replaceSavedSegment(story, id, expectedContent, newContent) {
         const saved = JSON.parse(localStorage.getItem('savedChapter'));
@@ -82,15 +92,20 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
   let echoStageThreeAttempts = 0
   let suggestionCalls = 0
   let suggestionMode = 'normal'
+  let splitReviewBlocked = false
   const server = http.createServer(async (req, res) => {
     if (req.url === '/bundle.js') { res.setHeader('Content-Type', 'text/javascript'); res.end(bundle.outputFiles[0].text); return }
     if (req.url === '/api/generate') {
       let body = ''; for await (const chunk of req) body += chunk
-      chapterRequests.push(JSON.parse(body))
+      const input = JSON.parse(body)
+      chapterRequests.push(input)
+      const output = input.supplementalInstruction === '推进到港口场景。'
+        ? '## 第二章 潮汐\n\n我沿着港口石阶走到灯下，看到值夜人挥手。'
+        : input.supplementalInstruction ? `新正文，${input.supplementalInstruction}` : '我走进灯塔，听见阵阵潮声。'
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'x-vercel-ai-ui-message-stream': 'v1' })
       for (const event of [
         { type: 'start' }, { type: 'text-start', id: '1' },
-        { type: 'text-delta', id: '1', delta: chapterRequests.at(-1).supplementalInstruction ? `新正文，${chapterRequests.at(-1).supplementalInstruction}` : '我走进灯塔，听见阵阵潮声。' },
+        { type: 'text-delta', id: '1', delta: output },
         { type: 'text-end', id: '1' }, { type: 'finish', finishReason: 'stop' },
       ]) res.write('data: ' + JSON.stringify(event) + '\n\n')
       res.end('data: [DONE]\n\n'); return
@@ -104,7 +119,11 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
       }
       res.writeHead(200, { 'Content-Type': 'application/x-ndjson' })
       const event = item => res.write(`${JSON.stringify(item)}\n`)
-      if (input.stage === 1) { event({ type: 'delta', text: '铺垫。' }); event({ type: 'finish' }) }
+      if (input.stage === 1) {
+        event({ type: 'delta', text: input.instruction === '分阶段标题测试。'
+          ? '开场的正文已经完成。\n\n## 第二章潮汐\n\n她走过港口的石阶。' : '铺垫。' })
+        event({ type: 'finish' })
+      }
       if (input.stage === 2) {
         if (stageTwoAttempts === 1) { event({ type: 'delta', text: '对峙前半。' }); await new Promise(resolve => setTimeout(resolve, 250)); event({ type: 'error', message: '阶段连接中断' }) }
         else if (input.partial.includes('分段回显旧稿')) { event({ type: 'delta', text: input.partial + '\n\n对峙后半。' }); event({ type: 'finish' }) }
@@ -131,7 +150,7 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
       reviewRequests++
       let body = ''; for await (const chunk of req) body += chunk
       reviewed.push(JSON.parse(body))
-      res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify({ final_score: 90, base_score: 100, evaluations: [], feedback: '通过', reviewStatus: 'complete', needsRevision: false, saveReviewReady: JSON.parse(body).purpose === 'save' }))
+      res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify({ final_score: 90, base_score: 100, evaluations: [], feedback: splitReviewBlocked ? '请先补足前半章的过渡。' : '通过', reviewStatus: 'complete', needsRevision: splitReviewBlocked, saveReviewReady: JSON.parse(body).purpose === 'save' && !splitReviewBlocked }))
       return
     }
     res.setHeader('Content-Type', 'text/html'); res.end('<html lang="zh-CN"><meta charset="utf-8"><style>[role="toolbar"]{position:fixed;background:white;z-index:40}[data-slot="alert-dialog-content"]{position:fixed;top:30%;left:30%;padding:24px;background:white;z-index:10000}[data-slot="alert-dialog-overlay"]{position:fixed;inset:0;z-index:9999}</style><div id="root"></div><script src="/bundle.js"></script></html>')
@@ -170,7 +189,7 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
     assert.deepEqual(draftBeforeRetry.prompt_request_ids, requests.slice(0, 2).map(item => item.requestId))
     await page.getByRole('button', { name: '继续当前阶段' }).first().click()
     await page.waitForFunction(() => JSON.parse(localStorage.getItem('cloudDraft') || 'null')?.revision >= 1, null, { timeout: 10000 })
-    await page.getByRole('button', { name: '质检并保存章节' }).waitFor({ timeout: 10000 })
+    await page.getByRole('button', { name: /^完成第 \d+ 章$/ }).waitFor({ timeout: 10000 })
     await page.waitForFunction(() => JSON.parse(localStorage.getItem('cloudDraft') || 'null')?.content.includes('清算。'), null, { timeout: 10000 })
     await page.waitForFunction(() => {
       const local=JSON.parse(localStorage.getItem('novel-draft:00000000-0000-4000-8000-000000000001') || 'null');
@@ -184,11 +203,11 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
       localStorage.setItem(key,JSON.stringify(local));
     })
     await page.reload()
-    await page.getByRole('button', { name: '质检并保存章节' }).waitFor({ timeout: 10000 })
+    await page.getByRole('button', { name: /^完成第 \d+ 章$/ }).waitFor({ timeout: 10000 })
     assert.equal(await page.getByRole('heading', { name: '草稿版本冲突' }).count(), 0)
     await page.waitForFunction(() => JSON.parse(localStorage.getItem('cloudDraft') || 'null')?.content.includes('清算。补充。'), null, { timeout: 10000 })
     assert.equal(await page.getByRole('heading', { name: '草稿版本冲突' }).count(), 0)
-    await page.getByRole('button', { name: '质检并保存章节' }).click()
+    await page.getByRole('button', { name: /^完成第 \d+ 章$/ }).click()
     await page.getByText('本章已保存，可以继续创作。', { exact: true }).waitFor({ timeout: 10000 })
     await page.getByRole('button', { name: '下一步核对证据' }).waitFor({ timeout: 10000 })
     assert.ok(suggestionCalls >= 2)
@@ -290,7 +309,7 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
     await echoPage.getByRole('button', { name: '撤销上次草稿修改' }).click()
     await echoPage.getByText('已撤销上次草稿修改。').waitFor()
     await echoPage.getByRole('button', { name: '继续当前阶段' }).first().click()
-    await echoPage.getByRole('button', { name: '质检并保存章节' }).waitFor({ timeout: 10000 })
+    await echoPage.getByRole('button', { name: /^完成第 \d+ 章$/ }).waitFor({ timeout: 10000 })
     assert.equal(requests.at(-1).context, earlyStage + stagePartial + stagePartial + '\n\n对峙后半。\n\n')
     assert.equal(requests.at(-1).partial, '清算前半。')
     await echoContext.close()
@@ -299,14 +318,14 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
     const libraryPage = await libraryContext.newPage()
     const beforeLibrary = requests.length
     await libraryPage.goto(`http://127.0.0.1:${server.address().port}/?library`)
-    await libraryPage.getByRole('button', { name: '质检并保存章节' }).waitFor({ timeout: 12000 })
+    await libraryPage.getByRole('button', { name: /^完成第 \d+ 章$/ }).waitFor({ timeout: 12000 })
     assert.deepEqual(requests.slice(beforeLibrary).map(item => item.stage), [1, 2, 3])
     await libraryContext.close()
     const advancedContext = await browser.newContext()
     const advancedPage = await advancedContext.newPage()
     const beforeAdvanced = requests.length
     await advancedPage.goto(`http://127.0.0.1:${server.address().port}/?library&advanced`)
-    await advancedPage.getByRole('button', { name: '质检并保存章节' }).waitFor({ timeout: 12000 })
+    await advancedPage.getByRole('button', { name: /^完成第 \d+ 章$/ }).waitFor({ timeout: 12000 })
     assert.equal(chapterRequests.length, 1)
     assert.equal(chapterRequests[0].sequence, 1)
     assert.equal(chapterRequests[0].length, 'short')
@@ -326,7 +345,7 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
     })
     await recoveryPage.goto(`http://127.0.0.1:${server.address().port}/?advanced`)
     await recoveryPage.getByRole('button', { name: '接着写本章' }).click()
-    await recoveryPage.getByRole('button', { name: '质检并保存章节' }).waitFor({ timeout: 12000 })
+    await recoveryPage.getByRole('button', { name: /^完成第 \d+ 章$/ }).waitFor({ timeout: 12000 })
     assert.deepEqual(requests.slice(beforeAdvanced).map(item => item.stage), [1])
     assert.equal(requests.at(-1).partial, '现有的高级小说草稿。')
     assert.equal(requests.at(-1).instruction, '继续用第一人称。')
@@ -335,11 +354,11 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
     const continuationsContext = await browser.newContext()
     const continuations = await continuationsContext.newPage()
     await continuations.goto(`http://127.0.0.1:${server.address().port}/?library&advanced`)
-    await continuations.getByRole('button', { name: '质检并保存章节' }).waitFor({ timeout: 12000 })
+    await continuations.getByRole('button', { name: /^完成第 \d+ 章$/ }).waitFor({ timeout: 12000 })
     for (const instruction of ['后续只能描写海雾。', '后续不要出现船。']) {
       const priorGeneration = chapterRequests.length
       await continuations.locator('#chapter-instruction').fill(instruction)
-      await continuations.getByRole('button', { name: '接着写本章', exact: true }).last().click()
+      await continuations.getByRole('button', { name: /^(接着写本章|继续写第 \d+ 章)$/ }).last().click()
       await continuations.waitForFunction(() => document.querySelector('#chapter-instruction')?.value === '')
       await continuations.waitForFunction(() => !document.querySelector('#chapter-instruction')?.disabled)
       assert.equal(chapterRequests.length, priorGeneration + 1)
@@ -445,7 +464,81 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
     assert.equal(await vanishedPage.getByRole('heading', { name: '草稿版本冲突' }).count(), 0)
     await vanishedPage.getByText('冲突中的本地正文').waitFor()
     await vanishedContext.close()
+
+    const splitContext = await browser.newContext({ viewport: { width: 390, height: 844 } })
+    const splitPage = await splitContext.newPage()
+    const splitUrl = `http://127.0.0.1:${server.address().port}/?library&advanced&split`
+    await splitPage.goto(splitUrl)
+    const finish = splitPage.getByRole('button', { name: '完成第 1 章', exact: true })
+    await finish.waitFor({ timeout: 12000 })
+    const continueFromDraft = async () => {
+      await splitPage.getByLabel('本次续写要求（可选）').fill('推进到港口场景。')
+      await splitPage.getByRole('button', { name: '继续写第 1 章', exact: true }).click()
+      await splitPage.getByRole('heading', { name: '第二章 潮汐' }).waitFor()
+    }
+    await continueFromDraft()
+    assert.equal(chapterRequests.at(-1).sequence, 1)
+    assert.equal(await finish.isEnabled(), false)
+    await splitPage.getByRole('button', { name: '去掉标题，留在第 1 章' }).click()
+    assert.equal(await splitPage.getByRole('heading', { name: '第二章 潮汐' }).count(), 0)
+    const harbor = '我沿着港口石阶走到灯下，看到值夜人挥手。'
+    await splitPage.locator('article').getByText(harbor, { exact: true }).waitFor()
+    await splitPage.getByRole('button', { name: '选择分章位置' }).click()
+    await splitPage.getByRole('button', { name: '从此处另起一章' }).click()
+    const splitDialog = splitPage.getByRole('alertdialog', { name: '预览分章' })
+    await splitDialog.getByText(harbor, { exact: true }).waitFor()
+    await splitDialog.getByRole('button', { name: '取消', exact: true }).click()
+    assert.equal(await splitPage.evaluate(() => localStorage.getItem('savedChapter')), null)
+    await continueFromDraft()
+    await splitPage.getByRole('button', { name: '从这里分到第 2 章' }).click()
+    await splitDialog.getByText(/正文中的章标题会移除/).waitFor()
+    splitReviewBlocked = true
+    await splitDialog.getByRole('button', { name: '质检并确认分章' }).click()
+    await splitDialog.getByText('请先补足前半章的过渡。').waitFor()
+    await splitDialog.getByRole('button', { name: '跳过质检保存', exact: true }).click()
+    await splitDialog.getByText(/未经质检通过/).waitFor()
+    await splitDialog.getByRole('button', { name: '取消', exact: true }).click()
+    assert.equal(await splitPage.evaluate(() => localStorage.getItem('savedChapter')), null)
+    splitReviewBlocked = false
+    const generationCount = chapterRequests.length
+    await splitDialog.getByRole('button', { name: '质检并确认分章' }).click()
+    await splitPage.getByText('已分章，后半段已保留为第 2 章草稿。').waitFor()
+    const splitSaved = await splitPage.evaluate(() => JSON.parse(localStorage.getItem('savedChapter')))
+    assert.equal(splitSaved.sequence, 1)
+    assert.match(splitSaved.content, /听见阵阵潮声/)
+    assert.doesNotMatch(splitSaved.content, /第二章/)
+    const next = await splitPage.evaluate(() => JSON.parse(localStorage.getItem('cloudDraft')))
+    assert.equal(next.sequence, 2)
+    assert.equal(next.content, harbor)
+    assert.equal(next.instruction_state.splitFromChapterId, splitSaved.id)
+    assert.equal(chapterRequests.length, generationCount)
+    await splitPage.reload()
+    await splitPage.locator('article').getByText(harbor, { exact: true }).waitFor()
+    await splitPage.getByRole('button', { name: '继续写第 2 章' }).waitFor()
+    await splitPage.getByRole('button', { name: '完成第 2 章', exact: true }).click()
+    await splitPage.waitForFunction(() => JSON.parse(localStorage.getItem('savedChapter'))?.sequence === 2)
+    assert.equal(chapterRequests.length, generationCount)
+    await splitContext.close()
+
+    const stageHeadingContext = await browser.newContext()
+    const stageHeadingPage = await stageHeadingContext.newPage()
+    const beforeStageHeading = requests.length
+    await stageHeadingPage.goto('http://127.0.0.1:' + server.address().port + '/?manual')
+    await stageHeadingPage.locator('#chapter-instruction').fill('分阶段标题测试。')
+    await stageHeadingPage.getByRole('button', { name: '开始第一章（三阶段）', exact: true }).click()
+    await stageHeadingPage.getByRole('heading', { name: '第二章潮汐', exact: true }).waitFor()
+    const resumeNextStage = stageHeadingPage.getByRole('button', { name: '继续当前阶段', exact: true })
+    await resumeNextStage.waitFor()
+    assert.equal(await resumeNextStage.isEnabled(), false)
+    assert.deepEqual(requests.slice(beforeStageHeading).map(item => item.stage), [1])
+    await stageHeadingPage.getByRole('button', { name: '去掉标题，留在第 1 章' }).click()
+    await resumeNextStage.click()
+    await stageHeadingPage.getByLabel('本次续写要求（可选）').waitFor({ timeout: 12000 })
+    await stageHeadingPage.getByRole('button', { name: '完成第 1 章', exact: true }).waitFor({ timeout: 12000 })
+    assert.deepEqual(requests.slice(beforeStageHeading).map(item => item.stage), [1, 2, 3])
+    await stageHeadingContext.close()
+
     assert.deepEqual(errors, [])
-    console.log('PASS: staged recovery, selection actions, saved chapter replacement, and repeated cross-ID draft conflicts')
+    console.log('PASS: staged recovery, chapter splits, selection actions, saved chapter replacement, and repeated cross-ID draft conflicts')
   } finally { if (browser) await browser.close(); server.closeAllConnections(); server.close() }
 })().catch(error => { console.error(error); process.exitCode = 1 })

@@ -5,6 +5,74 @@ export type ActivatableLoreCard = {
   archived?: boolean
 }
 
+const INTERNAL_STATE_KEYS = new Set(['source', 'identityId', 'evidence', 'stateEvidence', 'aliasEvidence'])
+
+const STATE_FIELD_LABELS: Record<string, Record<string, string>> = {
+  zh: { physicalState: '身体状态', physical_state: '身体状态', mentalState: '心理状态', mental_state: '心理状态' },
+  'zh-TW': { physicalState: '身體狀態', physical_state: '身體狀態', mentalState: '心理狀態', mental_state: '心理狀態' },
+  en: { physicalState: 'Physical state', physical_state: 'Physical state', mentalState: 'Mental state', mental_state: 'Mental state' },
+  ja: { physicalState: '身体状態', physical_state: '身体状態', mentalState: '心理状態', mental_state: '心理状態' },
+}
+
+export function formatLoreEntityState(state: unknown, locale = 'zh'): string {
+  if (!state || typeof state !== 'object' || Array.isArray(state)) return ''
+  const labels = STATE_FIELD_LABELS[locale] || STATE_FIELD_LABELS.zh
+  const colon = locale === 'en' ? ': ' : '：'
+  const separator = locale === 'en' ? '; ' : '；'
+  const parts: string[] = []
+
+  for (const [key, value] of Object.entries(state)) {
+    if (INTERNAL_STATE_KEYS.has(key) || value === null || value === undefined) continue
+    let formatted = ''
+    if (typeof value === 'string') {
+      formatted = value.trim()
+    } else if (typeof value === 'number' || typeof value === 'boolean') {
+      formatted = String(value)
+    } else if (Array.isArray(value)) {
+      if (value.length === 0) continue
+      formatted = JSON.stringify(value)
+    } else if (typeof value === 'object') {
+      if (Object.keys(value).length === 0) continue
+      formatted = JSON.stringify(value)
+    }
+    if (!formatted) continue
+    const label = labels[key] || key
+    parts.push(`${label}${colon}${formatted}`)
+  }
+
+  return parts.join(separator)
+}
+
+export function formatPinnedLorePrefix(category: string, name: string, locale = 'zh'): string {
+  const normalized = category.trim().toLowerCase()
+  if (locale === 'zh-TW') {
+    if (normalized === 'character') return `[全局常駐角色：${name}。即使只出現代詞，也應保持身份與性格；不要擅自改名。]`
+    if (normalized === 'rule') return `[全局常駐規則：${name}。創作中必須持續遵守此規則。]`
+    if (normalized === 'location') return `[全局常駐地點：${name}。保持該地點的環境特徵與空間關係一致。]`
+    if (normalized === 'item') return `[全局常駐道具：${name}。保持該道具的屬性、外觀與持有狀態一致。]`
+    return `[全局常駐設定：${name}]`
+  }
+  if (locale === 'en') {
+    if (normalized === 'character') return `[Pinned character: ${name}. Preserve identity and personality even when only pronouns appear; do not rename arbitrarily.]`
+    if (normalized === 'rule') return `[Pinned rule: ${name}. Follow this rule consistently throughout writing.]`
+    if (normalized === 'location') return `[Pinned location: ${name}. Keep this location's features and spatial layout consistent.]`
+    if (normalized === 'item') return `[Pinned item: ${name}. Keep this item's traits, appearance, and possession state consistent.]`
+    return `[Pinned lore: ${name}]`
+  }
+  if (locale === 'ja') {
+    if (normalized === 'character') return `[常駐キャラクター：${name}。代名詞のみで言及される場合も同一人物として設定と性格を維持し、勝手に改名しないでください。]`
+    if (normalized === 'rule') return `[常駐ルール：${name}。執筆中は常にこのルールを厳守してください。]`
+    if (normalized === 'location') return `[常駐ロケーション：${name}。この場所の特徴や空間配置を一貫して維持してください。]`
+    if (normalized === 'item') return `[常駐アイテム：${name}。このアイテムの特性・外観・所持状態を一貫して維持してください。]`
+    return `[常駐設定：${name}]`
+  }
+  if (normalized === 'character') return `[全局常驻角色：${name}。即使只出现代词，也应保持身份与性格；不要擅自改名。]`
+  if (normalized === 'rule') return `[全局常驻规则：${name}。创作中必须持续遵守此规则。]`
+  if (normalized === 'location') return `[全局常驻地点：${name}。保持该地点的环境特征与空间关系一致。]`
+  if (normalized === 'item') return `[全局常驻道具：${name}。保持该道具的属性、外观与持有状态一致。]`
+  return `[全局常驻设定：${name}]`
+}
+
 export function isLoreCardActive(card: ActivatableLoreCard, searchText: string): boolean {
   if (card.pinned) return true
   const normalized = searchText.toLocaleLowerCase()

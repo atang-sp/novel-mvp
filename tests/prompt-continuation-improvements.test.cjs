@@ -1,0 +1,708 @@
+const { test } = require('node:test')
+const assert = require('node:assert/strict')
+const loadTS = require('./load-ts.cjs')
+
+const { getPromptProvider } = loadTS('src/lib/prompts/index.ts')
+const { sameChapterContinuationTask } = loadTS('src/lib/chapter-boundary.ts')
+const { buildTagStoryPrompt, tagStoryOpening } = loadTS('src/lib/tag-story-presets.ts')
+const { buildQuickStory } = loadTS('src/lib/quick-story-presets.ts')
+const {
+  activeBreakpointDirections,
+  chapterDirection,
+  mergeChapterInstructionsText,
+} = loadTS('src/lib/chapter-instructions.ts')
+const {
+  defaultSerialState,
+  formatChapterPlanForWriting,
+} = loadTS('src/lib/serial-continuity.ts')
+const {
+  activeLorePrompt,
+  formatLoreEntityState,
+  formatPinnedLorePrefix,
+} = loadTS('src/lib/lore-activation.ts')
+const { chapterContextWindow } = loadTS('src/lib/chapter-handoff.ts')
+const { verifiedPlanOverrides } = loadTS('src/lib/author-requirements.ts')
+const { DEFAULT_GENERATION_TEMPERATURE } = loadTS('src/lib/ai-config.ts')
+
+const storyId = '00000000-0000-4000-8000-000000000001'
+const draftId = '00000000-0000-4000-8000-000000000010'
+const req1 = '00000000-0000-4000-8000-000000000021'
+const req2 = '00000000-0000-4000-8000-000000000022'
+const req3 = '00000000-0000-4000-8000-000000000023'
+
+test('P0: new chapter prompt orders chronological prior chapters and avoids blank recent chapter on Ch 2', async () => {
+  const captured = []
+  const state = defaultSerialState('第三人称', '主角')
+  state.lastReviewedChapter = 2
+  state.chapterPlans = [{ chapter: 3, objective: '对质核账', beats: ['进书房', '亮出账本'], requiredPayoffs: [] }]
+  const supabase = {
+    auth: { getUser: async () => ({ data: { user: { id: 'owner' } }, error: null }) },
+    from: table => {
+      if (table === 'stories') {
+        return {
+          select: () => ({
+            eq: () => ({
+              eq: () => ({
+                single: async () => ({
+                  data: {
+                    id: storyId,
+                    premise: '这是全书世界观与长期前提设定。',
+                    long_term_outline: '第一卷调查失窃案。',
+                    review_preferences: '多写人物神态反应，避免说教。',
+                    settings: { serialState: state, language: 'zh', storyLength: 'long' },
+                    last_memory_sequence: 2,
+                  },
+                  error: null,
+                }),
+              }),
+            }),
+          }),
+        }
+      }
+      if (table === 'story_segments') {
+        return {
+          select: () => ({
+            eq: () => ({
+              order: () => ({
+                limit: async () => ({
+                  // Supabase returns DESC order; generate/route.ts must reverse to Ch 1 -> Ch 2.
+                  data: [
+                    { sequence: 2, title: '夜访', content: '第二章末尾内容。' },
+                    { sequence: 1, title: '起风', content: '第一章末尾内容。' },
+                  ],
+                  error: null,
+                }),
+              }),
+            }),
+          }),
+        }
+      }
+      return { select: () => ({ eq: async () => ({ data: [], error: null }) }) }
+    },
+    rpc: async () => ({ data: [{ request_status: 'reserved' }], error: null }),
+  }
+  const admin = {
+    rpc: async () => ({ data: 'claimed', error: null }),
+    from: () => ({
+      select: () => ({
+        eq: () => ({
+          eq: () => ({
+            eq: () => ({
+              in: async () => ({ data: [], error: null }),
+            }),
+          }),
+        }),
+      }),
+    }),
+  }
+  const realPrompts = loadTS('src/lib/prompts/index.ts')
+  const route = loadTS('src/app/api/generate/route.ts', {
+    '@/utils/supabase/server': { createClient: async () => supabase },
+    '@/lib/supabase-admin': { getSupabaseAdmin: () => admin },
+    '@/lib/ai-provider': { getAiModel: async () => ({ model: {}, provider: 'test', modelName: 'test-model' }) },
+    '@/lib/prompts': realPrompts,
+    '@/lib/record-generation-prompt': {
+      recordGenerationPrompt: async () => true,
+      finalizeGenerationPromptScope: async () => true,
+    },
+    ai: {
+      ...require('ai'),
+      streamText: input => {
+        captured.push(input)
+        return { fullStream: (async function* () { yield { type: 'finish', finishReason: 'stop', totalUsage: {} } })() }
+      },
+    },
+  })
+
+  const response = await route.POST(new Request('http://localhost/api/generate', {
+    method: 'POST',
+    body: JSON.stringify({
+      requestId: req1,
+      storyId,
+      draftId,
+      instruction: '林野推开 archive 的木门',
+      length: 'standard',
+      sequence: 3,
+    }),
+  }))
+  assert.equal(response.status, 200)
+  await response.text()
+  assert.equal(captured.length, 1)
+  const { prompt, temperature } = captured[0]
+  assert.equal(temperature, DEFAULT_GENERATION_TEMPERATURE)
+  const ch1Pos = prompt.indexOf('第一章末尾内容')
+  const ch2Pos = prompt.indexOf('第二章末尾内容')
+  assert.ok(ch1Pos > 0 && ch2Pos > ch1Pos, 'Prior chapters should be ordered Ch 1 then Ch 2')
+  assert.ok(prompt.includes('多写人物神态反应，避免说教'))
+  assert.ok(!prompt.includes('[近期前情]\n无'))
+})
+
+test('P0: in-chapter continuation uses dedicated continuation prompt, strips finished ranges and raw UTF-16 JSON, and enables low reasoning', async () => {
+  const captured = []
+  const aiOptions = []
+  const state = defaultSerialState('第三人称', '主角')
+  state.lastReviewedChapter = 1
+  state.chapterPlans = [{ chapter: 2, objective: '原计划查账', beats: ['核对凭证', '当面质问'], requiredPayoffs: [] }]
+  const snapshots = [
+    {
+      request_id: req1,
+      mode: 'chapter',
+      author_instruction: '原章初衷：先调查书房',
+      chapter_instruction: '原章初衷：先调查书房',
+      supplemental_instruction: '',
+      is_default: false,
+      history_incomplete: false,
+      scope_start: 0,
+    },
+    {
+      request_id: req2,
+      mode: 'continuation',
+      author_instruction: '原章初衷：先调查书房',
+      chapter_instruction: '原章初衷：先调查书房',
+      supplemental_instruction: '已完成的历史指令：不要重复写入窗外下雪',
+      is_default: false,
+      history_incomplete: false,
+      scope_start: 10,
+    },
+  ]
+  const supabase = {
+    auth: { getUser: async () => ({ data: { user: { id: 'owner' } }, error: null }) },
+    from: table => {
+      if (table === 'stories') {
+        return {
+          select: () => ({
+            eq: () => ({
+              eq: () => ({
+                single: async () => ({
+                  data: {
+                    id: storyId,
+                    premise: '世界观前提设定。',
+                    long_term_outline: '主线大纲内容。',
+                    review_preferences: '保持冷静压抑感。',
+                    settings: { serialState: state, language: 'zh', storyLength: 'long' },
+                    last_memory_sequence: 1,
+                  },
+                  error: null,
+                }),
+              }),
+            }),
+          }),
+        }
+      }
+      if (table === 'story_segments') {
+        return {
+          select: () => ({
+            eq: () => ({
+              order: () => ({
+                limit: async () => ({ data: [{ sequence: 1, title: '第一章', content: '上一章结尾已上锁。' }], error: null }),
+              }),
+            }),
+          }),
+        }
+      }
+      return {
+        select: () => ({
+          eq: async () => ({
+            data: [
+              { name: '加密铁盒', aliases: ['铁盒'], category: 'item', content: '内藏密钥', entity_state: {}, pinned: false },
+            ],
+            error: null,
+          }),
+        }),
+      }
+    },
+    rpc: async () => ({ data: [{ request_status: 'reserved' }], error: null }),
+  }
+  const admin = {
+    rpc: async () => ({ data: 'claimed', error: null }),
+    from: table => table === 'generation_prompt_snapshots'
+      ? {
+          select: () => ({
+            eq: () => ({
+              eq: () => ({
+                eq: () => ({
+                  in: async () => ({ data: snapshots, error: null }),
+                }),
+              }),
+            }),
+          }),
+        }
+      : { select: () => ({ eq: async () => ({ data: [], error: null }) }) },
+  }
+  const realPrompts = loadTS('src/lib/prompts/index.ts')
+  const route = loadTS('src/app/api/generate/route.ts', {
+    '@/utils/supabase/server': { createClient: async () => supabase },
+    '@/lib/supabase-admin': { getSupabaseAdmin: () => admin },
+    '@/lib/prompts': realPrompts,
+    '@/lib/ai-provider': {
+      getAiModel: async opts => {
+        aiOptions.push(opts)
+        return { model: {}, provider: 'test', modelName: 'test-model' }
+      },
+    },
+    '@/lib/record-generation-prompt': {
+      recordGenerationPrompt: async () => true,
+      finalizeGenerationPromptScope: async () => true,
+    },
+    ai: {
+      ...require('ai'),
+      streamText: input => {
+        captured.push(input)
+        return { fullStream: (async function* () { yield { type: 'finish', finishReason: 'stop', totalUsage: {} } })() }
+      },
+    },
+  })
+
+  const existingProse = '主角已经推开了书房的门，窗外正在下雪。'
+  const response = await route.POST(new Request('http://localhost/api/generate', {
+    method: 'POST',
+    body: JSON.stringify({
+      requestId: req3,
+      storyId,
+      draftId,
+      previousRequestId: req1,
+      instruction: '改写去码头接头，打开加密铁盒，不要回书房',
+      legacyInstruction: '原章初衷：先调查书房',
+      supplementalInstruction: '改写去码头接头，打开加密铁盒，不要回书房',
+      promptRequestIds: [req1, req2],
+      instructionState: {
+        ranges: {
+          [req1]: { start: 0, end: 10 },
+          [req2]: { start: 10, end: existingProse.length },
+        },
+        revisions: [{ id: '00000000-0000-4000-8000-000000000031', text: '全程维持夜晚暴雨氛围', range: 'chapter' }],
+      },
+      length: 'standard',
+      sequence: 2,
+      continuation: existingProse,
+    }),
+  }))
+  assert.equal(response.status, 200)
+  await response.text()
+  assert.deepEqual(aiOptions[0], { reasoning: 'low' })
+  const { system, prompt, temperature } = captured[0]
+  assert.equal(temperature, DEFAULT_GENERATION_TEMPERATURE)
+  assert.ok(!system.includes('even if the author requests a different scene, time, or direction'))
+  assert.ok(system.includes('包括场景切换、时间推进或剧情转向'))
+  assert.ok(!prompt.includes('authorWritingDirections'))
+  assert.ok(!prompt.includes('"start":0'))
+  assert.ok(!prompt.includes('已完成的历史指令：不要重复写入窗外下雪'))
+  assert.ok(prompt.includes('全程维持夜晚暴雨氛围'))
+  assert.ok(prompt.includes('加密铁盒'))
+  assert.ok(prompt.includes('保持冷静压抑感'))
+  const goalIndex = prompt.indexOf('原章初衷：先调查书房')
+  const latestIndex = prompt.indexOf('本次续写必须严格执行的核心指令')
+  assert.ok(goalIndex > 0 && latestIndex > goalIndex)
+  assert.ok(prompt.slice(latestIndex).includes('改写去码头接头，打开加密铁盒，不要回书房'))
+  assert.ok(prompt.includes('弱参考——作者已给出明确指令'))
+})
+
+test('P0/P1: sameChapterContinuationTask and activeBreakpointDirections behave cleanly across locales', () => {
+  for (const locale of ['zh', 'zh-TW', 'en', 'ja']) {
+    const task = sameChapterContinuationTask(2, locale)
+    assert.ok(!task.includes('even if the author requests a different scene'))
+    assert.ok(task.includes('3'))
+  }
+  const active = activeBreakpointDirections([
+    chapterDirection('premise', 'premise', '背景'),
+    chapterDirection('opening', 'opening', '开场指导'),
+    chapterDirection('finished-cont', 'continuation', '已写完', { start: 0, end: 50 }),
+    chapterDirection('ongoing-rev', 'revision', '全章保留悬疑感', 'chapter'),
+  ].filter(Boolean), {
+    hasProse: true,
+    existingLength: 50,
+    currentRequestId: req3,
+    keepOpening: false,
+  })
+  assert.deepEqual(active.map(s => s.key), ['ongoing-rev'])
+})
+
+test('P1: prompts split global principles from overridable genre defaults and clean opening pollution from presets', () => {
+  for (const locale of ['zh', 'zh-TW', 'en', 'ja']) {
+    const provider = getPromptProvider(locale)
+    const defaultSystem = provider.getSystemPrompt({ suppressDefaultTrope: false })
+    const customSystem = provider.getSystemPrompt({ suppressDefaultTrope: true })
+    assert.ok(!defaultSystem.includes('沈见微') && !defaultSystem.includes('沈知秋'))
+    assert.ok(!defaultSystem.includes('错愕、挣扎反抗、被迫妥协'))
+    assert.ok(customSystem.length < defaultSystem.length)
+  }
+
+  for (const locale of ['zh', 'zh-TW', 'en', 'ja']) {
+    const tagPremise = buildTagStoryPrompt(['ancient', 'cold', 'forced_apology'], '家法', '', locale)
+    assert.ok(!tagPremise.includes('为小说创作第一章'))
+    assert.ok(!tagPremise.includes('write the first chapter'))
+    assert.ok(!tagPremise.includes('第一章を執筆'))
+    assert.ok(tagStoryOpening(locale).length > 5)
+
+    const quick = buildQuickStory('M/M', 'action', ['expose'], locale)
+    assert.ok(quick)
+    assert.ok(!quick.background.includes('生成开场情节') && !quick.background.includes('generate the opening plot') && !quick.background.includes('オープニング'))
+    assert.ok(quick.opening.length > 5)
+    assert.ok(!quick.background.includes('回数を数え') && !quick.background.includes('count out loud'))
+  }
+})
+
+test('P1: Stage route injects supplementalInstruction & review_preferences, and refine merges continuation instructions even when draft.prompt is empty', async () => {
+  const stageCaptured = []
+  const stageState = defaultSerialState('第三人称', '主角')
+  stageState.chapterPlans = [{ chapter: 1, objective: '开篇建立张力', beats: ['会面', '施压'], requiredPayoffs: [] }]
+  const realPrompts = loadTS('src/lib/prompts/index.ts')
+  const stageRoute = loadTS('src/app/api/generate/stage/route.ts', {
+    '@/lib/prompts': realPrompts,
+    '@/utils/supabase/server': {
+      createClient: async () => ({
+        auth: { getUser: async () => ({ data: { user: { id: 'owner' } }, error: null }) },
+        from: table => {
+          if (table === 'stories') {
+            return {
+              select: () => ({
+                eq: () => ({
+                  eq: () => ({
+                    single: async () => ({
+                      data: {
+                        id: storyId,
+                        premise: '宗门严规背景。',
+                        review_preferences: '第一阶段偏重对话交锋，不要提前惩罚。',
+                        settings: { serialState: stageState, language: 'zh', storyLength: 'long', opening: '师徒夜间议事' },
+                        last_memory_sequence: 0,
+                      },
+                      error: null,
+                    }),
+                  }),
+                }),
+              }),
+            }
+          }
+          if (table === 'story_segments') {
+            return { select: () => ({ eq: () => ({ eq: () => ({ maybeSingle: async () => ({ data: null, error: null }) }) }) }) }
+          }
+          if (table === 'generation_prompt_snapshots') {
+            return {
+              select: () => ({
+                eq: () => ({
+                  eq: () => ({
+                    eq: () => ({
+                      in: async () => ({
+                        data: [{ request_id: req1, mode: 'stage', author_instruction: '旧指令', chapter_instruction: '旧指令', supplemental_instruction: '', is_default: false, history_incomplete: false, scope_start: 0 }],
+                        error: null,
+                      }),
+                    }),
+                  }),
+                }),
+              }),
+            }
+          }
+          return { select: () => ({ eq: async () => ({ data: [], error: null }) }) }
+        },
+        rpc: async () => ({ data: [{ request_status: 'reserved' }], error: null }),
+      }),
+    },
+    '@/lib/supabase-admin': { getSupabaseAdmin: () => ({ rpc: async () => ({ data: 'claimed', error: null }) }) },
+    '@/lib/ai-provider': { getAiModel: async opts => { stageCaptured.push({ opts }); return { model: {}, provider: 'test', modelName: 'test-model' } } },
+    '@/lib/record-generation-prompt': {
+      recordGenerationPrompt: async () => true,
+      finalizeGenerationPromptScope: async () => true,
+    },
+    ai: {
+      ...require('ai'),
+      streamText: input => {
+        stageCaptured.push(input)
+        return { fullStream: (async function* () { yield { type: 'text-delta', text: '续写输出。' }; yield { type: 'finish', finishReason: 'stop', totalUsage: {} } })() }
+      },
+    },
+  })
+
+  const stageRes = await stageRoute.POST(new Request('http://localhost/api/generate/stage', {
+    method: 'POST',
+    body: JSON.stringify({
+      requestId: req2,
+      previousRequestId: req1,
+      storyId,
+      draftId,
+      stage: 2,
+      context: '第一阶段正文。',
+      partial: '第二阶段半段。',
+      instruction: '旧指令',
+      supplementalInstruction: '本阶段不要写脱裤挨打，改为正面谈判',
+      promptRequestIds: [req1],
+    }),
+  }))
+  assert.equal(stageRes.status, 200)
+  await stageRes.text()
+  assert.deepEqual(stageCaptured[0].opts, { reasoning: 'low' })
+  assert.ok(stageCaptured[1].prompt.includes('本阶段不要写脱裤挨打，改为正面谈判'))
+  assert.ok(stageCaptured[1].prompt.includes('第一阶段偏重对话交锋，不要提前惩罚'))
+  assert.ok(!stageCaptured[1].prompt.includes('强迫其在本阶段褪去下身衣物并露臀待罚'))
+
+  // Now check /api/refine receives review_preferences + merged chapter/continuation instructions when draft.prompt === ''
+  const refineCaptured = []
+  const refineRoute = loadTS('src/app/api/refine/route.ts', {
+    '@/utils/supabase/server': {
+      createClient: async () => ({
+        auth: { getUser: async () => ({ data: { user: { id: 'owner' } }, error: null }) },
+        from: table => {
+          if (table === 'stories') {
+            return {
+              select: () => ({
+                eq: () => ({
+                  eq: () => ({
+                    single: async () => ({
+                      data: {
+                        premise: '故事前提。',
+                        settings: { serialState: stageState },
+                        review_preferences: '质检偏好：重人物心理。',
+                      },
+                      error: null,
+                    }),
+                  }),
+                }),
+              }),
+            }
+          }
+          if (table === 'generation_prompt_snapshots') {
+            return {
+              select: () => ({
+                eq: () => ({
+                  eq: () => ({
+                    eq: () => ({
+                      in: async () => ({
+                        data: [
+                          { request_id: req1, mode: 'chapter', author_instruction: '', chapter_instruction: null, supplemental_instruction: '开篇强调寒风', is_default: true, history_incomplete: false, scope_start: 0 },
+                          { request_id: req2, mode: 'continuation', author_instruction: '', chapter_instruction: null, supplemental_instruction: '后半段增加争吵戏', is_default: true, history_incomplete: false, scope_start: 20 },
+                        ],
+                        error: null,
+                      }),
+                    }),
+                  }),
+                }),
+              }),
+            }
+          }
+          if (table === 'story_segments') {
+            return { select: () => ({ eq: () => ({ lt: () => ({ order: () => ({ limit: async () => ({ data: [], error: null }) }) }) }) }) }
+          }
+          return { select: () => ({ eq: async () => ({ data: [], error: null }) }) }
+        },
+      }),
+    },
+    '@/lib/ai-provider': { getAiModel: async () => ({ model: {}, provider: 'test', modelName: 'test-model' }) },
+    '@/lib/ai-request-guard': { acquireAiRequestGuard: async () => ({ ok: true, release: () => {} }) },
+    '@/lib/ai-throttle': {
+      throttledGenerateText: async input => {
+        refineCaptured.push(input)
+        return { text: '这是一段完整且经过修订的正文内容，保留了寒风与争吵细节，足够通过长度校验。', finishReason: 'stop', usage: {} }
+      },
+      AiThrottleTimeoutError: class extends Error {},
+    },
+  })
+  const refineRes = await refineRoute.POST(new Request('http://localhost/api/refine', {
+    method: 'POST',
+    body: JSON.stringify({
+      scope: 'chapter',
+      storyId,
+      sequence: 1,
+      draftId,
+      originalText: '这是一段足够长的待修订小说正文内容，需要结合续写指令保持前后一致。',
+      feedback: '增强紧张感。',
+      chapterInstruction: '',
+      promptRequestIds: [req1, req2],
+      instructionState: { ranges: { [req1]: { start: 0, end: 20 }, [req2]: { start: 20, end: 38 } } },
+    }),
+  }))
+  assert.equal(refineRes.status, 200)
+  assert.ok(refineCaptured[0].prompt.includes('质检偏好：重人物心理。'))
+  assert.ok(refineCaptured[0].prompt.includes('1. 【续写指令】开篇强调寒风'))
+  assert.ok(refineCaptured[0].prompt.includes('2. 【续写指令】后半段增加争吵戏'))
+})
+
+test('P1/P2: defaultSerialState omits detective plan, formatChapterPlanForWriting marks weak ref, and verifiedPlanOverrides supports continuation overrides', () => {
+  const fresh = defaultSerialState('第三人称', '程野')
+  assert.deepEqual(fresh.chapterPlans, [])
+
+  const weakState = {
+    ...fresh,
+    chapterPlans: [{ chapter: 2, objective: '查找账目漏洞', beats: ['潜入档案室', '核对签名'], requiredPayoffs: [] }],
+  }
+  const renderedWeak = formatChapterPlanForWriting(weakState, 2, { isWeakReference: true })
+  assert.match(renderedWeak, /弱参考——作者已给出明确指令/)
+
+  const content = '前十个字的铺垫。程野转身收好车票，顶着夜雨直接离开了老旧的车站站台。'
+  const contReq = {
+    id: 'req-cont-1',
+    source: { key: req2, kind: 'continuation', text: '本章不要去档案室，改为直接离开车站', range: { start: content.indexOf('程野'), end: content.length } },
+    quote: '不要去档案室',
+    check: { kind: 'exclude', values: ['档案室'] },
+  }
+  const findings = [{ id: 'req-cont-1', source: 'continuation', quote: '不要去档案室', range: contReq.source.range, status: 'met', detail: 'ok' }]
+  const overrides = verifiedPlanOverrides(
+    [{
+      item: '潜入档案室',
+      requirementId: 'req-cont-1',
+      quote: '不要去档案室',
+      replacementQuote: '程野转身收好车票，顶着夜雨直接离开了老旧的车站站台',
+      detail: '续写明确改向离开车站，不再前往档案室',
+    }],
+    [contReq],
+    findings,
+    ['潜入档案室', '核对签名'],
+    content,
+  )
+  assert.equal(overrides.length, 1)
+  assert.equal(overrides[0].item, '潜入档案室')
+})
+
+test('P1/P2: chapter-plan GET/DELETE and settings GET/PATCH premise & outline routes enforce contracts', async () => {
+  const state = defaultSerialState('第三人称', '主角')
+  state.chapterPlans = [{ chapter: 3, objective: '第3章计划', beats: ['节拍一'], requiredPayoffs: [] }]
+  const clearedCalls = []
+  const chapterPlanRoute = loadTS('src/app/api/stories/[id]/chapter-plan/route.ts', {
+    '@/utils/supabase/server': {
+      createClient: async () => ({
+        auth: { getUser: async () => ({ data: { user: { id: 'owner' } }, error: null }) },
+        from: () => ({
+          select: () => ({
+            eq: () => ({
+              eq: () => ({
+                single: async () => ({
+                  data: { settings: { serialState: state }, last_memory_sequence: 2 },
+                  error: null,
+                }),
+              }),
+            }),
+          }),
+        }),
+        rpc: async (name, args) => {
+          clearedCalls.push({ name, args })
+          return { data: [{ status: 'cleared', serial_state: { ...state, chapterPlans: [] } }], error: null }
+        },
+      }),
+    },
+  })
+
+  const getRes = await chapterPlanRoute.GET(new Request(`http://localhost/api/stories/${storyId}/chapter-plan?sequence=3`), {
+    params: Promise.resolve({ id: storyId }),
+  })
+  assert.equal(getRes.status, 200)
+  assert.equal((await getRes.json()).chapterPlan.objective, '第3章计划')
+
+  const delSaved = await chapterPlanRoute.DELETE(new Request(`http://localhost/api/stories/${storyId}/chapter-plan?sequence=2`, { method: 'DELETE' }), {
+    params: Promise.resolve({ id: storyId }),
+  })
+  assert.equal(delSaved.status, 409)
+
+  const delCurrent = await chapterPlanRoute.DELETE(new Request(`http://localhost/api/stories/${storyId}/chapter-plan?sequence=3`, { method: 'DELETE' }), {
+    params: Promise.resolve({ id: storyId }),
+  })
+  assert.equal(delCurrent.status, 200)
+  assert.equal(clearedCalls[0].name, 'clear_story_chapter_plan')
+
+  const rpcUpdates = []
+  const settingsRoute = loadTS('src/app/api/stories/[id]/settings/route.ts', {
+    '@/utils/supabase/server': {
+      createClient: async () => ({
+        auth: { getUser: async () => ({ data: { user: { id: 'owner' } }, error: null }) },
+        from: () => ({
+          select: () => ({
+            eq: () => ({
+              eq: () => ({
+                single: async () => ({
+                  data: { premise: '原始设定', long_term_outline: '旧大纲', review_preferences: '偏好', review_preferences_version: 2 },
+                  error: null,
+                }),
+                maybeSingle: async () => ({
+                  data: { premise: '原始设定', long_term_outline: '旧大纲', review_preferences: '偏好', review_preferences_version: 2 },
+                  error: null,
+                }),
+              }),
+            }),
+          }),
+        }),
+        rpc: async (name, args) => {
+          rpcUpdates.push({ name, args })
+          return {
+            data: [{ status: 'updated', premise: '新版设定', long_term_outline: '新版大纲', review_preferences: '偏好', review_preferences_version: 2 }],
+            error: null,
+          }
+        },
+      }),
+    },
+  })
+
+  const getSettings = await settingsRoute.GET(new Request(`http://localhost/api/stories/${storyId}/settings`), {
+    params: Promise.resolve({ id: storyId }),
+  })
+  assert.deepEqual(Object.keys(await getSettings.json()).sort(), ['outline', 'premise', 'reviewPreferences', 'reviewPreferencesVersion'])
+
+  const patchMeta = await settingsRoute.PATCH(new Request(`http://localhost/api/stories/${storyId}/settings`, {
+    method: 'PATCH',
+    body: JSON.stringify({ premise: '新版设定', outline: '新版大纲' }),
+  }), { params: Promise.resolve({ id: storyId }) })
+  assert.equal(patchMeta.status, 200)
+  assert.equal(rpcUpdates[0].name, 'update_story_premise_and_outline')
+  assert.equal((await patchMeta.json()).premise, '新版设定')
+})
+
+test('P2: lore prefixes match categories, entity_state strips internal metadata, and chapterContextWindow preserves prefix summary + 3000-4000 tail', () => {
+  assert.match(formatPinnedLorePrefix('rule', '家规三条', 'zh'), /全局常驻规则：家规三条/)
+  assert.doesNotMatch(formatPinnedLorePrefix('rule', '家规三条', 'zh'), /全局常驻角色/)
+  assert.match(formatPinnedLorePrefix('location', '北站月台', 'zh'), /全局常驻地点：北站月台/)
+  assert.match(formatPinnedLorePrefix('item', '黄铜钥匙', 'zh'), /全局常驻道具：黄铜钥匙/)
+
+  const cleanState = formatLoreEntityState({
+    physicalState: '右腕扭伤',
+    mentalState: '戒备',
+    evidence: { chapter: 1, quote: '不应输出' },
+    stateEvidence: { chapter: 1, quote: '不应输出' },
+    aliasEvidence: { 阿野: { chapter: 1, quote: '不应输出' } },
+    source: 'memory-worker',
+    identityId: 'char-1',
+  }, 'zh')
+  assert.ok(cleanState.includes('身体状态：右腕扭伤'))
+  assert.ok(cleanState.includes('心理状态：戒备'))
+  assert.ok(!cleanState.includes('不应输出') && !cleanState.includes('memory-worker') && !cleanState.includes('identityId'))
+
+  const loreText = activeLorePrompt([
+    { name: '旧档案室', aliases: [], category: 'location', content: '位于地下二层', entity_state: {}, pinned: false },
+  ], '续写指令提到旧档案室', card => `${card.name}:${card.content}`)
+  assert.ok(loreText.includes('旧档案室:位于地下二层'))
+
+  const longChapter = Array.from({ length: 160 }, (_, idx) => `第${idx + 1}段：这是主角早年在北方仓库工作时记录的重要线索与约定。`).join('\n\n')
+  assert.ok(longChapter.length > 4000)
+  const windowed = chapterContextWindow(longChapter, { locale: 'zh' })
+  assert.ok(windowed.includes('[前段脉络摘要]'))
+  assert.ok(windowed.includes('[末段原文]'))
+  assert.ok(windowed.includes('第1段：这是主角早年在北方仓库工作时记录的重要线索与约定。'))
+  const [, tail] = windowed.split('[末段原文]\n')
+  assert.ok(tail.length >= 3000 && tail.length <= 4000)
+
+  assert.equal(mergeChapterInstructionsText([
+    chapterDirection('a', 'chapter', '先谈判'),
+    chapterDirection('b', 'continuation', '改用冷幽默回应'),
+  ].filter(Boolean)), '1. 【本章创作要求】先谈判\n2. 【续写指令】改用冷幽默回应')
+})
+
+test('P2: ai-provider keeps reasoning disabled by default and enables low thinking when opted in', async () => {
+  const bodies = []
+  const { getAiModel } = loadTS('src/lib/ai-provider.ts', {
+    'server-only': {},
+    '@/lib/config-db': { getSystemConfig: async () => 'opencode' },
+    '@ai-sdk/openai-compatible': {
+      createOpenAICompatible: config => modelName => ({ config, modelName }),
+    },
+  })
+  const prev = process.env.OPENCODE_GO_API_KEY
+  process.env.OPENCODE_GO_API_KEY = 'test-key'
+  try {
+    const offModel = await getAiModel()
+    bodies.push(offModel.model.config.transformRequestBody({ model: offModel.modelName }))
+    const lowModel = await getAiModel({ reasoning: 'low' })
+    bodies.push(lowModel.model.config.transformRequestBody({ model: lowModel.modelName }))
+  } finally {
+    if (prev === undefined) delete process.env.OPENCODE_GO_API_KEY
+    else process.env.OPENCODE_GO_API_KEY = prev
+  }
+  assert.deepEqual(bodies[0].thinking, { type: 'disabled' })
+  assert.equal(bodies[0].reasoning_effort, 'none')
+  assert.deepEqual(bodies[1].thinking, { type: 'enabled' })
+  assert.equal(bodies[1].reasoning_effort, 'low')
+})

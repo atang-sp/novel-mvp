@@ -190,6 +190,9 @@ test('advanced chapter continuation carries both the author brief and the curren
   assert.ok(prompt.includes(`[Author's story brief]\n${brief}`))
   assert.ok(prompt.includes(`[Author's directions for this chapter]\n${chapterDirections}`))
   assert.ok(prompt.includes(`[Prose already written in this chapter]\n${prose}`))
+  assert.match(system, /严格遵循作者本次续写要求（包括场景切换、时间推进或剧情转向）.*不要输出任何章节标题或“第X章”字样/)
+  assert.doesNotMatch(system, /even if the author requests a different scene, time, or direction/)
+  assert.match(prompt, /\[Writing task\]\n严格遵循作者本次续写要求/)
   assert.doesNotMatch(prompt, /完成目标|旧版设定/)
   assert.ok(!item.calls.includes('ensureChapterPlan'))
   assert.doesNotMatch(prompt, /"pov"|"protagonist"|建立主要冲突与明确的短期目标/)
@@ -297,8 +300,13 @@ test('records the exact provider input before streaming for defaults, custom pro
     assert.equal(snapshot.history_incomplete, Boolean(input.legacyInstruction))
     assert.equal(prior, input.previousRequestId ?? null)
     if (input.supplementalInstruction) {
-      assert.match(provider.system, /latest continuation directions take precedence/)
-      assert.ok(provider.prompt.endsWith(`[Latest author directions for the continuation]\n${input.supplementalInstruction}`))
+      assert.match(provider.system, /在同章续写中，作者最新的续写指令高于冲突的旧章初衷/)
+      assert.doesNotMatch(provider.system, /even if the author requests a different scene, time, or direction/)
+      assert.ok(provider.prompt.includes(`[本次续写补充指令]\n${input.supplementalInstruction}`))
+      assert.match(provider.prompt, /严格遵循作者本次续写要求（包括场景切换、时间推进或剧情转向）/)
+      assert.match(provider.system, /不要输出任何章节标题或“第X章”字样/)
+    } else {
+      assert.doesNotMatch(provider.system, /Only the application can start a new chapter/)
     }
     if (input.legacyInstruction) assert.equal(snapshot.author_instruction, input.legacyInstruction)
   }

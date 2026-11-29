@@ -46,6 +46,7 @@ test('ordinary chapter generation injects pinned lore with only pronouns in the 
   const prompts = []
   const serialState = defaultSerialState('我在这里', '设定')
   serialState.lastReviewedChapter = 1
+  serialState.chapterPlans = [{ chapter: 2, objective: '测试推进', beats: ['对话', '收束'], requiredPayoffs: [] }]
   const supabase = {
     auth: { getUser: async () => ({ data: { user: { id: 'owner' } }, error: null }) },
     from: table => table === 'stories'
@@ -59,8 +60,8 @@ test('ordinary chapter generation injects pinned lore with only pronouns in the 
     '@/utils/supabase/server': { createClient: async () => supabase },
     '@/lib/supabase-admin': { getSupabaseAdmin: () => ({ rpc: async () => ({ data: 'claimed', error: null }) }) },
     '@/lib/ai-provider': { getAiModel: async () => ({ model: {}, provider: 'test' }) },
-    '@/lib/prompts': { getPromptProvider: () => ({ formatChapterSegment: () => '', formatLoreCard: name => name,
-      getVariantInstruction: () => '', getSystemPrompt: () => '', buildGenerationPrompt: ({ loreText }) => loreText }) },
+    '@/lib/prompts': { getPromptProvider: () => ({ formatChapterSegment: (seq, _title, content) => `[Ch ${seq}] ${content}`, formatLoreCard: name => name,
+      getVariantInstruction: () => '', getSystemPrompt: () => '', buildGenerationPrompt: ({ loreText, priorText }) => `${loreText}\n${priorText}` }) },
     '@/lib/chapter-stream': { chapterStreamResponse: () => new Response('ok') },
     ai: { streamText: input => { prompts.push(input.prompt); return { fullStream: (async function* () {})() } } },
   })
@@ -72,6 +73,6 @@ test('ordinary chapter generation injects pinned lore with only pronouns in the 
   assert.equal(prompts.length, 1)
   assert.match(prompts[0], /全局常驻角色：沈见微/)
   assert.match(prompts[0], /即使只出现代词/)
-  assert.match(prompts[0], /Previous chapter ending[^\n]*\n陈恪把木尺收进抽屉。/)
-  assert.match(prompts[0], /establish the transition before relying on the new state/)
+  assert.match(prompts[0], /\[Ch 1\] 陈恪把木尺收进抽屉。/)
+  assert.match(prompts[0], /\[前情衔接提醒\].*不要重复前章结尾/)
 })

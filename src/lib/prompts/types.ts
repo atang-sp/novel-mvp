@@ -1,7 +1,7 @@
 export type Locale = 'zh' | 'en' | 'zh-TW' | 'ja';
 
 export interface PromptProvider {
-  getSystemPrompt(): string;
+  getSystemPrompt(options?: { suppressDefaultTrope?: boolean }): string;
   getVariantInstruction(variant?: 'psychology' | 'action' | 'plot'): string;
   formatChapterSegment(sequence: number, title: string | null, content: string): string;
   formatLoreCard(name: string, category: string, content: string, state: unknown): string;
@@ -16,8 +16,30 @@ export interface PromptProvider {
     sequence: number;
     lengthRange: string;
     storyLength?: 'long' | 'short';
+    reviewPreferences?: string;
+    chapterPlanText?: string;
+    hasExplicitInstruction?: boolean;
+    defaultGenrePreference?: string;
   }): string;
-  
+
+  buildContinuationPrompt?(params: {
+    premise: string;
+    longTermOutline: string;
+    chapterPlanText?: string;
+    loreText: string;
+    priorText: string;
+    reviewPreferences?: string;
+    existingProse: string;
+    originalChapterGoal?: string;
+    activeDirections?: string;
+    continuationInstruction?: string;
+    variantInstruction: string;
+    sequence: number;
+    lengthRange: string;
+    storyLength?: 'long' | 'short';
+    continuationTask?: string;
+  }): string;
+
   buildMultiStagePrompt(params: {
     stage: 1 | 2 | 3;
     premise: string;
@@ -26,10 +48,14 @@ export interface PromptProvider {
     loreText?: string;
     priorChapterSummary?: string;
     storyLength?: 'long' | 'short';
+    reviewPreferences?: string;
+    supplementalInstruction?: string;
+    hasExplicitPunishmentIntent?: boolean;
+    chapterPlanText?: string;
   }): string;
-  
+
   getSuggestPlotPrompt(content: string): string;
-  
+
   getMemoryJobSystemPrompt(): string;
   buildMemoryJobPrompt(params: {
     outline: string;

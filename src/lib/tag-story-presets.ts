@@ -99,7 +99,7 @@ export const tagCategories: TagCategory[] = [
       { id: 'naked', label: '身体直白暴露', prompt: '要求极其详尽地描写脱去衣物的过程，绝不使用委婉词汇，必须直白写出光着身子受罚的屈辱，受罚者必须自己动手暴露。' },
       { id: 'verbal_shame', label: '言语摧毁', prompt: '施罚者在身体责罚的同时，用最诛心的话语粉碎受罚者的自尊，强迫其大声复述规矩或认错。' },
       { id: 'waiting', label: '晾晒与等待', prompt: '不急于动手，而是让受罚者保持屈辱的姿势长时间等待，描写空气的触感和未知的恐慌。' },
-      { id: 'forced_apology', label: '被迫复述规矩', prompt: '受罚者必须一边受罚一边大声复述自己犯了什么错、违反了哪条规矩，或是被迫向施罚者道歉认错，每说错一个字就要加重处罚。' },
+      { id: 'forced_apology', label: '被迫复述规矩', prompt: '受罚者在极大压力下被迫剖白心虚与真实过错、向施罚者低头认错，但认错与剖白必须结合当下情境与人物心理，避免机械复述规矩或模板化报数。' },
       { id: 'group_witness', label: '多人在场围观', prompt: '惩罚时有多名旁观者（如其他下属、同门师兄弟、同事）在场围观。受罚者在众目睽睽之下被剥去体面，羞耻感达到极致。' }
     ]
   }
@@ -143,7 +143,7 @@ const localizedOptionPrompts: Record<string, Record<string, string>> = {
     naked: 'Extremely detailed description of disrobing. No euphemisms allowed. The humiliation of being bare must be written in the most direct colloquial terms.',
     verbal_shame: 'While physically punishing, the disciplinarian uses devastating words to shatter the recipient\'s self-esteem, forcing them to recite rules or confess aloud.',
     waiting: 'No rush to begin. The recipient is made to hold a humiliating position for a long time, feeling the air on exposed skin and the terror of the unknown.',
-    forced_apology: 'The recipient must loudly recite what they did wrong and which rule they violated while being punished, with mistakes adding to the severity.',
+    forced_apology: 'Under heavy pressure, the recipient is forced to confront their fault and genuinely apologize to the disciplinarian, grounded in the moment and psychology rather than mechanical rule recitation or formulaic counting.',
     group_witness: 'Multiple bystanders (other subordinates, sect brothers, colleagues) are present to watch. The recipient is stripped of dignity under all their eyes.',
   },
   ja: {
@@ -183,44 +183,54 @@ const localizedOptionPrompts: Record<string, Record<string, string>> = {
     naked: '衣服を脱ぐ過程を極めて詳細に描写する。婉曲表現は禁止。裸で罰を受ける屈辱を最も直接的な口語で書くこと。',
     verbal_shame: '身体的な罰と同時に、施罰者は最も鋭い言葉で受罰者の自尊心を粉砕し、規則の復唱や謝罪を強制する。',
     waiting: '急がない。受罰者は屈辱的な姿勢を長時間保たされ、露出した肌に当たる空気と未知の恐怖を感じる。',
-    forced_apology: '受罰者は罰を受けながら大声で自分の過ちと破った規則を復唱しなければならない。間違えるたびに罰が加重される。',
+    forced_apology: '重い圧力の下で、受罰者はその場の状況と心理に即して本当の本心や過ちを告白し謝罪させられる。機械的な規則の復唱やテンプレ的な回数カウントは避けること。',
     group_witness: '複数の傍観者（他の部下、同門の兄弟、同僚）が見守る中で罰が行われる。衆目の下で体面を剥がれる極限の羞恥。',
   },
 }
 
-const localizedBuildStrings: Record<string, { declaration: string; intro: string; titleLabel: string; notesLabel: string; closing: string; customLabel: string }> = {
+const localizedBuildStrings: Record<string, { declaration: string; intro: string; titleLabel: string; notesLabel: string; closing: string; opening: string; customLabel: string }> = {
   zh: {
     declaration: '【纯训诫声明】无性行为暗示。请严格遵守《专属规范》，绝不委婉，过程详尽，拒绝套路化流水线剧情。',
-    intro: '请基于以下标签组合，为小说创作第一章：',
+    intro: '以下为本书所选标签组合确立的核心设定与题材基调：',
     titleLabel: '小说标题（参考）',
     notesLabel: '用户额外要求',
-    closing: '请直接开始写正文情节，不要输出标签分析，也不要输出多余的寒暄。',
+    closing: '全书连载期间均应保持以上核心设定与文风基调；具体每章情节走向以当前章作者指令与剧情发展为准。',
+    opening: '请结合以上核心设定直接展开第 1 章的开场情节与对话，不要输出标签分析或多余寒暄。',
     customLabel: '自定义补充',
   },
   'zh-TW': {
     declaration: '【純訓誡聲明】無性行為暗示。請嚴格遵守《專屬規範》，絕不委婉，過程詳盡，拒絕套路化流水線劇情。',
-    intro: '請基於以下標籤組合，為小說創作第一章：',
+    intro: '以下為本書所選標籤組合確立的核心設定與題材基調：',
     titleLabel: '小說標題（參考）',
     notesLabel: '使用者額外要求',
-    closing: '請直接開始寫正文情節，不要輸出標籤分析，也不要輸出多餘的寒暄。',
+    closing: '全書連載期間均應保持以上核心設定與文風基調；具體每章情節走向以當前章作者指令與劇情發展為準。',
+    opening: '請結合以上核心設定直接展開第 1 章的開場情節與對話，不要輸出標籤分析或多餘寒暄。',
     customLabel: '自訂補充',
   },
   en: {
-    declaration: '[Strictly Non-Sexual Discipline] No sexual innuendo. Follow the discipline protocol exactly — no euphemisms, thorough detail, no formulaic plots.',
-    intro: 'Based on the following tag combination, write the first chapter of the novel:',
+    declaration: '[Strictly Non-Sexual Discipline] No sexual innuendo. Follow the discipline protocol cleanly — no euphemisms, thorough detail, no formulaic plots.',
+    intro: 'Core premise, relationship dynamic, and tone established from the selected tags:',
     titleLabel: 'Novel title (reference)',
     notesLabel: 'Additional user requirements',
-    closing: 'Begin writing the story directly. Do not output tag analysis or any preamble.',
+    closing: 'Maintain this premise and tone across the series, while letting each chapter follow the author’s active chapter instructions and plot progression.',
+    opening: 'Open Chapter 1 directly with concrete action and dialogue grounded in the premise above. Do not output tag analysis or preamble.',
     customLabel: 'Custom addition',
   },
   ja: {
     declaration: '【純粋なお仕置き宣言】性的暗示なし。専用規範を厳守し、婉曲表現を排し、過程を詳細に、テンプレ的な展開を拒否すること。',
-    intro: '以下のタグの組み合わせに基づき、小説の第一章を執筆してください：',
+    intro: '選択されたタグの組み合わせに基づく作品の中核設定とトーン：',
     titleLabel: '小説タイトル（参考）',
     notesLabel: 'ユーザーの追加要求',
-    closing: '直接本文を書き始めてください。タグ分析や余計な挨拶を出力しないでください。',
+    closing: '連載全体を通じて上記の設定と作風を維持しつつ、各章の具体的な展開は作者の最新指示と物語の進行を優先してください。',
+    opening: '上記の中核設定に基づき、第1章のオープニングの展開と会話を直接描き始めてください。タグ分析や前置きは出力しないでください。',
     customLabel: 'カスタム補足',
   },
+}
+
+export function tagStoryOpening(locale: string = 'zh'): string {
+  const baseLocale = locale === 'zh-TW' ? 'zh' : locale
+  const strings = localizedBuildStrings[locale] || localizedBuildStrings[baseLocale] || localizedBuildStrings['zh']
+  return strings.opening
 }
 
 export function buildTagStoryPrompt(selectedIds: string[], bookTitle: string, notes: string, locale: string = 'zh', customTexts: Record<string, string> = {}): string {
