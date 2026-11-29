@@ -95,6 +95,10 @@ function createHarness(transport) {
   const actions = load('src/app/[locale]/stories/[id]/actions.ts', mocks)
   const routes = {
     commit: load('src/app/api/stories/[id]/commit/route.ts', mocks).POST,
+    chapters: load('src/app/api/stories/[id]/chapters/route.ts', mocks).GET,
+    draft: load('src/app/api/stories/[id]/draft/route.ts', mocks).GET,
+    memoryStatus: load('src/app/api/memory/route.ts', mocks).GET,
+    revisionImpact: load('src/app/api/revision-impact/route.ts', mocks).POST,
     memory: load('src/app/api/internal/memory-jobs/route.ts', mocks).POST,
     generate: load('src/app/api/generate/route.ts', mocks).POST,
     stage: load('src/app/api/generate/stage/route.ts', mocks).POST,
@@ -105,7 +109,7 @@ function createHarness(transport) {
   }
   const run = async (route, sandbox, input, options = {}) => {
     const url = options.url ?? `http://localhost/api/${route}`
-    const method = route === 'chapterPrompts' ? 'GET' : 'POST'
+    const method = ['chapterPrompts', 'chapters', 'draft', 'memoryStatus'].includes(route) ? 'GET' : 'POST'
     return scoped.run({ ...options, route, sandbox }, () => routes[route](new Request(url, {
       method, headers: options.headers, ...(method === 'POST' && { body: JSON.stringify(input) }), signal: options.signal,
     }), { params: Promise.resolve({ id: storyId, segmentId: sandbox.segments?.at(-1)?.id }) }))

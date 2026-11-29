@@ -292,4 +292,5 @@ function verifyCapture(evidence, sandbox) {
   assert(!sandbox.receipts.some(row => row.p_content_hash === hash(evidence.blocked.input.text)))
 }
 
-main().catch(error => { console.error(error); process.exitCode = 1 })
+module.exports = { bundleReader, modelResponse }
+if (require.main === module) main().catch(error => { console.error(error); process.exitCode = 1 })

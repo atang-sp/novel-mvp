@@ -359,4 +359,4 @@ async function verifySavedChapter(page, evidence, storyId, readStoredChapter, sa
   evidence.step = 'complete'
 }
 
-module.exports = { api, readPromptHistory, reviewTrace, verifySavedChapter, end, fact, fixture, instrument, local, near, oldTerm, opening, premise, revision, runScenario, through }
+module.exports = { until, button, api, readPromptHistory, reviewTrace, verifySavedChapter, end, fact, fixture, instrument, local, near, oldTerm, opening, premise, revision, runScenario, through }

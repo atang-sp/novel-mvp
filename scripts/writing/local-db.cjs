@@ -11,8 +11,12 @@ const safeIdent = name => {
 const rowFunctions = new Set(['claim_memory_job', 'commit_reviewed_story_segment', 'replace_story_segment',
   'reserve_generation', 'save_story_draft'])
 const noHttpWorker = new Set(['invoke_memory_worker', 'wake_memory_worker_if_runnable'])
-const json = (key, value) => typeof value === 'object' && value !== null &&
-  (!Array.isArray(value) || key === 'requirements' || key === 'p_lore_cards') ? JSON.stringify(value) : value
+const json = (key, value) => {
+  if (value instanceof Date) return value.toISOString()
+  if (value !== null && typeof value === 'object' &&
+    (!Array.isArray(value) || key === 'requirements' || key === 'p_lore_cards')) return JSON.stringify(value)
+  return value
+}
 
 // Execute Supabase operations against the isolated PostgreSQL database, with the
 // same role and owner for writes. Only the hosted worker wake-up is substituted.
@@ -57,6 +61,8 @@ function clientFor(db, role) {
         select(fields) { columns = fields.split(',').map(field => safeIdent(field.trim())).join(', '); return this },
         eq(key, value) { filters.push(`${safeIdent(key)} = ${param(value)}`); return this },
         neq(key, value) { filters.push(`${safeIdent(key)} <> ${param(value)}`); return this },
+        gt(key, value) { filters.push(`${safeIdent(key)} > ${param(value)}`); return this },
+        lte(key, value) { filters.push(`${safeIdent(key)} <= ${param(value)}`); return this },
         lt(key, value) { filters.push(`${safeIdent(key)} < ${param(value)}`); return this },
         in(key, items) { filters.push(items.length ? `${safeIdent(key)} in (${items.map(param).join(',')})` : 'false'); return this },
         or(expression) {
@@ -97,9 +103,14 @@ function clientFor(db, role) {
 async function createWritingDb() {
   const db = await createLocalSerialDb(applicationRoot)
   try {
-    await db.exec('alter role service_role bypassrls')
+    // Supabase grants its service role access to these application tables.
+    await db.exec(`alter role service_role bypassrls;
+      grant select on public.stories, public.story_segments, public.lore_cards, public.generation_requests,
+        public.memory_jobs to service_role;
+      grant update on public.memory_jobs to service_role;`)
     await db.query("insert into public.invitation_codes(code, initial_credits) values ('LOCALWRITINGFIXTURE00001', 200)")
     await db.query("insert into auth.users(id, raw_user_meta_data) values ($1, '{\"invite_code\":\"LOCALWRITINGFIXTURE00001\"}')", [owner])
+    await db.query("insert into public.adult_terms_acceptances(user_id,terms_version) values($1,'2026-09-21')", [owner])
     return {
       db, client: clientFor(db, 'authenticated'), admin: clientFor(db, 'service_role'),
       async seed(story, snapshots = []) {
