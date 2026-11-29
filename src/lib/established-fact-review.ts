@@ -9,13 +9,15 @@ export function requiresFactEvidence(requirement: Requirement) {
   return !requirement.check && contextReference.test(requirement.quote)
 }
 
-export const ESTABLISHED_FACT_REVIEW_PROMPT = `Check established facts before deciding each semantic requirement marked factContext:true, and for other hard requirements whose meaning depends on a fact supplied in context.
-Find the earlier state first, identify the intended entity, then compare the scoped prose. A paraphrase of the instruction or merely mentioning the requested field does not show that its value is right. For every relevant fact return one factChecks entry in its requirementFindings item:
-{"before":{"source":"earlierText|priorChapter|serialFacts|premise|lore","quote":"exact earlier excerpt","subject":"exact entity anchor in that excerpt","state":"exact established value in that excerpt"},"after":{"quote":"exact excerpt from this requirement's scoped prose","subject":"exact entity anchor in that excerpt","state":"exact observed value or action in that excerpt"},"relation":"preserved|contradicted|changed|different-entity|compatible","explanationQuote":"exact scoped prose for a change, indirect identity link or compatible action"}
-Use earlierText for unnumbered chapter prose before the scoped passage. Quote the stable name, alias, identifier or concrete noun tying the two excerpts to the intended fact. Never copy paragraph labels or invent connections between separately mentioned entities. Use preserved for the same value, contradicted for a mutually exclusive value or action on the intended referent, changed for a change explicitly shown in prose, different-entity where the text actually distinguishes two entities, and compatible where an evidenced action works with the original state. A different entity does not fulfill an instruction to find, identify or operate on the established entity. A character's claim may be wrong. Judge whether the prose establishes the actual state or shows the claim as mistaken. An action performed from elsewhere does not move a named part by itself. For a changed or compatible check, cite the mechanism or transition actually shown in prose, without assuming an unstated action. If the applicability, identity, or state cannot be supported by both excerpts, report unverified. One verified contradiction means unmet. For fact checks, the first scoped excerpt can serve as the main evidence. For self-contained instructions use the usual requirement finding without factChecks. Complete these checks in this response.`
+export const ESTABLISHED_FACT_REVIEW_PROMPT = `普通保存逐项核查 factContext:true 的要求；其他依赖既定事实的要求也照此核查。先找前文设定，再找适用范围内回答它的句子，逐个对象和属性比对。仅填了人物、颜色或编号，不能判为 met。前文的值不能代替范围内的回答。
+在该条 requirementFindings 内返回 factChecks。每条 factChecks 只比对一个属性。before.quote 和 after.quote 复制一处连续原文。subjectQuote 和 stateQuote 是各自 quote 中逐字摘出的短词（人名、物件名、颜色、编号、位置或短动作），不是概括。不要在这四个短字段里加入分析。
+格式示例（仅说明格式，实际内容从当前作品取）：
+{"before":{"source":"earlierText","quote":"通行证在叶榕手里","subjectQuote":"通行证","stateQuote":"叶榕"},"after":{"quote":"通行证一直由程竹保管","subjectQuote":"通行证","stateQuote":"程竹"},"relation":"contradicted"}
+before.source 可用 earlierText（本章适用范围之前的段落）、priorChapter（上一章结尾）、serialFacts（故事档案）、premise（原始设定）、lore（设定卡）。
+relation 可用 preserved（同一对象同一值）、contradicted（同一对象互斥状态或动作）、changed（正文交代了变化）、different-entity（原文明确区分两个对象）、compatible（操作方式与原状态相容）。changed、compatible 或通过别称间接定位同一对象时，再用 explanationQuote 逐字复制适用正文中解释变更、操作或指代的语句。不能假设正文没写的操作。人物说法被正文说明有误时，核查实际状态。另一对象可以共存；要求识别或操作原对象时，提到新对象并未落实要求。存在冲突用 unmet。原文不足以判断用 unverified。一条检查的 after.quote 可直接作为该要求的 evidence。`
 
 const quote = z.string().min(1).max(600).refine(value => value.trim() === value && !!value)
-const excerpt = z.object({ quote, subject: quote, state: quote })
+const excerpt = z.object({ quote, subjectQuote: quote, stateQuote: quote })
 const source = z.enum(['earlierText', 'priorChapter', 'serialFacts', 'premise', 'lore'])
 const comparison = z.object({
   before: excerpt.extend({ source }),
@@ -34,8 +36,8 @@ function matches(a: string, b: string) {
 }
 
 function grounded(excerpt: FactCheck['after']) {
-  return excerpt.quote.includes(excerpt.subject) && excerpt.quote.includes(excerpt.state) &&
-    !!normalize(excerpt.subject) && !!normalize(excerpt.state) && normalize(excerpt.subject) !== normalize(excerpt.state) &&
+  return excerpt.quote.includes(excerpt.subjectQuote) && excerpt.quote.includes(excerpt.stateQuote) &&
+    !!normalize(excerpt.subjectQuote) && !!normalize(excerpt.stateQuote) && normalize(excerpt.subjectQuote) !== normalize(excerpt.stateQuote) &&
     normalize(excerpt.quote).length >= 3
 }
 
@@ -56,13 +58,13 @@ export function verifyFactChecks(
     if (before.quote === after.quote || !grounded(before) || !grounded(after) ||
       !sourceText.some(text => text.includes(before.quote)) || !checkedText.some(text => text.includes(after.quote))) return false
     const explained = !!explanationQuote && normalize(explanationQuote).length >= 4 &&
-      normalize(explanationQuote) !== normalize(after.state) &&
+      normalize(explanationQuote) !== normalize(after.stateQuote) &&
       checkedText.some(text => text.includes(explanationQuote))
-    const sameSubject = matches(before.subject, after.subject)
+    const sameSubject = matches(before.subjectQuote, after.subjectQuote)
     if (relation === 'different-entity') return !sameSubject
     if (!sameSubject && !explained) return false
-    if (relation === 'preserved') return matches(before.state, after.state)
-    if (relation === 'contradicted') return normalize(before.state) !== normalize(after.state)
+    if (relation === 'preserved') return matches(before.stateQuote, after.stateQuote)
+    if (relation === 'contradicted') return normalize(before.stateQuote) !== normalize(after.stateQuote)
     return explained
   })
   const includesTarget = checks.some(check => check.relation !== 'different-entity')

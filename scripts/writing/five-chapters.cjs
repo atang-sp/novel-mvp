@@ -83,8 +83,8 @@ function fixtureTransport() {
           if (quote === reference) {
             assert(prompt.includes(green) && !prompt.includes(white), 'Save review must see the updated canon')
             result.factChecks = [{
-              before: { source: 'serialFacts', quote: green, subject: '档袋', state: '绿蜡' },
-              after: { quote: recognized, subject: '档袋', state: '绿蜡' }, relation: 'preserved',
+              before: { source: 'serialFacts', quote: green, subjectQuote: '档袋', stateQuote: '绿蜡' },
+              after: { quote: recognized, subjectQuote: '档袋', stateQuote: '绿蜡' }, relation: 'preserved',
             }]
           }
           return result

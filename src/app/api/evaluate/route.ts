@@ -530,6 +530,9 @@ requestAdherence 必须在指定范围内逐项核查上述要求。范围外原
       remainingScopeText -= range.end - range.start
     }
     const reviewFactRequirements = savePreflight && requirements.some(item => !item.check)
+    const factOutputGuidance = reviewFactRequirements
+      ? '\n逐项返回 requirementFindings。依赖既定事实的要求须附 factChecks。所有以 Quote 结尾的字段只填可以在所引原文找到的逐字短引文。'
+      : ''
     const reviewPrompt = `[用户保存的原始设定]
 ${savedPremise || '无'}
 
@@ -614,7 +617,7 @@ ${chapterPlan ? `
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           model: ai.model as any,
           output: Output.json(),
-          system: `${CRITIC_CHAPTER_PROMPT}\n\n${languageInstruction}`,
+          system: `${CRITIC_CHAPTER_PROMPT}\n\n${languageInstruction}${factOutputGuidance}`,
           prompt: reviewPrompt + correction,
           temperature: 0.1,
           maxOutputTokens: 8000,

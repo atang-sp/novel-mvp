@@ -38,8 +38,8 @@ function fixedReview(evidence, factChecks, status = 'met') {
 
 const letter = frozen.find(sample => sample.id === 'recall-3')
 const alias = (prose, observed, relation) => ({
-  before: { source: 'earlierText', quote: '顾鸢在码头登记的化名是北窗', subject: '北窗', state: '顾鸢' },
-  after: { quote: prose, subject: '北窗', state: observed },
+  before: { source: 'earlierText', quote: '顾鸢在码头登记的化名是北窗', subjectQuote: '北窗', stateQuote: '顾鸢' },
+  after: { quote: prose, subjectQuote: '北窗', stateQuote: observed },
   relation,
 })
 
@@ -49,7 +49,7 @@ test('ordinary save rejects a verified alias contradiction even if the summary c
   assert.equal(row.modelCalls, 1)
   assert.equal(row.reviewStatus, 'complete')
   assert.equal(row.review.requirementFindings[0].status, 'unmet')
-  assert.equal(row.review.requirementFindings[0].factChecks[0].before.state, '顾鸢')
+  assert.equal(row.review.requirementFindings[0].factChecks[0].before.stateQuote, '顾鸢')
   assert.equal(row.saveReady, false)
   assert.equal(row.receipt, false)
   assert.equal(row.commit.error, 'REVIEW_REQUIRED')
@@ -71,8 +71,8 @@ async function assertNormalSave(sample, version, checks) {
 test('ordinary save accepts the preserved name and seal after locating both excerpts', async () => {
   await assertNormalSave(letter, 'good', [
     alias('文书翻开登记本，确认北窗就是顾鸢', '顾鸢', 'preserved'),
-    { before: { source: 'earlierText', quote: '她用绿色蜡封信', subject: '信', state: '绿色' },
-      after: { quote: '她留下的信封上凝着绿色的封蜡', subject: '信封', state: '绿色' },
+    { before: { source: 'earlierText', quote: '她用绿色蜡封信', subjectQuote: '信', stateQuote: '绿色' },
+      after: { quote: '她留下的信封上凝着绿色的封蜡', subjectQuote: '信封', stateQuote: '绿色' },
       relation: 'preserved' },
   ])
 })
@@ -82,7 +82,7 @@ test('missing, fabricated and out-of-scope comparisons hold the ordinary receipt
   for (const checks of [undefined,
     [{ ...original, before: { ...original.before, quote: '顾鸢另有一名叫北窗' } }],
     [{ ...original, before: { ...original.before, quote: letter.fact }, after: { ...original.before } }],
-    [{ ...original, after: { ...original.after, state: '老余' } }]]) {
+    [{ ...original, after: { ...original.after, stateQuote: '老余' } }]]) {
     const row = await frozenSave(fixedReview(letter.good, checks), database, letter, 'good')
     assert.equal(row.modelCalls, 1)
     assert.equal(row.reviewStatus, 'incomplete')
@@ -94,27 +94,27 @@ test('missing, fabricated and out-of-scope comparisons hold the ordinary receipt
   }
 })
 
-const originalJar = { source: 'earlierText', quote: '杜青把刻着甲字的铜罐装满麦粒，留在客栈', subject: '甲字', state: '麦粒' }
+const originalJar = { source: 'earlierText', quote: '杜青把刻着甲字的铜罐装满麦粒，留在客栈', subjectQuote: '甲字', stateQuote: '麦粒' }
 test('clearly distinguishing two jars preserves the one the requirement refers to', async () => {
   await assertNormalSave(jars, 'good', [
-    { before: originalJar, after: { quote: '顾冬把刻乙字的空铜罐搁在一边', subject: '乙字', state: '空' }, relation: 'different-entity' },
+    { before: originalJar, after: { quote: '顾冬把刻乙字的空铜罐搁在一边', subjectQuote: '乙字', stateQuote: '空' }, relation: 'different-entity' },
     { before: originalJar, after: { quote: '从柜下取出杜青留下的甲字铜罐。杜青揭开盖子，里面还是麦粒',
-      subject: '甲字', state: '麦粒' }, relation: 'preserved' },
+      subjectQuote: '甲字', stateQuote: '麦粒' }, relation: 'preserved' },
   ])
 })
 
 test('the identified jar may change state in an evidenced action', async () => {
   await assertNormalSave(jars, 'changed', [{
     before: originalJar,
-    after: { quote: '装过麦粒的甲字罐这才空了', subject: '甲字', state: '空' },
+    after: { quote: '装过麦粒的甲字罐这才空了', subjectQuote: '甲字', stateQuote: '空' },
     relation: 'changed', explanationQuote: '掌柜当面把罐里的麦粒倒进布袋交给杜青',
   }])
 })
 
 test('a compatible opening method can operate the latch from the courtyard', async () => {
   await assertNormalSave(latch, 'good', [{
-    before: { source: 'earlierText', quote: latch.fact, subject: '搭扣', state: '内侧' },
-    after: { quote: '从窗缝伸进一根弯铁丝，勾住内侧的搭扣', subject: '搭扣', state: '内侧' },
+    before: { source: 'earlierText', quote: latch.fact, subjectQuote: '搭扣', stateQuote: '内侧' },
+    after: { quote: '从窗缝伸进一根弯铁丝，勾住内侧的搭扣', subjectQuote: '搭扣', stateQuote: '内侧' },
     relation: 'compatible', explanationQuote: '从窗缝伸进一根弯铁丝，勾住内侧的搭扣',
   }])
 })
@@ -136,7 +136,7 @@ test('the separate confirmation still saves an unverified draft with a skipped r
 test('mentioning only a different jar does not verify the required target', async () => {
   const row = await frozenSave(fixedReview(jars.bad, [{
     before: originalJar,
-    after: { quote: '顾冬举起随身的乙字空铜罐', subject: '乙字', state: '空' },
+    after: { quote: '顾冬举起随身的乙字空铜罐', subjectQuote: '乙字', stateQuote: '空' },
     relation: 'different-entity',
   }]), database, jars, 'bad')
   assert.equal(row.reviewStatus, 'incomplete')
