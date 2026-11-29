@@ -163,13 +163,17 @@ export const zhTWPromptProvider: PromptProvider = {
   buildMultiStagePrompt({
     stage,
     premise,
+    outline,
     instruction,
     context,
+    partialBlock,
+    activeDirections,
     loreText,
     priorChapterSummary,
     storyLength,
     reviewPreferences,
     supplementalInstruction,
+    lengthRange,
     hasExplicitPunishmentIntent,
     chapterPlanText,
   }) {
@@ -218,6 +222,7 @@ ${allowImmediateDiscipline ? '結合上下文與作者要求自然推進實質�
 
     const sections = [
       loreText ? `[全書世界觀與狀態記憶庫]\n${loreText}` : '',
+      outline,
       chapterPlanText?.trim() ? `[本章專屬計畫]\n${chapterPlanText.trim()}` : '',
       priorChapterSummary ? `[上一章前情提要]\n${priorChapterSummary}` : '',
       `[世界觀與角色設定]\n${premise}`,
@@ -225,6 +230,9 @@ ${allowImmediateDiscipline ? '結合上下文與作者要求自然推進實質�
       `[作者特定要求]\n${instruction}`,
       context ? `[已生成的前序情節]\n${context}\n\n請順滑續寫，不要重複已生成的內容。` : '',
       stageInstruction,
+      lengthRange ? `本階段目標新增篇幅（可按作者要求調整）：${lengthRange} 字。` : '',
+      partialBlock?.trim(),
+      activeDirections,
       supplementalInstruction?.trim()
         ? `【本次續寫／本階段必須嚴格執行的核心指令——最高優先級】\n${supplementalInstruction.trim()}\n上述指令優先於前序階段設定與預設節奏參考；如存在衝突，無條件按本指令執行。`
         : '',

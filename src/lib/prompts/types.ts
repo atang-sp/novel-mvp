@@ -45,11 +45,15 @@ export interface PromptProvider {
     premise: string;
     instruction: string;
     context?: string;
+    partialBlock?: string;
+    activeDirections?: string;
     loreText?: string;
     priorChapterSummary?: string;
+    outline?: string;
     storyLength?: 'long' | 'short';
     reviewPreferences?: string;
     supplementalInstruction?: string;
+    lengthRange?: string;
     hasExplicitPunishmentIntent?: boolean;
     chapterPlanText?: string;
   }): string;

@@ -28,6 +28,31 @@ export function recentOutline(outline: string | null | undefined, maxChars = 400
   return nextChapter >= 0 ? tail.slice(nextChapter + 1) : tail
 }
 
+export function authorOutline(settings: Record<string, unknown>, legacyOutline?: string | null): string {
+  if (typeof settings.authorOutline === 'string') return settings.authorOutline.trim()
+  // Older editors and the recap worker shared the same field. The chapter
+  // heading alone cannot tell which lines were written by the author.
+  return legacyOutline?.trim() || ''
+}
+
+export function writingOutline(settings: Record<string, unknown>, outline?: string | null): string {
+  if (typeof settings.authorOutline !== 'string') {
+    const legacy = authorOutline(settings, outline)
+    const context = legacy.length <= 50000 ? legacy : `${legacy.slice(0, 46000)}\n…\n${recentOutline(legacy)}`
+    return context ? `[既有大纲与章节记录]\n${context}` : ''
+  }
+  const author = settings.authorOutline.trim()
+  const savedThrough = typeof settings.authorOutlineSavedThrough === 'number' ? settings.authorOutlineSavedThrough : 0
+  const recaps = recentOutline(outline?.split('\n').filter(line => {
+    const heading = /^第(\d+)章：/.exec(line)
+    return heading && Number(heading[1]) > savedThrough
+  }).join('\n'))
+  return [
+    author ? `[作者长期大纲]\n${author}` : '',
+    recaps ? `[近期章节摘要]\n${recaps}` : '',
+  ].filter(Boolean).join('\n\n')
+}
+
 export function appendChapterOutline(outline: string | null | undefined, chapter: number, facts: string[]): string {
   const summary = facts.join('；').trim() || '本章已完成连续性检查'
   return `${outline ? `${outline.trimEnd()}\n` : ''}第${chapter}章：${summary}`

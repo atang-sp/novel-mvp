@@ -51,6 +51,7 @@ const migrations = [
 const reviewMigration = '20261129000000_bind_chapter_instruction_reviews.sql'
 const splitMigration = '20261130000000_split_chapter_draft.sql'
 const refreshPlanMigration = '20261201000000_refresh_chapter_plan_and_settings.sql'
+const authorOutlineMigration = '20261202000000_author_outline_and_optional_default_arc.sql'
 ;(async () => {
   const pg = await PGlite.create({ extensions: { pgcrypto, pgtap } })
   try {
@@ -101,7 +102,9 @@ const refreshPlanMigration = '20261201000000_refresh_chapter_plan_and_settings.s
     }
     await apply(reviewMigration)
     await apply(splitMigration)
-    console.log(`APPLIED ${migrations.length + 2} migrations in ephemeral PostgreSQL`)
+    await apply(refreshPlanMigration)
+    await apply(authorOutlineMigration)
+    console.log(`APPLIED ${migrations.length + 4} migrations in ephemeral PostgreSQL`)
     const memorySchedule = (await pg.query("select jobname,schedule,command from cron.job where jobname like 'memory-worker-%'")).rows
     assert.deepEqual(memorySchedule, [{ jobname: 'memory-worker-every-minute', schedule: '* * * * *', command: 'select public.invoke_memory_worker();' }])
     // Reapplying the scheduling migration must not create duplicate invocations.
@@ -194,6 +197,16 @@ const refreshPlanMigration = '20261201000000_refresh_chapter_plan_and_settings.s
     await pg.query('update public.stories set settings=$2::jsonb,last_memory_sequence=5 where id=$1',
       [advancedStory, JSON.stringify({ creationMode: 'advanced', serialState: { ...advancedState, lastReviewedChapter: 5 } })])
     await publishAdvanced()
+    await pg.query("update public.stories set long_term_outline='第5章：自动回顾。' where id=$1", [advancedStory])
+    const authored = (await pg.query('select * from public.update_story_author_outline($1,null,$2)',
+      [advancedStory, '第6章：作者规划的方向。'])).rows[0]
+    assert.equal(authored.author_outline, '第6章：作者规划的方向。')
+    const outlineRow = (await pg.query(`select long_term_outline, settings->>'authorOutline' as author_outline,
+      settings->>'authorOutlineSavedThrough' as through from public.stories where id=$1`, [advancedStory])).rows[0]
+    assert.deepEqual(outlineRow, {
+      long_term_outline: '第5章：自动回顾。', author_outline: '第6章：作者规划的方向。', through: '5',
+    })
+    console.log('RUNTIME saving an author outline leaves the memory recap intact')
     const splitStory = crypto.randomUUID()
     const splitChapter = crypto.randomUUID()
     const nextDraft = crypto.randomUUID()

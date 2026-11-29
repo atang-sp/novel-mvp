@@ -60,6 +60,10 @@ test('ordinary chapter generation injects pinned lore with only pronouns in the 
     '@/utils/supabase/server': { createClient: async () => supabase },
     '@/lib/supabase-admin': { getSupabaseAdmin: () => ({ rpc: async () => ({ data: 'claimed', error: null }) }) },
     '@/lib/ai-provider': { getAiModel: async () => ({ model: {}, provider: 'test' }) },
+    '@/lib/chapter-planning': {
+      checkChapterPlanLimit: async () => ({ ok: true }),
+      ensureChapterPlan: async () => ({ ok: true, state: serialState }),
+    },
     '@/lib/prompts': { getPromptProvider: () => ({ formatChapterSegment: (seq, _title, content) => `[Ch ${seq}] ${content}`, formatLoreCard: name => name,
       getVariantInstruction: () => '', getSystemPrompt: () => '', buildGenerationPrompt: ({ loreText, priorText }) => `${loreText}\n${priorText}` }) },
     '@/lib/chapter-stream': { chapterStreamResponse: () => new Response('ok') },

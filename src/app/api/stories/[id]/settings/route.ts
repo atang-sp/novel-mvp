@@ -1,4 +1,5 @@
 import { createClient } from '@/utils/supabase/server'
+import { authorOutline } from '@/lib/memory-context'
 import { z } from 'zod'
 
 const settingsUpdate = z.object({
@@ -21,11 +22,11 @@ export async function GET(_request: Request, { params }: RouteContext) {
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return Response.json({ error: 'UNAUTHORIZED' }, { status: 401 })
   const { id } = await params
-  const { data, error } = await supabase.from('stories').select('premise, long_term_outline, review_preferences, review_preferences_version')
+  const { data, error } = await supabase.from('stories').select('premise, long_term_outline, settings, review_preferences, review_preferences_version')
     .eq('id', id).eq('user_id', user.id).single()
   if (error || !data) return Response.json({ error: 'STORY_NOT_FOUND' }, { status: 404 })
   return Response.json({
-    premise: data.premise || '', outline: data.long_term_outline || '',
+    premise: data.premise || '', outline: authorOutline(data.settings || {}, data.long_term_outline),
     reviewPreferences: data.review_preferences, reviewPreferencesVersion: data.review_preferences_version,
   }, privateResponse)
 }
@@ -69,15 +70,15 @@ export async function PATCH(request: Request, { params }: RouteContext) {
   }
 
   const owned = await supabase.from('stories')
-    .select('id, premise, long_term_outline')
+    .select('id, premise, long_term_outline, settings')
     .eq('id', id).eq('user_id', user.id).maybeSingle()
   if (owned.error) return Response.json({ error: 'STORY_SETTINGS_UNAVAILABLE' }, { status: 503 })
   if (!owned.data) return Response.json({ error: 'STORY_NOT_FOUND' }, { status: 404 })
 
   let updatedPremise = premise ?? (owned.data.premise || '')
-  let updatedOutline = outline ?? (owned.data.long_term_outline || '')
+  let updatedOutline = outline ?? authorOutline(owned.data.settings || {}, owned.data.long_term_outline)
 
-  const rpcResult = await supabase.rpc('update_story_premise_and_outline', {
+  const rpcResult = await supabase.rpc('update_story_author_outline', {
     p_story_id: id,
     p_premise: premise ?? null,
     p_outline: outline ?? null,
@@ -86,11 +87,11 @@ export async function PATCH(request: Request, { params }: RouteContext) {
     if (rpcResult.error.code === '42883' && premise !== undefined && outline === undefined) {
       const fallback = await supabase.from('stories').update({ premise })
         .eq('id', id).eq('user_id', user.id)
-        .select('premise, long_term_outline').maybeSingle()
+        .select('premise, long_term_outline, settings').maybeSingle()
       if (fallback.error) return Response.json({ error: 'STORY_SETTINGS_UNAVAILABLE' }, { status: 503 })
       if (!fallback.data) return Response.json({ error: 'STORY_NOT_FOUND' }, { status: 404 })
       updatedPremise = fallback.data.premise || ''
-      updatedOutline = fallback.data.long_term_outline || ''
+      updatedOutline = authorOutline(fallback.data.settings || {}, fallback.data.long_term_outline)
     } else {
       return Response.json({ error: 'STORY_SETTINGS_UNAVAILABLE' }, { status: 503 })
     }
@@ -98,8 +99,7 @@ export async function PATCH(request: Request, { params }: RouteContext) {
     const row = Array.isArray(rpcResult.data) ? rpcResult.data[0] : rpcResult.data
     if (row && typeof row === 'object') {
       if ('premise' in row && typeof row.premise === 'string') updatedPremise = row.premise
-      if ('long_term_outline' in row && typeof row.long_term_outline === 'string') updatedOutline = row.long_term_outline
-      else if ('outline' in row && typeof row.outline === 'string') updatedOutline = row.outline
+      if ('author_outline' in row && typeof row.author_outline === 'string') updatedOutline = row.author_outline
     }
   }
 

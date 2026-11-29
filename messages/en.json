@@ -562,6 +562,7 @@
     "stop": "Stop",
     "saving": "Saving…",
     "continuationDirections": "Directions for this continuation (optional)",
+    "continuationThroughEnd": "Apply this direction through the end of the chapter",
     "stageContinuationDirections": "Stage continuation instruction (optional, overrides stage defaults)",
     "stageInstructionPlaceholder": "Leave blank to continue the stage goal, or enter directions to redirect from here…",
     "continuationPlaceholder": "Leaving this blank keeps active goals; specify any new direction, scene shift, or requirement here…",

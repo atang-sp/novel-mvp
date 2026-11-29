@@ -6,12 +6,12 @@ import { createClient } from '@/utils/supabase/server'
 import { getSupabaseAdmin } from '@/lib/supabase-admin'
 import { getAiModel } from '@/lib/ai-provider'
 import { CRITIC_CHAPTER_PROMPT, calibrateLiteraryScores, checkNeedsRevision, missingPlanEvidenceIssues, reviewParagraphs, validateCriticChapter, type ReviewSources } from '@/lib/eval-judge'
-import { inspectChapter, parseJsonObject, serialPromptState, advancedSerialPromptState, SerialStateSchema, type ContinuityIssue, type SerialState } from '@/lib/serial-continuity'
+import { hasRequiredLocalArc, inspectChapter, parseJsonObject, serialPromptState, advancedSerialPromptState, SerialStateSchema, type ContinuityIssue, type SerialState } from '@/lib/serial-continuity'
 import { acquireAiRequestGuard } from '@/lib/ai-request-guard'
 import { acquireAiSlot, AiThrottleTimeoutError } from '@/lib/ai-throttle'
 import { hasEarlierParagraph } from '@/lib/paragraph-summary'
 import { activeLorePrompt } from '@/lib/lore-activation'
-import { serialMemoryCards } from '@/lib/memory-context'
+import { serialMemoryCards, writingOutline } from '@/lib/memory-context'
 import { chapterEnding } from '@/lib/chapter-handoff'
 import { refineParagraphSpan } from '@/lib/refine-patch'
 import { PARAGRAPH_REVIEW_PROMPT, paragraphReplacement, validateParagraphReview } from '@/lib/paragraph-review'
@@ -181,10 +181,11 @@ export async function POST(request: Request) {
   let revisionOriginal = parsed.data.revisionOriginal || ''
   let reviewingSavedText = false
   let suggestionContext = ''
+  let longTermDirection = ''
   let relevantLore = '无'
   if (parsed.data.storyId && parsed.data.sequence) {
     // Read the version before all dependent context reads; issuance checks it again.
-    const loadStory = () => supabase.from('stories').select('premise, settings, last_memory_sequence, review_context_version, review_preferences, review_preferences_version')
+    const loadStory = () => supabase.from('stories').select('premise, settings, last_memory_sequence, review_context_version, review_preferences, review_preferences_version, long_term_outline')
       .eq('id', parsed.data.storyId).eq('user_id', user.id).maybeSingle()
     let storyResult = await loadStory()
     const { splitFromChapterId } = instructionInput.instruction_state ?? {}
@@ -220,9 +221,9 @@ export async function POST(request: Request) {
         .select('name, aliases, category, content, entity_state, pinned, archived').eq('story_id', parsed.data.storyId),
     ])
     const settings = story.settings || {}
+    longTermDirection = writingOutline(settings, parsed.data.replacementSegmentId ? undefined : story.long_term_outline)
     const authorInstruction = advancedStoryInstruction(story.settings || {}, story.premise || '')
     advanced = authorInstruction !== undefined
-    savedPremise = authorInstruction ?? (story.premise || '')
     if (!parsed.data.locale) {
       const savedLocale = (story.settings as Record<string, unknown>)?.language
       if (savedLocale === 'zh' || savedLocale === 'zh-TW' || savedLocale === 'en' || savedLocale === 'ja') outputLocale = savedLocale
@@ -282,6 +283,7 @@ export async function POST(request: Request) {
       return Response.json({ error: code }, { status: code === 'INVALID_PROMPT_HISTORY' ? 422 : 503 })
     }
     savedChapterInstruction = effective.sources.find(source => source.kind === 'chapter')?.text || ''
+    savedPremise = effective.sources.find(source => source.kind === 'premise')?.text || ''
     const stateResult = SerialStateSchema.safeParse(rawState)
     const { data: prior, error: priorError } = priorResult
     priorChapterExcerpt = chapterEnding(prior?.[0]?.content)
@@ -336,7 +338,7 @@ export async function POST(request: Request) {
     }
     if (loreError) return savePreflight ? preflightFailure('CONTINUITY_CONTEXT_PENDING')
       : Response.json({ error: 'LORE_CONTEXT_PENDING' }, { status: 503 })
-    relevantLore = activeLorePrompt(reviewLore, [rawText, paragraph?.replacement, savedChapterInstruction, parsed.data.instruction].filter(Boolean).join('\n'), card =>
+    relevantLore = activeLorePrompt(reviewLore, [rawText, paragraph?.replacement, savedChapterInstruction, manualRevisionInstruction].filter(Boolean).join('\n'), card =>
       `${card.name}（${card.category}）：${card.content}${card.entity_state ? `\n当前状态：${JSON.stringify(card.entity_state)}` : ''}`, 4000)
   }
   if (revisionOriginal && parsed.data.revisionSelection && !revisionOriginal.includes(parsed.data.revisionSelection)) {
@@ -362,9 +364,14 @@ export async function POST(request: Request) {
   }
 
   try {
-    const plan = serialState && (advanced || chapterPlan)
+    const reviewInstruction = instructionInput.instruction_state?.chapterGoalCleared
+      ? manualRevisionInstruction || ''
+      : parsed.data.instruction || ''
+    const ignoreOldPlan = instructionInput.instruction_state?.planRefreshPending
+    if (ignoreOldPlan) chapterPlan = undefined
+    const plan = serialState && (advanced || chapterPlan || ignoreOldPlan)
       ? advanced ? advancedSerialPromptState(serialState, parsed.data.sequence!, 4000)
-        : serialPromptState(serialState, parsed.data.sequence!, 4000)
+        : serialPromptState(ignoreOldPlan ? { ...serialState, chapterPlans: [] } : serialState, parsed.data.sequence!, 4000)
       : undefined
     const extractRequirements = (sources: typeof effective.sources) => sources.length === 0 ? Promise.resolve([]) : extractAuthorRequirements(getSupabaseAdmin(), sources, async missing => {
       const remaining = Math.min(60000, reviewDeadline - Date.now() - MIN_GENERATION_MS)
@@ -407,7 +414,7 @@ export async function POST(request: Request) {
     const reviewSources: ReviewSources = {
       premise: [savedPremise],
       chapterInstruction: effective.sources.filter(source => ['chapter', 'opening', 'continuation'].includes(source.kind)).map(source => source.text),
-      instruction: [parsed.data.instruction || ''],
+      instruction: [reviewInstruction],
       revisionInstruction: [...effective.sources.filter(source => source.kind === 'revision').map(source => source.text), revisionSuggestion?.revisionInstruction || ''],
       lore: [relevantLore],
       priorChapter: [priorChapterExcerpt],
@@ -443,7 +450,7 @@ export async function POST(request: Request) {
         const before = rawText.slice(targetSpan.start, targetSpan.end)
         const precedingText = rawText.slice(Math.max(0, targetSpan.start - 2500), targetSpan.start)
         const followingText = rawText.slice(targetSpan.end, targetSpan.end + 2500)
-        const chapterInstruction = savedChapterInstruction || parsed.data.instruction || ''
+        const chapterInstruction = savedChapterInstruction || reviewInstruction
         modelCalls++
         const response = streamText({
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -517,8 +524,9 @@ ${savedPremise || '无'}
 
 [本章创作指令]
 ${savedChapterInstruction || '无单独指令'}
+${longTermDirection ? `\n${longTermDirection}\n` : ''}
 
-${manualRevisionInstruction ? `[本次修订要求（详细核查见正文后方）]\n${manualRevisionInstruction}\n\n` : `[用户本次明确指令]\n${parsed.data.instruction || '无单独指令'}\n\n`}[作品质检偏好]
+${manualRevisionInstruction ? `[本次修订要求（详细核查见正文后方）]\n${manualRevisionInstruction}\n\n` : `[用户本次明确指令]\n${reviewInstruction || '无单独指令'}\n\n`}[作品质检偏好]
 ${reviewPreferences || '无'}
 
 ${revisionContext}[相关设定卡]
@@ -696,7 +704,7 @@ ${chapterPlan ? `
     if (serialState && parsed.data.sequence) {
       const due = serialState.promises.filter(item => !item.resolvedBy && item.dueChapter <= parsed.data.sequence!)
       for (const item of due) if (!evidence.resolvedPromises.some(paid => paid.id === item.id && !!paid.quote && rawText.includes(paid.quote))) continuityIssues.push({ code: 'OVERDUE_PROMISE', detail: item.description, evidence: item.evidence.quote, blocking: true })
-      if (!advanced && parsed.data.sequence >= serialState.localArc.dueChapter && !serialState.localArc.resolvedBy &&
+      if (!advanced && hasRequiredLocalArc(serialState) && parsed.data.sequence >= serialState.localArc.dueChapter && !serialState.localArc.resolvedBy &&
         (!evidence.localArcPayoffQuote || !rawText.includes(evidence.localArcPayoffQuote))) continuityIssues.push({ code: 'LOCAL_ARC_OPEN', detail: serialState.localArc.goal, blocking: true })
     }
     const requirementReviewComplete = evalResult.requirementFindings.every(item => item.status !== 'unverified')

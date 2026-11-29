@@ -7,6 +7,7 @@ import { SerialStateSchema } from '@/lib/serial-continuity'
 import { queueLegacyContinuityRebuild } from './actions'
 import { getTranslations } from 'next-intl/server'
 import { listChapterDirectory } from '@/lib/chapter-pages'
+import { authorOutline } from '@/lib/memory-context'
 
 export default async function StoryReaderPage({
   params,
@@ -91,7 +92,7 @@ export default async function StoryReaderPage({
         initialLatestSequence={latestSequence}
         initialCloudDraft={cloudDraft || null}
         premise={story.premise || ''}
-        initialOutline={story.long_term_outline || ''}
+        initialOutline={authorOutline(story.settings || {}, story.long_term_outline)}
         initialChapterPlan={initialChapterPlan}
         initialReviewPreferencesVersion={story.review_preferences_version}
         initialChapter={Number(query.chapter) || undefined}

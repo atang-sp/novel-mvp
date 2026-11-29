@@ -164,10 +164,12 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
     const firstChapterInstruction = '用第三人称写，最后一句保留“灯灭了。”'
     await page.goto(`http://127.0.0.1:${server.address().port}/?manual`)
     await page.locator('#chapter-instruction').fill(firstChapterInstruction)
+    await page.locator('select').filter({ has: page.locator('option[value=short]') }).selectOption('short')
     await page.getByRole('button', { name: '开始第一章（三阶段）', exact: true }).click()
     await page.getByText('已完成 1/3 阶段；当前为第 2 阶段。').waitFor({ timeout: 10000 })
     await page.getByRole('alert').filter({ hasText: '阶段连接中断' }).waitFor({ timeout: 10000 })
     assert.equal(requests.length, 2)
+    assert.equal(requests[0].length, 'short')
     assert.equal(requests[1].context, '铺垫。\n\n')
     assert.equal(await page.locator('article').innerText().then(text => text.includes('对峙前半')), true)
     await page.locator('article .prose p').nth(1).scrollIntoViewIfNeeded()
@@ -187,9 +189,14 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
     assert.equal(draftBeforeRetry.prompt, firstChapterInstruction)
     assert.equal(draftBeforeRetry.instruction_state.stage.number, 2)
     assert.deepEqual(draftBeforeRetry.prompt_request_ids, requests.slice(0, 2).map(item => item.requestId))
+    const throughEnd = '从现在直到本章结束都不要引入新角色。'
+    await page.locator('#chapter-instruction').fill(throughEnd)
+    assert.equal(await page.getByLabel('此要求持续到本章结束').isChecked(), true)
     await page.getByRole('button', { name: '继续当前阶段' }).first().click()
     await page.waitForFunction(() => JSON.parse(localStorage.getItem('cloudDraft') || 'null')?.revision >= 1, null, { timeout: 10000 })
     await page.getByRole('button', { name: /^完成第 \d+ 章$/ }).waitFor({ timeout: 10000 })
+    assert.equal(requests[3].supplementalInstruction, throughEnd)
+    assert.deepEqual(requests[4].instructionState.continuationThroughEnd, [requests[3].requestId])
     await page.waitForFunction(() => JSON.parse(localStorage.getItem('cloudDraft') || 'null')?.content.includes('清算。'), null, { timeout: 10000 })
     await page.waitForFunction(() => {
       const local=JSON.parse(localStorage.getItem('novel-draft:00000000-0000-4000-8000-000000000001') || 'null');
@@ -379,6 +386,32 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
     await continuations.getByText('未经质检通过', { exact: true }).waitFor()
     assert.equal(await continuations.evaluate(() => JSON.parse(localStorage.getItem('savedChapter')).review_status), 'skipped')
     await continuationsContext.close()
+
+    const clearedGoalContext = await browser.newContext()
+    const clearedGoalPage = await clearedGoalContext.newPage()
+    await clearedGoalContext.addInitScript(() => {
+      const key = 'novel-draft:00000000-0000-4000-8000-000000000001'
+      if (!localStorage.getItem(key)) localStorage.setItem(key, JSON.stringify({
+        id: '00000000-0000-4000-8000-000000000079', content: '灯塔的石阶上还留着海水褪去的痕迹。',
+        prompt: '整章写车站。', sequence: 1, cloudRevision: 0, deviceId: 'clear-goal',
+        localDirty: true, prompt_request_ids: ['00000000-0000-4000-8000-000000000080'],
+      }))
+    })
+    await clearedGoalPage.goto(`http://127.0.0.1:${server.address().port}/?manual&advanced`)
+    await clearedGoalPage.getByRole('button', { name: /当前生效约束摘要/ }).click()
+    await clearedGoalPage.getByRole('button', { name: '清除旧章目标', exact: true }).click()
+    await clearedGoalPage.waitForFunction(() => JSON.parse(localStorage.getItem('cloudDraft') || '{}')
+      .instruction_state?.chapterGoalCleared === true)
+    await clearedGoalPage.reload()
+    const beforeClearedReview = reviewRequests
+    await clearedGoalPage.getByRole('button', { name: /^(接着写本章|继续写第 \d+ 章)$/ }).last().click()
+    await clearedGoalPage.waitForFunction(() => /我走进灯塔/.test(document.querySelector('article')?.textContent || ''))
+    await clearedGoalPage.getByText('通过', { exact: true }).last().waitFor()
+    assert.ok(reviewRequests > beforeClearedReview)
+    assert.equal(chapterRequests.at(-1).instructionState.chapterGoalCleared, true)
+    assert.equal(reviewed.at(-1).instruction, undefined)
+    assert.equal(reviewed.at(-1).instructionState.chapterGoalCleared, true)
+    await clearedGoalContext.close()
 
     const seedConflict = () => {
       const localId='00000000-0000-4000-8000-0000000000b1'

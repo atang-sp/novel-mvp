@@ -21,6 +21,7 @@ const {
   formatPinnedLorePrefix,
 } = loadTS('src/lib/lore-activation.ts')
 const { chapterContextWindow } = loadTS('src/lib/chapter-handoff.ts')
+const { authorOutline, writingOutline } = loadTS('src/lib/memory-context.ts')
 const { verifiedPlanOverrides } = loadTS('src/lib/author-requirements.ts')
 const { DEFAULT_GENERATION_TEMPERATURE } = loadTS('src/lib/ai-config.ts')
 
@@ -29,6 +30,18 @@ const draftId = '00000000-0000-4000-8000-000000000010'
 const req1 = '00000000-0000-4000-8000-000000000021'
 const req2 = '00000000-0000-4000-8000-000000000022'
 const req3 = '00000000-0000-4000-8000-000000000023'
+
+test('author outline survives recap growth and a chapter-numbered legacy outline stays visible', () => {
+  const legacy = '第1章：开场只写灯塔。\n第2章：交代寄信人。'
+  assert.equal(authorOutline({}, legacy), legacy)
+  assert.match(writingOutline({}, legacy), /开场只写灯塔/)
+  const outline = '钥匙来源直到最后一卷才公开。'
+  const newerRecaps = Array.from({ length: 32 }, (_, index) => `第${index + 3}章：${'自动摘要。'.repeat(60)}`).join('\n')
+  const context = writingOutline({ authorOutline: outline, authorOutlineSavedThrough: 2 }, legacy + '\n' + newerRecaps)
+  assert.match(context, /钥匙来源直到最后一卷才公开/)
+  assert.match(context, /第34章：/)
+  assert.doesNotMatch(context, /开场只写灯塔/)
+})
 
 test('P0: new chapter prompt orders chronological prior chapters and avoids blank recent chapter on Ch 2', async () => {
   const captured = []
@@ -82,7 +95,7 @@ test('P0: new chapter prompt orders chronological prior chapters and avoids blan
     rpc: async () => ({ data: [{ request_status: 'reserved' }], error: null }),
   }
   const admin = {
-    rpc: async () => ({ data: 'claimed', error: null }),
+    rpc: async name => ({ data: name === 'check_rate_limit' ? true : 'claimed', error: null }),
     from: () => ({
       select: () => ({
         eq: () => ({
@@ -101,6 +114,14 @@ test('P0: new chapter prompt orders chronological prior chapters and avoids blan
     '@/lib/supabase-admin': { getSupabaseAdmin: () => admin },
     '@/lib/ai-provider': { getAiModel: async () => ({ model: {}, provider: 'test', modelName: 'test-model' }) },
     '@/lib/prompts': realPrompts,
+    '@/lib/chapter-planning': {
+      checkChapterPlanLimit: async () => ({ ok: true }),
+      ensureChapterPlan: async input => {
+        assert.equal(input.refresh, true)
+        assert.match(input.directions, /林野推开 archive 的木门/)
+        return { ok: true, state }
+      },
+    },
     '@/lib/record-generation-prompt': {
       recordGenerationPrompt: async () => true,
       finalizeGenerationPromptScope: async () => true,
@@ -349,6 +370,13 @@ test('P1: Stage route injects supplementalInstruction & review_preferences, and 
   const realPrompts = loadTS('src/lib/prompts/index.ts')
   const stageRoute = loadTS('src/app/api/generate/stage/route.ts', {
     '@/lib/prompts': realPrompts,
+    '@/lib/chapter-planning': {
+      checkChapterPlanLimit: async () => ({ ok: true }),
+      ensureChapterPlan: async input => {
+        if (input.refresh) assert.ok(input.existingProse)
+        return { ok: true, state: stageState }
+      },
+    },
     '@/utils/supabase/server': {
       createClient: async () => ({
         auth: { getUser: async () => ({ data: { user: { id: 'owner' } }, error: null }) },
@@ -383,7 +411,10 @@ test('P1: Stage route injects supplementalInstruction & review_preferences, and 
                   eq: () => ({
                     eq: () => ({
                       in: async () => ({
-                        data: [{ request_id: req1, mode: 'stage', author_instruction: '旧指令', chapter_instruction: '旧指令', supplemental_instruction: '', is_default: false, history_incomplete: false, scope_start: 0 }],
+                        data: [
+                          { request_id: req1, mode: 'stage', author_instruction: '旧指令', chapter_instruction: '旧指令', supplemental_instruction: '', is_default: false, history_incomplete: false, scope_start: 0 },
+                          { request_id: req2, mode: 'stage_continuation', supplemental_instruction: '从现在直到本章结束都不要引入新角色。', history_incomplete: false },
+                        ],
                         error: null,
                       }),
                     }),
@@ -433,6 +464,27 @@ test('P1: Stage route injects supplementalInstruction & review_preferences, and 
   assert.ok(stageCaptured[1].prompt.includes('本阶段不要写脱裤挨打，改为正面谈判'))
   assert.ok(stageCaptured[1].prompt.includes('第一阶段偏重对话交锋，不要提前惩罚'))
   assert.ok(!stageCaptured[1].prompt.includes('强迫其在本阶段褪去下身衣物并露臀待罚'))
+
+
+  const stageThreeContext = '第一阶段正文。第二阶段已经完成。'
+  const nextStage = await stageRoute.POST(new Request('http://localhost/api/generate/stage', {
+    method: 'POST',
+    body: JSON.stringify({
+      requestId: req3, previousRequestId: req1, storyId, draftId, stage: 3, context: stageThreeContext, length: 'short',
+      instruction: '旧指令', promptRequestIds: [req1, req2],
+      instructionState: {
+        chapterGoalCleared: true, continuationThroughEnd: [req2],
+        ranges: { [req2]: { start: 8, end: stageThreeContext.length } },
+      },
+    }),
+  }))
+  assert.equal(nextStage.status, 200)
+  await nextStage.text()
+  const nextPrompt = stageCaptured.at(-1)
+  assert.match(nextPrompt.prompt, /从现在直到本章结束都不要引入新角色/)
+  assert.doesNotMatch(nextPrompt.prompt, /旧指令/)
+  assert.match(nextPrompt.prompt, /本阶段目标新增篇幅/)
+  assert.ok(nextPrompt.maxOutputTokens < 8192)
 
   // Now check /api/refine receives review_preferences + merged chapter/continuation instructions when draft.prompt === ''
   const refineCaptured = []
@@ -620,7 +672,7 @@ test('P1/P2: chapter-plan GET/DELETE and settings GET/PATCH premise & outline ro
         rpc: async (name, args) => {
           rpcUpdates.push({ name, args })
           return {
-            data: [{ status: 'updated', premise: '新版设定', long_term_outline: '新版大纲', review_preferences: '偏好', review_preferences_version: 2 }],
+            data: [{ status: 'updated', premise: '新版设定', author_outline: '新版大纲', review_preferences: '偏好', review_preferences_version: 2 }],
             error: null,
           }
         },
@@ -638,7 +690,7 @@ test('P1/P2: chapter-plan GET/DELETE and settings GET/PATCH premise & outline ro
     body: JSON.stringify({ premise: '新版设定', outline: '新版大纲' }),
   }), { params: Promise.resolve({ id: storyId }) })
   assert.equal(patchMeta.status, 200)
-  assert.equal(rpcUpdates[0].name, 'update_story_premise_and_outline')
+  assert.equal(rpcUpdates[0].name, 'update_story_author_outline')
   assert.equal((await patchMeta.json()).premise, '新版设定')
 })
 

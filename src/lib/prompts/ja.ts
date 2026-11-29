@@ -162,13 +162,17 @@ export const jaPromptProvider: PromptProvider = {
   buildMultiStagePrompt({
     stage,
     premise,
+    outline,
     instruction,
     context,
+    partialBlock,
+    activeDirections,
     loreText,
     priorChapterSummary,
     storyLength,
     reviewPreferences,
     supplementalInstruction,
+    lengthRange,
     hasExplicitPunishmentIntent,
     chapterPlanText,
   }) {
@@ -217,6 +221,7 @@ export const jaPromptProvider: PromptProvider = {
 
     const sections = [
       loreText ? `[全巻の世界観と状態記憶ライブラリ]\n${loreText}` : '',
+      outline,
       chapterPlanText?.trim() ? `[本章の専用計画]\n${chapterPlanText.trim()}` : '',
       priorChapterSummary ? `[前章のあらすじ]\n${priorChapterSummary}` : '',
       `[世界観とキャラクター設定]\n${premise}`,
@@ -224,6 +229,9 @@ export const jaPromptProvider: PromptProvider = {
       `[著者の特定要求]\n${instruction}`,
       context ? `[すでに生成された前段のプロット]\n${context}\n\n上記の前段のプロットを踏まえ、スムーズに続きを書いてください。すでに生成された内容は繰り返さないでください。` : '',
       stageInstruction,
+      lengthRange ? `この段階で追加する本文の目安（著者の指定を優先）：${lengthRange}字。` : '',
+      partialBlock?.trim(),
+      activeDirections,
       supplementalInstruction?.trim()
         ? `【今回の続筆／本段階で厳守すべき核心指示——最優先事項】\n${supplementalInstruction.trim()}\n上記の指示は前段階の設定やデフォルトのペース参考より優先されます。矛盾する場合は無条件で本指示に従ってください。`
         : '',

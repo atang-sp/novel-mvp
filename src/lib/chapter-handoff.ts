@@ -113,7 +113,7 @@ function clipToBudget(text: string, budget: number): string {
   return `${text.slice(0, end).trimEnd()}…`
 }
 
-function summarizePrefix(prefix: string, maxChars: number): string {
+function summarizePrefix(prefix: string, maxChars: number, focusWords: string[]): string {
   if (maxChars <= 0 || !prefix) return ''
   if (prefix.length <= maxChars) return prefix
 
@@ -121,9 +121,16 @@ function summarizePrefix(prefix: string, maxChars: number): string {
   if (paragraphs.length === 0) return ''
 
   const targetSamples = Math.min(paragraphs.length, Math.max(4, Math.floor(maxChars / 90)))
-  const indexSet = new Set<number>([0])
+  const relevance = (text: string) => {
+    const normalized = text.toLocaleLowerCase()
+    return focusWords.reduce((score, word) => score + (normalized.includes(word) ? word.length : 0), 0)
+  }
+  const relevant = focusWords.length ? paragraphs.map((text, index) => ({ index, score: relevance(text) }))
+    .filter(item => item.score > 0).sort((left, right) => right.score - left.score || right.index - left.index)
+    .slice(0, 2).map(item => item.index) : []
+  const indexSet = new Set<number>([0, ...relevant])
   if (paragraphs.length > 1) {
-    for (let k = 0; k < targetSamples; k++) {
+    for (let k = 0; k < targetSamples && indexSet.size < targetSamples; k++) {
       indexSet.add(Math.round((k * (paragraphs.length - 1)) / Math.max(1, targetSamples - 1)))
     }
   }
@@ -149,10 +156,15 @@ function summarizePrefix(prefix: string, maxChars: number): string {
     const sentences = splitParagraphSentences(paragraphs[pIdx])
     if (sentences.length === 0) continue
 
-    const candidates: string[] = [sentences[0]]
-    if (pIdx === 0 && sentences[1]) candidates.push(sentences[1])
-    const keySecond = sentences.slice(1).find(s => DIALOGUE_PATTERN.test(s) || TURNING_POINT_PATTERN.test(s))
-    if (keySecond && !candidates.includes(keySecond)) candidates.push(keySecond)
+    const focusedSentence = relevant.includes(pIdx)
+      ? sentences.reduce((best, sentence) => relevance(sentence) > relevance(best) ? sentence : best, '')
+      : ''
+    const candidates: string[] = focusedSentence ? [focusedSentence] : [sentences[0]]
+    if (!focusedSentence) {
+      if (pIdx === 0 && sentences[1]) candidates.push(sentences[1])
+      const keySecond = sentences.slice(1).find(s => DIALOGUE_PATTERN.test(s) || TURNING_POINT_PATTERN.test(s))
+      if (keySecond && !candidates.includes(keySecond)) candidates.push(keySecond)
+    }
 
     let paragraphOut = ''
     for (const sentence of candidates) {
@@ -189,7 +201,7 @@ const CONTEXT_LABELS: Record<string, { summary: string; tail: string }> = {
 
 export function chapterContextWindow(
   content: string | undefined,
-  options?: { tailChars?: number; prefixSummaryChars?: number; locale?: string },
+  options?: { tailChars?: number; prefixSummaryChars?: number; locale?: string; focusText?: string },
 ): string {
   if (!content?.trim()) return ''
   const trimmed = content.trim()
@@ -197,7 +209,7 @@ export function chapterContextWindow(
 
   const tailChars = Math.max(100, options?.tailChars ?? DEFAULT_TAIL_CHARS)
   const prefixSummaryChars = Math.max(0, options?.prefixSummaryChars ?? DEFAULT_PREFIX_SUMMARY_CHARS)
-  const locale = options?.locale ?? 'zh'
+  const locale = options?.locale && Object.hasOwn(CONTEXT_LABELS, options.locale) ? options.locale : 'zh'
 
   const boundedDefaults = tailChars >= 3000 && tailChars <= 4000
   const minTail = boundedDefaults ? Math.max(3000, tailChars - SPLIT_TOLERANCE) : Math.max(1, tailChars - SPLIT_TOLERANCE)
@@ -212,7 +224,12 @@ export function chapterContextWindow(
 
   const prefix = trimmed.slice(0, splitIdx).trim()
   const tail = trimmed.slice(splitIdx).trim()
-  const prefixSummary = summarizePrefix(prefix, prefixSummaryChars)
+  const focusWords = options?.focusText?.trim()
+    ? [...new Set(Array.from(new Intl.Segmenter(locale, { granularity: 'word' }).segment(options.focusText.slice(0, 8000)),
+      part => part.isWordLike ? part.segment.toLocaleLowerCase() : '').filter(word => word.length >= 2))]
+      .sort((left, right) => right.length - left.length).slice(0, 24)
+    : []
+  const prefixSummary = summarizePrefix(prefix, prefixSummaryChars, focusWords)
   if (!prefixSummary) return tail
 
   const labels = CONTEXT_LABELS[locale] || CONTEXT_LABELS.zh

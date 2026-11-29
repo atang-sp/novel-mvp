@@ -57,7 +57,7 @@ export async function resolveChapterInstructions(client: ReturnType<typeof getSu
     : first?.is_default ? '' : first?.chapter_instruction ?? first?.author_instruction
   // A chapter instruction supplied for this version is authoritative. Legacy
   // default boilerplate and old stage markers are recovered through snapshots.
-  const chapter = first?.is_default && legacyBase === first.author_instruction ? ''
+  const chapter = input.instruction_state?.chapterGoalCleared || first?.is_default && legacyBase === first.author_instruction ? ''
     : legacyBase || firstAuthor || (firstStage && !sources.some(source => source.kind === 'opening') && first.author_instruction !== input.premise ? first.author_instruction : '')
   add(chapterDirection('preferences', 'preferences', input.preferences))
   add(chapterDirection('chapter', 'chapter', chapter))
@@ -65,8 +65,13 @@ export async function resolveChapterInstructions(client: ReturnType<typeof getSu
   const scoped = (range?: { start: number; end: number } | null) =>
     range && range.start < range.end && range.end <= input.content.length ? range : null
   for (const snapshot of prompts) {
-    add(chapterDirection(snapshot.request_id, 'continuation', snapshot.supplemental_instruction,
-      scoped(input.instruction_state?.ranges?.[snapshot.request_id])))
+    const id = snapshot.request_id
+    const throughEnd = input.instruction_state?.continuationThroughEnd?.includes(id)
+    const activeAtBreakpoint = throughEnd || input.instruction_state?.unfinishedContinuation === id
+    const range = scoped(input.instruction_state?.ranges?.[id])
+    const source = chapterDirection(id, 'continuation', snapshot.supplemental_instruction,
+      throughEnd && range ? { ...range, end: input.content.length } : range)
+    if (source) sources.push({ ...source, ...(activeAtBreakpoint && { activeAtBreakpoint }) })
   }
   const extra = legacySupplements.filter(text => !prompts.some(snapshot => snapshot.supplemental_instruction === text))
   extra.forEach((text, index) => add(chapterDirection(`legacy:${index}`, 'continuation', text, null)))
