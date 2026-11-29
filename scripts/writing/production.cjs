@@ -1,0 +1,101 @@
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const path = require('node:path')
+const { randomUUID } = require('node:crypto')
+const { execFileSync, spawnSync } = require('node:child_process')
+const { chromium } = require('playwright')
+const { applicationCommit, cleanApplication, artifactDir, baseline, revision, sourceHash, writeJson } = require('./artifacts.cjs')
+const { api, instrument, premise, runScenario } = require('./scenario.cjs')
+
+const origin = 'https://novel-mvp.vercel.app'
+const repo = 'repos/atang-sp/novel-mvp'
+const output = artifactDir(`production/${new Date().toISOString().replace(/[:.]/g, '-')}`)
+const evidence = { baseline, toolCommit: revision('HEAD'), applicationCommit: applicationCommit(), sourceHash: sourceHash(true), origin, trace: [] }
+
+function deployment() {
+  const query = (endpoint, ...args) => JSON.parse(execFileSync('gh', ['api', endpoint, ...args], {
+    encoding: 'utf8', timeout: 20000, stdio: ['ignore', 'pipe', 'pipe'],
+  }))
+  const recent = query(`${repo}/deployments`, '--method', 'GET', '-f', 'environment=Production', '-F', 'per_page=10')
+  for (const item of recent) {
+    const [status] = query(`${repo}/deployments/${item.id}/statuses`)
+    if (status?.state === 'success') return { id: item.id, commit: item.sha, url: status.environment_url }
+  }
+  throw new Error('The production deployment SHA could not be verified')
+}
+
+async function run() {
+  evidence.step = 'verify-deployment'
+  evidence.deployment = deployment()
+  assert.equal(evidence.deployment.commit, evidence.applicationCommit,
+    'Set WRITING_APPLICATION_DIR to a checkout of the current production application commit')
+  assert(cleanApplication(), 'Production replay requires unmodified application sources')
+  const statePath = process.env.WRITING_PROD_STORAGE_STATE
+  const email = process.env.WRITING_PROD_ACCOUNT_EMAIL
+  evidence.step = 'dedicated-login'
+  if (!statePath || !email) {
+    evidence.status = 'blocked'
+    evidence.code = 'DEDICATED_PRODUCTION_LOGIN_REQUIRED'
+    throw new Error('Set WRITING_PROD_STORAGE_STATE and WRITING_PROD_ACCOUNT_EMAIL for the dedicated production account')
+  }
+  const { cookies } = JSON.parse(fs.readFileSync(statePath, 'utf8'))
+  assert(Array.isArray(cookies) && cookies.length, 'The dedicated browser state contains no cookies')
+  const host = new URL(origin).hostname
+  const sessionCookies = cookies.filter(cookie =>
+    cookie.domain.replace(/^\./, '') === host && /^sb-.*-auth-token(?:\.\d+)?$/.test(cookie.name))
+  assert(sessionCookies.length, 'No matching production authentication cookies in the provided state')
+  const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH })
+  try {
+    const fresh = async (auth = true) => {
+      const context = await browser.newContext({ baseURL: origin,
+        storageState: { cookies: auth ? sessionCookies : [], origins: [] }, locale: 'zh-CN' })
+      const page = await context.newPage()
+      if (auth) await instrument(page, evidence.trace)
+      return { page, close: () => context.close() }
+    }
+    const setup = await fresh()
+    try {
+      await setup.page.goto('/zh/account', { waitUntil: 'domcontentloaded' })
+      assert(new URL(setup.page.url()).pathname.endsWith('/account'), 'The dedicated production session is not authenticated')
+      await setup.page.getByText(email, { exact: true }).waitFor({ timeout: 15000 })
+      // Carry only this account's updated auth cookies if Supabase refreshed the session.
+      sessionCookies.splice(0, sessionCookies.length, ...(await setup.page.context().cookies(origin))
+        .filter(cookie => /^sb-.*-auth-token(?:\.\d+)?$/.test(cookie.name)))
+      const library = await api(setup.page, '/api/stories')
+      assert(Number(library.credits) >= 7, 'Dedicated account needs at least 7 generation credits')
+      evidence.step = 'create-private-synthetic-story'
+      const id = randomUUID()
+      const response = await setup.page.request.post('/api/stories', { data: {
+        storyId: id, language: 'zh', creationMode: 'tag', title: `创作验收 · 渡口交接 · ${id.slice(0, 8)}`,
+        notes: premise, storyLength: 'short', adult_terms: '2026-09-21',
+      } })
+      const created = await response.json()
+      assert(response.ok() && created.id === id, `Synthetic story creation failed (HTTP ${response.status()})`)
+      evidence.storyId = id
+      const anonymous = await fresh(false)
+      try {
+        const unauth = await anonymous.page.request.get(`/api/share/${id}/chapters`)
+        assert([401, 403, 404].includes(unauth.status()), 'The synthetic story is addressable through the public chapters API')
+      } finally { await anonymous.close() }
+    } finally { await setup.close() }
+
+    await runScenario({ origin, storyId: evidence.storyId, fresh, trace: evidence.trace, evidence })
+    assert.deepEqual(deployment(), evidence.deployment, 'The production deployment changed during the run')
+    evidence.status = 'passed'
+  } finally { await browser.close() }
+}
+
+run().catch(error => {
+  evidence.status ||= 'failed'
+  // Playwright errors can include the configured email from a locator.
+  evidence.error = String(error.message).split(process.env.WRITING_PROD_ACCOUNT_EMAIL || '\0').join('[dedicated account]')
+  const fixture = spawnSync(process.execPath, [path.join(__dirname, 'browser-fixture.cjs')], { stdio: 'inherit', timeout: 360000 })
+  evidence.fallback = { environment: 'isolated', exitCode: fixture.status,
+    evidence: path.resolve(output, '../../', evidence.applicationCommit === baseline
+      ? 'fixture/evidence.json' : `fixture-${evidence.applicationCommit.slice(0, 7)}/evidence.json`) }
+  process.exitCode = 1
+}).finally(() => {
+  writeJson(path.join(output, 'evidence.json'), evidence)
+  console.log(JSON.stringify({ status: evidence.status, step: evidence.step, code: evidence.code, error: evidence.error,
+    fallback: evidence.fallback, evidence: path.join(output, 'evidence.json') }, null, 2))
+})

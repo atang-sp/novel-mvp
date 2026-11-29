@@ -21,7 +21,10 @@
     "typecheck:mobile": "tsc --noEmit -p mobile/tsconfig.json",
     "build:apk": "bash scripts/build_android_apk.sh",
     "build:apk:install": "bash scripts/build_android_apk.sh --install",
-    "eval:strict": "npx -y tsx scripts/eval_strict.ts"
+    "eval:strict": "npx -y tsx scripts/eval_strict.ts",
+    "test:writing:prod": "node scripts/writing/production.cjs",
+    "test:writing:ab": "node scripts/writing/ab.cjs",
+    "test:writing:fixture": "node scripts/writing/browser-fixture.cjs"
   },
   "dependencies": {
     "@ai-sdk/google": "^3.0.130",
