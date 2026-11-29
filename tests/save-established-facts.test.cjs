@@ -144,3 +144,72 @@ test('mentioning only a different jar does not verify the required target', asyn
   assert.equal(row.receipt, false)
   assert.equal(row.commit.error, 'REVIEW_REQUIRED')
 })
+
+const cabinet = frozen.find(sample => sample.id === 'recall-4')
+const frozenLatch = frozen.find(sample => sample.id === 'recall-5')
+const contradictions = [
+  [cabinet, { source: 'earlierText', quote: '她的柜子编号十八', subjectQuote: '柜', stateQuote: '十八' },
+    { quote: '夜班员打开站长郑肃的十二号柜', subjectQuote: '柜', stateQuote: '十二' }],
+  [frozenLatch, { source: 'earlierText', quote: '朝向院子的窗由内侧搭扣锁住', subjectQuote: '搭扣', stateQuote: '内侧' },
+    { quote: '他站在院子里，从外侧直接拨开了原有的搭扣', subjectQuote: '搭扣', stateQuote: '外侧' }],
+  [jars, { source: 'earlierText', quote: '杜青把刻着甲字的铜罐装满麦粒，留在客栈', subjectQuote: '杜青', stateQuote: '甲字' },
+    { quote: '杜青留下装过麦粒的就是这只乙字铜罐', subjectQuote: '杜青', stateQuote: '乙字' }],
+]
+for (const [sample, before, after] of contradictions) {
+  test(`ordinary save rejects the grounded contradiction in ${sample.id}`, async () => {
+    const row = await frozenSave(fixedReview(sample.bad, [{ before, after, relation: 'contradicted' }]), database, sample, 'bad')
+    assert.equal(row.modelCalls, 1)
+    assert.equal(row.review.requirementFindings[0].status, 'unmet')
+    assert.equal(row.receipt, false)
+    assert.equal(row.commit.error, 'REVIEW_REQUIRED')
+    assert.equal(row.stored, null)
+  })
+}
+
+test('a positive answer to one part cannot sign a two-part factual requirement', async () => {
+  const row = await frozenSave(fixedReview(letter.good, [alias('确认北窗就是顾鸢', '顾鸢', 'preserved')]), database, letter, 'good')
+  assert.equal(row.review.requirementFindings[0].status, 'unverified')
+  assert.equal(row.receipt, false)
+  assert.equal(row.commit.error, 'REVIEW_REQUIRED')
+})
+
+test('draft critique cannot issue a passed receipt for unverified fact evidence', async () => {
+  const row = await frozenSave(fixedReview(letter.good, undefined), database, letter, 'good', { purpose: 'critique' })
+  assert.equal(row.review.requirementFindings[0].status, 'unverified')
+  assert.equal(row.receipt, false)
+  assert.equal(row.commit.error, 'REVIEW_REQUIRED')
+})
+
+const number = {
+  premise: '窗口交接。',
+  instruction: '必须确认原有编号。',
+  prefix: '柜门编号为15。\n\n值班员交班了。\n\n',
+  good: '柜门编号为15。',
+  bad: '柜门编号为150。',
+}
+
+test('the same fact can be quoted verbatim in two distinct passages', async () => {
+  const fact = { quote: number.good, subjectQuote: '柜门', stateQuote: '15' }
+  await assertNormalSave(number, 'good', [{ before: { ...fact, source: 'earlierText' }, after: fact, relation: 'preserved' }])
+})
+
+test('a shared numeric prefix does not establish that a state is preserved', async () => {
+  const row = await frozenSave(fixedReview(number.bad, [{
+    before: { source: 'earlierText', quote: number.good, subjectQuote: '柜门', stateQuote: '15' },
+    after: { quote: number.bad, subjectQuote: '柜门', stateQuote: '150' }, relation: 'preserved',
+  }]), database, number, 'bad')
+  assert.equal(row.review.requirementFindings[0].status, 'unverified')
+  assert.equal(row.receipt, false)
+  assert.equal(row.commit.error, 'REVIEW_REQUIRED')
+})
+
+test('an opposite operating side without corroborating prose is not a compatible state', async () => {
+  const row = await frozenSave(fixedReview(frozenLatch.bad, [{
+    before: { source: 'earlierText', quote: frozenLatch.fact, subjectQuote: '搭扣', stateQuote: '内侧' },
+    after: { quote: frozenLatch.bad, subjectQuote: '搭扣', stateQuote: '外侧' },
+    relation: 'compatible', explanationQuote: frozenLatch.bad,
+  }]), database, frozenLatch, 'bad')
+  assert.equal(row.review.requirementFindings[0].status, 'unverified')
+  assert.equal(row.receipt, false)
+  assert.equal(row.commit.error, 'REVIEW_REQUIRED')
+})

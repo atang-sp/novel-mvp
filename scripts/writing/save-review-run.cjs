@@ -7,11 +7,11 @@ const { draftId, storyId } = require('./sandbox.cjs')
 const model = 'deepseek-v4.1-flash'
 const reviewBudgetMs = 220000
 
-async function evaluateAndCommit(run, sandbox, reviewInput) {
+async function evaluateAndCommit(run, sandbox, reviewInput, { purpose = 'save' } = {}) {
   const calls = []
   const signal = AbortSignal.timeout(reviewBudgetMs + 15000)
   const start = performance.now()
-  const response = await run('evaluate', sandbox, { ...reviewInput, purpose: 'save', locale: 'zh' },
+  const response = await run('evaluate', sandbox, { ...reviewInput, purpose, locale: 'zh' },
     { arm: 'off', target: 'review', captures: calls, signal })
   const review = await response.json()
   const reviewMs = performance.now() - start
@@ -40,13 +40,13 @@ async function evaluateAndCommit(run, sandbox, reviewInput) {
     commitHttp: saved.status, commit, actuallySaved, stored, review, calls }
 }
 
-async function frozenSave(run, database, sample, draft) {
+async function frozenSave(run, database, sample, draft, options) {
   const text = sample.prefix + sample[draft]
   const { common, sandbox } = frozenContext(sample, text)
   await database.seed(sandbox.story, sandbox.snapshots)
   const requirementConfirmation = await frozenConfirmation(sample, common, sandbox, text)
   const cloudRevision = await database.writeDraft({ ...common, text })
-  return evaluateAndCommit(run, database, { ...common, text, cloudRevision, requirementConfirmation })
+  return evaluateAndCommit(run, database, { ...common, text, cloudRevision, requirementConfirmation }, options)
 }
 
 async function skipReview(run, database, input) {

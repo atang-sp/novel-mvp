@@ -12,11 +12,11 @@ export function requiredFactChecks({ check, quote }: Requirement) {
 }
 
 export const ESTABLISHED_FACT_REVIEW_PROMPT = `普通保存逐项核查带 factCount 的要求并覆盖指定的属性数量；其他依赖既定事实的要求也照此核查。先找前文设定，再找适用范围内回答它的句子，逐个对象和属性比对。仅填了人物、颜色或编号，不能判为 met。前文的值不能代替范围内的回答。
-在该条 requirementFindings 内返回 factChecks。每条 factChecks 只比对一个属性。before.quote 和 after.quote 复制一处连续原文。subjectQuote 和 stateQuote 是各自 quote 中逐字摘出的短词（人名、物件名、颜色、编号、位置或短动作），不是概括。不要在这四个短字段里加入分析。相同的主体和值在前后用同一个最短逐字词，不要交换字段方向或加修饰词。“冬雾是沈洄登记的假名”与“沈洄就是冬雾”的主体都用“冬雾”，值都用“沈洄”。“柜子编号为三”与“三号柜”两边都用主体“柜”、值“三”。“用蓝蜡封信”与“蓝色的封蜡”两边都用主体“蜡”、值“蓝”。
+在该条 requirementFindings 内返回 factChecks。每条 factChecks 只比对一个属性。before.quote 和 after.quote 复制一处连续原文。使用“里面”“他的”等回指时，把紧邻的对象名称连同状态一起摘录，保证同一摘录包含两个短字段。subjectQuote 和 stateQuote 是各自 quote 中逐字摘出的短词（人名、物件名、颜色、编号、位置或短动作），不是概括。不要在这四个短字段里加入分析。相同的主体和值在前后用同一个最短逐字词，不要交换字段方向或加修饰词。“冬雾是沈洄登记的假名”与“沈洄就是冬雾”的主体都用“冬雾”，值都用“沈洄”。“柜子编号为三”与“三号柜”两边都用主体“柜”、值“三”。“用蓝蜡封信”与“蓝色的封蜡”两边都用主体“蜡”、值“蓝”。
 格式示例（仅说明格式，实际内容从当前作品取）：
 {"before":{"source":"earlierText","quote":"通行证在叶榕手里","subjectQuote":"通行证","stateQuote":"叶榕"},"after":{"quote":"通行证一直由程竹保管","subjectQuote":"通行证","stateQuote":"程竹"},"relation":"contradicted"}
 before.source 可用 earlierText（本章适用范围之前的段落）、priorChapter（上一章结尾）、serialFacts（故事档案）、premise（原始设定）、lore（设定卡）。
-relation 可用 preserved（同一对象同一值）、contradicted（同一对象互斥状态或动作）、changed（正文交代了变化）、different-entity（原文明确区分两个对象）、compatible（操作方式与原状态相容）。changed、compatible 或通过别称间接定位同一对象时，再用 explanationQuote 逐字复制适用正文中解释变更、操作或指代的语句。不能假设正文没写的操作。人物说法被正文说明有误时，核查实际状态。另一对象可以共存；要求识别或操作原对象时，提到新对象并未落实要求。存在冲突用 unmet。原文不足以判断用 unverified。一条检查的 after.quote 可直接作为该要求的 evidence。`
+relation 可用 preserved（同一对象同一值）、contradicted（同一对象互斥状态或动作）、changed（正文交代了变化）、different-entity（原文明确区分两个对象）、compatible（操作方式与原状态相容）。changed、compatible 或通过别称间接定位同一对象时，再用 explanationQuote 逐字复制适用正文中解释变更、操作或指代的语句。compatible 的原状态须仍成立。若正文写的是操作人所在的位置，不能用它代替部件的位置；仅说“直接打开”不能作为从另外一侧触及原部件的依据。不能假设正文没写的操作。人物说法被正文说明有误时，核查实际状态。另一对象可以共存；要求识别或操作原对象时，提到新对象并未落实要求。存在冲突用 unmet。原文不足以判断用 unverified。一条检查的 after.quote 可直接作为该要求的 evidence。`
 
 const quote = z.string().min(1).max(600).refine(value => value.trim() === value && !!value)
 const excerpt = z.object({ quote, subjectQuote: quote, stateQuote: quote })
@@ -67,6 +67,10 @@ export function verifyFactChecks(
     if (!linked) return false
     if (relation === 'preserved') return equal(before.stateQuote, after.stateQuote)
     if (relation === 'contradicted') return !equal(before.stateQuote, after.stateQuote)
+    // Compatibility keeps the established state. The access method alone
+    // cannot justify a different state attributed to the very same object.
+    if (relation === 'compatible') return explained &&
+      (equal(before.stateQuote, after.stateQuote) || explanationQuote.includes(before.stateQuote))
     return explained
   })
   const targetChecks = checks.filter(check => check.relation !== 'different-entity')
