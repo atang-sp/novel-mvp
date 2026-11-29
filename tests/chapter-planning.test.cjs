@@ -87,11 +87,10 @@ test('a concurrent plan write is accepted after the atomic RPC reports a stale s
   assert.deepEqual(result.state.chapterPlans.at(-1), winningPlan)
 })
 
-test('plan generation retries when every-frequency theme directive is not covered in beats', async () => {
+test('legacy inferred themes do not override the author’s current plan direction', async () => {
   const state = defaultSerialState('我因为犯错被管教。', '训诫与管教的故事')
   state.themeDirectives = [{ id: 'discipline-scene', description: '每章须包含训诫情节', frequency: 'every' }]
   const noSPPlan = { objective: 'investigate documents', beats: ['review the ledger', 'compare signatures'], requiredPayoffs: [] }
-  const withSPPlan = { objective: 'investigate and face punishment', beats: ['review the ledger', '因隐瞒证据受到惩罚'], requiredPayoffs: [] }
   let attempt = 0
   const calls = []
   const admin = {
@@ -103,17 +102,19 @@ test('plan generation retries when every-frequency theme directive is not covere
   const module = loadTS('src/lib/chapter-planning.ts', {
     ai: { generateText: async (opts) => {
       attempt++
-      return { text: JSON.stringify(attempt === 1 ? noSPPlan : withSPPlan), finishReason: 'stop', usage: {} }
+      assert.match(opts.prompt, /本章只核对文件/)
+      assert.doesNotMatch(opts.prompt, /每章须包含训诫情节/)
+      return { text: JSON.stringify(noSPPlan), finishReason: 'stop', usage: {} }
     } },
     '@/lib/ai-provider': { getAiModel: async () => ({ model: {}, provider: 'test', modelName: 'test' }) },
   })
   const result = await module.ensureChapterPlan({
     admin, storyId: 'story-1', userId: 'user-1', sequence: 6,
-    premise: '训诫与管教的故事', settings: { serialState: state }, recentSegments: [],
+    premise: '训诫与管教的故事', directions: '本章只核对文件。', settings: { serialState: state }, recentSegments: [],
   })
-  assert.equal(attempt, 2)
+  assert.equal(attempt, 1)
   assert.equal(result.ok, true)
-  assert.ok(result.state.chapterPlans.at(-1).beats.some(b => b.includes('惩')))
+  assert.deepEqual(result.state.chapterPlans.at(-1).beats, noSPPlan.beats)
 })
 
 test('plan generation accepts first attempt when theme directive is covered', async () => {

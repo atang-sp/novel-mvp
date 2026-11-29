@@ -101,6 +101,11 @@ export function partitionChapter(content: string, sequence: number, offset: numb
     requestIds: requestIds.filter(id => !state?.ranges?.[id] || Object.hasOwn(ranges, id)),
     state: {
       ...(state?.splitFromChapterId && { splitFromChapterId: state.splitFromChapterId }),
+      ...(state?.chapterGoalCleared && { chapterGoalCleared: true }),
+      ...(state?.planRefreshPending && { planRefreshPending: true }),
+      ...(state?.continuationThroughEnd?.some(id => Object.hasOwn(ranges, id)) && {
+        continuationThroughEnd: state.continuationThroughEnd.filter(id => Object.hasOwn(ranges, id)),
+      }),
       ...(Object.keys(ranges).length && { ranges }), ...(revisions?.length && { revisions }),
     } satisfies InstructionState,
   }

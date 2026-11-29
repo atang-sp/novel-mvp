@@ -562,6 +562,7 @@
     "stop": "停止",
     "saving": "保存中…",
     "continuationDirections": "今回の続きへの指示（任意）",
+    "continuationThroughEnd": "この指示を章末まで適用",
     "stageContinuationDirections": "この段階の追加指示（任意・段階デフォルトより優先）",
     "stageInstructionPlaceholder": "空欄のまま元の目標で続けるか、ここからの転換・追加指示を入力…",
     "continuationPlaceholder": "空欄は追加指示がないことだけを意味します。場面転換や新しい指示があればここに記入してください…",

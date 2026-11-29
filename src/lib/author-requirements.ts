@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
-import { type InstructionSource } from '@/lib/chapter-instructions'
+import { requestsChapterPlanChange, type InstructionSource } from '@/lib/chapter-instructions'
 import { reviewParagraphs } from '@/lib/eval-judge'
 import type { getSupabaseAdmin } from '@/lib/supabase-admin'
 
@@ -370,8 +370,13 @@ export function verifiedPlanOverrides(value: unknown, requirements: Requirement[
       ? content
       : content.slice(requirement.source.range!.start, requirement.source.range!.end)
     if (!scopedContent.includes(row.replacementQuote)) return false
-    if (requirement.check && (!('values' in requirement.check) || requirement.check.kind !== 'exclude' ||
-      !requirement.check.values.some(value => row.item.includes(value)))) return false
+    if (requirement.check) {
+      const check = requirement.check
+      if (!('values' in check) || check.position) return false
+      if (check.kind === 'exclude' && !check.values.some(value => row.item.includes(value))) return false
+      if (check.kind === 'include' && (!requestsChapterPlanChange(requirement.source.text) ||
+        !check.values.some(value => row.replacementQuote.includes(value)))) return false
+    }
     const finding = findings.find(item => item.id === row.requirementId && item.status === 'met' && !item.override)
     return !!finding && (!finding.evidence || row.replacementQuote.includes(finding.evidence) || finding.evidence.includes(row.replacementQuote))
   })

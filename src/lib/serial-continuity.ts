@@ -48,7 +48,7 @@ export function serialPromptState(state: SerialState, chapter: number, maxChars 
     protagonist: state.protagonist.slice(0, 200),
     // User-authorized skips advance the cursor, but are not extracted facts.
     memorySkippedChapters: state.memorySkippedChapters || [],
-    localArc: { ...state.localArc, goal: state.localArc.goal.slice(0, 500) },
+    localArc: hasRequiredLocalArc(state) ? { ...state.localArc, goal: state.localArc.goal.slice(0, 500) } : undefined,
     chapterPlan: state.chapterPlans.find(item => item.chapter === chapter),
     themeDirectives: state.themeDirectives.map(d => ({ id: d.id, description: d.description, frequency: d.frequency })),
     characters: [] as { id: string; name: string; aliases: string[]; role: string; physicalState?: string; mentalState?: string }[],
@@ -84,7 +84,7 @@ export function isReviewedShareReady(rawState: unknown, lastMemorySequence: numb
   if (rawState == null) return !advanced // Existing public stories predate serial state.
   const parsed = SerialStateSchema.safeParse(rawState)
   return parsed.success && lastChapter > 0 && lastMemorySequence === lastChapter && parsed.data.lastReviewedChapter === lastChapter &&
-    (advanced || lastChapter < parsed.data.localArc.dueChapter || !!parsed.data.localArc.resolvedBy)
+    (advanced || !hasRequiredLocalArc(parsed.data) || lastChapter < parsed.data.localArc.dueChapter || !!parsed.data.localArc.resolvedBy)
 }
 
 // Counts in the extraction prompt are guidance. The model output token limit
@@ -319,6 +319,9 @@ export function themeDirectiveContentKeywords(id: string): string[] {
 }
 
 const defaultArcGoal = '解决开篇的主要冲突，给出可核查的阶段结果'
+export function hasRequiredLocalArc(state: SerialState) {
+  return state.localArc.goal !== defaultArcGoal && state.localArc.goal !== '未指定'
+}
 const defaultChapterPlans = [
   { chapter: 1, objective: '建立主要冲突与明确的短期目标', beats: ['说明人物和事件起因', '让主角作出第一项具体行动'], requiredPayoffs: [] },
   { chapter: 2, objective: '调查并核对关键事实', beats: ['追查第一章留下的证据', '发现阻碍目标的新事实'], requiredPayoffs: [] },
@@ -326,6 +329,14 @@ const defaultChapterPlans = [
   { chapter: 4, objective: '执行方案并承担后果', beats: ['落实第三章的决定', '让行动改变外部局面'], requiredPayoffs: [] },
   { chapter: 5, objective: '兑现开篇的局部目标', beats: ['交代主要冲突的阶段结果', '留下新的后续悬念'], requiredPayoffs: [defaultArcGoal] },
 ]
+
+export function isPresetChapterPlan(plan: SerialState['chapterPlans'][number] | undefined) {
+  if (!plan) return false
+  const preset = defaultChapterPlans.find(item => item.chapter === plan.chapter)
+  return !!preset && preset.objective === plan.objective &&
+    JSON.stringify(preset.beats) === JSON.stringify(plan.beats) &&
+    JSON.stringify(preset.requiredPayoffs) === JSON.stringify(plan.requiredPayoffs)
+}
 
 export function advancedSerialPromptState(state: SerialState, chapter: number, maxChars?: number) {
   const context = serialPromptState(state, chapter, maxChars)
@@ -405,12 +416,7 @@ export function formatChapterPlanForWriting(
   if (state.protagonist && state.protagonist !== '主角') {
     metaLines.push(`主要人物：${state.protagonist.slice(0, 200)}`)
   }
-  if (
-    state.localArc.goal &&
-    state.localArc.goal !== '未指定' &&
-    !state.localArc.resolvedBy &&
-    (state.localArc.goal !== defaultArcGoal || chapter <= state.localArc.dueChapter)
-  ) {
+  if (hasRequiredLocalArc(state) && !state.localArc.resolvedBy) {
     metaLines.push(`阶段目标（第${state.localArc.dueChapter}章前）：${state.localArc.goal.slice(0, 500)}`)
   }
 
@@ -557,7 +563,7 @@ export function mergeSerialState(previous: SerialState, proposed: SerialState, c
     else issues.push({ code: 'UNSUPPORTED_ARC_PAYOFF', detail: previous.localArc.goal, blocking: false })
   }
   for (const item of next.promises) if (!item.resolvedBy && item.dueChapter <= chapter) issues.push({ code: 'OVERDUE_PROMISE', detail: item.description, evidence: item.evidence.quote, blocking: false })
-  if (chapter >= next.localArc.dueChapter && !next.localArc.resolvedBy) issues.push({ code: 'LOCAL_ARC_OPEN', detail: next.localArc.goal, blocking: false })
+  if (hasRequiredLocalArc(next) && chapter >= next.localArc.dueChapter && !next.localArc.resolvedBy) issues.push({ code: 'LOCAL_ARC_OPEN', detail: next.localArc.goal, blocking: false })
   // Theme directives are author-defined and must never be lost during merge.
   if (next.themeDirectives.length === 0 && previous.themeDirectives.length > 0) {
     next.themeDirectives = previous.themeDirectives
@@ -626,7 +632,7 @@ export function auditSerialBook(state: SerialState, chapters: string[]): Continu
     }
   })
   if (state.localArc.resolvedBy) check(state.localArc.resolvedBy, `局部目标：${state.localArc.goal}`)
-  else if (state.localArc.dueChapter <= chapters.length) issues.push({ code: 'LOCAL_ARC_OPEN', detail: state.localArc.goal, blocking: false })
+  else if (hasRequiredLocalArc(state) && state.localArc.dueChapter <= chapters.length) issues.push({ code: 'LOCAL_ARC_OPEN', detail: state.localArc.goal, blocking: false })
   return issues
 }
 

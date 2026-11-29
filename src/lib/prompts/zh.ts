@@ -161,13 +161,17 @@ export const zhPromptProvider: PromptProvider = {
   buildMultiStagePrompt({
     stage,
     premise,
+    outline,
     instruction,
     context,
+    partialBlock,
+    activeDirections,
     loreText,
     priorChapterSummary,
     storyLength,
     reviewPreferences,
     supplementalInstruction,
+    lengthRange,
     hasExplicitPunishmentIntent,
     chapterPlanText,
   }) {
@@ -179,21 +183,18 @@ export const zhPromptProvider: PromptProvider = {
       if (stage === 1) {
         stageInstruction = `【阶段一核心要求：铺垫与张力建立】
 - 目标：精简日常铺垫，快速切入核心冲突；建立人物气场与隐性矛盾，细致刻画悬念、心理动摇或试探。
-- 篇幅：约 1000 字。
 - 节奏参考：${allowImmediateDiscipline ? '作者设定或指令已明确要求推进实质动作或惩戒，请直接顺应剧情写透张力与过程，无需刻意压住冲突。' : '默认先完成高压铺垫与情绪蓄力；若作者特定要求或补充指令明确要求立即展开惩戒，则以作者指令为准。'}
-- 【收束要求】：请在约 1000 字内自然收束本阶段，以完整段落结尾，不可在对话或动作中途断裂。`
+- 【收束要求】：请在指定篇幅内自然收束本阶段，以完整段落结尾，不可在对话或动作中途断裂。`
       } else if (stage === 2) {
         stageInstruction = `【阶段二核心要求：对峙、揭露与防线动摇】
 - 目标：推动矛盾正面碰撞；呈现真相揭露、反抗试探与心理博弈，让压迫感与情绪张力层层递进。
-- 篇幅：约 1000 字。
 - 节奏参考：${allowImmediateDiscipline ? '结合上下文与作者要求自然推进实质对峙或惩戒进程。' : '默认侧重言语和心理交锋及高压压迫感；若作者特定要求或补充指令要求进入实质行动，则以作者指令为准。'}
-- 【收束要求】：请在约 1000 字内自然收束本阶段，以完整段落结尾，不可在对话或动作中途断裂。`
+- 【收束要求】：请在指定篇幅内自然收束本阶段，以完整段落结尾，不可在对话或动作中途断裂。`
       } else {
         stageInstruction = `【阶段三核心要求：高潮落地与情节收束】
 - 目标：释放前两段积累的全部张力，完成本章核心冲突的落地与收束。
-- 篇幅：约 1500 字。
 - 写法要求：若本作题材与作者指令包含管教或身体暴露情节，必须写实写透——直接用自然白话描写（如“脱了裤子光着屁股”“光屁股挨打”），绝不使用委婉书面语，不敷衍略过，也不套用机械“报数/复述规矩”模板；若作者指令侧重非惩罚的情感或剧情解决，则严格按作者设定的方向自然收束。
-- 【收束要求】：请在约 1500 字内自然收束本阶段，以完整段落结尾，不可在动作或对话中途断裂。`
+- 【收束要求】：请在指定篇幅内自然收束本阶段，以完整段落结尾，不可在动作或对话中途断裂。`
       }
     } else {
       const longChapterGuidance = allowImmediateDiscipline
@@ -203,26 +204,24 @@ export const zhPromptProvider: PromptProvider = {
       if (stage === 1) {
         stageInstruction = `【阶段一核心要求：世界观与人物开篇】
 - 目标：建立扎实的场景质感、故事背景与主角处境；自然引出核心矛盾或待解决的问题。
-- 篇幅：约 2000 字。
 - 节奏参考：${longChapterGuidance}
-- 【收束要求】：请在约 2000 字内自然收束本阶段，以完整段落结尾，不可在对话或场景描写中途断裂。`
+- 【收束要求】：请在指定篇幅内自然收束本阶段，以完整段落结尾，不可在对话或场景描写中途断裂。`
       } else if (stage === 2) {
         stageInstruction = `【阶段二核心要求：核心关系与矛盾升级】
 - 目标：展开主要人物之间的互动、规则碰撞或试探交锋，推进局面实质性变化。
-- 篇幅：约 2000 字。
 - 节奏参考：${longChapterGuidance}
-- 【收束要求】：请在约 2000 字内自然收束本阶段，以完整段落结尾，不可在对话或动作中途断裂。`
+- 【收束要求】：请在指定篇幅内自然收束本阶段，以完整段落结尾，不可在对话或动作中途断裂。`
       } else {
         stageInstruction = `【阶段三核心要求：首章收束与伏笔/爆发】
 - 目标：落实首章阶段性推进或冲突落地，确立关键规则或悬念钩子，有力收束第一章。
-- 篇幅：约 2500 字。
 - 节奏参考：${longChapterGuidance}
-- 【收束要求】：请在约 2500 字内自然收束本阶段，以完整段落和有力收尾结束，不可在对话或情节中途断裂。`
+- 【收束要求】：请在指定篇幅内自然收束本阶段，以完整段落和有力收尾结束，不可在对话或情节中途断裂。`
       }
     }
 
     const sections = [
       loreText ? `[全书世界观与状态记忆库]\n${loreText}` : '',
+      outline,
       chapterPlanText?.trim() ? `[本章专属计划]\n${chapterPlanText.trim()}` : '',
       priorChapterSummary ? `[上一章前情提要]\n${priorChapterSummary}` : '',
       `[世界观与角色设定]\n${premise}`,
@@ -230,6 +229,9 @@ export const zhPromptProvider: PromptProvider = {
       `[作者特定要求]\n${instruction}`,
       context ? `[已生成的前序情节]\n${context}\n\n请在以上前序情节的基础上继续顺滑续写，不要重复已生成的内容。` : '',
       stageInstruction,
+      lengthRange ? `本阶段目标新增篇幅（可按作者要求调整）：${lengthRange} 字。` : '',
+      partialBlock?.trim(),
+      activeDirections,
       supplementalInstruction?.trim()
         ? `【本次续写/本阶段必须严格执行的核心指令——最高优先级】\n${supplementalInstruction.trim()}\n上述指令优先于前序阶段设定与默认节奏参考；如存在冲突，无条件按本指令执行。`
         : '',

@@ -34,7 +34,7 @@ function makeRoute(parts, authenticated = true, loreCards = [], serialState = de
     } },
     '@/lib/ai-provider': { getAiModel: async () => ({ model: options.model || {}, modelName: 'stage-fixture-model' }) },
     '@/lib/prompts': { getPromptProvider: () => ({ getSystemPrompt: () => 'system',
-      formatLoreCard: name => `LORE:${name}`, buildMultiStagePrompt: ({ stage, loreText, instruction }) => `stage ${stage} ${loreText} ${instruction}` }) },
+      formatLoreCard: name => `LORE:${name}`, buildMultiStagePrompt: ({ stage, loreText, instruction, activeDirections }) => `stage ${stage} ${loreText} ${instruction} ${activeDirections}` }) },
     ...(!options.model && { ai: { streamText: input => {
       calls.push({ name: 'streamText', args: input })
       return { fullStream: (async function* () { yield* parts })() }

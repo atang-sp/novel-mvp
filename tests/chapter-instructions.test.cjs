@@ -1,7 +1,7 @@
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const loadTS = require('./load-ts.cjs')
-const { relocateInstructionState } = loadTS('src/lib/chapter-instructions.ts')
+const { activeBreakpointDirections, finishContinuation, recordContinuationOutput, relocateInstructionState, storyInstructionSources } = loadTS('src/lib/chapter-instructions.ts')
 const { resolveChapterInstructions } = loadTS('src/lib/resolve-chapter-instructions.ts')
 const { extractAuthorRequirements, verifyRequirementFindings } = loadTS('src/lib/author-requirements.ts')
 const { requirementCache, mockExtraction } = require('./requirement-fixture.cjs')
@@ -15,6 +15,40 @@ test('scope relocation follows known edits and leaves ambiguous repeated prose p
   assert.deepEqual(uncertain.ranges, { [first]: null, [second]: null })
   const exact = relocateInstructionState(source, '雨。雨。', '雨。', { start: 0, end: 2, replacementLength: 0 })
   assert.deepEqual(exact.ranges, { [first]: null, [second]: { start: 0, end: 2 } })
+  const boundary = relocateInstructionState(source, '雨。雪。', '雨。新增雪。', { start: 2, end: 2, replacementLength: 2 })
+  assert.deepEqual(boundary.ranges, { [first]: { start: 0, end: 2 }, [second]: { start: 4, end: 6 } })
+})
+
+test('a paused local direction extends on resume while a chapter-end direction persists after its stream finishes', async () => {
+  const records = [
+    { request_id: first, mode: 'stage', author_instruction: '从车站开始。', chapter_instruction: '从车站开始。', supplemental_instruction: '', is_default: false },
+    { request_id: second, mode: 'stage_continuation', supplemental_instruction: '从现在直到本章结束都不要引入新角色。' },
+  ]
+  const client = { from: () => ({ select() { return this }, eq() { return this }, async in() { return { data: records } } }) }
+  const input = { storyId: first, chapterId: first, sequence: 1, settings: {}, premise: '', prompt: '从车站开始。',
+    content: '早段。中段。末段。', prompt_request_ids: [first, second] }
+  const throughEnd = finishContinuation(recordContinuationOutput({ chapterGoalCleared: true }, { start: 3, end: 6 }, { id: second, throughEnd: true }))
+  const { sources } = await resolveChapterInstructions(client, { ...input, instruction_state: JSON.parse(JSON.stringify(throughEnd)) })
+  assert.equal(sources.some(source => source.kind === 'chapter'), false)
+  assert.deepEqual(sources[0].range, { start: 3, end: 9 })
+  assert.deepEqual(activeBreakpointDirections(sources, { hasProse: true, existingLength: 9, currentRequestId: 'new' }), sources)
+  const replaced = relocateInstructionState({ ...throughEnd, stage: { number: 2, offset: 3 } },
+    input.content, '早段。中段余韵段。', { start: 5, end: 7, replacementLength: 2 })
+  assert.deepEqual(replaced.ranges[second], { start: 3, end: 9 })
+  assert.deepEqual(replaced.stage, { number: 2, offset: 3 })
+  const paused = recordContinuationOutput({}, { start: 3, end: 6 }, { id: second, throughEnd: false })
+  const resumed = recordContinuationOutput(paused, { start: 6, end: 9 })
+  assert.deepEqual(resumed.ranges[second], { start: 3, end: 9 })
+  assert.equal(finishContinuation(resumed).unfinishedContinuation, undefined)
+})
+
+test('a stage-arc supplement survives the first-chapter boundary and legacy preset boilerplate does not', () => {
+  const premise = '请基于以下标签组合，为小说创作第一章：\n世界观。\n[开场要求]\n开场进城。\n\n[当前阶段主线补充]\n第六章起转入海边。'
+  const sources = storyInstructionSources(premise, { opening: '较旧的开场。' }, 6)
+  assert.deepEqual(sources.map(source => source.kind), ['premise'])
+  assert.match(sources[0].text, /第六章起转入海边/)
+  assert.doesNotMatch(sources[0].text, /创作第一章|开场进城/)
+  assert.equal(storyInstructionSources(premise, { opening: '较旧的开场。' }, 1)[1].text.trim(), '开场进城。')
 })
 
 test('snapshot lookup fences chapter identity and keeps old supplemental text pending', async () => {

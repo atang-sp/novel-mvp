@@ -562,6 +562,7 @@
     "stop": "停止",
     "saving": "保存中…",
     "continuationDirections": "本次续写要求（可选）",
+    "continuationThroughEnd": "此要求持续到本章结束",
     "stageContinuationDirections": "当前阶段补充指令（可选，高于旧阶段默认模板）",
     "stageInstructionPlaceholder": "留空按原定阶段目标继续；或输入本次转向/补充要求，将覆盖旧阶段写法…",
     "continuationPlaceholder": "输入框为空仅表示不新增要求；如有新转向、场景切换或必须执行的细节请在此写明…",

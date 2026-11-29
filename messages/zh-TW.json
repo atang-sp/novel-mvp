@@ -562,6 +562,7 @@
     "stop": "停止",
     "saving": "保存中…",
     "continuationDirections": "本次續寫要求（選填）",
+    "continuationThroughEnd": "此要求持續到本章結束",
     "stageContinuationDirections": "目前階段補充指令（選填，高於舊階段預設模板）",
     "stageInstructionPlaceholder": "留空依原定階段目標繼續；或輸入本次轉向／補充要求，將覆蓋舊階段寫法…",
     "continuationPlaceholder": "輸入框為空僅表示不新增要求；如有新轉向、場景切換或必須執行的細節請在此寫明…",

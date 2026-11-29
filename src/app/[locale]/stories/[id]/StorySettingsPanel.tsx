@@ -73,7 +73,7 @@ export default function StorySettingsPanel({ storyId, initialPremise, initialOut
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           premise: nextPremise,
-          outline: nextOutline,
+          outline: nextOutline === settings.outline ? undefined : nextOutline,
         }),
       })
       if (!response.ok) throw new Error('Settings unavailable')

@@ -162,13 +162,17 @@ export const enPromptProvider: PromptProvider = {
   buildMultiStagePrompt({
     stage,
     premise,
+    outline,
     instruction,
     context,
+    partialBlock,
+    activeDirections,
     loreText,
     priorChapterSummary,
     storyLength,
     reviewPreferences,
     supplementalInstruction,
+    lengthRange,
     hasExplicitPunishmentIntent,
     chapterPlanText,
   }) {
@@ -217,6 +221,7 @@ Pacing note: ${longChapterGuidance}
 
     const sections = [
       loreText ? `[Story Worldview & Continuity Lore]\n${loreText}` : '',
+      outline,
       chapterPlanText?.trim() ? `[Chapter Plan]\n${chapterPlanText.trim()}` : '',
       priorChapterSummary ? `[Previous Chapter Summary]\n${priorChapterSummary}` : '',
       `[World & Characters]\n${premise}`,
@@ -224,6 +229,9 @@ Pacing note: ${longChapterGuidance}
       `[Author Request]\n${instruction}`,
       context ? `[Already Generated Preceding Prose]\n${context}\n\nContinue smoothly from the end of this text without repeating existing prose.` : '',
       stageInstruction,
+      lengthRange ? `Target new prose for this stage (unless the author specifies another length): ${lengthRange} characters.` : '',
+      partialBlock?.trim(),
+      activeDirections,
       supplementalInstruction?.trim()
         ? `[Core Directions for This Continuation / Stage — HIGHEST PRIORITY]\n${supplementalInstruction.trim()}\nThese directions override prior stage defaults and pacing guidance whenever they conflict.`
         : '',
