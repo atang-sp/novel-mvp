@@ -100,6 +100,23 @@ async function confirmReview(page, trace, from, predicate) {
     if (checklists.length > checklistCount) {
       const confirm = page.getByRole('button', { name: /^确认(清单|没有硬性要求)并质检$/ })
       if (await confirm.isVisible()) {
+        const { sources } = checklists[checklistCount].result.requirementChecklist
+        const hardQuotes = [
+          '保持钥匙持有者不变。', '本段转向：改为核对潮汐表。',
+          '必须保留钥匙一直在陆遥手里的事实。', '除末句外逐字保留全部原文，钥匙仍在陆遥手里。',
+        ]
+        for (const [index, source] of sources.entries()) {
+          const section = page.locator('#requirement-quote-' + index).locator('xpath=ancestor::section[1]').first()
+          const desired = hardQuotes.filter(quote => source.text.includes(quote))
+          for (const suggestion of source.suggestions.filter(item => !item.required)) {
+            const checkbox = section.getByRole('checkbox', { name: suggestion.quote, exact: true }).first()
+            await checkbox.setChecked(desired.includes(suggestion.quote))
+          }
+          for (const quote of desired.filter(quote => !source.suggestions.some(item => item.quote === quote))) {
+            await section.locator('textarea[name=quote]').fill(quote)
+            await section.getByRole('button', { name: '加入清单' }).click()
+          }
+        }
         await confirm.click()
         checklistCount++
       }
@@ -129,7 +146,7 @@ async function readPromptHistory(page, storyId, draft, saved = false) {
   return details
 }
 
-async function runScenario({ origin, storyId, fresh, trace, evidence, browserTimeout = 120000 }) {
+async function runScenario({ origin, storyId, fresh, trace, evidence, onPage, browserTimeout = 120000 }) {
   const url = `${origin}/zh/stories/${storyId}`
   const draftPath = `/api/stories/${storyId}/draft`
   const chaptersPath = `/api/stories/${storyId}/chapters`
@@ -140,6 +157,7 @@ async function runScenario({ origin, storyId, fresh, trace, evidence, browserTim
   async function open() {
     current = await fresh()
     await current.page.goto(url, { waitUntil: 'domcontentloaded' })
+    onPage?.(current.page)
     return current.page
   }
   let page = await open()
@@ -150,10 +168,23 @@ async function runScenario({ origin, storyId, fresh, trace, evidence, browserTim
     }, 'The expected revision did not reach the cloud draft')
   }
   async function pauseAfter(marker, afterCount) {
-    await page.locator('article .prose').getByText(marker, { exact: false }).first().waitFor({ timeout: browserTimeout })
-    await button(page, '停止').click({ timeout: 5000 })
+    if (!marker) {
+      await page.waitForFunction(({ storyId, afterCount }) => {
+        const draft = JSON.parse(localStorage.getItem('novel-draft:' + storyId) || 'null')
+        return draft?.prompt_request_ids?.length >= afterCount
+      }, { storyId, afterCount }, { timeout: browserTimeout })
+    } else await page.locator('article .prose').getByText(marker, { exact: false }).first().waitFor({ timeout: browserTimeout })
+    const stop = button(page, '停止')
+    if (marker || await stop.isVisible()) {
+      await stop.click({ timeout: 5000 })
+    } else {
+      const interruption = trace.findLast(event => event.type === 'chunk' && event.path === '/api/generate/stage' &&
+        event.chunk.includes('"type":"error"'))
+      assert(interruption, 'The local continuation finished before the test could pause it')
+      evidence.localInterruption = interruption.id
+    }
     await button(page, continueStage).waitFor()
-    return cloud(draft => draft.prompt_request_ids.length >= afterCount && draft.content.includes(marker))
+    return cloud(draft => draft.prompt_request_ids.length >= afterCount && (!marker || draft.content.includes(marker)))
   }
   async function restored(expected) {
     await current.close()
@@ -171,45 +202,61 @@ async function runScenario({ origin, storyId, fresh, trace, evidence, browserTim
     return confirmReview(page, trace, from, row => row.input.purpose === 'save')
   }
   const instruction = () => page.locator('#chapter-instruction')
-  await instruction().fill(opening)
-  await page.getByRole('combobox', { name: '章节篇幅' }).selectOption('short')
-  evidence.step = 'pause'
-  await button(page, '开始第一章（三阶段）').click()
-  const first = await pauseAfter(oldTerm, 1)
-  evidence.firstDraft = first
-  evidence.step = 'restore'
-  await restored(first)
-  evidence.step = 'pause-local-redirection'
-  await instruction().fill(local)
-  await button(page, continueStage).click()
-  const partial = await pauseAfter('潮汐表', 2)
+  let { firstDraft: first, localDraft: partial, stagedDraft: staged } = evidence
+  if (!staged) {
+    await instruction().fill(opening)
+    await page.getByRole('combobox', { name: '章节篇幅' }).selectOption('short')
+    evidence.step = 'pause'
+    await button(page, '开始第一章（三阶段）').click()
+    first = await pauseAfter(oldTerm, 1)
+    evidence.firstDraft = first
+    evidence.step = 'restore'
+    await restored(first)
+    evidence.step = 'pause-local-redirection'
+    await instruction().fill(local)
+    await button(page, continueStage).click()
+    partial = await pauseAfter(null, 2)
+    const localId = partial.prompt_request_ids.at(-1)
+    assert.equal(partial.instruction_state.unfinishedContinuation, localId)
+    assert(partial.instruction_state.ranges[localId].start >= first.content.trimEnd().length)
+    evidence.localDraft = partial
+    await restored(partial)
+    evidence.step = 'resume-local-redirection'
+    await continueToReview(continueStage)
+    staged = await cloud(draft => !draft.instruction_state.stage && draft.prompt_request_ids.length > partial.prompt_request_ids.length)
+    assert(staged.content.startsWith(first.content.trimEnd()))
+    assert(staged.instruction_state.ranges[localId].end > partial.instruction_state.ranges[localId].end, 'Paused local scope must extend upon resume')
+    assert(!staged.instruction_state.unfinishedContinuation)
+    const localRange = staged.instruction_state.ranges[localId]
+    assert(!staged.content.slice(localRange.start, localRange.end).includes(oldTerm))
+    evidence.stagedDraft = staged
+  } else {
+    const expected = evidence.redirectedDraft ?? staged
+    const existing = await cloud(draft => draft.id === expected.id && draft.revision === expected.revision)
+    assert.equal(hash(existing.content), hash(expected.content), 'The production draft advanced after the checkpoint')
+  }
   const localId = partial.prompt_request_ids.at(-1)
-  assert.equal(partial.instruction_state.unfinishedContinuation, localId)
-  assert(partial.instruction_state.ranges[localId].start >= first.content.trimEnd().length)
-  evidence.localDraft = partial
-  await restored(partial)
-  evidence.step = 'resume-local-redirection'
-  await continueToReview(continueStage)
-  const staged = await cloud(draft => !draft.instruction_state.stage && draft.prompt_request_ids.length > partial.prompt_request_ids.length)
-  assert(staged.content.startsWith(first.content.trimEnd()))
-  assert(staged.instruction_state.ranges[localId].end > partial.instruction_state.ranges[localId].end, 'Paused local scope must extend upon resume')
-  assert(!staged.instruction_state.unfinishedContinuation)
   const localRange = staged.instruction_state.ranges[localId]
-  assert(!staged.content.slice(localRange.start, localRange.end).includes(oldTerm))
-  evidence.stagedDraft = staged
+  assert(staged.content.slice(localRange.start, localRange.end).includes('潮汐表'), 'The local redirection never reached the requested table')
 
   evidence.step = 'through-end-redirection'
-  await instruction().fill(through)
-  await page.getByLabel('此要求持续到本章结束').check()
-  await continueToReview(continueChapter)
-  const redirected = await cloud(draft => draft.prompt_request_ids.length === staged.prompt_request_ids.length + 1)
+  let redirected = evidence.redirectedDraft
+  if (!redirected) {
+    await instruction().fill(through, { timeout: 235000 })
+    await page.getByLabel('此要求持续到本章结束').check()
+    await continueToReview(continueChapter)
+    redirected = await cloud(draft => draft.prompt_request_ids.length === staged.prompt_request_ids.length + 1)
+    evidence.redirectedDraft = redirected
+  }
   const throughId = redirected.prompt_request_ids.at(-1)
   assert(redirected.instruction_state.continuationThroughEnd.includes(throughId))
   evidence.step = 'continue-through-end'
   const afterContinuation = await continueToReview(continueChapter)
   const complete = await cloud(draft => draft.prompt_request_ids.length === redirected.prompt_request_ids.length + 1)
   assert(complete.content.trimEnd().endsWith(end), 'Final output missed the exact ending')
-  assert(complete.content.includes(fact))
+  const factFinding = afterContinuation.result.requirementFindings.find(item =>
+    item.source === 'continuation' && item.quote.includes('钥匙一直在陆遥手里'))
+  assert.equal(factFinding?.status, 'met', 'The carried direction failed to preserve the established key holder')
   assert.deepEqual(complete.instruction_state.ranges[localId], localRange)
   assert(complete.instruction_state.continuationThroughEnd.includes(throughId))
   const effectiveThrough = afterContinuation.result.requirementFindings.find(item =>
@@ -296,4 +343,4 @@ async function runScenario({ origin, storyId, fresh, trace, evidence, browserTim
   return evidence
 }
 
-module.exports = { api, end, fact, fixture, instrument, local, near, oldTerm, opening, premise, revision, runScenario, through }
+module.exports = { api, readPromptHistory, end, fact, fixture, instrument, local, near, oldTerm, opening, premise, revision, runScenario, through }

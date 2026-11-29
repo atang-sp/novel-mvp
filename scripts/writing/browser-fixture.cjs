@@ -258,7 +258,10 @@ function verifyCapture(evidence, sandbox) {
   assert(calls('plan').some(row => user(row).includes('[作者当前生效指令]') && user(row).includes(opening)))
   assert(calls('plan').some(row => user(row).includes(local) && user(row).includes('旧章计划仅供参考') && user(row).includes(fixture.start)))
   assert(calls('write').every(row => user(row).includes(through)))
-  assert(calls('extract').flatMap(row => JSON.parse(user(row))).some(source => source.text === through))
+  const extracted = calls('extract').flatMap(row => JSON.parse(user(row)))
+  for (const instruction of [opening, local, through, revision]) {
+    assert(extracted.some(source => source.text === instruction), 'Missing exact requirement extraction source')
+  }
   const localId = localDraft.prompt_request_ids.at(-1)
   const ranges = completeDraft.instruction_state.ranges
   const scopedText = completeDraft.content.slice(ranges[localId].start, ranges[localId].end)
@@ -268,6 +271,8 @@ function verifyCapture(evidence, sandbox) {
   const section = label => JSON.parse(user(finalReview).split(label + '\n')[1].split('\n')[0])
   const active = section('[生效指令原文及适用范围]')
   const scopes = section('[适用范围对应的逐字正文]')
+  assert.equal(active.find(row => row.key === localId)?.text, local)
+  assert.equal(active.find(row => row.key === throughId)?.text, through)
   assert.deepEqual(active.find(row => row.key === localId)?.range, stagedDraft.instruction_state.ranges[localId])
   assert.equal(active.find(row => row.key === throughId)?.range.end, completeDraft.content.trim().length)
   const { start, end: scopeEnd } = active.find(row => row.key === localId).range

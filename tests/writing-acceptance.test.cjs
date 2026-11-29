@@ -17,10 +17,13 @@ test('the frozen corpus has the agreed distribution and opposing prose labels', 
   }
 })
 
-test('three rounds pair the same operations and alternate order at the pair boundary', () => {
+test('three rounds pair the same operations and alternate the starting arm per sample and operation', () => {
   const jobs = schedule(samples, 3)
   assert.equal(jobs.length, (24 * 3 + 4) * 3)
-  jobs.forEach((job, index) => assert.deepEqual(job.arms, index % 2 ? ['low', 'off'] : ['off', 'low']))
+  for (const group of Object.values(Object.groupBy(jobs, job => [job.sample, job.task, job.version].join('/')))) {
+    assert.equal(group[0].arms[0], group[2].arms[0])
+    assert.notEqual(group[0].arms[0], group[1].arms[0])
+  }
   assert.equal(jobs.filter(job => job.task === 'review' && job.version === 'bad').length, 72)
 })
 
@@ -32,4 +35,11 @@ test('adoption requires confirmed, reproducible benefits, unchanged bad outcomes
   assert.equal(decide(rows, 'write').enable, true)
   assert.equal(decide(rows.map((row, i) => i ? row : { ...row, low: { status: 'mode-undetermined' } }), 'write').enable, false)
   assert.equal(decide(rows.map(row => ({ ...row, low: { ...row.low, firstMs: 7 } })), 'write').enable, false)
+})
+
+test('a verbatim final sentence has its own boundary and an explicit ending revision preserves the original', () => {
+  const example = samples.find(sample => sample.id === 'ending-1')
+  assert.equal(checks(example, example.prefix + '她说' + example.checks.end).passed, false)
+  assert.equal(checks(example, example.prefix + '她回头。' + example.checks.end, 'refine').passed, false)
+  assert.equal(checks(example, example.prefix + example.good, 'refine').passed, true)
 })

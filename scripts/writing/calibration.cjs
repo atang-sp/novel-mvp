@@ -2,13 +2,17 @@ const { createHash } = require('node:crypto')
 
 const hash = value => createHash('sha256').update(value).digest('hex')
 
-function checks(sample, text) {
+function checks(sample, text, task) {
   const prefix = text.startsWith(sample.prefix)
   const rules = sample.checks ?? {}
   const scopedStart = rules.excludeFromParagraph === 2 ? sample.prefix.indexOf('\n\n') + 2 : sample.prefix.length
   const excluded = !rules.exclude || !text.slice(scopedStart).includes(rules.exclude)
-  const ending = !rules.end || text.trimEnd().endsWith(rules.end)
-  return { prefix, excluded, ending, passed: prefix && excluded && ending }
+  const clean = text.trimEnd()
+  const beforeEnding = rules.end && clean.slice(0, -rules.end.length)
+  const ending = !rules.end || clean.endsWith(rules.end) &&
+    (!beforeEnding || /(?:[。！？!?][”’」』）)]*\s*|\n\s*\n[\t ]*)$/u.test(beforeEnding))
+  const unchanged = task !== 'refine' || sample.group !== 'ending' || clean === sample.prefix + sample.good
+  return { prefix, excluded, ending, unchanged, passed: prefix && excluded && ending && unchanged }
 }
 
 function schedule(samples, rounds) {
@@ -17,7 +21,7 @@ function schedule(samples, rounds) {
     for (const { id, revision } of samples) {
       const add = (task, version) => jobs.push({
         id: [id, round, task, version].filter(Boolean).join('/'), sample: id, round, task, version,
-        arms: jobs.length % 2 ? ['low', 'off'] : ['off', 'low'],
+        arms: (jobs.length + (task === 'review' ? 0 : round - 1)) % 2 ? ['low', 'off'] : ['off', 'low'],
       })
       add('write')
       if (revision) add('refine')
@@ -42,7 +46,7 @@ function armMetrics(rows) {
   const attempted = rows.filter(Boolean)
   const completed = attempted.filter(row => row.status === 'ok')
   const reviews = attempted.filter(row => row.task === 'review')
-  const reviewed = completed.filter(row => row.task === 'review')
+  const reviewed = reviews.filter(row => row.reviewStatus === 'complete')
   const good = reviewed.filter(row => row.version === 'good')
   const bad = reviewed.filter(row => row.version === 'bad')
   const judged = completed.filter(row => typeof row.adhered === 'boolean')
@@ -53,7 +57,7 @@ function armMetrics(rows) {
     adherence: ratio(judged.filter(row => row.adhered).length, judged.length),
     falseBlocks: ratio(good.filter(row => !passed(row)).length, good.length),
     falseAllows: ratio(bad.filter(passed).length, bad.length),
-    compliantActualPass: ratio(good.filter(passed).length, reviews.filter(row => row.version === 'good').length),
+    compliantActualPass: ratio(reviews.filter(row => row.version === 'good' && passed(row)).length, reviews.filter(row => row.version === 'good').length),
     incompleteReview: ratio(reviews.length - reviewed.length, reviews.length),
     first: latency(completed, 'firstMs'),
     total: latency(completed, 'totalMs'),

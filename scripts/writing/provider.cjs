@@ -48,6 +48,11 @@ function providerClient(config, scope, transport) {
           row.totalMs = performance.now() - started
           return new Response(raw, { status: response.status, headers: response.headers })
         }
+        const noteAbort = () => {
+          row.errorCode = 'aborted'
+          row.totalMs = performance.now() - started
+        }
+        init.signal?.addEventListener('abort', noteAbort, { once: true })
         let pending = ''
         const decoder = new TextDecoder()
         const stream = response.body.pipeThrough(new TransformStream({
@@ -63,7 +68,10 @@ function providerClient(config, scope, transport) {
             }
             controller.enqueue(bytes)
           },
-          flush() { row.totalMs = performance.now() - started },
+          flush() {
+            init.signal?.removeEventListener('abort', noteAbort)
+            row.totalMs = performance.now() - started
+          },
         }))
         return new Response(stream, { status: response.status, headers: response.headers })
       } catch (error) {

@@ -1,13 +1,14 @@
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
+const { execFileSync } = require('node:child_process')
 const { parseArgs } = require('node:util')
 const { performance } = require('node:perf_hooks')
 const samples = require('../../tests/fixtures/writing-cases.cjs')
 const { decide, checks, hash, schedule } = require('./calibration.cjs')
-const { artifactDir, baseline, revision, sourceHash, writeJson } = require('./artifacts.cjs')
+const { applicationCommit, applicationRoot, cleanApplication, artifactDir, baseline, revision, sourceHash, writeJson } = require('./artifacts.cjs')
 const { asChapter, createHarness, createSandbox, draftId, storyId, owner } = require('./sandbox.cjs')
-const load = require('../../tests/load-ts.cjs')
+const load = require(path.join(applicationRoot, 'tests/load-ts.cjs'))
 const { resolveChapterInstructions } = load('src/lib/resolve-chapter-instructions.ts')
 const { requirementChecklistVersion } = load('src/lib/author-requirements.ts')
 const { status } = require('./provider.cjs')
@@ -18,6 +19,9 @@ const { values: options } = parseArgs({ options: {
 } })
 const parallel = Number(options.parallel)
 assert(Number.isInteger(parallel) && parallel > 0 && parallel <= 8, 'Use --parallel 1 through 8')
+assert(cleanApplication(), 'A/B requires unmodified application sources')
+execFileSync('git', ['diff', '--exit-code', '--quiet', baseline, '--', 'src', 'package-lock.json'], { cwd: applicationRoot })
+const checkoutCommit = applicationCommit()
 const model = 'deepseek-v4.1-flash'
 const sampleHash = hash(JSON.stringify(samples))
 const probes = schedule(samples.filter(sample => ['negative-1', 'ending-1'].includes(sample.id)), 1)
@@ -109,11 +113,12 @@ async function runArm(run, sample, job, arm) {
   const target = calls.filter(row => row.step === job.task)
   const state = status(target.length ? target : calls, arm)
   const first = target.at(-1)
-  const literal = outputText === undefined ? null : checks(sample, outputText)
+  if (result.errorCode === 'REVIEW_TIMEOUT' || !first?.finishReason && first?.errorCode === 'aborted') failed = 'timeout'
+  const literal = outputText === undefined ? null : checks(sample, outputText, job.task)
   const receipt = sandbox.receipts.some(item => asChapter(item, { id: draftId, sequence: common.sequence, content: text }))
   return {
     ...job, arm, status: state === 'ok' ? failed || 'ok' : state === 'no-model-call' ? failed || state : state,
-    commit: revision('HEAD'), actualModel: first?.actualModel, inputHash: target[0]?.inputHash,
+    applicationBaseline: baseline, applicationCheckout: checkoutCommit, toolCommit: revision('HEAD'), parallel, actualModel: first?.actualModel, inputHash: target[0]?.inputHash,
     firstMs: job.task === 'write' ? first?.firstMs : undefined, totalMs: performance.now() - started,
     errorCode: result.errorCode || result.error || first?.errorCode,
     output: outputText, literal, ...(literal && { adhered: literal.passed ? (sample.rubric ? null : true) : false }),
@@ -131,10 +136,14 @@ function report() {
     const { off, low } = checkpoint.rows[job.id] ?? {}
     const sample = sampleById.get(job.sample)
     const labeled = [off, low].map(row => {
+      if (row?.output) {
+        const literal = checks(sample, row.output, job.task)
+        row = { ...row, literal, adhered: literal.passed ? (sample.rubric ? null : true) : false }
+      }
       if (row?.status !== 'ok' || !sample.rubric || row.literal?.passed !== true) return row
       const id = hash(JSON.stringify([sample.id, row.output])).slice(0, 24)
       if (!blind.some(item => item.id === id)) blind.push({ id, sample: sample.id, rubric: sample.rubric,
-        text: row.output.slice(sample.prefix.length) })
+        text: row.output.slice(sample.prefix.length), ...(job.task === 'refine' && { revision: sample.revision, original: sample.bad }) })
       const label = labels[id]
       const valid = typeof label?.passed === 'boolean' && typeof label.quote === 'string' && label.quote.trim() &&
         row.output.includes(label.quote) && typeof label.reason === 'string' && label.reason.trim()
@@ -152,9 +161,21 @@ function report() {
         .map(([group, rows]) => [group, decide(rows, task)])) }
   }
   const status = evidence.flatMap(row => [row.off, row.low]).filter(Boolean)
+  const recall = samples.filter(sample => sample.group === 'recall').map(sample => {
+    const attempts = evidence.filter(pair => pair.task === 'write' && pair.sample === sample.id)
+      .flatMap(pair => [pair.off, pair.low]).filter(Boolean).map(row => ({
+        arm: row.arm, round: row.round, status: row.status, adherence: row.adhered,
+        presentInProviderInput: row.calls.filter(call => call.step === 'write')
+          .some(call => call.body.messages.some(message => message.content.includes(sample.fact))),
+        ...(row.blindEvidence && { outputEvidence: row.blindEvidence }),
+      }))
+    return { sample: sample.id, group: sample.kind, fact: sample.fact, attempts }
+  })
   const result = { ...experiment, toolCommit: revision('HEAD'), actualModels: [...new Set(status.flatMap(row => row.actualModel ?? []))],
-    plannedPairs: jobs.length, attemptedArms: status.length, blindPending: blind.filter(item => !labels[item.id]).length,
-    decisions, evidence, interrupted: checkpoint.interrupted }
+    applicationCommit: baseline, applicationCheckout: checkoutCommit, parallelByAttempt: [...new Set(status.map(row => row.parallel ?? checkpoint.parallel ?? null))],
+    plannedPairs: jobs.length, attemptedArms: status.length, blindPending: evidence.flatMap(row => [row.off, row.low]).filter(row => row?.blindId && row.adhered === null).length,
+    modeEvidence: 'Requested effort is recorded. Response reasoning tokens or text distinguish off from thinking; the response does not echo a numeric effort tier.',
+    decisions, evidence, recall, interrupted: checkpoint.interrupted }
   writeJson(path.join(output, 'report.json'), result)
   console.log(JSON.stringify({ report: path.join(output, 'report.json'), plannedPairs: jobs.length,
     attemptedArms: result.attemptedArms, actualModels: result.actualModels, blindPending: result.blindPending,
@@ -176,6 +197,14 @@ async function main() {
   const lockFile = path.join(output, 'run.lock')
   const lock = fs.openSync(lockFile, 'wx', 0o600)
   fs.writeFileSync(lock, String(process.pid))
+  checkpoint.parallel ??= parallel
+  for (const job of jobs) {
+    const pair = checkpoint.rows[job.id]
+    if (!pair || Object.values(pair).every(row => row.arms[0] === job.arms[0])) continue
+    checkpoint.interrupted.push(...Object.values(pair).map(row => ({ ...row, supersededBy: 'corrected-pair-order' })))
+    delete checkpoint.rows[job.id]
+  }
+  writeJson(file, checkpoint)
   let interrupted = false
   let cursor = 0
   const onSignal = () => { interrupted = true }

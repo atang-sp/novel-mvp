@@ -5,7 +5,7 @@ const { randomUUID } = require('node:crypto')
 const { execFileSync, spawnSync } = require('node:child_process')
 const { chromium } = require('playwright')
 const { applicationCommit, cleanApplication, artifactDir, baseline, revision, sourceHash, writeJson } = require('./artifacts.cjs')
-const { api, instrument, premise, runScenario } = require('./scenario.cjs')
+const { api, instrument, premise, readPromptHistory, runScenario, through } = require('./scenario.cjs')
 
 const origin = 'https://novel-mvp.vercel.app'
 const repo = 'repos/atang-sp/novel-mvp'
@@ -30,6 +30,21 @@ async function run() {
   assert.equal(evidence.deployment.commit, evidence.applicationCommit,
     'Set WRITING_APPLICATION_DIR to a checkout of the current production application commit')
   assert(cleanApplication(), 'Production replay requires unmodified application sources')
+  const previousEvidence = process.env.WRITING_PROD_RESUME_EVIDENCE
+  const resume = previousEvidence ? JSON.parse(fs.readFileSync(previousEvidence, 'utf8')) : null
+  if (resume) {
+    assert.equal(resume.applicationCommit, evidence.applicationCommit)
+    assert.equal(resume.step, 'through-end-redirection', 'Resume requires a staged draft checkpoint')
+    assert(resume.privateReadback && resume.storyId && resume.firstDraft && resume.localDraft && resume.stagedDraft)
+    const latest = resume.lastDraft
+    const lastPrompt = resume.lastPromptHistory?.at(-1)
+    const redirectedDraft = latest?.prompt_request_ids.length === resume.stagedDraft.prompt_request_ids.length + 1 &&
+      lastPrompt?.supplemental_instruction === through ? latest : undefined
+    Object.assign(evidence, {
+      storyId: resume.storyId, firstDraft: resume.firstDraft, localDraft: resume.localDraft, stagedDraft: resume.stagedDraft,
+      privateReadback: true, resumedFrom: previousEvidence, trace: resume.trace, redirectedDraft,
+    })
+  }
   const statePath = process.env.WRITING_PROD_STORAGE_STATE
   const email = process.env.WRITING_PROD_ACCOUNT_EMAIL
   evidence.step = 'dedicated-login'
@@ -62,24 +77,46 @@ async function run() {
       sessionCookies.splice(0, sessionCookies.length, ...(await setup.page.context().cookies(origin))
         .filter(cookie => /^sb-.*-auth-token(?:\.\d+)?$/.test(cookie.name)))
       const library = await api(setup.page, '/api/stories')
-      assert(Number(library.credits) >= 7, 'Dedicated account needs at least 7 generation credits')
-      evidence.step = 'create-private-synthetic-story'
-      const id = randomUUID()
-      const response = await setup.page.request.post('/api/stories', { data: {
-        storyId: id, language: 'zh', creationMode: 'tag', title: `创作验收 · 渡口交接 · ${id.slice(0, 8)}`,
-        notes: premise, storyLength: 'short', adult_terms: '2026-09-21',
-      } })
-      const created = await response.json()
-      assert(response.ok() && created.id === id, `Synthetic story creation failed (HTTP ${response.status()})`)
-      evidence.storyId = id
-      const anonymous = await fresh(false)
-      try {
-        const unauth = await anonymous.page.request.get(`/api/share/${id}/chapters`)
-        assert([401, 403, 404].includes(unauth.status()), 'The synthetic story is addressable through the public chapters API')
-      } finally { await anonymous.close() }
+      assert(Number(library.credits) >= (resume ? evidence.redirectedDraft ? 1 : 2 : 7), 'The dedicated account needs more generation credits')
+      if (resume) {
+        const owned = await api(setup.page, '/api/stories/' + evidence.storyId)
+        assert.match(owned.story.title, /^创作验收 · 渡口交接 · /)
+      } else {
+        evidence.step = 'create-private-synthetic-story'
+        const id = randomUUID()
+        const response = await setup.page.request.post('/api/stories', { data: {
+          storyId: id, language: 'zh', creationMode: 'tag', title: `创作验收 · 渡口交接 · ${id.slice(0, 8)}`,
+          notes: premise, storyLength: 'short', adult_terms: '2026-09-21',
+        } })
+        const created = await response.json()
+        assert(response.ok() && created.id === id, `Synthetic story creation failed (HTTP ${response.status()})`)
+        evidence.storyId = id
+        const anonymous = await fresh(false)
+        try {
+          await anonymous.page.context().addCookies([{ name: 'age_confirmed', value: '1', url: origin }])
+          const unauth = await anonymous.page.request.get(`/api/share/${id}/chapters`)
+          assert.equal(unauth.status(), 404)
+          assert.equal((await unauth.json()).error, 'NOT_FOUND')
+          evidence.privateReadback = true
+        } finally { await anonymous.close() }
+      }
     } finally { await setup.close() }
 
-    await runScenario({ origin, storyId: evidence.storyId, fresh, trace: evidence.trace, evidence })
+    let currentPage
+    try {
+      await runScenario({ origin, storyId: evidence.storyId, fresh, trace: evidence.trace, evidence, onPage: page => { currentPage = page } })
+    } catch (error) {
+      if (currentPage && !currentPage.isClosed()) {
+        try {
+          const { draft } = await api(currentPage, '/api/stories/' + evidence.storyId + '/draft')
+          if (draft?.prompt_request_ids?.length) {
+            evidence.lastDraft = draft
+            evidence.lastPromptHistory = await readPromptHistory(currentPage, evidence.storyId, draft)
+          }
+        } catch { evidence.readbackError = 'Unable to retrieve draft or snapshot after interruption' }
+      }
+      throw error
+    }
     assert.deepEqual(deployment(), evidence.deployment, 'The production deployment changed during the run')
     evidence.status = 'passed'
   } finally { await browser.close() }

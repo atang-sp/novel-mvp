@@ -7,7 +7,7 @@ const root = path.resolve(__dirname, '../..')
 const applicationRoot = process.env.WRITING_APPLICATION_DIR ? path.resolve(process.env.WRITING_APPLICATION_DIR) : root
 const revision = (ref, cwd = root) => execFileSync('git', ['rev-parse', ref], { cwd, encoding: 'utf8' }).trim()
 const applicationCommit = () => revision('HEAD', applicationRoot)
-const baseline = revision('f6452a0')
+const baseline = 'f6452a04e17b91ad01cbf3a0503c41905f0cb0c8'
 const sourceHash = (includeMessages = false) => {
   const files = execFileSync('git', ['ls-files', '-z', 'src', ...(includeMessages ? ['messages'] : []), 'package-lock.json'], { cwd: applicationRoot, encoding: 'utf8' })
     .split('\0').filter(Boolean)
