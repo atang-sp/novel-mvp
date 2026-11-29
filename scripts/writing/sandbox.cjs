@@ -79,16 +79,23 @@ function createHarness(transport) {
   const scoped = new AsyncLocalStorage()
   const get = () => scoped.getStore()
   const mocks = {
+    'next/cache': { revalidatePath() {} },
     'server-only': {},
     '@/lib/prompts': load('src/lib/prompts/index.ts'),
     '@ai-sdk/openai-compatible': { createOpenAICompatible: config => providerClient(config, get, transport) },
     '@/lib/config-db': { getSystemConfig: async () => 'opencode' },
     '@/utils/supabase/server': { createClient: async () => get().sandbox.client },
-    '@/lib/supabase-admin': { getSupabaseAdmin: () => get().sandbox.client },
+    '@/lib/supabase-admin': { getSupabaseAdmin: () => get().sandbox.admin ?? get().sandbox.client },
     '@/lib/ai-request-guard': { acquireAiRequestGuard: async () => ({ ok: true, release: async () => {} }) },
-    '@/lib/paragraph-summary': { hasEarlierParagraph: async () => false },
   }
+  const noParagraphCheck = { hasEarlierParagraph: async (...args) => !get().sandbox.admin ? false :
+    paragraphSummary.hasEarlierParagraph(...args) }
+  const paragraphSummary = load('src/lib/paragraph-summary.ts')
+  mocks['@/lib/paragraph-summary'] = noParagraphCheck
+  const actions = load('src/app/[locale]/stories/[id]/actions.ts', mocks)
   const routes = {
+    commit: load('src/app/api/stories/[id]/commit/route.ts', mocks).POST,
+    memory: load('src/app/api/internal/memory-jobs/route.ts', mocks).POST,
     generate: load('src/app/api/generate/route.ts', mocks).POST,
     stage: load('src/app/api/generate/stage/route.ts', mocks).POST,
     evaluate: load('src/app/api/evaluate/route.ts', mocks).POST,
@@ -96,13 +103,15 @@ function createHarness(transport) {
     chapterPrompts: load('src/app/api/stories/[id]/chapters/[segmentId]/prompts/route.ts', mocks).GET,
     draftPrompts: load('src/app/api/stories/[id]/draft/prompts/route.ts', mocks).POST,
   }
-  return async (route, sandbox, input, options = {}) => {
+  const run = async (route, sandbox, input, options = {}) => {
     const url = options.url ?? `http://localhost/api/${route}`
     const method = route === 'chapterPrompts' ? 'GET' : 'POST'
     return scoped.run({ ...options, route, sandbox }, () => routes[route](new Request(url, {
-      method, ...(method === 'POST' && { body: JSON.stringify(input) }), signal: options.signal,
-    }), { params: Promise.resolve({ id: storyId, segmentId: sandbox.segments.at(-1)?.id }) }))
+      method, headers: options.headers, ...(method === 'POST' && { body: JSON.stringify(input) }), signal: options.signal,
+    }), { params: Promise.resolve({ id: storyId, segmentId: sandbox.segments?.at(-1)?.id }) }))
   }
+  run.action = (name, sandbox, args, options = {}) => scoped.run({ ...options, sandbox }, () => actions[name](...args))
+  return run
 }
 
 function asChapter(passedReceipt, candidate) {

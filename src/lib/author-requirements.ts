@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import { requestsChapterPlanChange, type InstructionSource } from '@/lib/chapter-instructions'
 import { reviewParagraphs } from '@/lib/eval-judge'
+import { verifyFactChecks, type FactCheck, type FactReviewSources } from './established-fact-review'
 import type { getSupabaseAdmin } from '@/lib/supabase-admin'
 
 const quoteSchema = z.string().min(1).max(4000).refine(quote => !!quote.trim())
@@ -28,6 +29,7 @@ export type RequirementFinding = {
   status: 'met' | 'unmet' | 'unverified'
   detail: string
   evidence?: string
+  factChecks?: FactCheck[]
   override?: { id: string; quote: string }
 }
 
@@ -254,11 +256,11 @@ export async function extractAuthorRequirements(
 
 type ModelFinding = {
   id: string; status: 'met' | 'unmet' | 'unverified'; evidence?: string; detail: string
-  overrideId?: string; overrideQuote?: string
+  overrideId?: string; overrideQuote?: string; factChecks?: unknown
 }
 const modelFinding = z.object({
   id: z.string(), status: z.enum(['met', 'unmet', 'unverified']), evidence: quoteSchema.optional(),
-  detail: z.string().trim().min(1).max(2000), overrideId: z.string().optional(), overrideQuote: quoteSchema.optional(),
+  detail: z.string().trim().min(1).max(2000), overrideId: z.string().optional(), overrideQuote: quoteSchema.optional(), factChecks: z.unknown().optional(),
 })
 
 function verdict(check: Check, texts: string[]) {
@@ -298,7 +300,7 @@ function checksCanConflict(earlier?: Check, later?: Check) {
 
 const styleOnlyDirection = /^(?:(?:接下来|接下來|后续|後續|本章|整章|请|請|尽量|盡量|用|使用|保持|让|讓)\s*)*(?:更?(?:自然|轻快|輕快|简洁|簡潔|流畅|流暢|口语化|口語化)的?(?:语气|語氣|措辞|措辭|文风|文風)|(?:语气|語氣|措辞|措辭|文风|文風)(?:变得|變得)?更?(?:自然|轻快|輕快|简洁|簡潔|流畅|流暢|口语化|口語化)(?:一[点點]|些)?)\s*[。.!！]?$/u
 
-export function verifyRequirementFindings(requirements: Requirement[], reported: unknown, content: string): RequirementFinding[] {
+export function verifyRequirementFindings(requirements: Requirement[], reported: unknown, content: string, factSources?: FactReviewSources): RequirementFinding[] {
   const rows = (Array.isArray(reported) ? reported : []).map(row => modelFinding.safeParse(row)).flatMap(row => row.success ? [row.data as ModelFinding] : [])
   return requirements.map((requirement, index) => {
     const { id, check, source, quote } = requirement
@@ -310,6 +312,18 @@ export function verifyRequirementFindings(requirements: Requirement[], reported:
     const scoped = source.range === 'chapter' ? content : content.slice(source.range.start, source.range.end)
     let checkedText = [scoped]
     let override: RequirementFinding['override']
+    const semanticFinding = (allowNoEvidence = false): RequirementFinding => {
+      const facts = factSources && verifyFactChecks(row?.factChecks, requirement, content, checkedText, factSources)
+      const contradiction = facts?.checks.find(item => item.relation === 'contradicted')
+      if (row && facts && contradiction) return {
+        ...finding, status: 'unmet', detail: row.detail, evidence: contradiction.after.quote, factChecks: facts.checks,
+      }
+      if (facts && !facts.complete) return pending()
+      const evidence = facts?.checks[0]?.after.quote ?? row?.evidence
+      if (!row || row.status === 'unverified' || (!allowNoEvidence && (!evidence ||
+        !checkedText.some(text => text.includes(evidence)) || (evidence.match(/[\p{L}\p{N}]/gu) ?? []).length < 3))) return pending(row?.detail)
+      return { ...finding, status: row.status, detail: row.detail, evidence, override, ...(facts && { factChecks: facts.checks }) }
+    }
     if (row?.overrideId) {
       const author = requirements.find((candidate, at) => at > index && candidate.source.key !== source.key &&
         candidate.id === row.overrideId && candidate.quote === row.overrideQuote && candidate.source.range !== null)
@@ -333,7 +347,7 @@ export function verifyRequirementFindings(requirements: Requirement[], reported:
             return { ...finding, status: checked.met ? 'met' : 'unmet', detail: checked.detail, evidence: checked.evidence, override }
           }
         }
-        return { ...finding, status: 'met', detail: row.detail, override }
+        return check ? { ...finding, status: 'met', detail: row.detail, override } : semanticFinding(true)
       }
       if (!newer || newer === 'chapter' || check && 'min' in check) return pending(row.detail)
       const start = source.range === 'chapter' ? 0 : source.range.start
@@ -356,9 +370,7 @@ export function verifyRequirementFindings(requirements: Requirement[], reported:
       const result = verdict(check, checkedText)
       return { ...finding, status: result.met ? 'met' : 'unmet', detail: result.detail, evidence: result.evidence, override }
     }
-    if (!row || row.status === 'unverified' || !row.evidence ||
-      !checkedText.some(text => text.includes(row.evidence!)) || (row.evidence.match(/[\p{L}\p{N}]/gu) ?? []).length < 3) return pending(row?.detail)
-    return { ...finding, status: row.status, detail: row.detail, evidence: row.evidence, override }
+    return semanticFinding()
   })
 }
 

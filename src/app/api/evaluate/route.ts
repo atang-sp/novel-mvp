@@ -19,6 +19,7 @@ import { promptRequestIdsSchema } from '@/lib/generation-prompt'
 import { chapterDirection, instructionStateSchema, instructionsForPrompt, relocateInstructionState } from '@/lib/chapter-instructions'
 import { instructionStateForReview, resolveChapterInstructions, type ChapterInstructionInput } from '@/lib/resolve-chapter-instructions'
 import { EXTRACTION_PROMPT, REQUIREMENT_REVIEW_PROMPT, confirmedAuthorRequirements, extractAuthorRequirements, hash, requirementChecklistVersion, requirementConfirmationSchema, verifyRequirementFindings, verifiedPlanOverrides, type RequirementChecklist } from '@/lib/author-requirements'
+import { ESTABLISHED_FACT_REVIEW_PROMPT, requiresFactEvidence } from '@/lib/established-fact-review'
 import { issueChapterReceipt } from '@/lib/chapter-receipt'
 
 export const maxDuration = 240
@@ -528,6 +529,7 @@ requestAdherence 必须在指定范围内逐项核查上述要求。范围外原
       scopes.set(key, rawText.slice(range.start, range.end))
       remainingScopeText -= range.end - range.start
     }
+    const reviewFactRequirements = savePreflight && requirements.some(item => !item.check)
     const reviewPrompt = `[用户保存的原始设定]
 ${savedPremise || '无'}
 
@@ -557,10 +559,11 @@ ${JSON.stringify(instructionsForPrompt(effective.sources))}
 [适用范围对应的逐字正文]
 ${JSON.stringify(Object.fromEntries(scopes))}
 [逐条核查清单]
-${JSON.stringify(requirements.map(({ id, quote, source }) => ({ id, quote, source: source.kind, scope: source.range })))}
+${JSON.stringify(requirements.map(item => ({ id: item.id, quote: item.quote, source: item.source.kind, scope: item.source.range,
+  ...(reviewFactRequirements && requiresFactEvidence(item) && { factContext: true }) })))}
 ${confirmed ? '这份清单已经作者确认，是逐条核查写作硬性要求的依据。照常检查独立的既定事实和连续性问题。' : ''}
 ${REQUIREMENT_REVIEW_PROMPT}
-只给有明确问题的段落写批注，最多 12 条，严重问题优先；每个有批注的段落给一次三项评分。引用从目标段逐字复制，优先用 30 字以内的原句。
+${reviewFactRequirements ? ESTABLISHED_FACT_REVIEW_PROMPT + '\n' : ''}只给有明确问题的段落写批注，最多 12 条，严重问题优先；每个有批注的段落给一次三项评分。引用从目标段逐字复制，优先用 30 字以内的原句。
 plotEvidence.quote 复制能证明剧情推进的原句，找不到时留空。${advanced ? '作者允许静态场景、抒情和氛围段落。仅缺少情节推进不足以判为硬伤。' : ''}人物的认知、关系、风险或行动方向发生实质变化，也可作为推进证据。resolvedPromises 只填写已兑现承诺的原 ID 和原句。
 ${chapterPlan ? `
 本章有计划，须填写 planEvidence。objectiveQuote 引用目标推进或完成的原句。beats 和 requiredPayoffs 按计划原文顺序逐项列出，beat/payoff 字段与计划完全一致。找不到证据的 quote 留空。${PLAN_EVIDENCE_GUIDANCE}
@@ -677,7 +680,12 @@ ${chapterPlan ? `
     // chapter static; quotes here are already verified verbatim.
     const planProgressQuote = evalResult.planEvidence?.objectiveQuote || evalResult.planEvidence?.beats.find(item => item.quote)?.quote
     if (!evidence.quote && planProgressQuote) evidence.quote = planProgressQuote
-    evalResult.requirementFindings = verifyRequirementFindings(requirements, reported.requirementFindings, rawText)
+    evalResult.requirementFindings = verifyRequirementFindings(requirements, reported.requirementFindings, rawText, reviewFactRequirements ? {
+      priorChapter: reviewSources.priorChapter ?? [],
+      serialFacts: reviewSources.serialFacts ?? [],
+      premise: reviewSources.premise ?? [],
+      lore: reviewSources.lore ?? [],
+    } : undefined)
     if (confirmed) evalResult.requirementStatus = confirmed.length ? 'confirmed' : 'confirmed-empty'
     if (parsed.data.revisionId && manualRevisionInstruction) {
       const ids = new Set(requirements.filter(item => item.source.key === parsed.data.revisionId).map(item => item.id))

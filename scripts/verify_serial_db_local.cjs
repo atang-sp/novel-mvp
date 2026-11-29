@@ -1,6 +1,3 @@
-const { PGlite } = require('@electric-sql/pglite')
-const { pgcrypto } = require('@electric-sql/pglite/contrib/pgcrypto')
-const { pgtap } = require('@electric-sql/pglite-pgtap')
 const fs = require('node:fs')
 const assert = require('node:assert/strict')
 const path = require('node:path')
@@ -9,102 +6,39 @@ const { paragraphHashes } = require('../tests/load-ts.cjs')('src/lib/paragraph-s
 const root = path.resolve(__dirname, '..')
 const trialArtifact = process.argv.includes('--trial-artifact')
 const releaseTransition = process.argv.includes('--release-transition')
-const migrations = [
-  '20260920000000_security_baseline.sql',
-  '20260921010000_require_invite_for_admin_created_users.sql',
-  '20260921020000_add_single_use_sso_nonces.sql',
-  '20260921030000_atomic_memory_commit.sql',
-  '20260925093426_pin_lore_cards.sql',
-  '20260925094500_serial_state_memory_commit.sql',
-  '20260925094600_review_receipts.sql',
-  '20260925094800_serial_state_rebuild.sql',
-  '20260925094900_queue_legacy_serial_rebuild.sql',
-  '20260925095000_import_private_serial_trial.sql',
-  '20260925095100_hide_share_on_segment_write.sql',
-  '20260925095200_guard_serial_writes.sql',
-  '20260926100000_ai_controls_and_chapter_plans.sql',
-  '20260926110000_atomic_generation_refund.sql',
-  '20260926111000_memory_claim_timeout.sql',
-  '20260926112000_replace_conflicted_draft.sql',
-  '20260926113000_restore_prior_lore.sql',
-  '20260926114000_plot_suggestion_leases.sql',
-  '20260926115000_draft_compare_delete.sql',
-  '20260926116000_paragraph_summaries_and_memory_cards.sql',
-  '20260926117000_backfill_paragraph_summaries.sql',
-  '20260926118000_harden_story_generation_and_paragraphs.sql',
-  '20260927100000_preserve_full_outline.sql',
-  '20260927101000_cleanup_rate_limits.sql',
-  '20260927102000_delete_story_and_cascade_cleanup.sql',
-  '20261007152000_allow_client_story_ids.sql',
-  '20261115000000_reduce_memory_retry_latency.sql',
-  '20261116000000_force_skip_memory_job.sql',
-  '20261116001000_guard_memory_claim_commit.sql',
-  '20261116002000_bind_reviews_to_context.sql',
-  '20261117000000_relax_force_skip_and_cascade.sql',
-  '20261118000000_chapter_revision_versions.sql',
-  '20261119000000_generation_prompt_snapshots.sql',
-  '20261120000000_allow_edits_during_memory_rebuild.sql',
-  '20261120001000_story_review_preferences.sql',
-  '20261121000000_advanced_story_continuity.sql',
-  '20261128000000_adopt_selection_rewrite.sql',
-]
-const reviewMigration = '20261129000000_bind_chapter_instruction_reviews.sql'
-const splitMigration = '20261130000000_split_chapter_draft.sql'
-const refreshPlanMigration = '20261201000000_refresh_chapter_plan_and_settings.sql'
-const authorOutlineMigration = '20261202000000_author_outline_and_optional_default_arc.sql'
+const { createLocalSerialDb, migrationCount, reviewMigration } = require('./local-serial-db.cjs')
+
+async function beforeReviewMigration(pg, apply) {
+  const owner = crypto.randomUUID()
+  const storyId = crypto.randomUUID()
+  const draftId = crypto.randomUUID()
+  const draft = '旧应用留下了一个已经评审过的续写草稿。'
+  const hash = crypto.createHash('sha256').update(draft).digest('hex')
+  const legacyReceipt = () => pg.query('select public.issue_story_review_receipt($1,$2,1,$3,0,0) as issued', [storyId, owner, hash])
+  const receiptCount = async () => Number((await pg.query('select count(*) as count from public.story_review_receipts where story_id=$1', [storyId])).rows[0].count)
+  await pg.exec('begin')
+  await pg.query("insert into public.invitation_codes(code) values ('RELEASETRANSITIONFIXTURE01')")
+  await pg.query("insert into auth.users(id, raw_user_meta_data) values ($1, '{\"invite_code\":\"RELEASETRANSITIONFIXTURE01\"}')", [owner])
+  await pg.query("insert into public.stories(id,user_id,title,premise) values($1,$2,'演练','原始设定')", [storyId, owner])
+  await pg.query("insert into public.story_drafts(id,story_id,sequence,prompt,content,device_id) values ($1,$2,1,'旧指令',$3,'old-app')", [draftId, storyId, draft])
+  assert.equal((await legacyReceipt()).rows[0].issued, true)
+  await pg.exec('savepoint before_review_schema')
+  await apply(reviewMigration)
+  assert.equal(await receiptCount(), 0)
+  assert.deepEqual((await pg.query('select content,instruction_state from public.story_drafts where id=$1', [draftId])).rows[0], { content: draft, instruction_state: {} })
+  assert.equal((await pg.query("select to_regprocedure('public.issue_story_review_receipt(uuid,uuid,integer,text,integer,bigint)') as function")).rows[0].function, null)
+  await pg.exec('rollback to before_review_schema')
+  assert.equal(await receiptCount(), 1)
+  assert.equal((await legacyReceipt()).rows[0].issued, true)
+  assert.deepEqual((await pg.query('select content from public.story_drafts where id=$1', [draftId])).rows[0], { content: draft })
+  await pg.exec('rollback')
+  console.log('RELEASE old draft survives schema cutover and the uncommitted rollback restores the legacy receipt contract')
+}
+
 ;(async () => {
-  const pg = await PGlite.create({ extensions: { pgcrypto, pgtap } })
+  const pg = await createLocalSerialDb(root, { beforeReviewMigration: releaseTransition ? beforeReviewMigration : undefined })
   try {
-    await pg.exec('create extension pgcrypto; create extension pgtap;')
-    await pg.exec(`create role anon; create role authenticated; create role service_role;
-      create schema auth; create table auth.users(id uuid primary key, raw_user_meta_data jsonb not null default '{}'::jsonb);
-      create function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid $$;
-      create function auth.jwt() returns jsonb language sql stable as $$ select coalesce(nullif(current_setting('request.jwt.claims', true), '')::jsonb, '{}'::jsonb) $$;
-      grant usage on schema auth to authenticated, service_role;
-      grant execute on function auth.uid(), auth.jwt() to authenticated, service_role;
-      create schema cron;
-      create table cron.job(jobid bigint generated always as identity primary key, jobname text unique, schedule text, command text);
-      create function cron.unschedule(bigint) returns boolean language plpgsql as $$ begin delete from cron.job where jobid=$1; return found; end $$;
-      create function cron.schedule(text, text, text) returns bigint language plpgsql as $$ declare scheduled_id bigint; begin
-        insert into cron.job(jobname,schedule,command) values($1,$2,$3)
-        on conflict(jobname) do update set schedule=excluded.schedule,command=excluded.command
-        returning jobid into scheduled_id; return scheduled_id; end $$;
-      insert into cron.job(jobname,schedule,command) values('memory-worker-every-5-minutes','*/5 * * * *','select public.invoke_memory_worker();');`)
-    // The local cron shim only lets the real migrations create their functions.
-    // Scheduling behavior requires the hosted Supabase database.
-    const apply = name => pg.exec(fs.readFileSync(path.join(root, 'supabase/migrations', name), 'utf8'))
-    for (const name of migrations) await apply(name)
-    if (releaseTransition) {
-      const owner = crypto.randomUUID()
-      const storyId = crypto.randomUUID()
-      const draftId = crypto.randomUUID()
-      const draft = '旧应用留下了一个已经评审过的续写草稿。'
-      const hash = crypto.createHash('sha256').update(draft).digest('hex')
-      const legacyReceipt = () => pg.query('select public.issue_story_review_receipt($1,$2,1,$3,0,0) as issued', [storyId, owner, hash])
-      const receiptCount = async () => Number((await pg.query('select count(*) as count from public.story_review_receipts where story_id=$1', [storyId])).rows[0].count)
-      await pg.exec('begin')
-      await pg.query("insert into public.invitation_codes(code) values ('RELEASETRANSITIONFIXTURE01')")
-      await pg.query("insert into auth.users(id, raw_user_meta_data) values ($1, '{\"invite_code\":\"RELEASETRANSITIONFIXTURE01\"}')", [owner])
-      await pg.query("insert into public.stories(id,user_id,title,premise) values($1,$2,'演练','原始设定')", [storyId, owner])
-      await pg.query("insert into public.story_drafts(id,story_id,sequence,prompt,content,device_id) values ($1,$2,1,'旧指令',$3,'old-app')", [draftId, storyId, draft])
-      assert.equal((await legacyReceipt()).rows[0].issued, true)
-      await pg.exec('savepoint before_review_schema')
-      await apply(reviewMigration)
-      assert.equal(await receiptCount(), 0)
-      assert.deepEqual((await pg.query('select content,instruction_state from public.story_drafts where id=$1', [draftId])).rows[0], { content: draft, instruction_state: {} })
-      assert.equal((await pg.query("select to_regprocedure('public.issue_story_review_receipt(uuid,uuid,integer,text,integer,bigint)') as function")).rows[0].function, null)
-      await pg.exec('rollback to before_review_schema')
-      assert.equal(await receiptCount(), 1)
-      assert.equal((await legacyReceipt()).rows[0].issued, true)
-      assert.deepEqual((await pg.query('select content from public.story_drafts where id=$1', [draftId])).rows[0], { content: draft })
-      await pg.exec('rollback')
-      console.log('RELEASE old draft survives schema cutover and the uncommitted rollback restores the legacy receipt contract')
-    }
-    await apply(reviewMigration)
-    await apply(splitMigration)
-    await apply(refreshPlanMigration)
-    await apply(authorOutlineMigration)
-    console.log(`APPLIED ${migrations.length + 4} migrations in ephemeral PostgreSQL`)
+    console.log(`APPLIED ${migrationCount} migrations in ephemeral PostgreSQL`)
     const memorySchedule = (await pg.query("select jobname,schedule,command from cron.job where jobname like 'memory-worker-%'")).rows
     assert.deepEqual(memorySchedule, [{ jobname: 'memory-worker-every-minute', schedule: '* * * * *', command: 'select public.invoke_memory_worker();' }])
     // Reapplying the scheduling migration must not create duplicate invocations.
