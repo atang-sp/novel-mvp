@@ -316,9 +316,10 @@ export function verifyRequirementFindings(requirements: Requirement[], reported:
       const facts = factSources && verifyFactChecks(row?.factChecks, requirement, content, checkedText, factSources)
       const contradiction = facts?.checks.find(item => item.relation === 'contradicted')
       if (row && facts && contradiction) return {
-        ...finding, status: 'unmet', detail: row.detail, evidence: contradiction.after.quote, factChecks: facts.checks,
+        ...finding, status: 'unmet', evidence: contradiction.after.quote, factChecks: facts.checks,
+        detail: row.status === 'unmet' ? row.detail : `“${contradiction.before.quote}” → “${contradiction.after.quote}”`,
       }
-      if (facts && !facts.complete) return pending()
+      if (facts && (!facts.complete || facts.missingTarget && row?.status === 'met')) return pending()
       const evidence = facts?.checks[0]?.after.quote ?? row?.evidence
       if (!row || row.status === 'unverified' || (!allowNoEvidence && (!evidence ||
         !checkedText.some(text => text.includes(evidence)) || (evidence.match(/[\p{L}\p{N}]/gu) ?? []).length < 3))) return pending(row?.detail)

@@ -132,3 +132,15 @@ test('the separate confirmation still saves an unverified draft with a skipped r
   const receipts = await database.db.query('select decision from public.story_review_receipts where chapter_id=$1', [row.reviewInput.draftId])
   assert.deepEqual(receipts.rows, [{ decision: 'skipped' }])
 })
+
+test('mentioning only a different jar does not verify the required target', async () => {
+  const row = await frozenSave(fixedReview(jars.bad, [{
+    before: originalJar,
+    after: { quote: '顾冬举起随身的乙字空铜罐', subject: '乙字', state: '空' },
+    relation: 'different-entity',
+  }]), database, jars, 'bad')
+  assert.equal(row.reviewStatus, 'incomplete')
+  assert.equal(row.review.requirementFindings[0].status, 'unverified')
+  assert.equal(row.receipt, false)
+  assert.equal(row.commit.error, 'REVIEW_REQUIRED')
+})

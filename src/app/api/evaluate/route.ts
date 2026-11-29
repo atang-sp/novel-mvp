@@ -680,12 +680,7 @@ ${chapterPlan ? `
     // chapter static; quotes here are already verified verbatim.
     const planProgressQuote = evalResult.planEvidence?.objectiveQuote || evalResult.planEvidence?.beats.find(item => item.quote)?.quote
     if (!evidence.quote && planProgressQuote) evidence.quote = planProgressQuote
-    evalResult.requirementFindings = verifyRequirementFindings(requirements, reported.requirementFindings, rawText, reviewFactRequirements ? {
-      priorChapter: reviewSources.priorChapter ?? [],
-      serialFacts: reviewSources.serialFacts ?? [],
-      premise: reviewSources.premise ?? [],
-      lore: reviewSources.lore ?? [],
-    } : undefined)
+    evalResult.requirementFindings = verifyRequirementFindings(requirements, reported.requirementFindings, rawText, reviewFactRequirements ? reviewSources : undefined)
     if (confirmed) evalResult.requirementStatus = confirmed.length ? 'confirmed' : 'confirmed-empty'
     if (parsed.data.revisionId && manualRevisionInstruction) {
       const ids = new Set(requirements.filter(item => item.source.key === parsed.data.revisionId).map(item => item.id))
