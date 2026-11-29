@@ -1,18 +1,21 @@
 import { resolveChapterInstructions } from '@/lib/resolve-chapter-instructions'
-import { authorWritingDirections, instructionStateSchema } from '@/lib/chapter-instructions'
+import { activeBreakpointDirections, chapterDirection, formatWritingDirections, instructionStateSchema } from '@/lib/chapter-instructions'
 import { streamText } from 'ai'
 import { z } from 'zod'
 import { createClient } from '@/utils/supabase/server'
 import { getSupabaseAdmin } from '@/lib/supabase-admin'
 import { getAiModel } from '@/lib/ai-provider'
+import { DEFAULT_GENERATION_TEMPERATURE } from '@/lib/ai-config'
 import { getPromptProvider } from '@/lib/prompts'
-import { activeLorePrompt } from '@/lib/lore-activation'
-import { SerialStateSchema, planContext, extractThemeDirectives, advancedSerialPromptState } from '@/lib/serial-continuity'
+import { activeLorePrompt, formatPinnedLorePrefix } from '@/lib/lore-activation'
+import { SerialStateSchema, extractThemeDirectives, advancedSerialPromptState, formatChapterPlanForWriting } from '@/lib/serial-continuity'
 import { advancedStoryInstruction, advancedWritingSystem, buildAdvancedWritingPrompt } from '@/lib/prompts/advanced'
+import { sameChapterContinuationTask } from '@/lib/chapter-boundary'
+import { chapterContextWindow } from '@/lib/chapter-handoff'
 import { checkChapterPlanLimit, ensureChapterPlan } from '@/lib/chapter-planning'
 import { acquireAiSlot, AiThrottleTimeoutError } from '@/lib/ai-throttle'
 import { generationPromptReference, promptRequestIdsSchema, promptSnapshotUnavailable } from '@/lib/generation-prompt'
-import { recordGenerationPrompt } from '@/lib/record-generation-prompt'
+import { finalizeGenerationPromptScope, recordGenerationPrompt } from '@/lib/record-generation-prompt'
 import { MAX_CHAPTER_LENGTH, chapterLengthLimit, chapterTextWithinLimit } from '@/lib/chapter-limits'
 
 export const maxDuration = 120
@@ -23,6 +26,7 @@ const schema = z.object({
   storyId: z.string().uuid(),
   ...generationPromptReference,
   instruction: z.string().trim().max(4000).optional(),
+  supplementalInstruction: z.string().trim().max(4000).optional(),
   promptRequestIds: promptRequestIdsSchema.optional(),
   instructionState: instructionStateSchema.optional(),
   stage: z.union([z.literal(1), z.literal(2), z.literal(3)]),
@@ -32,6 +36,21 @@ const schema = z.object({
   if (input.stage > 1 && !input.context.trim()) ctx.addIssue({ code: 'custom', message: 'Previous stage is required' })
   if (input.context.length + input.partial.length > MAX_CHAPTER_LENGTH) ctx.addIssue({ code: 'custom', message: 'Chapter is too long' })
 })
+
+const PUNISHMENT_INTENT_PATTERN = /训诫|管教|体罚|惩戒|惩罚|打屁股|光屁股|挨打|脱裤|露|晾晒|戒尺|藤条|木尺|訓誡|懲罰|體罰|脫褲|punish|spank|discipline|strip|bare|expose|お仕置き|罰|体罰|裸/i
+
+function localizedStageContinuationPriorityNote(locale: string): string {
+  if (locale === 'en') {
+    return 'Within the same chapter, the author’s latest continuation directions take precedence over conflicting earlier chapter goals, old plans, and stage defaults. Respect explicit exclusions and preserve established facts.'
+  }
+  if (locale === 'zh-TW') {
+    return '在同章續寫中，作者最新的續寫指令高於衝突的舊章初衷、舊計畫和階段默認寫法。同時遵守明確排除項與既定事實。'
+  }
+  if (locale === 'ja') {
+    return '同じ章の続きを書く際、著者の最新の続写指示は、矛盾する旧来の章の目的・旧計画・段階デフォルトよりも優先されます。明示的な除外事項と既定の事実を遵守してください。'
+  }
+  return '在同章续写中，作者最新的续写指令高于冲突的旧章初衷、旧计划和阶段默认写法。同时遵守明确排除项与既定事实。'
+}
 
 export async function POST(request: Request) {
   const deadline = AbortSignal.timeout(110000)
@@ -46,7 +65,7 @@ export async function POST(request: Request) {
   const existingLength = input.context.length + input.partial.length
   if (existingLength >= MAX_CHAPTER_LENGTH) return Response.json({ error: chapterLengthLimit }, { status: 409 })
   const { data: story, error: storyError } = await supabase.from('stories')
-    .select('id, premise, settings, last_memory_sequence').eq('id', input.storyId).eq('user_id', user.id).single()
+    .select('id, premise, settings, last_memory_sequence, review_preferences').eq('id', input.storyId).eq('user_id', user.id).single()
   if (storyError || !story) return new Response('小说不存在或无权访问。', { status: 404 })
   if ([...(story.premise || '')].length > 40000) return Response.json({ error: 'PREMISE_TOO_LONG' }, { status: 409 })
   const { data: existing, error: segmentError } = await supabase.from('story_segments')
@@ -58,6 +77,7 @@ export async function POST(request: Request) {
   if (loreError) return new Response('读取设定集失败。', { status: 500 })
 
   const settings = (story.settings || {}) as Record<string, unknown>
+  const reviewPreferences = (story.review_preferences || '').trim()
   const serialState = SerialStateSchema.safeParse(settings.serialState)
   if (story.last_memory_sequence !== 0) {
     return Response.json({ error: 'CONTINUITY_CONTEXT_PENDING' }, { status: 409 })
@@ -66,7 +86,10 @@ export async function POST(request: Request) {
 
   let provider
   let admin
-  try { provider = await getAiModel(); admin = getSupabaseAdmin() }
+  try {
+    provider = await getAiModel(input.supplementalInstruction ? { reasoning: 'low' } : undefined)
+    admin = getSupabaseAdmin()
+  }
   catch (error) {
     console.error('[ai.stage.config]', error instanceof Error ? error.message : 'unknown')
     return new Response('AI 创作服务暂未配置。', { status: 503 })
@@ -94,14 +117,20 @@ export async function POST(request: Request) {
     } catch { console.error('[credits.stage-plan-settle.pending]', { requestId: input.requestId, code: reason }) }
   }
 
-  let directions: string
+  let sources: Awaited<ReturnType<typeof resolveChapterInstructions>>['sources'] = []
+  let planDirections = ''
   try {
-    const { sources } = await resolveChapterInstructions(supabase, {
+    const resolved = await resolveChapterInstructions(supabase, {
       storyId: input.storyId, chapterId: input.draftId, sequence: 1, settings, premise: story.premise || '',
       prompt: input.instruction || '', content: input.context + input.partial,
       prompt_request_ids: input.promptRequestIds, instruction_state: input.instructionState,
+      preferences: reviewPreferences,
     })
-    directions = authorWritingDirections(sources)
+    sources = resolved.sources
+    const latest = chapterDirection(input.requestId, 'continuation', input.supplementalInstruction,
+      { start: existingLength, end: MAX_CHAPTER_LENGTH })
+    if (latest) sources.push(latest)
+    planDirections = formatWritingDirections(sources, { includePremise: false, excludeKinds: ['premise'] })
   } catch {
     await refundPlan(promptSnapshotUnavailable)
     return Response.json({ error: promptSnapshotUnavailable, retryable: true }, { status: 503 })
@@ -121,7 +150,10 @@ export async function POST(request: Request) {
       ? { ok: true, state: serialState.data }
       : await ensureChapterPlan({
           admin, storyId: input.storyId, userId: user.id, sequence: 1,
-          directions, premise: story.premise || '', outline: '', settings,
+          directions: planDirections,
+          existingProse: (input.context + input.partial) || undefined,
+          reviewPreferences,
+          premise: story.premise || '', outline: '', settings,
           recentSegments: [], signal,
         })
   } catch { ensuredPlan = { ok: false, error: 'CHAPTER_PLAN_UNAVAILABLE' } }
@@ -144,34 +176,135 @@ export async function POST(request: Request) {
 
   const locale = typeof settings.language === 'string' ? settings.language : 'zh'
   const prompts = getPromptProvider(locale)
-  const system = authorInstruction === undefined ? prompts.getSystemPrompt() : advancedWritingSystem(locale)
+  const tagIds = Array.isArray(settings.tagIds) ? settings.tagIds.filter((id): id is string => typeof id === 'string') : []
+  const elementIds = Array.isArray(settings.elementIds) ? settings.elementIds.filter((id): id is string => typeof id === 'string') : []
   const instruction = authorInstruction ?? (typeof settings.opening === 'string' ? settings.opening.slice(0, 4000).toWellFormed() : '')
-  const searchText = `${input.instruction || ''}\n${instruction}\n${input.context}\n${input.partial}`
+  const negatesPunishment = /(?:不要|不得|禁止|别|不写|不用)\s*(?:任何)?(?:惩罚|训诫|体罚|打屁股|光屁股|挨打|脱裤|露|晾晒|戒尺|藤条)/i.test(
+    [input.supplementalInstruction, input.instruction].filter(Boolean).join('\n'),
+  )
+  const hasExplicitPunishmentIntent = !negatesPunishment && (
+    tagIds.some(id => id === 'naked' || id === 'waiting' || id === 'expose') ||
+    elementIds.some(id => ['mirror', 'balcony', 'expose', 'bystander', 'public'].includes(id)) ||
+    PUNISHMENT_INTENT_PATTERN.test([story.premise || '', input.instruction, input.supplementalInstruction, instruction, reviewPreferences].filter(Boolean).join('\n'))
+  )
+  const hasCustomGenre = Boolean(
+    reviewPreferences ||
+    tagIds.some(id => !['modern_corp'].includes(id)) ||
+    elementIds.length > 0 ||
+    input.instruction ||
+    input.supplementalInstruction,
+  )
+  const rawExistingProse = input.context + input.partial
+  const hasExistingProse = Boolean(rawExistingProse.trim())
+  const baseSystem = authorInstruction === undefined
+    ? prompts.getSystemPrompt({ suppressDefaultTrope: hasCustomGenre })
+    : advancedWritingSystem(locale)
+  const continuationTask = hasExistingProse ? sameChapterContinuationTask(1, locale) : ''
+  const system = [
+    baseSystem,
+    continuationTask,
+    input.supplementalInstruction ? localizedStageContinuationPriorityNote(locale) : '',
+  ].filter(Boolean).join('\n')
+
+  const plan1 = currentState.data.chapterPlans.find(plan => plan.chapter === 1)
+  const plan1SearchText = plan1
+    ? `${plan1.objective}\n${plan1.beats.join('\n')}\n${plan1.requiredPayoffs.join('\n')}`
+    : ''
+  const searchText = [
+    story.premise || '',
+    reviewPreferences,
+    input.instruction || '',
+    input.supplementalInstruction || '',
+    instruction,
+    plan1SearchText,
+    input.context,
+    input.partial,
+  ].filter(Boolean).join('\n').toLowerCase()
   const loreText = activeLorePrompt(loreCards || [], searchText, card =>
-    `${card.pinned && authorInstruction === undefined ? `[全局常驻角色：${card.name}。即使只出现代词，也应保持身份与性格；不要擅自改名。]\n` : ''}${prompts.formatLoreCard(card.name, card.category, card.content, card.entity_state)}`)
-  let prompt = authorInstruction !== undefined
-    ? buildAdvancedWritingPrompt({
-      authorInstruction,
-      continuity: JSON.stringify(advancedSerialPromptState(currentState.data, 1)),
-      lore: loreText,
-      existingProse: input.context + input.partial,
-      task: 'Complete the opening chapter according to the author’s directions.',
-    })
-    : (prompts.buildMultiStagePrompt({
-      stage: input.stage,
-      premise: `${story.premise || ''}${themeBlock}`,
-      instruction: input.instruction || instruction,
-      context: input.context,
-      loreText: `${loreText}\n\n[全书约束及本章专属计划]\n${planContext(currentState.data, 1)}`,
-      storyLength: (settings.storyLength as 'long' | 'short') || 'long',
-    }) + (input.partial ? `\n\n[本阶段已生成的正文]\n${input.partial}\n\n请只从断点继续本阶段，不重复已有正文。` : '')).toWellFormed()
+    `${card.pinned && authorInstruction === undefined ? `${formatPinnedLorePrefix(card.category, card.name, locale)}\n` : ''}${prompts.formatLoreCard(card.name, card.category, card.content, card.entity_state)}`)
+
+  const existingProseText = rawExistingProse.length > 4000
+    ? chapterContextWindow(rawExistingProse, { locale })
+    : rawExistingProse
+  const contextText = rawExistingProse.length > 4000 && input.context.length > 2000
+    ? chapterContextWindow(input.context, { tailChars: 1800, prefixSummaryChars: 600, locale })
+    : input.context
+  const partialText = rawExistingProse.length > 4000 && input.partial.length > 2000
+    ? chapterContextWindow(input.partial, { tailChars: 1800, prefixSummaryChars: 600, locale })
+    : input.partial
+
+  const chapterPlanText = authorInstruction === undefined
+    ? formatChapterPlanForWriting(currentState.data, 1, { isWeakReference: Boolean(input.instruction || input.supplementalInstruction) })
+    : ''
+  const activeSources = activeBreakpointDirections(sources, {
+    hasProse: hasExistingProse,
+    existingLength,
+    currentRequestId: input.requestId,
+    originalChapterGoal: input.instruction || '',
+    omitOpening: Boolean(!input.instruction && instruction),
+    keepOpening: Boolean(input.instruction && instruction),
+  })
+  const activeDirections = formatWritingDirections(activeSources, {
+    mode: hasExistingProse ? 'continuation' : 'chapter',
+    includePremise: false,
+  })
+
+  const partialBlock = partialText
+    ? locale === 'en'
+      ? `\n\n[Prose already generated in this stage]\n${partialText}\n\nContinue only from the breakpoint without repeating existing prose.`
+      : locale === 'ja'
+        ? `\n\n[この段階で生成済みの本文]\n${partialText}\n\n中断箇所から続きのみを執筆し、既存の文章は繰り返さないでください。`
+        : locale === 'zh-TW'
+          ? `\n\n[本階段已生成的正文]\n${partialText}\n\n請只從斷點繼續本階段，不重複已有正文。`
+          : `\n\n[本阶段已生成的正文]\n${partialText}\n\n请只从断点继续本阶段，不重复已有正文。`
+    : ''
+
+  const prompt = (
+    authorInstruction !== undefined
+      ? buildAdvancedWritingPrompt({
+          authorInstruction,
+          continuity: JSON.stringify(advancedSerialPromptState(currentState.data, 1)),
+          lore: loreText,
+          reviewPreferences,
+          existingProse: existingProseText || undefined,
+          chapterInstruction: input.instruction || undefined,
+          activeDirections: activeDirections || undefined,
+          continuationInstruction: input.supplementalInstruction || undefined,
+          task: continuationTask
+            ? `Complete the opening chapter according to the author’s directions.\n${continuationTask}`
+            : 'Complete the opening chapter according to the author’s directions.',
+        })
+      : [
+          prompts.buildMultiStagePrompt({
+            stage: input.stage,
+            premise: `${story.premise || ''}${themeBlock}`,
+            instruction: input.instruction || instruction,
+            context: contextText,
+            loreText,
+            chapterPlanText,
+            reviewPreferences,
+            supplementalInstruction: input.supplementalInstruction,
+            hasExplicitPunishmentIntent,
+            storyLength: (settings.storyLength as 'long' | 'short') || 'long',
+          }) + partialBlock,
+          activeDirections,
+          continuationTask
+            ? `${locale.startsWith('zh') ? '[本次输出要求]' : '[Output for this request]'}\n${continuationTask}`
+            : '',
+        ].filter(Boolean).join('\n\n')
+  ).toWellFormed()
+
   const encoder = new TextEncoder()
   let hadOutput = false
   let hasText = false
+  let characters = 0
   let settled = false
   const settle = async (reason: string) => {
     if (settled) return
     settled = true
+    if (hasText && input.supplementalInstruction) {
+      await finalizeGenerationPromptScope(admin, input.requestId, existingLength + characters)
+    }
     const { data, error } = await admin.rpc('settle_generation', {
       p_request_id: input.requestId, p_had_output: hadOutput, p_error_code: reason,
     })
@@ -196,14 +329,14 @@ export async function POST(request: Request) {
     throw error
   }
 
-  if (input.instruction) prompt += `\n\n${directions}`
   const recorded = await recordGenerationPrompt(admin, {
     ...input,
     sequence: 1,
-    mode: input.partial ? 'stage_continuation' : 'stage',
+    mode: input.partial || input.supplementalInstruction ? 'stage_continuation' : 'stage',
     model: provider.modelName,
     instruction: input.instruction || instruction,
     chapterInstruction: input.instruction,
+    supplementalInstruction: input.supplementalInstruction,
     scopeStart: existingLength,
     stageOffset: input.context.length,
     isDefault: !(input.instruction || instruction).trim(),
@@ -227,7 +360,7 @@ export async function POST(request: Request) {
         const result = streamText({
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           model: provider.model as any, system, prompt,
-          temperature: 0.7, maxOutputTokens: 8192,
+          temperature: DEFAULT_GENERATION_TEMPERATURE, maxOutputTokens: 8192,
           maxRetries: 1,
           abortSignal: AbortSignal.any([signal, modelAbort.signal]),
           onError: () => { /* The stream loop handles provider errors. */ },
@@ -238,6 +371,7 @@ export async function POST(request: Request) {
           if (part.type === 'text-delta' && part.text) {
             const text = chapterTextWithinLimit(part.text, remaining)
             remaining -= text.length
+            characters += text.length
             hasText ||= !!text.trim()
             if (!hadOutput && hasText) {
               hadOutput = true

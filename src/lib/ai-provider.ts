@@ -6,7 +6,7 @@ import { createOpenAICompatible } from '@ai-sdk/openai-compatible'
 import { getSystemConfig } from '@/lib/config-db'
 import { aiBaseURL, aiModel } from '@/lib/ai-config'
 
-export async function getAiModel(options: { modelName?: string } = {}): Promise<{ model: LanguageModel; provider: string; modelName: string }> {
+export async function getAiModel(options: { modelName?: string; reasoning?: 'off' | 'low' } = {}): Promise<{ model: LanguageModel; provider: string; modelName: string }> {
   const provider = (await getSystemConfig('ACTIVE_AI_PROVIDER')) || process.env.ACTIVE_AI_PROVIDER || 'opencode'
   if (provider === 'google') {
     const apiKey = process.env.GOOGLE_AI_API_KEY?.trim()
@@ -23,6 +23,9 @@ export async function getAiModel(options: { modelName?: string } = {}): Promise<
     headers: { 'User-Agent': 'novel-mvp/0.1.0', 'x-opencode-session': `novel-mvp-${crypto.randomUUID()}` }, includeUsage: true,
     transformRequestBody: body => {
       if (body.model !== aiModel) throw new Error(`OpenCode Go model is restricted to ${aiModel}`)
+      if (options.reasoning === 'low') {
+        return { ...body, thinking: { type: 'enabled' }, reasoning_effort: 'low' }
+      }
       return { ...body, thinking: { type: 'disabled' }, reasoning_effort: 'none' }
     },
   })

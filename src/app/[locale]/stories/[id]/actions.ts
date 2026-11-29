@@ -5,7 +5,8 @@ import { revalidatePath } from 'next/cache'
 import { aiModel } from '@/lib/ai-config'
 import { z } from 'zod'
 import { instructionStateSchema, relocateInstructionState, sameInstructionState, type InstructionState } from '@/lib/chapter-instructions'
-import { instructionStateForReview } from '@/lib/resolve-chapter-instructions'
+import { instructionStateForReview, resolveChapterInstructions } from '@/lib/resolve-chapter-instructions'
+import { nextChapterHeadings, partitionChapter, splitContinuationState } from '@/lib/chapter-boundary'
 import { issueChapterReceipt } from '@/lib/chapter-receipt'
 import { getSupabaseAdmin } from '@/lib/supabase-admin'
 import { inspectChapter, SerialStateSchema } from '@/lib/serial-continuity'
@@ -78,7 +79,18 @@ function committedChapter(row: CommittedChapter): CommittedChapter {
     ...(row.title && { title: row.title }), ...(row.review_status && { review_status: row.review_status }) }
 }
 
-export async function saveSegment(storyId: string, content: string, promptUsed: string, sequence: number, segmentId?: string, skipRevalidate?: boolean, confirmation?: 'confirmed-unreviewed', promptRequestIds: string[] = [], instructionState?: InstructionState, expectedCloudRevision?: number) {
+const splitInputSchema = z.object({
+  nextId: uuidSchema,
+  content: z.string().max(50000),
+  offset: z.number().int().positive(),
+  deviceId: z.string().min(1).max(200),
+  promptRequestIds: promptRequestIdsSchema,
+  state: instructionStateSchema.nullish(),
+})
+
+export type ChapterSplitInput = z.infer<typeof splitInputSchema>
+
+export async function saveSegment(storyId: string, content: string, promptUsed: string, sequence: number, segmentId?: string, skipRevalidate?: boolean, confirmation?: 'confirmed-unreviewed', promptRequestIds: string[] = [], instructionState?: InstructionState, expectedCloudRevision?: number, splitInput?: ChapterSplitInput): Promise<CommittedChapter & { nextDraft?: CloudDraft }> {
   const supabase = await createClient()
   const normalizedContent = content.trim()
   const stateInput = instructionStateSchema.optional().safeParse(instructionState)
@@ -94,6 +106,15 @@ export async function saveSegment(storyId: string, content: string, promptUsed: 
   if (promptUsed.length > 4000 || !uuidSchema.safeParse(storyId).success) throw new Error('Invalid segment')
   if (!uuidSchema.safeParse(segmentId).success) throw new Error('Invalid segment ID')
   if (!promptRequestIdsSchema.safeParse(promptRequestIds).success) throw new Error('Invalid segment')
+  if (nextChapterHeadings(normalizedContent, sequence).length) throw new Error('CHAPTER_BOUNDARY_REQUIRED')
+
+  const split = splitInputSchema.optional().safeParse(splitInput)
+  if (!split.success) throw new Error('Invalid segment')
+  const source = split.data
+  const partition = source && partitionChapter(source.content, sequence, source.offset, source.promptRequestIds, source.state)
+  if (source && (!partition || sequence >= 1000000 || source.nextId === segmentId || expectedCloudRevision === undefined ||
+    partition.first !== content || !samePromptRequests(partition.requestIds, promptRequestIds) ||
+    !sameInstructionState(partition.state, stateInput.data))) throw new Error('Invalid segment')
 
   const expectedVersion = { prompt: promptUsed, promptRequestIds, state: reviewedState, status: reviewStatus } as const
   const recoverCommit = async () => {
@@ -105,12 +126,22 @@ export async function saveSegment(storyId: string, content: string, promptUsed: 
     }
     if (!skipRevalidate) refreshSavedStory(storyId)
     await wakeMemoryWorker()
-    return committedChapter(existing)
+    const nextDraft = source ? await getCloudDraft(storyId).catch(() => null) as CloudDraft | null : null
+    if (source && nextDraft?.id !== source.nextId) throw new Error('SPLIT_REFRESH_REQUIRED')
+    return { ...committedChapter(existing), ...(nextDraft && { nextDraft }) }
   }
   const alreadyCommitted = await recoverCommit()
   if (alreadyCommitted) return alreadyCommitted
+  if (confirmation && reviewedState.splitFromChapterId) {
+    const { prepareSplitChapterPlan } = await import('@/lib/split-chapter-planning')
+    const status = await prepareSplitChapterPlan(getSupabaseAdmin(), {
+      storyId, userId: user.id, chapterId: segmentId, sequence, splitFromChapterId: reviewedState.splitFromChapterId,
+      content: normalizedContent, prompt: promptUsed, prompt_request_ids: promptRequestIds, instruction_state: reviewedState,
+    }).catch(() => 'unavailable' as const)
+    if (status !== 'ready') throw new Error(status === 'pending' ? 'CONTINUITY_CONTEXT_PENDING' : 'SAVE_SERVICE_UNAVAILABLE')
+  }
 
-  const { data: story, error: storyError } = await supabase.from('stories').select('settings, last_memory_sequence, review_context_version').eq('id', storyId).eq('user_id', user.id).single()
+  const { data: story, error: storyError } = await supabase.from('stories').select('settings, last_memory_sequence, review_context_version, premise').eq('id', storyId).eq('user_id', user.id).single()
   if (storyError) console.error('[chapter.save.story]', storyError.code, storyError.message)
   if (!story) throw new Error(storyError?.code === 'PGRST116' ? 'STORY_NOT_FOUND' : 'SAVE_SERVICE_UNAVAILABLE')
   const state = SerialStateSchema.safeParse((story.settings as Record<string, unknown>)?.serialState)
@@ -131,6 +162,19 @@ export async function saveSegment(storyId: string, content: string, promptUsed: 
     if (error instanceof Error && error.message.startsWith('CONTINUITY_BLOCKED:')) throw error
     throw new Error('CONTINUITY_CONTEXT_PENDING')
   }
+  let nextDraft: CloudDraft | undefined
+  if (source && partition) {
+    const resolved = await resolveChapterInstructions(admin, {
+      storyId, chapterId: segmentId, sequence, settings: story.settings, premise: story.premise || '',
+      prompt: promptUsed, content: source.content, prompt_request_ids: source.promptRequestIds, instruction_state: source.state,
+    }).catch(() => { throw new Error('SAVE_SERVICE_UNAVAILABLE') })
+    const nextState = { ...splitContinuationState(resolved.sources, partition.nextStart, source.content.length), splitFromChapterId: segmentId }
+    if (!instructionStateSchema.safeParse(nextState).success) throw new Error('SPLIT_INSTRUCTION_LIMIT')
+    nextDraft = {
+      id: source.nextId, sequence: sequence + 1, content: partition.next, prompt: '', revision: 1,
+      device_id: source.deviceId, prompt_request_ids: [], instruction_state: nextState,
+    }
+  }
   if (confirmation) {
     const { data: issued, error } = await issueChapterReceipt(admin, {
       storyId, userId: user.id, chapterId: segmentId, sequence, content: normalizedContent,
@@ -142,16 +186,22 @@ export async function saveSegment(storyId: string, content: string, promptUsed: 
     if (issued !== true) throw new Error('CONTINUITY_CONTEXT_PENDING')
   }
 
-  const { data, error } = expectedCloudRevision === undefined
+  const commitParams = {
+    p_story_id: storyId, p_id: segmentId, p_sequence: sequence, p_content: normalizedContent, p_prompt: promptUsed,
+    p_request_ids: promptRequestIds, p_instruction_state: reviewedState, p_review_status: reviewStatus,
+    p_model: aiModel, p_cloud_revision: expectedCloudRevision,
+  }
+  const { data, error } = nextDraft
+    ? await supabase.rpc('commit_story_chapter_split', {
+      ...commitParams, p_next_id: nextDraft.id, p_next_content: nextDraft.content,
+      p_next_state: nextDraft.instruction_state, p_device_id: nextDraft.device_id,
+    }).single()
+    : expectedCloudRevision === undefined
     ? await supabase.from('story_segments').insert([{
       id: segmentId, story_id: storyId, sequence, prompt_used: promptUsed, prompt_request_ids: promptRequestIds,
       instruction_state: reviewedState, review_status: reviewStatus, content: normalizedContent, model: aiModel,
     }]).select('id, content, sequence, review_status').single()
-    : await supabase.rpc('commit_reviewed_story_segment', {
-      p_story_id: storyId, p_id: segmentId, p_sequence: sequence, p_content: normalizedContent, p_prompt: promptUsed,
-      p_request_ids: promptRequestIds, p_instruction_state: reviewedState, p_review_status: reviewStatus,
-      p_model: aiModel, p_cloud_revision: expectedCloudRevision,
-    }).single()
+    : await supabase.rpc('commit_reviewed_story_segment', commitParams).single()
 
   if (error || !data) {
     const confirmed = await recoverCommit()
@@ -181,16 +231,16 @@ export async function saveSegment(storyId: string, content: string, promptUsed: 
 
   if (!skipRevalidate) refreshSavedStory(storyId)
   await wakeMemoryWorker()
-  return committedChapter(data as CommittedChapter)
+  return { ...committedChapter(data as CommittedChapter), ...(nextDraft && { nextDraft }) }
 }
 
 export async function trySaveSegment(...args: Parameters<typeof saveSegment>): Promise<
-  { ok: true; chapter: CommittedChapter } | { ok: false; error: string }
+  { ok: true; chapter: Awaited<ReturnType<typeof saveSegment>> } | { ok: false; error: string }
 > {
   try { return { ok: true, chapter: await saveSegment(...args) } }
   catch (cause) {
     const reason = cause instanceof Error ? cause.message : ''
-    const known = /^(?:REVIEW_REQUIRED|SAVE_DRAFT_CONFLICT|CONTINUITY_CONTEXT_PENDING|SAVE_SERVICE_UNAVAILABLE|SAVE_PERMISSION_DENIED|STORY_NOT_FOUND|Invalid segment|SAVE_WRITE_FAILED|SAVE_UNCONFIRMED|CONTINUITY_BLOCKED:[A-Z_,]+|CHAPTER_SEQUENCE_CONFLICT:[0-9]+)$/
+    const known = /^(?:REVIEW_REQUIRED|SAVE_DRAFT_CONFLICT|CONTINUITY_CONTEXT_PENDING|SAVE_SERVICE_UNAVAILABLE|SAVE_PERMISSION_DENIED|STORY_NOT_FOUND|Invalid segment|SAVE_WRITE_FAILED|SAVE_UNCONFIRMED|CHAPTER_BOUNDARY_REQUIRED|SPLIT_REFRESH_REQUIRED|SPLIT_INSTRUCTION_LIMIT|CONTINUITY_BLOCKED:[A-Z_,]+|CHAPTER_SEQUENCE_CONFLICT:[0-9]+)$/
     return { ok: false, error: known.test(reason) ? reason : 'SAVE_UNCONFIRMED' }
   }
 }

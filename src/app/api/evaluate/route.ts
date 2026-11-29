@@ -184,8 +184,25 @@ export async function POST(request: Request) {
   let relevantLore = '无'
   if (parsed.data.storyId && parsed.data.sequence) {
     // Read the version before all dependent context reads; issuance checks it again.
-    const storyResult = await supabase.from('stories').select('premise, settings, last_memory_sequence, review_context_version, review_preferences, review_preferences_version')
+    const loadStory = () => supabase.from('stories').select('premise, settings, last_memory_sequence, review_context_version, review_preferences, review_preferences_version')
       .eq('id', parsed.data.storyId).eq('user_id', user.id).maybeSingle()
+    let storyResult = await loadStory()
+    const { splitFromChapterId } = instructionInput.instruction_state ?? {}
+    if (savePreflight && storyResult.data && !parsed.data.replacementSegmentId && parsed.data.draftId && splitFromChapterId &&
+      advancedStoryInstruction(storyResult.data.settings, storyResult.data.premise ?? '') === undefined) {
+      const state = SerialStateSchema.safeParse(storyResult.data.settings?.serialState)
+      if (state.success && !state.data.chapterPlans.some(plan => plan.chapter === parsed.data.sequence)) {
+        reviewPreferencesVersion = storyResult.data.review_preferences_version ?? 0
+        const { prepareSplitChapterPlan } = await import('@/lib/split-chapter-planning')
+        const status = await prepareSplitChapterPlan(getSupabaseAdmin(), {
+          ...instructionInput, content: rawText,
+          storyId: parsed.data.storyId, userId: user.id, chapterId: parsed.data.draftId,
+          sequence: parsed.data.sequence, splitFromChapterId, signal: request.signal,
+        }).catch(() => 'unavailable' as const)
+        if (status !== 'ready') return preflightFailure(status === 'pending' ? 'PREVIOUS_MEMORY_PENDING' : 'CONTINUITY_CONTEXT_PENDING')
+        storyResult = await loadStory()
+      }
+    }
     const story = storyResult.data
     if (storyResult.error) return savePreflight ? preflightFailure('CONTINUITY_CONTEXT_PENDING')
       : Response.json({ error: 'STORY_CONTEXT_UNAVAILABLE' }, { status: 503 })
@@ -530,6 +547,7 @@ ${REQUIREMENT_REVIEW_PROMPT}
 plotEvidence.quote 复制能证明剧情推进的原句，找不到时留空。${advanced ? '作者允许静态场景、抒情和氛围段落。仅缺少情节推进不足以判为硬伤。' : ''}人物的认知、关系、风险或行动方向发生实质变化，也可作为推进证据。resolvedPromises 只填写已兑现承诺的原 ID 和原句。
 ${chapterPlan ? `
 本章有计划，须填写 planEvidence。objectiveQuote 引用目标推进或完成的原句。beats 和 requiredPayoffs 按计划原文顺序逐项列出，beat/payoff 字段与计划完全一致。找不到证据的 quote 留空。${PLAN_EVIDENCE_GUIDANCE}
+若经作者确认或生效的本章指令、修订要求或覆盖后续正文的续写改向指令明确改变了本章走向，并实质取代了尚未完成的计划项，请勿以 PLAN_NOT_FULFILLED 阻断本章，而应在 planOverrides 中按要求报告（填写被取代的计划 item、对应的 requirementId、quote 以及实际正文的 replacementQuote）。
 计划目标：${chapterPlan.objective}
 计划节拍：${JSON.stringify(chapterPlan.beats)}
 必需回收点：${JSON.stringify(chapterPlan.requiredPayoffs)}` : ''}`

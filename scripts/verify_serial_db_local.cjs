@@ -47,8 +47,10 @@ const migrations = [
   '20261120001000_story_review_preferences.sql',
   '20261121000000_advanced_story_continuity.sql',
   '20261128000000_adopt_selection_rewrite.sql',
-  '20261129000000_bind_chapter_instruction_reviews.sql',
 ]
+const reviewMigration = '20261129000000_bind_chapter_instruction_reviews.sql'
+const splitMigration = '20261130000000_split_chapter_draft.sql'
+const refreshPlanMigration = '20261201000000_refresh_chapter_plan_and_settings.sql'
 ;(async () => {
   const pg = await PGlite.create({ extensions: { pgcrypto, pgtap } })
   try {
@@ -70,7 +72,7 @@ const migrations = [
     // The local cron shim only lets the real migrations create their functions.
     // Scheduling behavior requires the hosted Supabase database.
     const apply = name => pg.exec(fs.readFileSync(path.join(root, 'supabase/migrations', name), 'utf8'))
-    for (const name of migrations.slice(0, -1)) await apply(name)
+    for (const name of migrations) await apply(name)
     if (releaseTransition) {
       const owner = crypto.randomUUID()
       const storyId = crypto.randomUUID()
@@ -86,7 +88,7 @@ const migrations = [
       await pg.query("insert into public.story_drafts(id,story_id,sequence,prompt,content,device_id) values ($1,$2,1,'旧指令',$3,'old-app')", [draftId, storyId, draft])
       assert.equal((await legacyReceipt()).rows[0].issued, true)
       await pg.exec('savepoint before_review_schema')
-      await apply(migrations.at(-1))
+      await apply(reviewMigration)
       assert.equal(await receiptCount(), 0)
       assert.deepEqual((await pg.query('select content,instruction_state from public.story_drafts where id=$1', [draftId])).rows[0], { content: draft, instruction_state: {} })
       assert.equal((await pg.query("select to_regprocedure('public.issue_story_review_receipt(uuid,uuid,integer,text,integer,bigint)') as function")).rows[0].function, null)
@@ -97,8 +99,9 @@ const migrations = [
       await pg.exec('rollback')
       console.log('RELEASE old draft survives schema cutover and the uncommitted rollback restores the legacy receipt contract')
     }
-    await apply(migrations.at(-1))
-    console.log(`APPLIED ${migrations.length} migrations in ephemeral PostgreSQL`)
+    await apply(reviewMigration)
+    await apply(splitMigration)
+    console.log(`APPLIED ${migrations.length + 2} migrations in ephemeral PostgreSQL`)
     const memorySchedule = (await pg.query("select jobname,schedule,command from cron.job where jobname like 'memory-worker-%'")).rows
     assert.deepEqual(memorySchedule, [{ jobname: 'memory-worker-every-minute', schedule: '* * * * *', command: 'select public.invoke_memory_worker();' }])
     // Reapplying the scheduling migration must not create duplicate invocations.
@@ -191,6 +194,30 @@ const migrations = [
     await pg.query('update public.stories set settings=$2::jsonb,last_memory_sequence=5 where id=$1',
       [advancedStory, JSON.stringify({ creationMode: 'advanced', serialState: { ...advancedState, lastReviewedChapter: 5 } })])
     await publishAdvanced()
+    const splitStory = crypto.randomUUID()
+    const splitChapter = crypto.randomUUID()
+    const nextDraft = crypto.randomUUID()
+    const nextContent = '雾还没有散，她沿着港口的石阶走到灯下。'
+    const nextState = { splitFromChapterId: splitChapter }
+    await pg.query('insert into public.stories(id,user_id,title,premise,settings,last_memory_sequence) values($1,$2,$3,$4,$5::jsonb,4)',
+      [splitStory, user, '分章测试', '灯塔与港口', advancedSettings])
+    await pg.query("select * from public.save_story_draft($1,$2,5,'',$3,'fixture',0,'{}','{}')", [splitStory, splitChapter, content1 + '\n\n' + nextContent])
+    const split = (id, revision) => pg.query(
+      "select * from public.commit_story_chapter_split($1,$2,5,$3,'','{}','{}','passed','fixture',$4,$5,$6,$7,'fixture')",
+      [splitStory, splitChapter, content1, revision, id, nextContent, nextState])
+    await assert.rejects(split(nextDraft, 1), /chapter review receipt required/)
+    await issueReview(splitStory, 5, content1, splitChapter, blankInput, 'passed')
+    await assert.rejects(split(nextDraft, 0), /cloud draft changed/)
+    await assert.rejects(split(advancedChapter, 1), /duplicate key/)
+    assert.equal((await pg.query('select id from public.story_segments where story_id=$1', [splitStory])).rows.length, 0)
+    assert.equal((await pg.query('select id from public.story_drafts where story_id=$1', [splitStory])).rows[0].id, splitChapter)
+    const splitResult = await split(nextDraft, 1)
+    assert.equal(splitResult.rows[0].content, content1)
+    assert.deepEqual((await pg.query('select id, sequence, content, instruction_state from public.story_drafts where story_id=$1', [splitStory])).rows[0],
+      { id: nextDraft, sequence: 6, content: nextContent, instruction_state: nextState })
+    assert.equal((await pg.query('select sequence from public.memory_jobs where story_id=$1', [splitStory])).rows[0].sequence, 5)
+    await assert.rejects(split(nextDraft, 1), /cloud draft changed/)
+    console.log('RUNTIME split verifies the original revision and rolls back both writes on failure')
     await pg.query(`select set_config('request.jwt.claims', '{"role":"service_role"}', false)`)
     console.log('RUNTIME advanced save requires a receipt and sharing requires reviewed memory, without preset plans or a fifth-chapter deadline')
     const planned = await pg.query('select * from public.persist_story_chapter_plan($1,$2,1,$3::jsonb,$4::jsonb)', [

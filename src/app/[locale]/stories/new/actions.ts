@@ -45,7 +45,7 @@ async function createStoryRecord(formData: FormData): Promise<{ id: string } | {
     characterCards = ''
     opening = preset.opening
   } else if (mode === 'tag') {
-    const { buildTagStoryPrompt, tagCategories } = await import('@/lib/tag-story-presets')
+    const { buildTagStoryPrompt, tagCategories, tagStoryOpening } = await import('@/lib/tag-story-presets')
     const tagIds = formData.getAll('tagIds').map(String)
     const validTags = new Set(tagCategories.flatMap(category => category.options.map(option => option.id)))
     if (tagIds.some(id => !validTags.has(id)) || tagCategories.some(category => !category.multiSelect && category.options.filter(option => tagIds.includes(option.id)).length > 1)) return { error: t('invalidQuickOptions') }
@@ -58,7 +58,7 @@ async function createStoryRecord(formData: FormData): Promise<{ id: string } | {
     }
     background = buildTagStoryPrompt(tagIds, title, notes, language, customTexts)
     characterCards = ''
-    opening = ''
+    opening = tagStoryOpening(language)
   }
   if (mode === 'advanced' && ![background, characterCards, opening].some(value => value.trim())) return { error: t('missingPrompt') }
   const premise = mode === 'advanced' && !characterCards.trim() && !opening.trim()

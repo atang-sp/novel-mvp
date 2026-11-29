@@ -158,7 +158,7 @@ const localizedWritingStyles: Record<string, StylePreset[]> = {
     {
       id: 'action',
       label: '重度体感与实拍（痛感全开）',
-      prompt: '【纯训诫声明】无性行为暗示。\n大幅增加惩戒过程的实体描写：戒尺/皮带落肉的声响与颜色变化、臀部肌肉不受控制的紧绷与痉挛、强忍痛楚时的抽气与眼泪。工具着肉感要写实写透，必须要求受罚者大声报数确认。疼痛描写淋漓尽致但不恶俗下流。',
+      prompt: '【纯训诫声明】无性行为暗示。\n大幅增加惩戒过程的实体描写：戒尺/皮带落肉的声响与颜色变化、臀部肌肉不受控制的紧绷与痉挛、强忍痛楚时的抽气与眼泪。工具着肉感与生理反应要写实写透，避免机械报数模板。疼痛描写淋漓尽致但不恶俗下流。',
     },
   ],
   ja: [
@@ -175,7 +175,7 @@ const localizedWritingStyles: Record<string, StylePreset[]> = {
     {
       id: 'action',
       label: '重度の体感と実写感（痛覚全開）',
-      prompt: '【純粋なお仕置き宣言】性的暗示なし。\nお仕置きのプロセスにおける身体的描写を大幅に増やします：戒尺やベルトが肉を打つ音と色の変化、お尻の筋肉の制御不能な緊張と痙攣、痛みをこらえる時の息の乱れと涙。道具が肉に当たる感覚をリアルに描き、罰を受ける者に大きな声で回数を数えるよう要求します。痛みの描写は生々しく、しかし下品にならないように。',
+      prompt: '【純粋なお仕置き宣言】性的暗示なし。\nお仕置きのプロセスにおける身体的描写を大幅に増やします：戒尺やベルトが肉を打つ音と色の変化、お尻の筋肉の制御不能な緊張と痙攣、痛みをこらえる時の息の乱れと涙。道具が肉に当たる感覚とリアルな生理反応を徹底して描き、機械的なカウントのテンプレは避けてください。痛みの描写は生々しく、しかし下品にならないように。',
     },
   ],
   en: [
@@ -192,7 +192,7 @@ const localizedWritingStyles: Record<string, StylePreset[]> = {
     {
       id: 'action',
       label: 'Intense Action & Sensation',
-      prompt: '[Non-Sexual Discipline] Detailed physical descriptions of the discipline. The sound and sting of the implement, the involuntary tension of the muscles, and the struggle to count out loud. Must be clinical, thorough, and strictly non-sexual.',
+      prompt: '[Non-Sexual Discipline] Detailed physical descriptions of the discipline. The sound and sting of the implement, the involuntary tension of the muscles, and genuine physiological reactions while avoiding formulaic out-loud counting templates. Must be clinical, thorough, and strictly non-sexual.',
     }
   ]
 }
@@ -319,18 +319,18 @@ export function buildQuickStory(pairingId: string, styleId: string, elementIds: 
   let background = ''
   if (isZh) {
     background = isTraditional
-      ? `[角色組合：${pairing.id} · ${pairing.names}]\n第一位角色：${pairing.first}\n第二位角色：${pairing.second}\n關係模式：第一位掌握規矩與主導權，第二位雖有自己的驕傲，仍願意接受雙方約定的管教。\n\n${elementSection}\n\n[寫作風格要求：${style.label}]\n${style.prompt}\n\n${openingInstructions}`
-      : `[角色组合：${pairing.id} · ${pairing.names}]\n第一位角色：${pairing.first}\n第二位角色：${pairing.second}\n关系模式：第一位掌握规矩与主导权，第二位虽有独立骄傲但愿受约束管教。\n\n${elementSection}\n\n[写作风格要求：${style.label}]\n${style.prompt}\n\n${openingInstructions}`
+      ? `[角色組合：${pairing.id} · ${pairing.names}]\n第一位角色：${pairing.first}\n第二位角色：${pairing.second}\n關係模式：第一位掌握規矩與主導權，第二位雖有自己的驕傲，仍願意接受雙方約定的管教。\n\n${elementSection}\n\n[寫作風格要求：${style.label}]\n${style.prompt}`
+      : `[角色组合：${pairing.id} · ${pairing.names}]\n第一位角色：${pairing.first}\n第二位角色：${pairing.second}\n关系模式：第一位掌握规矩与主导权，第二位虽有独立骄傲但愿受约束管教。\n\n${elementSection}\n\n[写作风格要求：${style.label}]\n${style.prompt}`
   } else if (isJa) {
-    background = `[キャラクターペア：${pairing.id} · ${pairing.names}]\n第1キャラクター：${pairing.first}\n第2キャラクター：${pairing.second}\n関係性：第1キャラクターが規律と主導権を握り、第2キャラクターは独自のプライドを持ちつつも合意の上の管教を受け入れる。\n\n${elementSection}\n\n[執筆スタイルの要求：${style.label}]\n${style.prompt}\n\n${openingInstructions}`
+    background = `[キャラクターペア：${pairing.id} · ${pairing.names}]\n第1キャラクター：${pairing.first}\n第2キャラクター：${pairing.second}\n関係性：第1キャラクターが規律と主導権を握り、第2キャラクターは独自のプライドを持ちつつも合意の上の管教を受け入れる。\n\n${elementSection}\n\n[執筆スタイルの要求：${style.label}]\n${style.prompt}`
   } else {
-    background = `[Pairing: ${pairing.id} - ${pairing.names}]\nFirst Character: ${pairing.first}\nSecond Character: ${pairing.second}\nDynamic: The first holds absolute authority; the second, while proud, is bound by these rules.\n\n${elementSection}\n\n[Writing Style: ${style.label}]\n${style.prompt}\n\n${openingInstructions}`
+    background = `[Pairing: ${pairing.id} - ${pairing.names}]\nFirst Character: ${pairing.first}\nSecond Character: ${pairing.second}\nDynamic: The first holds absolute authority; the second, while proud, is bound by these rules.\n\n${elementSection}\n\n[Writing Style: ${style.label}]\n${style.prompt}`
   }
 
   return {
     title: title,
     background: background,
-    opening: '',
+    opening: openingInstructions,
     names: pairing.names,
     hook: '',
   }

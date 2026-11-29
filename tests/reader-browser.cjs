@@ -315,7 +315,7 @@ if (fs.existsSync(localLib)) {
     const saved = () => page.getByText('本章已保存，可以继续创作。', { exact: true }).waitFor();
     const count = () => page.evaluate(() => JSON.parse(localStorage.getItem('chapters')).length);
     const saveCurrentDraft = async () => {
-      await page.getByRole('button', { name: '质检并保存章节' }).click();
+      await page.getByRole('button', { name: /^完成第 \d+ 章$/ }).click();
       await saved();
     };
     await page.getByRole('button', { name: '上一章' }).click();
@@ -368,7 +368,7 @@ if (fs.existsSync(localLib)) {
     assert.equal(await page.getByRole('button', { name: '停止', exact: true }).isVisible(), true);
     assert.ok(!(await page.locator('article').innerText()).includes('第二段随后'));
     releaseFirstResponse();
-    await page.getByRole('button', { name: '质检并保存章节' }).waitFor();
+    await page.getByRole('button', { name: /^完成第 \d+ 章$/ }).waitFor();
     assert.equal(await page.getByRole('button', { name: /跳过记忆提取/ }).count(), 0);
     assert.equal(await count(), 2);
     await saveCurrentDraft(); assert.equal(await count(), 3);
@@ -378,7 +378,7 @@ if (fs.existsSync(localLib)) {
 
     const reviewsBeforeDisconnect = reviews;
     mode = 'eof'; await page.getByRole('button', { name: '创作第 4 章' }).click();
-    await page.getByRole('button', { name: '接着写本章', exact: true }).first().waitFor();
+    await page.getByRole('button', { name: /^(接着写本章|继续写第 \d+ 章)$/ }).first().waitFor();
     assert.equal(reviews, reviewsBeforeDisconnect, 'a stream without a finish event must not start review');
     await page.getByRole('alert').waitFor(); assert.match(await page.getByRole('alert').innerText(), /本次生成未完成/);
     assert.equal(await count(), 3); await delay(350);
@@ -387,7 +387,7 @@ if (fs.existsSync(localLib)) {
     const firstContinuation = lastRequest;
     mode = 'success';
     await page.locator('#chapter-instruction').fill('交代接头人的来历');
-    await page.getByRole('button', { name: '接着写本章', exact: true }).first().click();
+    await page.getByRole('button', { name: /^(接着写本章|继续写第 \d+ 章)$/ }).first().click();
     await saveCurrentDraft(); assert.equal(await count(), 4); assert.match(lastRequest.continuation, /第2次请求的第一段/);
     assert.equal(lastRequest.previousRequestId, firstContinuation.requestId);
     assert.equal(lastRequest.supplementalInstruction, '交代接头人的来历');
@@ -416,29 +416,29 @@ if (fs.existsSync(localLib)) {
 
     mode = 'success'; await page.evaluate(() => { window.failAfterSave = true; });
     await page.getByRole('button', { name: '创作第 7 章' }).click();
-    await page.getByRole('button', { name: '质检并保存章节' }).click();
+    await page.getByRole('button', { name: /^完成第 \d+ 章$/ }).click();
     await saved(); assert.equal(await count(), 7);
     assert.ok(reviews > 0);
     reviewMode = 'incomplete';
     await page.getByRole('button', { name: '创作第 8 章' }).click();
     await page.getByRole('button', { name: '未完成评审' }).waitFor();
-    await page.getByRole('button', { name: '质检并保存章节' }).click();
-    await page.getByRole('button', { name: '质检并保存章节' }).waitFor({ timeout: 15000 });
+    await page.getByRole('button', { name: /^完成第 \d+ 章$/ }).click();
+    await page.getByRole('button', { name: /^完成第 \d+ 章$/ }).waitFor({ timeout: 15000 });
     assert.equal(await count(), 7);
     reviewMode = 'complete';
     await saveCurrentDraft(); assert.equal(await count(), 8);
     await page.getByRole('button', { name: '创作第 9 章' }).click();
-    await page.getByRole('button', { name: '质检并保存章节' }).waitFor();
+    await page.getByRole('button', { name: /^完成第 \d+ 章$/ }).waitFor();
     await page.evaluate(() => { window.failReviewSave = true; });
-    await page.getByRole('button', { name: '质检并保存章节' }).click();
+    await page.getByRole('button', { name: /^完成第 \d+ 章$/ }).click();
     await page.getByRole('button', { name: '重新质检并保存' }).first().waitFor();
     const beforeRetryReviews = reviews;
     await page.getByRole('button', { name: '重新质检并保存' }).first().click();
     await saved(); assert.equal(await count(), 9); assert.ok(reviews > beforeRetryReviews);
     await page.getByRole('button', { name: '创作第 10 章' }).click();
-    await page.getByRole('button', { name: '质检并保存章节' }).waitFor();
+    await page.getByRole('button', { name: /^完成第 \d+ 章$/ }).waitFor();
     await page.evaluate(() => { window.failDatabaseSave = true; });
-    await page.getByRole('button', { name: '质检并保存章节' }).click();
+    await page.getByRole('button', { name: /^完成第 \d+ 章$/ }).click();
     await page.getByText(/数据库拒绝了章节提交/).waitFor();
     assert.equal(await count(), 9);
     await page.getByRole('button', { name: '重试保存', exact: true }).first().click();
@@ -449,7 +449,7 @@ if (fs.existsSync(localLib)) {
     await page.getByRole('button', { name: '直接编辑草稿' }).click();
     const draftEditor = page.getByRole('textbox', { name: '编辑未提交章节草稿' });
     await draftEditor.fill((await draftEditor.inputValue()) + '\n手工补充的转折。');
-    await page.getByRole('button', { name: '质检并保存章节' }).click();
+    await page.getByRole('button', { name: /^完成第 \d+ 章$/ }).click();
     await saved(); assert.equal(await count(), 11);
     assert.ok(reviews > beforeEditReviews);
     assert.match(await page.evaluate(() => JSON.parse(localStorage.getItem('chapters')).at(-1).content), /手工补充的转折/);
@@ -473,7 +473,7 @@ if (fs.existsSync(localLib)) {
     const changingDraft = page.getByRole('textbox', { name: '编辑未提交章节草稿' });
     await changingDraft.fill((await changingDraft.inputValue()) + '\n复核前的编辑。');
     reviewDelay = true;
-    await page.getByRole('button', { name: '质检并保存章节' }).click();
+    await page.getByRole('button', { name: /^完成第 \d+ 章$/ }).click();
     for (let i = 0; pendingReviews.length < 1 && i < 100; i++) await delay(50);
     assert.equal(pendingReviews.length, 1);
     const busyUrl = page.url();
@@ -605,7 +605,7 @@ if (fs.existsSync(localLib)) {
     await page.getByRole('status').getByText(/整章修订已通过重新质检/).waitFor();
     assert.equal(lastReviewText, '草稿片段已经修复。后续既定事实保持一致。');
     mode = 'insufficient';
-    await page.getByRole('button', { name: '接着写本章', exact: true }).first().click();
+    await page.getByRole('button', { name: /^(接着写本章|继续写第 \d+ 章)$/ }).first().click();
     await page.getByRole('alert').getByText(/额度不足，无法继续创作/).waitFor();
     assert.match(await page.locator('article').innerText(), /草稿片段已经修复/);
     const blockedPage = await browser.newPage();
@@ -618,10 +618,10 @@ if (fs.existsSync(localLib)) {
     await blockedPage.getByText('记忆更新失败', { exact: true }).first().waitFor();
     assert.equal(await blockedPage.getByRole('button', { name: '记忆更新失败' }).isDisabled(), true);
     await blockedPage.getByRole('button', { name: /重试记忆/ }).click();
-    await blockedPage.getByRole('button', { name: '接着写本章', exact: true }).first().waitFor();
-    assert.equal(await blockedPage.getByRole('button', { name: '接着写本章', exact: true }).first().isEnabled(), true);
+    await blockedPage.getByRole('button', { name: /^(接着写本章|继续写第 \d+ 章)$/ }).first().waitFor();
+    assert.equal(await blockedPage.getByRole('button', { name: /^(接着写本章|继续写第 \d+ 章)$/ }).first().isEnabled(), true);
     mode = 'success';
-    await blockedPage.getByRole('button', { name: '接着写本章', exact: true }).first().click();
+    await blockedPage.getByRole('button', { name: /^(接着写本章|继续写第 \d+ 章)$/ }).first().click();
     await blockedPage.getByText(/次请求的第一段/).waitFor();
     assert.match(lastRequest.continuation, /待续正文/);
     await blockedPage.close();
@@ -643,7 +643,7 @@ if (fs.existsSync(localLib)) {
     assert.equal(await priorFailurePage.evaluate(() => window.skippedSequence), 1);
     assert.equal(await priorFailurePage.getByRole('button', { name: '记忆更新中…', exact: true }).isDisabled(), true);
     priorMemoryPending = false;
-    await priorFailurePage.getByRole('button', { name: '接着写本章', exact: true }).first().waitFor({ timeout: 10000 });
+    await priorFailurePage.getByRole('button', { name: /^(接着写本章|继续写第 \d+ 章)$/ }).first().waitFor({ timeout: 10000 });
     await priorFailurePage.close();
 
     const rebuildingPage = await browser.newPage();
@@ -670,7 +670,7 @@ if (fs.existsSync(localLib)) {
     })));
     await recoveredPage.goto(`http://127.0.0.1:${server.address().port}?memory=failed`);
     await recoveredPage.getByRole('button', { name: '记忆更新失败', exact: true }).waitFor();
-    await recoveredPage.getByRole('button', { name: '接着写本章', exact: true }).first().waitFor({ timeout: 10000 });
+    await recoveredPage.getByRole('button', { name: /^(接着写本章|继续写第 \d+ 章)$/ }).first().waitFor({ timeout: 10000 });
     await recoveredPage.close();
 
     const refreshPage = await browser.newPage();
@@ -858,7 +858,7 @@ if (fs.existsSync(localLib)) {
     mode = 'rule-echo';
     reviewMode = 'preflight';
     const beforePreflight = reviewRequests.length;
-    await rulePage.getByRole('button', {name: '接着写本章', exact: true}).first().click();
+    await rulePage.getByRole('button', {name: /^(接着写本章|继续写第 \d+ 章)$/}).first().click();
     const newParagraph = rulePage.locator('#novel-paragraph-2');
     await newParagraph.getByText(/雪松的冷香中，空气仿佛凝固。/).waitFor();
     assert.equal(await newParagraph.locator('br').count(), 2, 'both Markdown hard break forms render');
@@ -917,7 +917,7 @@ if (fs.existsSync(localLib)) {
     const original = lastRequest;
     await continuationPage.locator('#chapter-instruction').fill('检查封蜡');
     mode = 'snapshot-failure';
-    const resume = continuationPage.getByRole('button', { name: '接着写本章', exact: true }).first();
+    const resume = continuationPage.getByRole('button', { name: /^(接着写本章|继续写第 \d+ 章)$/ }).first();
     await resume.click();
     await continuationPage.getByRole('alert').filter({ hasText: /暂时无法保存生成提示词/ }).waitFor();
     const failed = lastRequest;
@@ -962,7 +962,7 @@ if (fs.existsSync(localLib)) {
 
     mode = 'success';
     await resume.click();
-    await continuationPage.getByRole('button', { name: '质检并保存章节' }).click();
+    await continuationPage.getByRole('button', { name: /^完成第 \d+ 章$/ }).click();
     await continuationPage.getByText('本章已保存，可以继续创作。', { exact: true }).waitFor();
     assert.equal(lastRequest.supplementalInstruction, '对照收件日期');
     assert.equal(lastRequest.instruction, '对照收件日期');
@@ -1188,7 +1188,7 @@ if (fs.existsSync(localLib)) {
       } });
     });
     await checklistPage.goto(fixtureUrl);
-    const checklistSave = checklistPage.getByRole('button', { name: '质检并保存章节' });
+    const checklistSave = checklistPage.getByRole('button', { name: /^完成第 \d+ 章$/ });
     const checklist = checklistPage.getByRole('dialog', { name: '确认硬性要求' });
     await checklistSave.click();
     await checklist.getByText(missingRequirement, { exact: true }).waitFor();
@@ -1327,12 +1327,12 @@ if (fs.existsSync(localLib)) {
     mode = 'over-capacity';
     await capacityPage.goto(fixtureUrl);
     const beforeCapacity = generationInputs.length;
-    await capacityPage.getByRole('button', {name:'接着写本章', exact:true}).first().click();
+    await capacityPage.getByRole('button', {name: /^(接着写本章|继续写第 \d+ 章)$/}).first().click();
     await capacityPage.getByRole('alert').filter({hasText:'已触及本章正文长度上限'}).waitFor();
     await capacityPage.waitForFunction(key => JSON.parse(localStorage.getItem(key)).content.length === 50000, storageKey);
-    await capacityPage.getByRole('button', {name:'接着写本章', exact:true}).first().click();
+    await capacityPage.getByRole('button', {name: /^(接着写本章|继续写第 \d+ 章)$/}).first().click();
     assert.equal(generationInputs.length - beforeCapacity, 1);
-    await capacityPage.getByRole('button', {name:'质检并保存章节'}).click();
+    await capacityPage.getByRole('button', {name: /^完成第 \d+ 章$/}).click();
     await capacityPage.getByText('本章已保存，可以继续创作。', {exact:true}).waitFor();
     assert.equal(await capacityPage.evaluate(() => JSON.parse(localStorage.getItem('chapters')).at(-1).content.length), 50000);
     await capacityPage.close();
