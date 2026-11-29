@@ -5,7 +5,7 @@ const { randomUUID } = require('node:crypto')
 const { execFileSync, spawnSync } = require('node:child_process')
 const { chromium } = require('playwright')
 const { applicationCommit, cleanApplication, artifactDir, baseline, revision, sourceHash, writeJson } = require('./artifacts.cjs')
-const { api, instrument, premise, readPromptHistory, runScenario, through } = require('./scenario.cjs')
+const { api, instrument, premise, readPromptHistory, reviewTrace, runScenario, through } = require('./scenario.cjs')
 
 const origin = 'https://novel-mvp.vercel.app'
 const repo = 'repos/atang-sp/novel-mvp'
@@ -34,15 +34,21 @@ async function run() {
   const resume = previousEvidence ? JSON.parse(fs.readFileSync(previousEvidence, 'utf8')) : null
   if (resume) {
     assert.equal(resume.applicationCommit, evidence.applicationCommit)
-    assert.equal(resume.step, 'through-end-redirection', 'Resume requires a staged draft checkpoint')
+    assert(['through-end-redirection', 'continue-through-end'].includes(resume.step), 'Resume requires a staged draft checkpoint')
     assert(resume.privateReadback && resume.storyId && resume.firstDraft && resume.localDraft && resume.stagedDraft)
     const latest = resume.lastDraft
-    const lastPrompt = resume.lastPromptHistory?.at(-1)
-    const redirectedDraft = latest?.prompt_request_ids.length === resume.stagedDraft.prompt_request_ids.length + 1 &&
-      lastPrompt?.supplemental_instruction === through ? latest : undefined
+    const extraRequests = (latest?.prompt_request_ids.length ?? 0) - resume.stagedDraft.prompt_request_ids.length
+    const directionIndex = resume.stagedDraft.prompt_request_ids.length
+    const directionPrompt = resume.lastPromptHistory?.[directionIndex]
+    const resumedDirection = extraRequests > 0 && directionPrompt?.supplemental_instruction === through
+    const redirectedDraft = resume.redirectedDraft ?? (resumedDirection && extraRequests === 1 ? latest : undefined)
+    const completeDraft = resumedDirection && extraRequests === 2 ? latest : undefined
+    const continuedReview = completeDraft && reviewTrace(resume.trace).findLast(row =>
+      row.input.purpose === 'save' && row.input.text === completeDraft.content && row.result.requirementFindings)
+    assert(!completeDraft || redirectedDraft && continuedReview, 'The persisted continuation must match a reviewed checkpoint')
     Object.assign(evidence, {
       storyId: resume.storyId, firstDraft: resume.firstDraft, localDraft: resume.localDraft, stagedDraft: resume.stagedDraft,
-      privateReadback: true, resumedFrom: previousEvidence, trace: resume.trace, redirectedDraft,
+      privateReadback: true, resumedFrom: previousEvidence, trace: resume.trace, redirectedDraft, completeDraft, continuedReview,
     })
   }
   const statePath = process.env.WRITING_PROD_STORAGE_STATE
@@ -77,7 +83,8 @@ async function run() {
       sessionCookies.splice(0, sessionCookies.length, ...(await setup.page.context().cookies(origin))
         .filter(cookie => /^sb-.*-auth-token(?:\.\d+)?$/.test(cookie.name)))
       const library = await api(setup.page, '/api/stories')
-      assert(Number(library.credits) >= (resume ? evidence.redirectedDraft ? 1 : 2 : 7), 'The dedicated account needs more generation credits')
+      const neededCredits = evidence.completeDraft ? 0 : evidence.redirectedDraft ? 1 : resume ? 2 : 7
+      assert(Number(library.credits) >= neededCredits, 'The dedicated account needs more generation credits')
       if (resume) {
         const owned = await api(setup.page, '/api/stories/' + evidence.storyId)
         assert.match(owned.story.title, /^创作验收 · 渡口交接 · /)
