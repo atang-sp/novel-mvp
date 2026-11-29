@@ -24,7 +24,8 @@ import ParagraphRevisionPanel, { type ParagraphComparison } from './ParagraphRev
 import ChapterPromptPanel from './ChapterPromptPanel'
 import RevisionImpact from './RevisionImpact'
 import RequirementChecklistDialog from './RequirementChecklistDialog'
-import type { RequirementChecklist, RequirementConfirmation } from '@/lib/author-requirements'
+import InstructionScopeDialog from './InstructionScopeDialog'
+import type { RequirementChecklist, RequirementConfirmation, RequirementFinding } from '@/lib/author-requirements'
 import { reviewReportText } from '@/lib/review-report'
 import { CRITIC_RUBRIC_VERSION, reviewParagraphs, type EvalResult, type EvaluationPurpose, type ParagraphComment } from '@/lib/eval-judge'
 import type { ChapterSplitInput, CloudDraft } from './actions'
@@ -37,7 +38,7 @@ import { applyDraftPatches, refineParagraphSpan, resolveRefinePatch, type DraftP
 import { paragraphReplacement, shouldApplyParagraphRevision, type ParagraphAssessment, type ParagraphReview } from '@/lib/paragraph-review'
 import { newCriticHistory, paragraphVersionsFor, parseCriticHistory, recordChapterReview, recordParagraphVersion, type CriticHistory } from '@/lib/critic-history'
 import { applyCloudSave, canFastForwardDraft, cloudAsDraft, reconcileStoredDraft, sameDraftContent, samePromptRequests, type DraftVersion } from '@/lib/draft-sync'
-import { finishContinuation, instructionStateSchema, recordContinuationOutput, relocateInstructionState, requestsChapterRemainder, sameInstructionState, stageProgress, type InstructionState } from '@/lib/chapter-instructions'
+import { finishContinuation, instructionStateSchema, recordContinuationOutput, relocateInstructionState, requestsChapterRemainder, sameInstructionState, stageProgress, type InstructionRange, type InstructionState } from '@/lib/chapter-instructions'
 import { legacyPromptInstruction, promptRequestIdsSchema, promptSnapshotUnavailable, type PromptSnapshotMode } from '@/lib/generation-prompt'
 import { notifyCredits, watchBatchCredits } from '@/lib/credits-client'
 import { useLocale, useTranslations } from 'next-intl'
@@ -162,6 +163,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const locale = useLocale()
   const t = useTranslations('Reader')
   const tCritic = useTranslations('CriticPanel')
+  const tChecklist = useTranslations('RequirementChecklist')
   const [livePremise, setLivePremise] = useState(premise)
   const [liveOutline, setLiveOutline] = useState(initialOutline)
   const [activeChapterPlan, setActiveChapterPlan] = useState<ChapterPlanSummary | null>(initialChapterPlan)
@@ -326,6 +328,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const [isCriticOpen, setIsCriticOpen] = useState(false)
   const evaluationRequestId = useRef(0)
   const [requirementChecklist, setRequirementChecklist] = useState<{ checklist: RequirementChecklist; previous?: RequirementConfirmation } | null>(null)
+  const [scopeToLocate, setScopeToLocate] = useState<{ target: DraftPatchSource; key: string; kind: 'continuation' | 'revision'; quote: string } | null>(null)
   const resolveRequirementChecklist = useRef<((confirmation?: RequirementConfirmation) => void) | null>(null)
   const requirementConfirmations = useRef(new Map<string, RequirementConfirmation>())
   const finishRequirementChecklist = useCallback((confirmation?: RequirementConfirmation) => {
@@ -545,6 +548,32 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     setDraft(previous => previous?.id === next.id
       ? { ...next, cloudRevision: Math.max(previous.cloudRevision, next.cloudRevision) } : next)
   }, [updateLiveDraft])
+
+  const locateRequirement = (finding: RequirementFinding) => {
+    const target = getDraftSource()
+    if (!target || !finding.sourceKey || finding.range !== null ||
+      (finding.source !== 'continuation' && finding.source !== 'revision')) return
+    setScopeToLocate({ target, key: finding.sourceKey, kind: finding.source, quote: finding.quote })
+  }
+
+  const finishScopeLocation = (range?: InstructionRange) => {
+    const pending = scopeToLocate
+    setScopeToLocate(null)
+    if (!pending || !range) return
+    const current = liveDraft.current
+    const source = getDraftSource()
+    if (!current || source?.id !== pending.target.id || source.version !== pending.target.version) {
+      setNotice(t('sourceChanged'))
+      return
+    }
+    const state = current.instruction_state ?? {}
+    const instruction_state = pending.kind === 'continuation'
+      ? { ...state, ranges: { ...state.ranges, [pending.key]: range } }
+      : { ...state, revisions: state.revisions?.map(revision => revision.id === pending.key ? { ...revision, range } : revision) }
+    installDraft({ ...current, instruction_state, localDirty: true })
+    invalidateDraftReview()
+    setNotice(tChecklist('scopeUpdated'))
+  }
 
   const commitDraftPatch = useCallback((source: DraftPatchSource, patch: DraftPatch, invalidateReview = true, revision?: NonNullable<InstructionState['revisions']>[number]) => {
     const startedAt = performance.now()
@@ -2326,9 +2355,14 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     }
   }
 
+  const revisionReview = rewritePreview?.review
+  const revisionGoalMet = revisionReview?.revisionGoal
+    ? revisionReview.revisionGoal.status === 'met'
+    : revisionReview?.requestAdherence?.followed
+  const revisionGoalUnderReview = !!rewritePreview?.instruction && revisionGoalMet === undefined
   const canApplyRewrite = !!rewritePreview &&
     (!rewritePreview.wholeChapter || (
-      (!rewritePreview.instruction || rewritePreview.review?.requestAdherence?.followed === true) &&
+      (!rewritePreview.instruction || (revisionReview?.revisionAdoptionReady ?? revisionGoalMet) === true) &&
       (!rewritePreview.selection.segmentId || (rewritePreview.review?.reviewStatus === 'complete' && !rewritePreview.review.needsRevision))))
 
   const applySelectionRewrite = async () => {
@@ -2653,6 +2687,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         hint={isSaving ? t('savingCurrent') : draftText ? t('streamingHint') : t('connectingHint')} />}
       {selectedChapter?.review_status === 'skipped' && <p role="status" className="py-2 text-sm text-amber-700 dark:text-amber-300">{t('savedWithoutReview')}</p>}
       {requirementChecklist && <RequirementChecklistDialog key={requirementChecklist.checklist.version} {...requirementChecklist} onFinish={finishRequirementChecklist} />}
+      {scopeToLocate && <InstructionScopeDialog content={scopeToLocate.target.content} quote={scopeToLocate.quote} onFinish={finishScopeLocation} />}
       {splitPreview && draft && <AlertDialog open onOpenChange={open => { if (!open) setSplitPreview(null) }}>
         <AlertDialogContent className="max-h-[90dvh] overflow-auto sm:max-w-2xl">
           <AlertDialogTitle>{t('splitPreview')}</AlertDialogTitle>
@@ -2784,12 +2819,14 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         {rewritePreview.wholeChapter && <div className="space-y-2 text-sm">
           {rewritePreview.historicalScore !== undefined && <p>{tCritic('bestScore', { score: rewritePreview.historicalScore })} · {tCritic('historicalScore')}</p>}
           <p>{!rewritePreview.review ? t('revisionReviewPending')
-            : rewritePreview.instruction && !rewritePreview.review.requestAdherence ? t('revisionReviewIncomplete')
-            : rewritePreview.review.requestAdherence?.followed === false ? tCritic('instructionMissed')
+            : revisionGoalUnderReview || revisionReview?.revisionGoal?.status === 'unverified' ? t('revisionReviewIncomplete')
+            : revisionGoalMet === false ? tCritic('instructionMissed')
             : !rewritePreview.selection.segmentId ? t('revisionRequirementsMet')
             : rewritePreview.review.reviewStatus !== 'complete' ? t('revisionReviewIncomplete')
             : rewritePreview.review.needsRevision ? t('revisionReviewIssues') : t('revisionReviewComplete')}</p>
-          {rewritePreview.review?.requestAdherence && <p>{rewritePreview.review.requestAdherence.detail}</p>}
+          {revisionReview?.requestAdherence && <p>{revisionReview.requestAdherence.detail}</p>}
+          {revisionReview?.revisionGoal?.detail && <p>{revisionReview.revisionGoal.detail}</p>}
+          {revisionReview?.revisionGoal?.evidence && <blockquote>{revisionReview.revisionGoal.evidence}</blockquote>}
           {rewritePreview.selection.segmentId && rewritePreview.review && <div className="space-y-2">
             <p className="whitespace-pre-wrap">{rewritePreview.review.feedback}</p>
             {(rewritePreview.review.continuityIssues || []).map((issue, index) => <p key={`c${index}`}>{issue.detail} {issue.evidence}</p>)}
@@ -3069,6 +3106,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         onRefine={() => void handleRefine()}
         onReEvaluate={() => { setRefineMessage(''); setRefineFailed(false); void runEvaluation(visibleText, selectedChapter) }}
         onEditRequirements={draft && !selectedChapter ? () => void runEvaluation(visibleText, undefined, undefined, undefined, 'critique', true, true) : undefined}
+        onLocateRequirement={draft && !selectedChapter ? locateRequirement : undefined}
         onAcceptAndSave={draft && !selectedChapter ? () => void handleAcceptAndSave() : undefined}
         onDirectSave={draft && !selectedChapter ? () => void handleDirectSave() : undefined}
         isSaving={isSaving}

@@ -10,7 +10,7 @@ export const instructionStateSchema = z.object({
   splitFromChapterId: z.string().uuid().optional(),
   chapterGoalCleared: z.literal(true).optional(),
   planRefreshPending: z.literal(true).optional(),
-  ranges: z.record(z.string().uuid(), rangeSchema.nullable()).optional(),
+  ranges: z.record(z.union([z.string().uuid(), z.string().regex(/^legacy:\d+$/)]), rangeSchema.nullable()).optional(),
   continuationThroughEnd: z.array(z.string().uuid()).optional(),
   unfinishedContinuation: z.string().uuid().optional(),
   revisions: z.array(z.object({

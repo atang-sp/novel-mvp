@@ -68,6 +68,30 @@ test('snapshot lookup fences chapter identity and keeps old supplemental text pe
   ])
 })
 
+test('an author can restore the range of a legacy continuation without a snapshot', async () => {
+  const { instructionStateSchema } = loadTS('src/lib/chapter-instructions.ts')
+  const input = { storyId: first, chapterId: first, sequence: 1, settings: {}, premise: '',
+    prompt: '用第一人称。\n\n[续写补充指令] 让她把账册封存。', content: '前文。她把账册封存了。' }
+  const state = instructionStateSchema.parse({ ranges: { 'legacy:0': { start: 3, end: input.content.length } } })
+  const before = await resolveChapterInstructions({}, input)
+  const after = await resolveChapterInstructions({}, { ...input, instruction_state: state })
+  assert.equal(before.sources.find(item => item.kind === 'continuation').range, null)
+  assert.deepEqual(after.sources.find(item => item.kind === 'continuation').range, state.ranges['legacy:0'])
+})
+
+test('repeating an old direction in a new scoped snapshot preserves both legacy ranges', async () => {
+  const content = '封账。查信。再次封账。'
+  const snapshot = { request_id: first, mode: 'continuation', is_default: true, history_incomplete: true,
+    supplemental_instruction: '封账。', scope_start: 6 }
+  const client = { from() { return { select() { return this }, eq() { return this }, async in() { return { data: [snapshot] } } } } }
+  const result = await resolveChapterInstructions(client, { storyId: first, chapterId: first, sequence: 1, settings: {}, premise: '',
+    prompt: '旧指令。\n\n[续写补充指令] 封账。\n\n[续写补充指令] 查信。', content, prompt_request_ids: [first],
+    instruction_state: { ranges: { 'legacy:0': { start: 0, end: 3 }, 'legacy:1': { start: 3, end: 6 }, [first]: { start: 6, end: content.length } } },
+  })
+  assert.deepEqual(result.sources.filter(item => item.kind === 'continuation').map(({ key, range }) => [key, content.slice(range.start, range.end)]),
+    [['legacy:0', '封账。'], ['legacy:1', '查信。'], [first, '再次封账。']])
+})
+
 test('an override of one literal still requires all other literals and extraction reuses source versions', async () => {
   const source = [
     { key: 'opening', text: 'Use “First” and “Second” verbatim', kind: 'opening', range: 'chapter' },

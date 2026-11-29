@@ -7,6 +7,7 @@ import { CRITIC_RUBRIC_VERSION, checkNeedsRevision, type EvalResult } from '@/li
 import { reviewReportText } from '@/lib/review-report'
 import InlineDiff from '@/components/InlineDiff'
 import { useLocale, useTranslations } from 'next-intl'
+import type { RequirementFinding } from '@/lib/author-requirements'
 
 interface CriticPanelProps {
   evalReport: EvalResult | null
@@ -22,6 +23,7 @@ interface CriticPanelProps {
   onRefine: () => void
   onReEvaluate: () => void
   onEditRequirements?: () => void
+  onLocateRequirement?: (finding: RequirementFinding) => void
   onAcceptAndSave?: () => void
   onDirectSave?: () => void
   onJumpToQuote?: (paragraph: number, quote: string) => void
@@ -49,6 +51,7 @@ export default function CriticPanel({
   stopRefineLabel,
   onReEvaluate,
   onEditRequirements,
+  onLocateRequirement,
   onAcceptAndSave,
   onDirectSave,
   onJumpToQuote,
@@ -258,6 +261,9 @@ export default function CriticPanel({
                   <strong>{t(`requirement.${finding.status}`)}</strong>
                   {finding.range && finding.range !== 'chapter' && <span className="ml-2 text-stone-500">{t('scopeOffsets', finding.range)}</span>}
                   <blockquote className="my-1 border-l-2 pl-2">“{finding.quote}”</blockquote>
+                  {onLocateRequirement && finding.sourceKey && finding.range === null &&
+                    <Button type="button" variant="outline" size="sm" disabled={isSaving || isRefining}
+                      onClick={() => onLocateRequirement(finding)}>{tChecklist('locateScope')}</Button>}
                   {finding.detail && <p>{finding.detail}</p>}
                   {finding.evidence && <blockquote className="mt-1 border-l-2 pl-2">“{finding.evidence}”</blockquote>}
                   {finding.override && <p className="mt-1">{t('overriddenBy')} “{finding.override.quote}”</p>}
