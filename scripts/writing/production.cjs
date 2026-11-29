@@ -4,8 +4,9 @@ const path = require('node:path')
 const { randomUUID } = require('node:crypto')
 const { execFileSync, spawnSync } = require('node:child_process')
 const { chromium } = require('playwright')
+const { createServerClient } = require('@supabase/ssr')
 const { applicationCommit, cleanApplication, artifactDir, baseline, revision, sourceHash, writeJson } = require('./artifacts.cjs')
-const { api, instrument, premise, readPromptHistory, reviewTrace, runScenario, through } = require('./scenario.cjs')
+const { api, instrument, premise, readPromptHistory, reviewTrace, runScenario, through, verifySavedChapter } = require('./scenario.cjs')
 
 const origin = 'https://novel-mvp.vercel.app'
 const repo = 'repos/atang-sp/novel-mvp'
@@ -24,6 +25,21 @@ function deployment() {
   throw new Error('The production deployment SHA could not be verified')
 }
 
+async function readStoredChapter(page, storyId, chapterId) {
+  const config = await api(page, '/api/client-config')
+  const url = new URL(config.supabaseUrl)
+  assert(url.protocol === 'https:' && /^[a-z0-9]+[.]supabase[.]co$/.test(url.hostname), 'Unexpected production database URL')
+  const cookies = new Map((await page.context().cookies(origin)).map(({ name, value }) => [name, value]))
+  const client = createServerClient(url.origin, config.supabaseAnonKey, { cookies: {
+    getAll: () => [...cookies].map(([name, value]) => ({ name, value })),
+    setAll: updates => { for (const { name, value } of updates) cookies.set(name, value) },
+  } })
+  const { data, error } = await client.from('story_segments').select('id,prompt_request_ids,instruction_state')
+    .eq('story_id', storyId).eq('id', chapterId).single()
+  assert(!error && data, 'Unable to read the saved scope with the dedicated account (' + (error?.code ?? 'missing row') + ')')
+  return data
+}
+
 async function run() {
   evidence.step = 'verify-deployment'
   evidence.deployment = deployment()
@@ -32,24 +48,32 @@ async function run() {
   assert(cleanApplication(), 'Production replay requires unmodified application sources')
   const previousEvidence = process.env.WRITING_PROD_RESUME_EVIDENCE
   const resume = previousEvidence ? JSON.parse(fs.readFileSync(previousEvidence, 'utf8')) : null
+  const reopen = resume?.step === 'reopen'
   if (resume) {
     assert.equal(resume.applicationCommit, evidence.applicationCommit)
-    assert(['through-end-redirection', 'continue-through-end'].includes(resume.step), 'Resume requires a staged draft checkpoint')
-    assert(resume.privateReadback && resume.storyId && resume.firstDraft && resume.localDraft && resume.stagedDraft)
-    const latest = resume.lastDraft
-    const extraRequests = (latest?.prompt_request_ids.length ?? 0) - resume.stagedDraft.prompt_request_ids.length
-    const directionIndex = resume.stagedDraft.prompt_request_ids.length
-    const directionPrompt = resume.lastPromptHistory?.[directionIndex]
-    const resumedDirection = extraRequests > 0 && directionPrompt?.supplemental_instruction === through
-    const redirectedDraft = resume.redirectedDraft ?? (resumedDirection && extraRequests === 1 ? latest : undefined)
-    const completeDraft = resumedDirection && extraRequests === 2 ? latest : undefined
-    const continuedReview = completeDraft && reviewTrace(resume.trace).findLast(row =>
-      row.input.purpose === 'save' && row.input.text === completeDraft.content && row.result.requirementFindings)
-    assert(!completeDraft || redirectedDraft && continuedReview, 'The persisted continuation must match a reviewed checkpoint')
-    Object.assign(evidence, {
-      storyId: resume.storyId, firstDraft: resume.firstDraft, localDraft: resume.localDraft, stagedDraft: resume.stagedDraft,
-      privateReadback: true, resumedFrom: previousEvidence, trace: resume.trace, redirectedDraft, completeDraft, continuedReview,
-    })
+    if (reopen) {
+      assert(resume.privateReadback && resume.storyId && resume.approved?.result.saveReviewReady &&
+        resume.blocked?.commitRejection === 'REVIEW_REQUIRED' && resume.revised?.result.requestAdherence?.followed)
+      const { step, status, error, fallback, toolCommit, ...completedSteps } = resume
+      Object.assign(evidence, completedSteps, { resumedFrom: previousEvidence })
+    } else {
+      assert(['through-end-redirection', 'continue-through-end'].includes(resume.step), 'Resume requires a staged draft checkpoint')
+      assert(resume.privateReadback && resume.storyId && resume.firstDraft && resume.localDraft && resume.stagedDraft)
+      const latest = resume.lastDraft
+      const extraRequests = (latest?.prompt_request_ids.length ?? 0) - resume.stagedDraft.prompt_request_ids.length
+      const directionIndex = resume.stagedDraft.prompt_request_ids.length
+      const directionPrompt = resume.lastPromptHistory?.[directionIndex]
+      const resumedDirection = extraRequests > 0 && directionPrompt?.supplemental_instruction === through
+      const redirectedDraft = resume.redirectedDraft ?? (resumedDirection && extraRequests === 1 ? latest : undefined)
+      const completeDraft = resumedDirection && extraRequests === 2 ? latest : undefined
+      const continuedReview = completeDraft && reviewTrace(resume.trace).findLast(row =>
+        row.input.purpose === 'save' && row.input.text === completeDraft.content && row.result.requirementFindings)
+      assert(!completeDraft || redirectedDraft && continuedReview, 'The persisted continuation must match a reviewed checkpoint')
+      Object.assign(evidence, {
+        storyId: resume.storyId, firstDraft: resume.firstDraft, localDraft: resume.localDraft, stagedDraft: resume.stagedDraft,
+        privateReadback: true, resumedFrom: previousEvidence, trace: resume.trace, redirectedDraft, completeDraft, continuedReview,
+      })
+    }
   }
   const statePath = process.env.WRITING_PROD_STORAGE_STATE
   const email = process.env.WRITING_PROD_ACCOUNT_EMAIL
@@ -111,7 +135,17 @@ async function run() {
 
     let currentPage
     try {
-      await runScenario({ origin, storyId: evidence.storyId, fresh, trace: evidence.trace, evidence, onPage: page => { currentPage = page } })
+      if (reopen) {
+        evidence.step = 'reopen'
+        const context = await fresh()
+        currentPage = context.page
+        await currentPage.goto('/zh/stories/' + evidence.storyId, { waitUntil: 'domcontentloaded' })
+        await verifySavedChapter(currentPage, evidence, evidence.storyId, readStoredChapter)
+        await context.close()
+      } else {
+        await runScenario({ origin, storyId: evidence.storyId, fresh, trace: evidence.trace, evidence, readStoredChapter,
+          onPage: page => { currentPage = page } })
+      }
     } catch (error) {
       if (currentPage && !currentPage.isClosed()) {
         try {

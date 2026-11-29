@@ -149,7 +149,7 @@ async function readPromptHistory(page, storyId, draft, saved = false) {
   return details
 }
 
-async function runScenario({ origin, storyId, fresh, trace, evidence, onPage, browserTimeout = 120000 }) {
+async function runScenario({ origin, storyId, fresh, trace, evidence, readStoredChapter, onPage, browserTimeout = 120000 }) {
   const url = `${origin}/zh/stories/${storyId}`
   const draftPath = `/api/stories/${storyId}/draft`
   const chaptersPath = `/api/stories/${storyId}/chapters`
@@ -326,30 +326,37 @@ async function runScenario({ origin, storyId, fresh, trace, evidence, onPage, br
   evidence.step = 'reopen'
   await current.close()
   page = await open()
-  const readback = (await api(page, chaptersPath)).chapters[0]
-  assert.deepEqual(readback, saved)
-  await page.locator('article .prose').getByText(end, { exact: false }).first().waitFor()
-  await button(page, '生成提示词').click()
-  await page.getByRole('dialog', { name: '生成提示词' }).getByRole('combobox').waitFor()
-  evidence.savedPrompts = await readPromptHistory(page, storyId, complete, true)
-  assert.deepEqual(evidence.savedPrompts, evidence.draftPrompts)
-  const localPrompt = evidence.savedPrompts.find(row => row.request_id === localId)
-  const throughPrompt = evidence.savedPrompts.find(row => row.request_id === throughId)
-  assert.equal(localPrompt.scope_start, localRange.start)
-  assert.equal(throughPrompt.scope_start, complete.instruction_state.ranges[throughId].start)
-  const rereview = await page.request.post(new URL('/api/evaluate', url).href, { timeout: 250000, data: {
-    storyId, sequence: readback.sequence, replacementSegmentId: readback.id, text: readback.content, locale: 'zh', purpose: 'critique',
-  } })
-  const storedReview = await rereview.json()
-  assert(rereview.ok() && storedReview.reviewStatus === 'complete', 'Saved chapter scope readback did not complete')
-  const fromSavedScope = (word, kind) => storedReview.requirementFindings.find(item => item.quote.includes(word) && item.source === kind)?.range
-  assert.deepEqual(fromSavedScope(oldTerm, 'continuation'), localRange)
-  assert.deepEqual(fromSavedScope(end, 'continuation'), effectiveThrough.range)
-  evidence.storedReview = storedReview
-  evidence.saved = { id: saved.id, sha256: hash(saved.content), reviewStatus: saved.review_status }
-  evidence.step = 'complete'
+  await verifySavedChapter(page, evidence, storyId, readStoredChapter, saved)
   await current.close()
   return evidence
 }
 
-module.exports = { api, readPromptHistory, reviewTrace, end, fact, fixture, instrument, local, near, oldTerm, opening, premise, revision, runScenario, through }
+async function verifySavedChapter(page, evidence, storyId, readStoredChapter, saved) {
+  const { completeDraft, localDraft, approved } = evidence
+  const chapterPath = '/api/stories/' + storyId + '/chapters'
+  const readback = (await api(page, chapterPath)).chapters.find(chapter => chapter.id === completeDraft.id)
+  assert(readback, 'The reviewed chapter was not returned after reopening')
+  if (saved) assert.deepEqual(readback, saved)
+  assert.equal(readback.review_status, 'passed')
+  assert.equal(hash(readback.content), hash(approved.input.text.trim()))
+  await page.locator('article .prose').getByText(end, { exact: false }).first().waitFor()
+  await button(page, '生成提示词').click()
+  await page.getByRole('dialog', { name: '生成提示词' }).getByRole('combobox').waitFor()
+  evidence.savedPrompts = await readPromptHistory(page, storyId, completeDraft, true)
+  assert.deepEqual(evidence.savedPrompts, evidence.draftPrompts)
+  const localId = localDraft.prompt_request_ids.at(-1)
+  const throughId = completeDraft.instruction_state.continuationThroughEnd[0]
+  const localPrompt = evidence.savedPrompts.find(row => row.request_id === localId)
+  const throughPrompt = evidence.savedPrompts.find(row => row.request_id === throughId)
+  assert.equal(localPrompt.scope_start, completeDraft.instruction_state.ranges[localId].start)
+  assert.equal(throughPrompt.scope_start, completeDraft.instruction_state.ranges[throughId].start)
+  const stored = await readStoredChapter(page, storyId, readback.id)
+  assert.equal(stored.id, readback.id)
+  assert.deepEqual(stored.prompt_request_ids, completeDraft.prompt_request_ids)
+  assert.deepEqual(stored.instruction_state, approved.input.instructionState, 'The saved instruction ranges differ from the reviewed ranges')
+  evidence.storedInstructionState = stored.instruction_state
+  evidence.saved = { id: readback.id, sha256: hash(readback.content), reviewStatus: readback.review_status }
+  evidence.step = 'complete'
+}
+
+module.exports = { api, readPromptHistory, reviewTrace, verifySavedChapter, end, fact, fixture, instrument, local, near, oldTerm, opening, premise, revision, runScenario, through }

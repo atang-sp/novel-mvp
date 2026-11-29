@@ -22,7 +22,7 @@ WRITING_PROD_ACCOUNT_EMAIL=qa@example.com \
 npm run test:writing:prod
 ```
 
-每次运行创建一部私有合成作品。换浏览器上下文时只带登录 Cookie。脚本保存真实正文流、应用和边缘请求 ID、质检响应、提示词快照和重开后的章节信息。遇到失败时保留生产证据并跑同提交的隔离夹具，生产仍返回失败状态。已完成阶段生成的私有草稿可以用 `WRITING_PROD_RESUME_EVIDENCE` 指向停在章末改向或最后一次续写的生产证据，校验账号、草稿、提交和范围后继续。证据目录为 `.test-artifacts/writing/`。已有浏览器可通过 `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` 复用。
+每次运行创建一部私有合成作品。换浏览器上下文时只带登录 Cookie。脚本保存真实正文流、应用和边缘请求 ID、质检响应、提示词快照和重开后的章节信息。遇到失败时保留生产证据并跑同提交的隔离夹具，生产仍返回失败状态。已完成阶段生成的私有草稿或已保存章节可以用 `WRITING_PROD_RESUME_EVIDENCE` 指向已有生产证据继续。重开验收通过专用账号的只读权限直接比对已保存指令和原质检范围。证据目录为 `.test-artifacts/writing/`。已有浏览器可通过 `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` 复用。
 
 ## 真实模型 A/B
 

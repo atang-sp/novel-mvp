@@ -218,7 +218,8 @@ async function main() {
       await instrument(page, trace)
       return { page, close: () => context.close() }
     }
-    await runScenario({ origin: `http://127.0.0.1:${server.address().port}`, storyId, fresh, trace, evidence, browserTimeout: 15000 })
+    const readStoredChapter = async (_page, story, id) => sandbox.segments.find(row => row.story_id === story && row.id === id)
+    await runScenario({ readStoredChapter, origin: `http://127.0.0.1:${server.address().port}`, storyId, fresh, trace, evidence, browserTimeout: 15000 })
     verifyCapture(evidence, sandbox)
     evidence.status = 'passed'
     console.log(`Isolated browser and SDK assertions passed. Evidence at ${output}`)
@@ -267,7 +268,7 @@ function verifyCapture(evidence, sandbox) {
   const scopedText = completeDraft.content.slice(ranges[localId].start, ranges[localId].end)
   assert(scopedText.includes(fixture.localStart) && scopedText.includes(fixture.localEnd) && !scopedText.includes(fixture.stageTwo))
   const throughId = completeDraft.instruction_state.continuationThroughEnd[0]
-  const finalReview = calls('review').at(-2)
+  const finalReview = calls('review').at(-1)
   const section = label => JSON.parse(user(finalReview).split(label + '\n')[1].split('\n')[0])
   const active = section('[生效指令原文及适用范围]')
   const scopes = section('[适用范围对应的逐字正文]')
