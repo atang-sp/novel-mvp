@@ -213,3 +213,37 @@ test('an opposite operating side without corroborating prose is not a compatible
   assert.equal(row.receipt, false)
   assert.equal(row.commit.error, 'REVIEW_REQUIRED')
 })
+
+test('a mirrored alias finding does not cover an independent seal requirement', async () => {
+  const normal = alias('文书说北窗是顾鸢', '顾鸢', 'preserved')
+  const sample = { ...letter, bad: '文书说北窗是顾鸢，随后递出她用白蜡封好的信。' }
+  const mirror = { before: { ...normal.before, subjectQuote: '顾鸢', stateQuote: '北窗' }, after: normal.after, relation: 'preserved' }
+  const row = await frozenSave(fixedReview(sample.bad, [normal, mirror]), database, sample, 'bad')
+  assert.equal(row.review.requirementFindings[0].status, 'unverified')
+  assert.equal(row.receipt, false)
+  assert.equal(row.commit.error, 'REVIEW_REQUIRED')
+})
+
+test('reversing the contents and container is not preservation', async () => {
+  const sample = { premise: '清点寄存物。', instruction: '必须交代原先白罐内装的是什么。',
+    prefix: '白罐装着黑盒。\n\n值班员留在桌边。\n\n', bad: '黑盒装着白罐。' }
+  const row = await frozenSave(fixedReview(sample.bad, [{
+    before: { source: 'earlierText', quote: '白罐装着黑盒。', subjectQuote: '白罐', stateQuote: '黑盒' },
+    after: { quote: sample.bad, subjectQuote: '黑盒', stateQuote: '白罐' }, relation: 'preserved',
+  }]), database, sample, 'bad')
+  assert.equal(row.review.requirementFindings[0].status, 'unverified')
+  assert.equal(row.receipt, false)
+  assert.equal(row.commit.error, 'REVIEW_REQUIRED')
+})
+
+test('an unrelated action on the same object does not substantiate a state change', async () => {
+  const sample = { ...letter, instruction: '必须写明信封原有封蜡的颜色。', bad: '她把信封搁在窗台。信封上凝着白蜡。' }
+  const row = await frozenSave(fixedReview(sample.bad, [{
+    before: { source: 'earlierText', quote: '她用绿色蜡封信', subjectQuote: '蜡', stateQuote: '绿色' },
+    after: { quote: '信封上凝着白蜡', subjectQuote: '蜡', stateQuote: '白' },
+    explanationQuote: '她把信封搁在窗台', relation: 'changed',
+  }]), database, sample, 'bad')
+  assert.equal(row.review.requirementFindings[0].status, 'unverified')
+  assert.equal(row.receipt, false)
+  assert.equal(row.commit.error, 'REVIEW_REQUIRED')
+})

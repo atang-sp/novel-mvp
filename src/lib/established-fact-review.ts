@@ -3,6 +3,7 @@ import type { Requirement } from './author-requirements'
 
 const contextReference = /既定|已(?:经|經)?(?:确立|確立)|(?:原先|原有|原本|原来|原來|早先|此前|先前|先ほど|以前の|既存の)|(?:化名|代号|代號)所指|(?:谁|誰)持有|取回|交还|交還|\b(?:established|already known|previously|originally|original (?:state|owner|color|colour|number|contents)|prior (?:state|owner|facts?)|get (?:it |\w+ )?back)\b/i
 
+const aliasReference = /化名|别名|別名|假名|代号|代號|别称|別稱|\b(?:alias|pseudonym|codename|nickname)\b/i
 const targetAction = /交代|(?:明确|明確)|(?:辨认|辨認|认出|認出)|取回|交还|交還|(?:打开|打開)|\b(?:identify|retrieve|return|open|recognize)\b/i
 
 export function requiredFactChecks({ check, quote }: Requirement) {
@@ -51,7 +52,8 @@ export function verifyFactChecks(
   if (!parsed.success) return { checks: [], complete: false }
   const checks = parsed.data.filter(({ before, after, relation, explanationQuote }) => {
     const range = requirement.source.range
-    const earlierEnd = range === 'chapter' ? content.lastIndexOf(after.quote) : range?.start ?? 0
+    const earlierEnd = range === 'chapter' ? content.lastIndexOf(after.quote)
+      : range ? content.lastIndexOf(after.quote, range.end - after.quote.length) : -1
     const sourceText = before.source === 'earlierText'
       ? [content.slice(0, Math.max(earlierEnd, 0))]
       : sources[before.source] ?? []
@@ -62,7 +64,8 @@ export function verifyFactChecks(
       checkedText.some(text => text.includes(explanationQuote))
     const sameSubject = equal(before.subjectQuote, after.subjectQuote)
     if (relation === 'different-entity') return !sameSubject
-    if (relation === 'preserved' && equal(before.subjectQuote, after.stateQuote) && equal(before.stateQuote, after.subjectQuote)) return true
+    if (relation === 'preserved' && aliasReference.test(requirement.quote) && aliasReference.test(before.quote) &&
+      equal(before.subjectQuote, after.stateQuote) && equal(before.stateQuote, after.subjectQuote)) return true
     const linked = sameSubject || (explained && explanationQuote.includes(before.subjectQuote) && explanationQuote.includes(after.subjectQuote))
     if (!linked) return false
     if (relation === 'preserved') return equal(before.stateQuote, after.stateQuote)
@@ -71,10 +74,11 @@ export function verifyFactChecks(
     // cannot justify a different state attributed to the very same object.
     if (relation === 'compatible') return explained &&
       (equal(before.stateQuote, after.stateQuote) || explanationQuote.includes(before.stateQuote))
-    return explained
+    return explained && !equal(before.stateQuote, after.stateQuote) &&
+      (explanationQuote.includes(before.stateQuote) || explanationQuote.includes(after.stateQuote))
   })
   const targetChecks = checks.filter(check => check.relation !== 'different-entity')
-  const distinctFacts = new Set(targetChecks.map(({ before }) => JSON.stringify([normalize(before.subjectQuote), normalize(before.stateQuote)])))
+  const distinctFacts = new Set(targetChecks.map(({ before }) => JSON.stringify([normalize(before.subjectQuote), normalize(before.stateQuote)].sort())))
   return { checks, complete: checks.length === parsed.data.length,
     missingTarget: distinctFacts.size < requiredCount && (requiredCount > 1 || targetAction.test(requirement.quote)) }
 }
