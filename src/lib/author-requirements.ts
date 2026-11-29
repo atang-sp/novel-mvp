@@ -320,7 +320,7 @@ export function verifyRequirementFindings(requirements: Requirement[], reported:
         detail: row.status === 'unmet' ? row.detail : `“${contradiction.before.quote}” → “${contradiction.after.quote}”`,
       }
       if (facts && (!facts.complete || facts.missingTarget && row?.status === 'met')) return pending()
-      const evidence = facts?.checks[0]?.after.quote ?? row?.evidence
+      const evidence = facts?.checks[0]?.after.quote ?? (allowNoEvidence ? undefined : row?.evidence)
       if (!row || row.status === 'unverified' || (!allowNoEvidence && (!evidence ||
         !checkedText.some(text => text.includes(evidence)) || (evidence.match(/[\p{L}\p{N}]/gu) ?? []).length < 3))) return pending(row?.detail)
       return { ...finding, status: row.status, detail: row.detail, evidence, override, ...(facts && { factChecks: facts.checks }) }

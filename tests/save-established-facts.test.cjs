@@ -71,8 +71,8 @@ async function assertNormalSave(sample, version, checks) {
 test('ordinary save accepts the preserved name and seal after locating both excerpts', async () => {
   await assertNormalSave(letter, 'good', [
     alias('文书翻开登记本，确认北窗就是顾鸢', '顾鸢', 'preserved'),
-    { before: { source: 'earlierText', quote: '她用绿色蜡封信', subjectQuote: '信', stateQuote: '绿色' },
-      after: { quote: '她留下的信封上凝着绿色的封蜡', subjectQuote: '信封', stateQuote: '绿色' },
+    { before: { source: 'earlierText', quote: '她用绿色蜡封信', subjectQuote: '蜡', stateQuote: '绿色' },
+      after: { quote: '她留下的信封上凝着绿色的封蜡', subjectQuote: '蜡', stateQuote: '绿色' },
       relation: 'preserved' },
   ])
 })

@@ -5,12 +5,14 @@ const contextReference = /既定|已(?:经|經)?(?:确立|確立)|(?:原先|原�
 
 const targetAction = /交代|(?:明确|明確)|(?:辨认|辨認|认出|認出)|取回|交还|交還|(?:打开|打開)|\b(?:identify|retrieve|return|open|recognize)\b/i
 
-export function requiresFactEvidence(requirement: Requirement) {
-  return !requirement.check && contextReference.test(requirement.quote)
+export function requiredFactChecks({ check, quote }: Requirement) {
+  if (check || !contextReference.test(quote)) return 0
+  return quote.split(/(?:[，,]\s*)?(?:并且?|以及|同时|\band\b)/i)
+    .filter(clause => contextReference.test(clause) || /谁的|誰的|\bwhose\b/i.test(clause)).length
 }
 
-export const ESTABLISHED_FACT_REVIEW_PROMPT = `普通保存逐项核查 factContext:true 的要求；其他依赖既定事实的要求也照此核查。先找前文设定，再找适用范围内回答它的句子，逐个对象和属性比对。仅填了人物、颜色或编号，不能判为 met。前文的值不能代替范围内的回答。
-在该条 requirementFindings 内返回 factChecks。每条 factChecks 只比对一个属性。before.quote 和 after.quote 复制一处连续原文。subjectQuote 和 stateQuote 是各自 quote 中逐字摘出的短词（人名、物件名、颜色、编号、位置或短动作），不是概括。不要在这四个短字段里加入分析。
+export const ESTABLISHED_FACT_REVIEW_PROMPT = `普通保存逐项核查带 factCount 的要求并覆盖指定的属性数量；其他依赖既定事实的要求也照此核查。先找前文设定，再找适用范围内回答它的句子，逐个对象和属性比对。仅填了人物、颜色或编号，不能判为 met。前文的值不能代替范围内的回答。
+在该条 requirementFindings 内返回 factChecks。每条 factChecks 只比对一个属性。before.quote 和 after.quote 复制一处连续原文。subjectQuote 和 stateQuote 是各自 quote 中逐字摘出的短词（人名、物件名、颜色、编号、位置或短动作），不是概括。不要在这四个短字段里加入分析。相同的主体和值在前后用同一个最短逐字词，不要交换字段方向或加修饰词。“冬雾是沈洄登记的假名”与“沈洄就是冬雾”的主体都用“冬雾”，值都用“沈洄”。“柜子编号为三”与“三号柜”两边都用主体“柜”、值“三”。“用蓝蜡封信”与“蓝色的封蜡”两边都用主体“蜡”、值“蓝”。
 格式示例（仅说明格式，实际内容从当前作品取）：
 {"before":{"source":"earlierText","quote":"通行证在叶榕手里","subjectQuote":"通行证","stateQuote":"叶榕"},"after":{"quote":"通行证一直由程竹保管","subjectQuote":"通行证","stateQuote":"程竹"},"relation":"contradicted"}
 before.source 可用 earlierText（本章适用范围之前的段落）、priorChapter（上一章结尾）、serialFacts（故事档案）、premise（原始设定）、lore（设定卡）。
@@ -28,24 +30,22 @@ const comparison = z.object({
 export type FactCheck = z.infer<typeof comparison>
 export type FactReviewSources = Partial<Record<Exclude<z.infer<typeof source>, 'earlierText'>, readonly string[]>>
 
-const normalize = (text: string) => text.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '')
-function matches(a: string, b: string) {
-  const left = normalize(a)
-  const right = normalize(b)
-  return !!left && !!right && (left.includes(right) || right.includes(left))
-}
+const normalize = (text: string) => text.normalize('NFKC').trim().toLowerCase()
+const letters = (text: string) => text.match(/[\p{L}\p{N}]/gu)?.length ?? 0
+const equal = (a: string, b: string) => normalize(a) === normalize(b)
 
 function grounded(excerpt: FactCheck['after']) {
   return excerpt.quote.includes(excerpt.subjectQuote) && excerpt.quote.includes(excerpt.stateQuote) &&
-    !!normalize(excerpt.subjectQuote) && !!normalize(excerpt.stateQuote) && normalize(excerpt.subjectQuote) !== normalize(excerpt.stateQuote) &&
-    normalize(excerpt.quote).length >= 3
+    letters(excerpt.subjectQuote) > 0 && letters(excerpt.stateQuote) > 0 &&
+    !equal(excerpt.subjectQuote, excerpt.stateQuote) && letters(excerpt.quote) >= 3
 }
 
 export function verifyFactChecks(
   reported: unknown, requirement: Requirement, content: string, checkedText: string[], sources: FactReviewSources,
 ) {
+  const requiredCount = requiredFactChecks(requirement)
   if (reported === undefined || Array.isArray(reported) && reported.length === 0) {
-    return requiresFactEvidence(requirement) ? { checks: [], complete: false } : undefined
+    return requiredCount ? { checks: [], complete: false } : undefined
   }
   const parsed = z.array(comparison).max(16).safeParse(reported)
   if (!parsed.success) return { checks: [], complete: false }
@@ -55,18 +55,22 @@ export function verifyFactChecks(
     const sourceText = before.source === 'earlierText'
       ? [content.slice(0, Math.max(earlierEnd, 0))]
       : sources[before.source] ?? []
-    if (before.quote === after.quote || !grounded(before) || !grounded(after) ||
+    if (!grounded(before) || !grounded(after) ||
       !sourceText.some(text => text.includes(before.quote)) || !checkedText.some(text => text.includes(after.quote))) return false
-    const explained = !!explanationQuote && normalize(explanationQuote).length >= 4 &&
-      normalize(explanationQuote) !== normalize(after.stateQuote) &&
+    const explained = !!explanationQuote && letters(explanationQuote) >= 4 && !equal(explanationQuote, after.stateQuote) &&
+      (explanationQuote.includes(after.subjectQuote) || explanationQuote.includes(before.stateQuote)) &&
       checkedText.some(text => text.includes(explanationQuote))
-    const sameSubject = matches(before.subjectQuote, after.subjectQuote)
+    const sameSubject = equal(before.subjectQuote, after.subjectQuote)
     if (relation === 'different-entity') return !sameSubject
-    if (!sameSubject && !explained) return false
-    if (relation === 'preserved') return matches(before.stateQuote, after.stateQuote)
-    if (relation === 'contradicted') return normalize(before.stateQuote) !== normalize(after.stateQuote)
+    if (relation === 'preserved' && equal(before.subjectQuote, after.stateQuote) && equal(before.stateQuote, after.subjectQuote)) return true
+    const linked = sameSubject || (explained && explanationQuote.includes(before.subjectQuote) && explanationQuote.includes(after.subjectQuote))
+    if (!linked) return false
+    if (relation === 'preserved') return equal(before.stateQuote, after.stateQuote)
+    if (relation === 'contradicted') return !equal(before.stateQuote, after.stateQuote)
     return explained
   })
-  const includesTarget = checks.some(check => check.relation !== 'different-entity')
-  return { checks, complete: checks.length === parsed.data.length, missingTarget: targetAction.test(requirement.quote) && !includesTarget }
+  const targetChecks = checks.filter(check => check.relation !== 'different-entity')
+  const distinctFacts = new Set(targetChecks.map(({ before }) => JSON.stringify([normalize(before.subjectQuote), normalize(before.stateQuote)])))
+  return { checks, complete: checks.length === parsed.data.length,
+    missingTarget: distinctFacts.size < requiredCount && (requiredCount > 1 || targetAction.test(requirement.quote)) }
 }

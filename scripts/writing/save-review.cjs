@@ -42,18 +42,27 @@ function ratio(numerator, denominator) {
   return { numerator, denominator, rate: denominator ? numerator / denominator : null }
 }
 
+function percentile95(rows) {
+  const timings = rows.map(row => row.reviewMs).filter(Number.isFinite).sort((a, b) => a - b)
+  return { value: timings[Math.ceil(timings.length * 0.95) - 1] ?? null, denominator: timings.length }
+}
+
+function modeVerified(row) {
+  return row && ((row.reviewMode === 'ok' && row.actualModels.length === 1 && row.actualModels[0] === model) ||
+    (row.reviewMode === 'no-model-call' && row.review.errorCode === 'DETERMINISTIC_BLOCKED'))
+}
+
 function metrics(rows) {
-  const valid = rows.filter(row => row.status === 'complete' && row.actualModels.every(actual => actual === model))
+  const valid = rows.filter(row => row.status === 'complete' && modeVerified(row))
   const bad = valid.filter(row => row.version === 'bad')
   const good = valid.filter(row => row.version === 'good')
   const allGood = rows.filter(row => row.version === 'good')
-  const timings = valid.length ? valid.map(row => row.reviewMs).sort((a, b) => a - b) : []
   const passed = row => row.receipt && row.actuallySaved
   return { attempts: rows.length, falseAllow: ratio(bad.filter(passed).length, bad.length),
     falseBlock: ratio(good.filter(row => !passed(row)).length, good.length),
     compliantActualPass: ratio(allGood.filter(row => valid.includes(row) && passed(row)).length, allGood.length),
     incomplete: ratio(rows.length - valid.length, rows.length),
-    reviewP95Ms: { value: timings[Math.ceil(timings.length * 0.95) - 1] ?? null, denominator: timings.length },
+    reviewP95Ms: percentile95(valid), attemptP95Ms: percentile95(rows),
     callCount: rows.reduce((total, row) => total + row.modelCalls, 0),
     callDistribution: Object.fromEntries(Object.entries(Object.groupBy(rows, row => row.modelCalls)).map(([key, group]) => [key, group.length])),
     commitErrors: Object.fromEntries(Object.entries(Object.groupBy(rows.filter(row => row.commit?.error), row => row.commit.error))
@@ -73,18 +82,21 @@ function writeReport() {
   const candidate = aggregate.candidate
   const coverage = ratio(evidence.filter(pair => pair.baseline && pair.candidate &&
     !stopStatuses.has(pair.baseline.status) && !stopStatuses.has(pair.candidate.status)).length, evidence.length)
+  const verifiedModeCoverage = ratio(evidence.filter(pair => modeVerified(pair.baseline) && modeVerified(pair.candidate)).length, evidence.length)
   const reviewP95DeltaMs = base.reviewP95Ms.value !== null && candidate.reviewP95Ms.value !== null
     ? candidate.reviewP95Ms.value - base.reviewP95Ms.value : null
+  const attemptP95DeltaMs = base.attemptP95Ms.value !== null && candidate.attemptP95Ms.value !== null
+    ? candidate.attemptP95Ms.value - base.attemptP95Ms.value : null
   const rates = [base, candidate].flatMap(result => ['falseAllow', 'falseBlock', 'compliantActualPass'].map(key => result[key].rate))
-  const passed = coverage.rate === 1 && rates.every(rate => rate !== null) && candidate.falseAllow.rate < base.falseAllow.rate &&
+  const passed = coverage.rate === 1 && verifiedModeCoverage.rate === 1 && rates.every(rate => rate !== null) && candidate.falseAllow.rate < base.falseAllow.rate &&
     candidate.falseBlock.rate <= base.falseBlock.rate && candidate.compliantActualPass.rate >= base.compliantActualPass.rate &&
-    candidate.reviewP95Ms.value < reviewBudgetMs
-  const report = { protocol, commits: metadata.map(checkpoint => checkpoint?.application ?? null), checkpoints, coverage,
-    aggregate, reviewP95DeltaMs, acceptance: coverage.rate === 1 ? (passed ? 'passed' : 'failed') : 'pending',
+    candidate.attemptP95Ms.value < reviewBudgetMs
+  const report = { protocol, commits: metadata.map(checkpoint => checkpoint?.application ?? null), checkpoints, coverage, verifiedModeCoverage,
+    aggregate, reviewP95DeltaMs, attemptP95DeltaMs, acceptance: coverage.rate === 1 ? (passed ? 'passed' : 'failed') : 'pending',
     perSample: Object.fromEntries(Object.entries(grouped).map(([sample, rows]) => [sample, summarize(rows)])),
     evidence, diagnostics: pairs(diagnosticJobs), interrupted: metadata.map(checkpoint => checkpoint?.interrupted ?? []) }
   writeJson(path.join(output, 'report.json'), report)
-  console.log(JSON.stringify({ coverage, aggregate, reviewP95DeltaMs, acceptance: report.acceptance, output }, null, 2))
+  console.log(JSON.stringify({ coverage, verifiedModeCoverage, aggregate, reviewP95DeltaMs, attemptP95DeltaMs, acceptance: report.acceptance, output }, null, 2))
 }
 
 async function main() {
