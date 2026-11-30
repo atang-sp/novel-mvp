@@ -17,6 +17,7 @@ const eighthGoal = '第八章指令标记：盘点存根。'
 const supplement = '第一条续写指令标记：询问交接时刻。'
 const redirection = '第二条续写指令标记：到仓库辨认封条。'
 const legacyInstruction = '历史章节指令：在码头等待。'
+const firstRecap = '第1章：陆遥确认了登记册的签名。'
 const priorProse = '陆遥把第七章的灰色账簿留在桌边，等人来交接。'
 const prose = [
   '陆遥听见门外一声短哨，翻开登记册，把夹在纸间的蓝绳看了两遍。',
@@ -24,15 +25,27 @@ const prose = [
   '陆遥把墙上的钟拨正，问刚进门的管事昨晚几点交接。',
   '她绕到仓库背面，看见货柜上留着两条封签，旧的一条已经褪色。',
 ]
+const stageProse = [
+  prose[0],
+  '他把书签夹回原页，请门边的同伴过来核对签名。',
+  '顾岚确认签名后把登记册合上，两人一起走到石阶上。',
+]
+const openingPlan = '首章自动计划标记：确认签名。'
+const eighthPlan = '第八章自动计划标记：核对交接。'
+const planBeats = ['对照登记记录', '确认交接情形']
 const modes = ['chapter', 'continuation', 'continuation']
 const labels = ['第 1 次生成', '第 1 次续写', '第 2 次续写']
-const file = 'chapter-prompt-history'
+const stageLabels = [1, 2, 3].map(stage => `第 ${stage} 阶段 · 第 1 次生成`)
+const stagePath = '/api/generate/stage'
+const generationPath = '/api/generate'
 
 async function main() {
   process.env.OPENCODE_GO_API_KEY = 'prompt-history-local'
-  const output = artifactDir(file)
+  const mode = process.argv.includes('--tag') ? 'tag' : 'advanced'
+  const advanced = mode === 'advanced'
+  const output = artifactDir(advanced ? 'chapter-prompt-history' : 'chapter-prompt-history-tag')
   const evidence = { applicationCommit: applicationCommit(), sourceHash: sourceHash(true),
-    mode: 'advanced', checkpoints: [], requests: [], writes: [], mismatches: [] }
+    mode, checkpoints: [], requests: [], writes: [], mismatches: [] }
   const writeInputs = []
   const captures = []
   const trace = []
@@ -41,32 +54,44 @@ async function main() {
   let page
   let server
   try {
-    const { story } = createSandbox({ premise, settings: { creationMode: 'advanced', storyLength: 'short' } })
+    const { story } = createSandbox({ premise, settings: { creationMode: mode, storyLength: 'short' } })
     await database.seed(story)
-    let count = 0
+    let nextChapter = advanced ? 0 : 1
+    let nextStage = 0
     const run = createHarness(async (_url, _options, { body, step }) => {
       const prompt = body.messages.find(item => item.role === 'user').content
       if (step === 'write') {
-        assert(prose[count], 'Unexpected extra write request')
-        return modelResponse(body, prose[count++])
+        assert(prose[nextChapter], 'Unexpected extra write request')
+        return modelResponse(body, prose[nextChapter++])
+      }
+      if (step === 'stage') {
+        assert(!advanced && stageProse[nextStage], 'Unexpected opening stage request')
+        return modelResponse(body, stageProse[nextStage++])
+      }
+      if (step === 'plan') {
+        const objective = prompt.startsWith('请为第1章') ? openingPlan : eighthPlan
+        return modelResponse(body, JSON.stringify({ objective, beats: planBeats, requiredPayoffs: [] }))
       }
       if (step === 'extract') return modelResponse(body, JSON.stringify({
         sources: JSON.parse(prompt).map(({ version }) => ({ version, requirements: [] })),
       }))
       if (step === 'review') {
         const numbered = prompt.split('[本章正文（段落编号仅供定位，不属于正文）]\n')[1]
-        const quote = prose.findLast(text => numbered.includes(text))
+        const quote = [...stageProse, ...prose.slice(1)].findLast(text => numbered.includes(text))
         assert(quote, 'Expected fixture prose in review')
         return modelResponse(body, JSON.stringify({
           literaryScores: { prose: 87, continuity: 88, plotProgress: 86 }, feedback: '已核对正文。',
           paragraphComments: [], paragraphScores: [], plotEvidence: { quote, resolvedPromises: [] },
           requirementFindings: [],
+          ...(prompt.includes('计划节拍：') && { planEvidence: {
+            objectiveQuote: quote, beats: planBeats.map(beat => ({ beat, quote })), requiredPayoffs: [],
+          } }),
         }))
       }
       throw new Error('Unexpected model step: ' + step)
     })
     server = fixtureServer(run, database, await bundleReader(), { sdkRequests: captures, writes: evidence.writes },
-      { title: '提示词隔离验收', premise })
+      { title: '提示词隔离验收', premise, advanced })
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
     const origin = `http://127.0.0.1:${server.address().port}`
     const reader = `${origin}/zh/stories/${storyId}`
@@ -76,7 +101,9 @@ async function main() {
       const tab = await browser.newPage()
       tab.setDefaultTimeout(15000)
       tab.on('request', request => {
-        if (request.url() === origin + '/api/generate' && request.method() === 'POST') writeInputs.push(request.postDataJSON())
+        if (request.method() !== 'POST') return
+        if (request.url() === origin + generationPath) writeInputs.push(request.postDataJSON())
+        if (request.url() === origin + stagePath) writeInputs.push({ ...request.postDataJSON(), sequence: 1 })
       })
       await instrument(tab, trace)
       await tab.goto(reader)
@@ -89,21 +116,27 @@ async function main() {
       if (await confirm.isVisible()) await confirm.click()
     }
     async function write(index, label, instruction) {
+      const usesStages = index === 0 && !advanced
+      const sequence = index === 0 ? 1 : 8
+      const endpoint = origin + (usesStages ? stagePath : generationPath)
       await page.locator('#chapter-instruction').fill(instruction)
       const [result] = await Promise.all([
-        page.waitForResponse(res => res.url() === origin + '/api/generate' && res.request().method() === 'POST'),
+        page.waitForResponse(res => res.url() === endpoint && res.request().method() === 'POST'),
         button(page, label).click(),
       ])
       assert.equal(result.status(), 200, result.ok() ? '' : await result.text())
-      await page.locator('article').getByText(prose[index], { exact: false }).first().waitFor()
-      await until(async () => (await local())?.prompt_request_ids.includes(writeInputs[index].requestId), 'Request was never adopted by the local draft')
+      const expectedProse = usesStages ? stageProse.at(-1) : prose[index]
+      await page.locator('article').getByText(expectedProse, { exact: false }).first().waitFor()
+      const { requestId } = writeInputs.findLast(input => input.sequence === sequence)
+      await until(async () => (await local())?.prompt_request_ids.includes(requestId), 'Request was never adopted by the local draft')
       await until(async () => {
         await confirmChecklist()
-        const review = reviewTrace(trace).findLast(row => row.input.promptRequestIds?.at(-1) === writeInputs[index].requestId)
+        const review = reviewTrace(trace).findLast(row => row.input.promptRequestIds?.at(-1) === requestId)
         return review?.result.saveReviewReady
       }, 'Automatic review did not pass for ' + label)
     }
     async function scan(sequence, draft, checkpoint, saved = false) {
+      const usesStages = sequence === 1 && !advanced
       const writes = writeInputs.filter(input => input.sequence === sequence)
       assert.deepEqual(draft.prompt_request_ids, writes.map(input => input.requestId))
       const records = await readPromptHistory(page, storyId, draft, saved)
@@ -112,18 +145,20 @@ async function main() {
       await dialog.getByText(`第 ${sequence} 章${saved ? '' : ' · 草稿'}`, { exact: true }).waitFor()
       const dropdown = dialog.getByRole('combobox', { name: '生成记录' })
       await dropdown.waitFor()
-      assert.deepEqual(await dropdown.locator('option').allTextContents(), labels.slice(0, records.length))
+      const expectedLabels = (usesStages ? stageLabels : labels).slice(0, records.length)
+      assert.deepEqual(await dropdown.locator('option').allTextContents(), expectedLabels)
       const summary = []
       for (const [index, record] of records.entries()) {
         const input = writes[index]
-        const sdk = captures.find(row => row.step === 'write' && row.requestId === input.requestId)
+        const sdk = captures.find(row => row.step === (usesStages ? 'stage' : 'write') && row.requestId === input.requestId)
         assert(sdk, 'Missing SDK capture for ' + input.requestId)
         const { rows: [stored] } = await database.db.query('select * from public.generation_prompt_snapshots where request_id = $1', [input.requestId])
         assert.equal(stored.story_id, storyId)
         assert.equal(stored.draft_id, draft.id)
         assert.equal(stored.sequence, sequence)
-        assert.equal(record.mode, modes[index])
-        for (const field of ['mode', 'author_instruction', 'chapter_instruction', 'supplemental_instruction', 'system_version']) {
+        assert.equal(record.mode, usesStages ? 'stage' : modes[index])
+        assert.equal(record.stage, usesStages ? index + 1 : null)
+        for (const field of ['mode', 'stage', 'author_instruction', 'chapter_instruction', 'supplemental_instruction', 'system_version']) {
           assert.equal(record[field], stored[field])
         }
         for (const [field, role] of [['system_prompt', 'system'], ['generation_prompt', 'user']]) {
@@ -139,12 +174,17 @@ async function main() {
           assert(record.generation_prompt.includes(priorProse))
           assert(!record.generation_prompt.includes(opening))
           assert(!record.generation_prompt.includes(firstGoal))
+          assert(!record.generation_prompt.includes(openingPlan))
+          if (!advanced) {
+            assert(record.generation_prompt.includes(eighthPlan))
+            assert(record.generation_prompt.includes(`[既有大纲与章节记录]\n${firstRecap}`))
+          }
           assert.equal(record.generation_prompt.includes(eighthGoal), index < 2)
           if (input.supplementalInstruction) assert(record.generation_prompt.includes(input.supplementalInstruction))
         }
-        await dropdown.selectOption({ label: labels[index] })
+        await dropdown.selectOption({ label: expectedLabels[index] })
         const author = dialog.locator('section').filter({
-          has: page.getByRole('heading', { name: /^(本章原始)?创作指令$/ }),
+          has: page.getByRole('heading', { name: /^(开篇要求|(本章原始)?创作指令)$/ }),
         })
         const extra = dialog.locator('section').filter({ has: page.getByRole('heading', { name: '补充指令', exact: true }) })
         assert.equal(await extra.locator('div').textContent(), input.supplementalInstruction ?? '无')
@@ -157,13 +197,14 @@ async function main() {
         }
         assert.equal(await author.locator('div').textContent(), sequence === 1 ? firstGoal : eighthGoal)
         const authorLabel = await author.locator('h3').textContent()
-        const expectedLabel = index === 0 ? '创作指令' : '本章原始创作指令'
+        const expectedLabel = usesStages ? '开篇要求' : index === 0 ? '创作指令' : '本章原始创作指令'
         if (authorLabel !== expectedLabel) evidence.mismatches.push({ checkpoint, index, expectedLabel, authorLabel })
         summary.push({ requestId: input.requestId, mode: record.mode, authorInstruction: record.author_instruction,
           chapterInstruction: record.chapter_instruction, supplementalInstruction: record.supplemental_instruction,
+          chapterOneRecap: record.generation_prompt.includes(firstRecap),
           systemHash: hash(record.system_prompt), userHash: hash(record.generation_prompt) })
       }
-      evidence.checkpoints.push({ checkpoint, sequence, draftId: draft.id, labels: labels.slice(0, records.length), requests: summary })
+      evidence.checkpoints.push({ checkpoint, sequence, draftId: draft.id, labels: expectedLabels, requests: summary })
       if (checkpoint === 'local-only') await dialog.screenshot({ path: path.join(output, 'draft.png') })
       await dialog.getByRole('button', { name: '关闭' }).press('Enter')
     }
@@ -191,6 +232,9 @@ async function main() {
     }
     await database.db.query(`update public.stories set last_memory_sequence=7,
       settings=jsonb_set(settings,'{serialState,lastReviewedChapter}','7'::jsonb) where id=$1`, [storyId])
+    if (!advanced) {
+      await database.db.query('update public.stories set long_term_outline=$2 where id=$1', [storyId, firstRecap])
+    }
     await database.db.query(`insert into public.serial_state_snapshots(story_id, chapter, state)
       select id, 7, settings->'serialState' from public.stories where id=$1
       on conflict (story_id, chapter) do update set state=excluded.state`, [storyId])
@@ -235,8 +279,9 @@ async function main() {
     await page.reload()
     assert.equal((await api(page, storyApi + '/draft')).draft, null)
     await scan(8, saved, 'saved-eighth', true)
-    assert.equal(writeInputs.length, 4)
-    assert.equal(captures.filter(row => row.step === 'write').length, 4)
+    assert.equal(writeInputs.length, advanced ? 4 : 6)
+    assert.equal(captures.filter(row => row.step === 'write').length, advanced ? 4 : 3)
+    assert.equal(captures.filter(row => row.step === 'stage').length, advanced ? 0 : 3)
     assert.deepEqual(evidence.mismatches, [], 'The panel must identify the original goal and explicitly indicate unrecorded snapshots')
     evidence.status = 'passed'
     console.log(`Chapter 1 and 8 prompt history verified in ${output}`)
@@ -246,8 +291,8 @@ async function main() {
     if (page && !page.isClosed()) await page.screenshot({ path: path.join(output, 'failure.png'), timeout: 5000 }).catch(() => {})
     throw error
   } finally {
-    evidence.requests = writeInputs.map(({ requestId, draftId, sequence, previousRequestId, supplementalInstruction, instructionState }) =>
-      ({ requestId, draftId, sequence, previousRequestId, supplementalInstruction, goalCleared: !!instructionState?.chapterGoalCleared }))
+    evidence.requests = writeInputs.map(({ requestId, draftId, sequence, stage, previousRequestId, supplementalInstruction, instructionState }) =>
+      ({ requestId, draftId, sequence, stage, previousRequestId, supplementalInstruction, goalCleared: !!instructionState?.chapterGoalCleared }))
     delete evidence.writes
     writeJson(path.join(output, 'evidence.json'), evidence)
     await browser?.close()

@@ -16,9 +16,12 @@ npm run test:writing:fixture
 ```sh
 npx playwright install chromium
 node scripts/writing/chapter-prompt-history.cjs
+node scripts/writing/chapter-prompt-history.cjs --tag
 ```
 
 隔离用例从阅读器生成第 1 章和第 8 章，再普通续写和覆盖旧目标续写各一次。通过请求 ID 核对 SDK 消息、真实迁移后的本地数据库快照、草稿和已保存章节的回读，以及面板逐条展开的原文。用例覆盖未同步草稿、刷新、从云草稿恢复和正式保存。合成标记、提示词哈希和截图写入 `.test-artifacts/writing/chapter-prompt-history/`。
+
+`--tag` 使用标签创作的首章三阶段入口和自动章节计划。第 8 章允许读取作为既有大纲的第 1 章摘要，同时校验开篇要求、第 1 章指令和首章计划的标记均未进入第 8 章请求。该模式的证据写入 `.test-artifacts/writing/chapter-prompt-history-tag/`。
 
 ## 生产浏览器
 

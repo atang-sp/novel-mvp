@@ -98,7 +98,7 @@ function fixtureTransport() {
 const actions = new Set(['saveDraftToCloud', 'getCloudDraft', 'deleteCloudDraft', 'getCommittedChapter',
   'trySaveSegment', 'getStoryShareStatus', 'tryReplaceSavedSegment', 'getChapterVersions'])
 const routeFor = pathname => ({
-  '/api/generate': 'generate', '/api/evaluate': 'evaluate', '/api/refine': 'refine',
+  '/api/generate': 'generate', '/api/generate/stage': 'stage', '/api/evaluate': 'evaluate', '/api/refine': 'refine',
   '/api/revision-impact': 'revisionImpact', '/api/memory': 'memoryStatus',
 }[pathname] ?? (pathname.endsWith('/commit') ? 'commit' : pathname.endsWith('/draft') ? 'draft' :
   pathname.endsWith('/chapters') ? 'chapters' : pathname.endsWith('/draft/prompts') ? 'draftPrompts' :
@@ -125,7 +125,7 @@ function fixtureServer(run, database, bundle, evidence, reader = { title: 'Ê∏°Âè
         const initialCloudDraft = await run.action('getCloudDraft', database, [storyId])
         const state = { storyId, initialSegments, initialCloudDraft, initialMemoryUpdate, advanced: true, initialLength: 'short', ...reader }
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
-        return res.end(`<html lang="zh"><meta charset="utf-8"><style>[data-slot="dialog-content"],[data-slot="alert-dialog-content"]{position:fixed;top:8%;left:10%;width:80%;background:white;z-index:10}</style><div id="root"></div><script id="reader-state" type="application/json">${JSON.stringify(state).replace(/</g, '\\u003c')}</script><script src="/bundle.js"></script></html>`)
+        return res.end(`<html lang="zh"><meta charset="utf-8"><style>[data-slot="dialog-content"],[data-slot="alert-dialog-content"]{position:fixed;top:8%;left:10%;width:80%;max-height:85vh;overflow:auto;background:white;z-index:10}</style><div id="root"></div><script id="reader-state" type="application/json">${JSON.stringify(state).replace(/</g, '\\u003c')}</script><script src="/bundle.js"></script></html>`)
       }
       let raw = ''
       for await (const chunk of req) raw += chunk
