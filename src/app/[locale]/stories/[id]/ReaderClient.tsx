@@ -39,7 +39,7 @@ import { paragraphReplacement, shouldApplyParagraphRevision, type ParagraphAsses
 import { newCriticHistory, paragraphVersionsFor, parseCriticHistory, recordChapterReview, recordParagraphVersion, type CriticHistory } from '@/lib/critic-history'
 import { applyCloudSave, canFastForwardDraft, cloudAsDraft, reconcileStoredDraft, sameDraftContent, samePromptRequests, type DraftVersion } from '@/lib/draft-sync'
 import { finishContinuation, instructionStateSchema, recordContinuationOutput, relocateInstructionState, requestsChapterRemainder, sameInstructionState, stageProgress, type InstructionRange, type InstructionState } from '@/lib/chapter-instructions'
-import { legacyPromptInstruction, promptRequestIdsSchema, promptSnapshotUnavailable, type PromptSnapshotMode } from '@/lib/generation-prompt'
+import { legacyPromptInstruction, promptRequestIdsSchema, promptSnapshotUnavailable, type ChapterPromptHistory } from '@/lib/generation-prompt'
 import { notifyCredits, watchBatchCredits } from '@/lib/credits-client'
 import { useLocale, useTranslations } from 'next-intl'
 import { fetchChapterBatch, fetchChapterDirectory } from '@/lib/chapter-client'
@@ -428,7 +428,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
               requestIds: currentDraft.prompt_request_ids,
             }),
           })
-            .then(async res => res.ok ? await res.json() as { history?: { requests?: { request_id: string; mode?: PromptSnapshotMode; is_default?: boolean; author_instruction?: string | null; chapter_instruction?: string | null; supplemental_instruction?: string | null }[]; legacyInstruction?: string | null } } : null)
+            .then(async res => res.ok ? await res.json() as { history?: ChapterPromptHistory } : null)
             .catch(() => null)
         : Promise.resolve(null)
       const [plan, promptData] = await Promise.all([planPromise, promptsPromise])
@@ -441,7 +441,8 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         if (Object.keys(nextContinuations).length) {
           setContinuationTextByRequestId(current => ({ ...current, ...nextContinuations }))
         }
-        const firstReq = promptData.history.requests[0]
+        const { requestPositions, requests } = promptData.history
+        const firstReq = !requestPositions || requestPositions[0] === 1 ? requests[0] : undefined
         const firstWasStaged = firstReq?.mode === 'stage' || firstReq?.mode === 'stage_continuation'
         const recovered = promptData.history.legacyInstruction?.trim()
           || (firstReq?.chapter_instruction || (!firstWasStaged && !firstReq?.is_default ? firstReq?.author_instruction : '') || '').trim()

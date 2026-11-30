@@ -5,7 +5,7 @@ import { useLocale, useTranslations } from 'next-intl'
 import { FileText } from 'lucide-react'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
-import { legacyPromptInstruction, type ChapterPromptHistory, type PromptDetail, type PromptSummary } from '@/lib/generation-prompt'
+import { legacyPromptInstruction, promptSnapshotMissing, type ChapterPromptHistory, type PromptDetail, type PromptSummary } from '@/lib/generation-prompt'
 
 type LoadState<T> = 'loading' | 'failed' | T
 type PromptEndpoint = { endpoint: string; draftBody?: string }
@@ -24,7 +24,7 @@ function PromptText({ children }: { children: string }) {
 
 function RequestDetails({ endpoint, draftBody, request }: PromptEndpoint & { request: PromptSummary }) {
   const t = useTranslations('ChapterPrompts')
-  const [detail, setDetail] = useState<LoadState<PromptDetail> | null>(null)
+  const [detail, setDetail] = useState<LoadState<PromptDetail> | 'missing' | null>(null)
   const controller = useRef<AbortController | null>(null)
   useEffect(() => () => controller.current?.abort(), [])
 
@@ -35,7 +35,11 @@ function RequestDetails({ endpoint, draftBody, request }: PromptEndpoint & { req
     setDetail('loading')
     void fetchPrompts(endpoint, draftBody, pending.signal, request.request_id)
       .then(async response => {
-        if (!response.ok) throw new Error()
+        if (!response.ok) {
+          if (response.status !== 404 || (await response.json()).error !== promptSnapshotMissing) throw new Error()
+          if (!pending.signal.aborted) setDetail('missing')
+          return
+        }
         const result = await response.json() as { detail: PromptDetail }
         if (!pending.signal.aborted) setDetail(result.detail)
       })
@@ -57,7 +61,8 @@ function RequestDetails({ endpoint, draftBody, request }: PromptEndpoint & { req
           <p role="alert">{t('detailFailed')}</p>
           <Button type="button" variant="outline" size="sm" onClick={load}>{t('retry')}</Button>
         </div>
-      ) : !detail || detail === 'loading' ? <p role="status" className="mt-2">{t('loading')}</p>
+      ) : detail === 'missing' ? <p role="status" className="mt-2">{t('snapshotMissing')}</p>
+        : !detail || detail === 'loading' ? <p role="status" className="mt-2">{t('loading')}</p>
         : <PromptText>{detail[key]}</PromptText>}
     </details>
   ))
@@ -97,6 +102,8 @@ function PromptHistory({ endpoint, draftBody, draftInstruction }: PromptEndpoint
   const stageAttempts = new Map<number, number>()
   let continuationCount = 0
   const records = history.requests.map((record, index) => {
+    const position = history.requestPositions?.[index] ?? index + 1
+    if (position !== index + 1) return { record, label: t('recordPosition', { number: position }) }
     const stageAttempt = record.stage ? (stageAttempts.get(record.stage) || 0) + 1 : 0
     if (record.stage) stageAttempts.set(record.stage, stageAttempt)
     const label = record.stage
@@ -108,7 +115,7 @@ function PromptHistory({ endpoint, draftBody, draftInstruction }: PromptEndpoint
 
   return (
     <div className="min-w-0 space-y-4">
-      {history.incomplete && <p role="status">{t('incomplete')}</p>}
+      {history.incomplete && request && <p role="status">{t('incomplete')}</p>}
       {legacyInstruction && <section>
         <h3 className="font-semibold">{t('legacyInstruction')}</h3>
         <PromptText>{legacyInstruction}</PromptText>
@@ -138,7 +145,7 @@ function PromptHistory({ endpoint, draftBody, draftInstruction }: PromptEndpoint
           <PromptText>{request.supplemental_instruction || t('noInstruction')}</PromptText>
         </section>
         <RequestDetails key={request.request_id} endpoint={endpoint} draftBody={draftBody} request={request} />
-      </> : <p>{t('notRecorded')}</p>}
+      </> : <p role="status">{t(history.requestPositions ? 'snapshotMissing' : 'notRecorded')}</p>}
     </div>
   )
 }

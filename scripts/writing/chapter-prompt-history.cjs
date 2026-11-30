@@ -320,6 +320,44 @@ async function main() {
     assert.equal((await api(page, storyApi + '/draft')).draft, null)
     await until(async () => !(await local()), 'Saved chapter still has a local draft after reopening', 5000)
     await scan(8, saved, 'saved-eighth', true)
+
+    if (advanced) {
+      const [firstId, missingId, lastId] = saved.prompt_request_ids
+      await button(page, '生成提示词').click()
+      const dialog = page.getByRole('dialog', { name: '生成提示词' })
+      const dropdown = dialog.getByRole('combobox', { name: '生成记录' })
+      const detail = dialog.locator('details').filter({ hasText: /发送给模型的提示词/ })
+      await dropdown.selectOption({ label: '第 1 次续写' })
+      const { rows: [deleted] } = await database.db.query('delete from public.generation_prompt_snapshots where request_id=$1 returning request_id', [missingId])
+      assert.equal(deleted?.request_id, missingId)
+      const { rows: [retained] } = await database.db.query('select prompt_request_ids from public.story_segments where id=$1', [saved.id])
+      assert.deepEqual(retained.prompt_request_ids, [firstId, missingId, lastId])
+      const endpoint = `${storyApi}/chapters/${saved.id}/prompts`
+      const response = await page.request.get(origin + endpoint)
+      evidence.checkpoints.push({ checkpoint: 'missing-middle-snapshot', sequence: 8, status: response.status(),
+        requestIds: retained.prompt_request_ids })
+      assert.equal(response.status(), 200, 'An absent snapshot hid other saved records')
+      assert.equal(response.headers()['cache-control'], 'private, no-store')
+      const { history } = await response.json()
+      assert.equal(history.incomplete, true)
+      assert.deepEqual(history.requestPositions, [1, 3])
+      assert.deepEqual(history.requests.map(row => row.request_id), [firstId, lastId])
+      const absent = await page.request.get(`${origin}${endpoint}?requestId=${missingId}`)
+      assert.equal(absent.status(), 404)
+      await detail.locator('summary').click()
+      await detail.getByText('提示词快照缺失', { exact: true }).waitFor()
+      await dialog.getByRole('button', { name: '关闭' }).press('Enter')
+
+      await button(page, '生成提示词').click()
+      await dialog.getByText('部分记录缺失', { exact: true }).waitFor()
+      assert.deepEqual(await dropdown.locator('option').allTextContents(), ['第 1 次生成', '第 3 条生成记录'])
+      await dropdown.selectOption({ label: '第 3 条生成记录' })
+      await detail.locator('summary').click()
+      await detail.locator('div').waitFor()
+      assert.equal(await detail.locator('div').textContent(),
+        captures.find(row => row.step === 'write' && row.requestId === lastId).body.messages.find(message => message.role === 'user').content)
+      await dialog.screenshot({ path: path.join(output, 'missing-snapshot.png') })
+    }
     assert.equal(writeInputs.length, advanced ? 4 : 6)
     assert.equal(captures.filter(row => row.step === 'write').length, advanced ? 4 : 3)
     assert.equal(captures.filter(row => row.step === 'stage').length, advanced ? 0 : 3)

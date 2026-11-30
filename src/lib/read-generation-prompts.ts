@@ -1,5 +1,5 @@
 import { createClient } from '@/utils/supabase/server'
-import { legacyPromptInstruction, promptSnapshotUnavailable, type ChapterPromptHistory, type PromptSummary } from '@/lib/generation-prompt'
+import { legacyPromptInstruction, promptSnapshotMissing, promptSnapshotUnavailable, type ChapterPromptHistory, type PromptSummary } from '@/lib/generation-prompt'
 
 type Client = Awaited<ReturnType<typeof createClient>>
 const headers = { 'Cache-Control': 'private, no-store' }
@@ -34,27 +34,32 @@ export async function readGenerationPrompts(client: Client, source: {
   if (requestId) {
     if (!requestIds.includes(requestId)) return promptHistoryNotFound()
     const { data, error } = await snapshots('system_prompt, generation_prompt').eq('request_id', requestId).maybeSingle()
-    if (error || !data) return promptHistoryUnavailable(error?.code, requestId)
+    if (error) return promptHistoryUnavailable(error.code, requestId)
+    if (!data) return Response.json({ error: promptSnapshotMissing }, { status: 404, headers })
     return Response.json({ detail: data }, { headers })
   }
 
   const requests: PromptSummary[] = []
+  const requestPositions: number[] = []
   // Bound each PostgREST URL for drafts with many continuations.
   for (let index = 0; index < requestIds.length; index += 50) {
     const batch = requestIds.slice(index, index + 50)
     const { data, error } = await snapshots(summaryColumns).in('request_id', batch)
-    if (error) return promptHistoryUnavailable(error.code, batch[0])
-    const byId = new Map(((data || []) as unknown as PromptSummary[]).map(record => [record.request_id, record]))
-    for (const id of batch) {
+    if (error || !data) return promptHistoryUnavailable(error?.code, batch[0])
+    const byId = new Map((data as unknown as PromptSummary[]).map(record => [record.request_id, record]))
+    for (const [offset, id] of batch.entries()) {
       const record = byId.get(id)
-      if (!record) return promptHistoryUnavailable(undefined, id)
+      if (!record) continue
       requests.push(record)
+      requestPositions.push(index + offset + 1)
     }
   }
-  const first = requests[0]
+  const missingSnapshots = requests.length !== requestIds.length
+  const first = requestPositions[0] === 1 ? requests[0] : undefined
   const history: ChapterPromptHistory = {
     requests,
-    incomplete: requests.some(record => record.history_incomplete),
+    ...(missingSnapshots && { requestPositions }),
+    incomplete: missingSnapshots || requests.some(record => record.history_incomplete),
     legacyInstruction: legacyPromptInstruction(!first ? legacyPrompt
       : first.history_incomplete && first.mode === 'continuation' ? first.author_instruction : null),
   }
