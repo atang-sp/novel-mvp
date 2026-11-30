@@ -6,7 +6,7 @@ function modelStep(body, route) {
   const system = body.messages.find(message => message.role === 'system')?.content ?? ''
   if (system.includes('连载小说的剧情策划')) return 'plan'
   if (route === 'evaluate' && !body.stream) return 'extract'
-  return { evaluate: 'review', refine: 'refine', generate: 'write', stage: 'stage' }[route]
+  return { evaluate: 'review', revisionImpact: 'impact', memory: 'memory', refine: 'refine', generate: 'write', stage: 'stage' }[route]
 }
 
 function providerClient(config, scope, transport) {
