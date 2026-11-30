@@ -341,7 +341,7 @@ async function verifySavedChapter(page, evidence, storyId, readStoredChapter, sa
   assert.equal(hash(readback.content), hash(approved.input.text.trim()))
   await page.locator('article .prose').getByText(end, { exact: false }).first().waitFor()
   await button(page, '生成提示词').click()
-  await page.getByRole('dialog', { name: '生成提示词' }).getByRole('combobox').waitFor()
+  await page.getByRole('dialog', { name: '生成提示词' }).getByRole('combobox', { name: '生成记录', exact: true }).waitFor()
   evidence.savedPrompts = await readPromptHistory(page, storyId, completeDraft, true)
   assert.deepEqual(evidence.savedPrompts, evidence.draftPrompts)
   const localId = localDraft.prompt_request_ids.at(-1)

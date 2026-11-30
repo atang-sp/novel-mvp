@@ -1,6 +1,7 @@
 import { z } from 'zod'
 
 export const promptSnapshotUnavailable = 'PROMPT_SNAPSHOT_UNAVAILABLE'
+export const promptSnapshotMissing = 'PROMPT_SNAPSHOT_MISSING'
 
 export const promptRequestIdsSchema = z.array(z.string().uuid()).refine(ids => new Set(ids).size === ids.length)
 export const generationPromptReference = {
@@ -31,6 +32,8 @@ export type PromptSummary = {
 
 export type ChapterPromptHistory = {
   requests: PromptSummary[]
+  // One-based positions in the stored reference list, provided when a snapshot is missing.
+  requestPositions?: number[]
   legacyInstruction: string | null
   incomplete: boolean
 }

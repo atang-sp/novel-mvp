@@ -10,7 +10,8 @@ const second = randomUUID()
 const unused = randomUUID()
 const foreignStory = randomUUID()
 
-function fixture({ userId = 'owner', references = [first, second], legacy = 'Recorded legacy prompt', failDetail = false } = {}) {
+function fixture({ userId = 'owner', references = [first, second], legacy = 'Recorded legacy prompt',
+  failDetail = false, failSummary = false } = {}) {
   const selections = []
   const stories = [{ id, user_id: 'owner' }, { id: foreignStory, user_id: 'owner' }]
   const chapter = { id: segmentId, story_id: id, sequence: 1, prompt_request_ids: references, prompt_used: legacy }
@@ -34,7 +35,8 @@ function fixture({ userId = 'owner', references = [first, second], legacy = 'Rec
           in: (field, values) => { rows = rows.filter(row => values.includes(row[field])); return query },
           maybeSingle: async () => failDetail && columns.includes('system_prompt')
             ? { data: null, error: { code: 'TEST_READ_FAILURE' } } : { data: selected()[0] || null, error: null },
-          then: resolve => resolve({ data: selected(), error: null }),
+          then: resolve => resolve(failSummary && table === 'generation_prompt_snapshots'
+            ? { data: null, error: { code: 'TEST_READ_FAILURE' } } : { data: selected(), error: null }),
         }
         return query
       },
@@ -106,6 +108,33 @@ test('a temporarily unavailable detail produces a private retryable error', asyn
   assert.deepEqual(await response.json(), { error: 'PROMPT_SNAPSHOT_UNAVAILABLE', retryable: true })
 })
 
+test('missing snapshots keep the available records and their original positions', async () => {
+  const missing = randomUUID()
+  const references = [missing, second]
+  const { get, post } = fixture({ references })
+  for (const response of [await get(), await post({ requestIds: references })]) {
+    assert.equal(response.status, 200)
+    assert.equal(response.headers.get('cache-control'), 'private, no-store')
+    const { history } = await response.json()
+    assert.equal(history.incomplete, true)
+    assert.deepEqual(history.requests.map(row => row.request_id), [second])
+    assert.deepEqual(history.requestPositions, [2])
+  }
+  for (const response of [await get(missing), await post({ requestIds: references }, missing)]) {
+    assert.equal(response.status, 404)
+    assert.equal(response.headers.get('cache-control'), 'private, no-store')
+    assert.deepEqual(await response.json(), { error: 'PROMPT_SNAPSHOT_MISSING' })
+  }
+  const envelope = await (await fixture({ references: [missing] }).get()).json()
+  assert.deepEqual(envelope.history, {
+    requests: [], requestPositions: [], incomplete: true, legacyInstruction: 'Recorded legacy prompt',
+  })
+  const failed = await fixture({ references, failSummary: true }).get()
+  assert.equal(failed.status, 503)
+  assert.equal(failed.headers.get('cache-control'), 'private, no-store')
+  assert.deepEqual(await failed.json(), { error: 'PROMPT_SNAPSHOT_UNAVAILABLE', retryable: true })
+})
+
 test('draft history reads the current device references before cloud sync', async () => {
   const { post, selections } = fixture({ references: [] })
   const response = await post({ requestIds: [second, first] })
@@ -126,8 +155,16 @@ test('draft prompt snapshots are scoped to the owner, story, draft and chapter n
   assert.equal((await fixture({ userId: null }).post()).status, 401)
   assert.equal((await fixture({ userId: 'other account' }).post({}, first)).status, 404)
   const { post } = fixture()
-  for (const response of [await post({ draftId: randomUUID() }), await post({ sequence: 2 }, first), await post({}, first, foreignStory)]) {
-    assert.equal(response.status, 503)
-    assert.deepEqual(await response.json(), { error: 'PROMPT_SNAPSHOT_UNAVAILABLE', retryable: true })
+  for (const response of [await post({ draftId: randomUUID() }), await post({}, undefined, foreignStory)]) {
+    assert.equal(response.status, 200)
+    assert.equal(response.headers.get('cache-control'), 'private, no-store')
+    assert.deepEqual(await response.json(), { history: {
+      requests: [], requestPositions: [], incomplete: true, legacyInstruction: null,
+    } })
+  }
+  for (const response of [await post({ sequence: 2 }, first), await post({}, first, foreignStory)]) {
+    assert.equal(response.status, 404)
+    assert.equal(response.headers.get('cache-control'), 'private, no-store')
+    assert.deepEqual(await response.json(), { error: 'PROMPT_SNAPSHOT_MISSING' })
   }
 })

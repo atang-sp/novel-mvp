@@ -2,11 +2,11 @@ import type { ExportSegment } from '@/lib/story-export'
 import { CHAPTER_BATCH_SIZE } from '@/lib/chapter-pages'
 import type { ChapterBody, ChapterListing } from '@/lib/chapter-pages'
 
-export async function fetchChapterDirectory(endpoint: string, options: { after?: number; before?: number; limit?: number } = {}): Promise<ChapterListing[]> {
+export async function fetchChapterDirectory(endpoint: string, options: { after?: number; before?: number; limit?: number; signal?: AbortSignal } = {}): Promise<ChapterListing[]> {
   const params = new URLSearchParams({ directory: '1', limit: String(options.limit || CHAPTER_BATCH_SIZE) })
   if (options.before !== undefined) params.set('before', String(options.before))
   else params.set('after', String(options.after || 0))
-  const response = await fetch(`${endpoint}?${params}`, { cache: 'no-store' })
+  const response = await fetch(`${endpoint}?${params}`, { cache: 'no-store', signal: options.signal })
   if (!response.ok) throw new Error('CHAPTER_DIRECTORY_UNAVAILABLE')
   const body = await response.json()
   if (!Array.isArray(body.chapters)) throw new Error('CHAPTER_DIRECTORY_UNAVAILABLE')

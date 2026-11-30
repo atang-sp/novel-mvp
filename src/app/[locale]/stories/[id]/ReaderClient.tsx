@@ -39,7 +39,7 @@ import { paragraphReplacement, shouldApplyParagraphRevision, type ParagraphAsses
 import { newCriticHistory, paragraphVersionsFor, parseCriticHistory, recordChapterReview, recordParagraphVersion, type CriticHistory } from '@/lib/critic-history'
 import { applyCloudSave, canFastForwardDraft, cloudAsDraft, reconcileStoredDraft, sameDraftContent, samePromptRequests, type DraftVersion } from '@/lib/draft-sync'
 import { finishContinuation, instructionStateSchema, recordContinuationOutput, relocateInstructionState, requestsChapterRemainder, sameInstructionState, stageProgress, type InstructionRange, type InstructionState } from '@/lib/chapter-instructions'
-import { legacyPromptInstruction, promptRequestIdsSchema, promptSnapshotUnavailable, type PromptSnapshotMode } from '@/lib/generation-prompt'
+import { legacyPromptInstruction, promptRequestIdsSchema, promptSnapshotUnavailable, type ChapterPromptHistory } from '@/lib/generation-prompt'
 import { notifyCredits, watchBatchCredits } from '@/lib/credits-client'
 import { useLocale, useTranslations } from 'next-intl'
 import { fetchChapterBatch, fetchChapterDirectory } from '@/lib/chapter-client'
@@ -428,7 +428,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
               requestIds: currentDraft.prompt_request_ids,
             }),
           })
-            .then(async res => res.ok ? await res.json() as { history?: { requests?: { request_id: string; mode?: PromptSnapshotMode; is_default?: boolean; author_instruction?: string | null; chapter_instruction?: string | null; supplemental_instruction?: string | null }[]; legacyInstruction?: string | null } } : null)
+            .then(async res => res.ok ? await res.json() as { history?: ChapterPromptHistory } : null)
             .catch(() => null)
         : Promise.resolve(null)
       const [plan, promptData] = await Promise.all([planPromise, promptsPromise])
@@ -441,7 +441,8 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         if (Object.keys(nextContinuations).length) {
           setContinuationTextByRequestId(current => ({ ...current, ...nextContinuations }))
         }
-        const firstReq = promptData.history.requests[0]
+        const { requestPositions, requests } = promptData.history
+        const firstReq = !requestPositions || requestPositions[0] === 1 ? requests[0] : undefined
         const firstWasStaged = firstReq?.mode === 'stage' || firstReq?.mode === 'stage_continuation'
         const recovered = promptData.history.legacyInstruction?.trim()
           || (firstReq?.chapter_instruction || (!firstWasStaged && !firstReq?.is_default ? firstReq?.author_instruction : '') || '').trim()
@@ -631,9 +632,23 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       }
       const local = readLocal()
       try { localStorage.setItem(deviceKey, deviceId.current) } catch {}
-      const cloud = initialCloudDraft || null
-      const savedLocal = local && !local.cleanupPending && local.sequence <= latestSequence
+      let cloud = initialCloudDraft || null
+      let savedLocal = local && !local.cleanupPending && local.sequence <= latestSequence
         ? await getCommittedChapter(storyId, local.id, local.content, local.sequence).catch(() => null) : null
+      if (local?.cleanupPending && local.localDirty === false && !cloud && local.sequence <= latestSequence) {
+        const requests = promptRequestIdsSchema.safeParse(local.prompt_request_ids ?? [])
+        const state = instructionStateSchema.safeParse(local.instruction_state ?? {})
+        try {
+          cloud = await getCloudDraft(storyId)
+          if (!cloud && requests.success && state.success) {
+            savedLocal = await getCommittedChapter(storyId, local.id, local.content, local.sequence, {
+              prompt: local.prompt,
+              promptRequestIds: requests.data,
+              state: relocateInstructionState(state.data, local.content, local.content.trim()) ?? {},
+            })
+          }
+        } catch { /* Keep the local draft when cloud status is unavailable. */ }
+      }
       if (savedLocal && local) {
         if (cloud && cloud.id === local.id && cloud.sequence === local.sequence && cloud.content === local.content && cloud.prompt === local.prompt &&
           samePromptRequests(local.prompt_request_ids, cloud.prompt_request_ids) && sameInstructionState(local.instruction_state, cloud.instruction_state)) {
@@ -2671,10 +2686,10 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
             {segments.map(segment => <option key={segment.id} value={segment.id}>{t('chapterOption', { sequence: segment.sequence.toLocaleString(locale) })} {segment.title ? `- ${segment.title}` : ''}</option>)}
             {draft && <option value="">{t('draftOption', { sequence: draft.sequence.toLocaleString(locale), status: busy ? t('generating') : t('draft') })}</option>}
           </select>
-          {selectedChapter ? <ChapterPromptPanel key={`chapter:${selectedChapter.id}`} storyId={storyId} sequence={selectedChapter.sequence}
-            source={{ segmentId: selectedChapter.id }} theme={theme} /> : draft && (
-            <ChapterPromptPanel key={`draft:${draft.id}`} storyId={storyId} sequence={draft.sequence}
-              source={{ draftId: draft.id, requestIds: draft.prompt_request_ids, legacyPrompt: draft.content.trim() ? draft.prompt : null }} theme={theme} />
+          {(selectedChapter || draft) && (
+            <ChapterPromptPanel key={storyId} storyId={storyId} chapters={segments} selectedChapterId={selectedChapter?.id ?? null}
+              chapterCount={chapterCount} latestSequence={latestSequence} theme={theme}
+              draft={draft && { id: draft.id, sequence: draft.sequence, requestIds: draft.prompt_request_ids, legacyPrompt: draft.content.trim() ? draft.prompt : null }} />
           )}
           {segments.length > 0 && segments.at(-1)!.sequence < latestSequence && <Button variant="outline" size="sm" disabled={directoryBusy || busy} onClick={() => void loadDirectory('newer')}>{t('loadNewer')}</Button>}
           <input type="number" min={1} max={latestSequence} value={jumpSequence} onChange={event => setJumpSequence(event.target.value)} aria-label={t('jumpChapter')} className="w-20 rounded-lg border border-stone-200 p-2 text-sm" />
