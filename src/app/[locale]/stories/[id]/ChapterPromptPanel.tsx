@@ -5,6 +5,8 @@ import { useLocale, useTranslations } from 'next-intl'
 import { FileText } from 'lucide-react'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
+import { fetchChapterDirectory } from '@/lib/chapter-client'
+import type { ChapterListing } from '@/lib/chapter-pages'
 import { legacyPromptInstruction, promptSnapshotMissing, type ChapterPromptHistory, type PromptDetail, type PromptSummary } from '@/lib/generation-prompt'
 
 type LoadState<T> = 'loading' | 'failed' | T
@@ -150,18 +152,100 @@ function PromptHistory({ endpoint, draftBody, draftInstruction }: PromptEndpoint
   )
 }
 
-export default function ChapterPromptPanel({ storyId, sequence, source, theme }: {
-  storyId: string; sequence: number; theme: 'paper' | 'night' | 'eye'
-  source: { segmentId: string } | { draftId: string; requestIds: string[]; legacyPrompt: string | null }
-}) {
+type ChapterPromptBrowserProps = {
+  storyId: string
+  chapters: readonly { id: string; sequence: number; title?: string | null }[]
+  selectedChapterId: string | null
+  chapterCount: number
+  latestSequence: number
+  draft: { id: string; sequence: number; requestIds: string[]; legacyPrompt: string | null } | null
+}
+
+function ChapterPromptBrowser({ storyId, chapters, selectedChapterId, chapterCount, latestSequence, draft }: ChapterPromptBrowserProps) {
   const t = useTranslations('ChapterPrompts')
   const reader = useTranslations('Reader')
   const locale = useLocale()
+  const [selection, setSelection] = useState(selectedChapterId ?? '')
+  const [lookedUp, setLookedUp] = useState<ChapterListing[]>([])
+  const [chapterNumber, setChapterNumber] = useState('')
+  const [lookup, setLookup] = useState<'idle' | 'loading' | 'failed'>('idle')
+  const lookupRequest = useRef<AbortController | null>(null)
+  useEffect(() => () => lookupRequest.current?.abort(), [])
+
+  const catalog = [...new Map([...lookedUp, ...chapters].map(chapter => [chapter.id, chapter])).values()]
+    .sort((left, right) => left.sequence - right.sequence)
+  const chapter = selection === '' && draft ? undefined : catalog.find(item => item.id === selection) ?? catalog.at(-1)
+  const chapterLabel = (sequence: number) => reader('chapterOption', { sequence: sequence.toLocaleString(locale) })
+  const draftLabel = draft ? reader('draftOption', { sequence: draft.sequence.toLocaleString(locale), status: reader('draft') }) : ''
+  const chaptersEndpoint = `/api/stories/${storyId}/chapters`
+  const endpoint = chapter ? `${chaptersEndpoint}/${chapter.id}/prompts` : `/api/stories/${storyId}/draft/prompts`
+  const draftBody = !chapter && draft ? JSON.stringify({ draftId: draft.id, sequence: draft.sequence, requestIds: draft.requestIds }) : undefined
+  const draftInstruction = !chapter && draft ? legacyPromptInstruction(draft.legacyPrompt) : null
+  const sequence = Number(chapterNumber)
+  const canJump = Number.isSafeInteger(sequence) && sequence >= 1 && sequence <= latestSequence
+
+  const jumpToChapter = async () => {
+    if (!canJump || lookupRequest.current) return
+    const known = catalog.find(item => item.sequence === sequence)
+    if (known) {
+      setSelection(known.id)
+      setLookup('idle')
+      return
+    }
+    const pending = new AbortController()
+    lookupRequest.current = pending
+    setLookup('loading')
+    try {
+      const [found] = await fetchChapterDirectory(chaptersEndpoint, { after: sequence - 1, limit: 1, signal: pending.signal })
+      if (pending.signal.aborted) return
+      if (!found || found.sequence !== sequence) throw new Error('CHAPTER_DIRECTORY_UNAVAILABLE')
+      setLookedUp(previous => [...previous, found])
+      setSelection(found.id)
+      setLookup('idle')
+    } catch {
+      if (!pending.signal.aborted) setLookup('failed')
+    } finally {
+      lookupRequest.current = null
+    }
+  }
+
+  return (
+    <div className="min-w-0 space-y-4">
+      <DialogDescription className="sr-only">{chapter ? chapterLabel(chapter.sequence) : draftLabel}</DialogDescription>
+      <div className="flex flex-wrap items-end gap-2">
+        <label className="min-w-40 flex-1 font-medium">
+          {t('chapter')}
+          <select value={chapter?.id ?? ''} disabled={lookup === 'loading'} onChange={event => {
+            setSelection(event.target.value)
+            setLookup('idle')
+          }} className="mt-1 block w-full rounded-md border border-current/30 bg-transparent px-2 py-2">
+            {catalog.map(item => <option key={item.id} value={item.id}>
+              {chapterLabel(item.sequence)}{item.title ? ` · ${item.title}` : ''}
+            </option>)}
+            {draft && <option value="">{draftLabel}</option>}
+          </select>
+        </label>
+        {chapters.length < chapterCount && (
+          <form className="flex items-center gap-2" onSubmit={event => { event.preventDefault(); void jumpToChapter() }}>
+            <input type="number" min={1} max={latestSequence} value={chapterNumber} onChange={event => {
+              setChapterNumber(event.target.value)
+              setLookup('idle')
+            }} aria-label={reader('jumpChapter')} placeholder={reader('jumpChapter')} disabled={lookup === 'loading'}
+              className="w-28 rounded-md border border-current/30 bg-transparent px-2 py-2" />
+            <Button type="submit" variant="outline" size="sm" disabled={!canJump || lookup === 'loading'}>{reader('jump')}</Button>
+          </form>
+        )}
+      </div>
+      {lookup === 'failed' && <p role="alert">{reader('directoryLoadFailed')}</p>}
+      {lookup === 'loading' && <p role="status">{t('loading')}</p>}
+      {(chapter || draftBody) && <PromptHistory key={draftBody ?? endpoint} endpoint={endpoint} draftBody={draftBody} draftInstruction={draftInstruction} />}
+    </div>
+  )
+}
+
+export default function ChapterPromptPanel({ theme, ...props }: ChapterPromptBrowserProps & { theme: 'paper' | 'night' | 'eye' }) {
+  const t = useTranslations('ChapterPrompts')
   const [open, setOpen] = useState(false)
-  const chapterNumber = sequence.toLocaleString(locale)
-  const endpoint = 'segmentId' in source ? `/api/stories/${storyId}/chapters/${source.segmentId}/prompts` : `/api/stories/${storyId}/draft/prompts`
-  const draftBody = open && 'draftId' in source ? JSON.stringify({ draftId: source.draftId, sequence, requestIds: source.requestIds }) : undefined
-  const draftInstruction = 'draftId' in source ? legacyPromptInstruction(source.legacyPrompt) : null
   const colors = theme === 'night' ? 'bg-[#181615] text-stone-200 ring-stone-700 [color-scheme:dark]'
     : theme === 'eye' ? 'bg-[#f4f8f3] text-stone-900' : 'bg-[#fffdf9] text-stone-900'
   return (
@@ -172,15 +256,10 @@ export default function ChapterPromptPanel({ storyId, sequence, source, theme }:
       <DialogContent showCloseButton={false}
         className={`max-h-[85dvh] min-w-0 overflow-y-auto overscroll-contain text-left sm:max-w-2xl ${colors}`}>
         <div className="flex items-center justify-between gap-3">
-          <div>
-            <DialogTitle>{t('title')}</DialogTitle>
-            <DialogDescription className="text-sm opacity-80">{'draftId' in source
-              ? reader('draftOption', { sequence: chapterNumber, status: reader('draft') })
-              : reader('chapterOption', { sequence: chapterNumber })}</DialogDescription>
-          </div>
+          <DialogTitle>{t('title')}</DialogTitle>
           <DialogClose className={buttonVariants({ variant: 'ghost', size: 'sm' })}>{t('close')}</DialogClose>
         </div>
-        {open && <PromptHistory key={draftBody ?? endpoint} endpoint={endpoint} draftBody={draftBody} draftInstruction={draftInstruction} />}
+        {open && <ChapterPromptBrowser {...props} />}
       </DialogContent>
     </Dialog>
   )

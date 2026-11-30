@@ -358,6 +358,7 @@
   },
   "ChapterPrompts": {
     "title": "生成提示词",
+    "chapter": "章节",
     "close": "关闭",
     "loading": "正在读取…",
     "loadFailed": "暂时无法读取生成记录。",

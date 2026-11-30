@@ -357,6 +357,7 @@
     "loadError": "公開章節讀取失敗，請稍後再試。"
   },
   "ChapterPrompts": {
+    "chapter": "章節",
     "title": "生成提示詞",
     "close": "關閉",
     "loading": "正在讀取…",

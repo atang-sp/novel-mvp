@@ -2686,10 +2686,10 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
             {segments.map(segment => <option key={segment.id} value={segment.id}>{t('chapterOption', { sequence: segment.sequence.toLocaleString(locale) })} {segment.title ? `- ${segment.title}` : ''}</option>)}
             {draft && <option value="">{t('draftOption', { sequence: draft.sequence.toLocaleString(locale), status: busy ? t('generating') : t('draft') })}</option>}
           </select>
-          {selectedChapter ? <ChapterPromptPanel key={`chapter:${selectedChapter.id}`} storyId={storyId} sequence={selectedChapter.sequence}
-            source={{ segmentId: selectedChapter.id }} theme={theme} /> : draft && (
-            <ChapterPromptPanel key={`draft:${draft.id}`} storyId={storyId} sequence={draft.sequence}
-              source={{ draftId: draft.id, requestIds: draft.prompt_request_ids, legacyPrompt: draft.content.trim() ? draft.prompt : null }} theme={theme} />
+          {(selectedChapter || draft) && (
+            <ChapterPromptPanel key={storyId} storyId={storyId} chapters={segments} selectedChapterId={selectedChapter?.id ?? null}
+              chapterCount={chapterCount} latestSequence={latestSequence} theme={theme}
+              draft={draft && { id: draft.id, sequence: draft.sequence, requestIds: draft.prompt_request_ids, legacyPrompt: draft.content.trim() ? draft.prompt : null }} />
           )}
           {segments.length > 0 && segments.at(-1)!.sequence < latestSequence && <Button variant="outline" size="sm" disabled={directoryBusy || busy} onClick={() => void loadDirectory('newer')}>{t('loadNewer')}</Button>}
           <input type="number" min={1} max={latestSequence} value={jumpSequence} onChange={event => setJumpSequence(event.target.value)} aria-label={t('jumpChapter')} className="w-20 rounded-lg border border-stone-200 p-2 text-sm" />

@@ -52,14 +52,24 @@ const chapters = Array.from({ length: 1201 }, (_, index) => ({ id: `chapter-${in
   const calls = []
   const server = http.createServer((req, res) => {
     if (req.url === '/bundle.js') { res.setHeader('Content-Type', 'text/javascript'); res.end(bundle.outputFiles[0].text); return }
+    const promptChapter = req.url.match(/^\/api\/stories\/[^/]+\/chapters\/chapter-(\d+)\/prompts$/)?.[1]
+    if (promptChapter) {
+      res.setHeader('Content-Type', 'application/json')
+      res.end(JSON.stringify({ history: { requests: [{
+        request_id: `prompt-${promptChapter}`, created_at: '2026-11-30T00:00:00Z', mode: 'chapter',
+        model: 'fixture', author_instruction: `第${promptChapter}章的测试指令`, is_default: false,
+        supplemental_instruction: '', system_version: 'test',
+      }], incomplete: false, legacyInstruction: null } }))
+      return
+    }
     if (req.url.startsWith('/api/') && req.url.includes('/chapters?')) {
       const url = new URL(req.url, 'http://localhost')
       const after = Number(url.searchParams.get('after')), limit = Number(url.searchParams.get('limit'))
-      calls.push({ path: url.pathname, after, limit })
+      const directory = url.searchParams.get('directory') === '1'
+      calls.push({ path: url.pathname, after, limit, directory })
       assert.ok(limit <= 200 && limit >= 1)
       res.setHeader('Content-Type', 'application/json')
       const before = url.searchParams.has('before') ? Number(url.searchParams.get('before')) : Infinity
-      const directory = url.searchParams.get('directory') === '1'
       const matching = chapters.filter(item => item.sequence > after && item.sequence < before)
       const batch = (before === Infinity ? matching : matching.reverse()).slice(0, limit)
       res.end(JSON.stringify({ chapters: (before === Infinity ? batch : batch.reverse()).map(item => directory ? { id: item.id, sequence: item.sequence, title: item.title } : item) }))
@@ -81,6 +91,23 @@ const chapters = Array.from({ length: 1201 }, (_, index) => ({ id: `chapter-${in
       const selector = mode === 'private' ? '#chapter-select' : '#public-chapter-select'
       await page.locator(selector).waitFor()
       assert.equal(await page.locator(`${selector} option`).count(), 200)
+      if (mode === 'private') {
+        await page.getByRole('button', { name: '生成提示词', exact: true }).click()
+        const panel = page.getByRole('dialog', { name: '生成提示词' })
+        const picker = panel.getByRole('combobox', { name: '章节', exact: true })
+        await panel.getByText('第1201章的测试指令').waitFor()
+        assert.equal(await picker.inputValue(), 'chapter-1201')
+        const chapterNumber = panel.getByRole('spinbutton', { name: '跳转章节号' })
+        await chapterNumber.fill('1')
+        await chapterNumber.press('Enter')
+        await panel.getByText('第1章的测试指令', { exact: true }).waitFor()
+        assert.equal(await picker.inputValue(), 'chapter-1')
+        assert.ok(calls.some(call => call.after === 0 && call.limit === 1 && call.directory))
+        await panel.getByRole('button', { name: '关闭', exact: true }).press('Enter')
+        assert.equal(await page.locator(selector).inputValue(), 'chapter-1201')
+        await page.locator('article').getByText('第1201章唯一正文。', { exact: true }).waitFor()
+        console.log('PASS: the prompt panel accesses an unloaded chapter without moving the private reader')
+      }
       await page.getByRole('spinbutton', { name: /跳转章节号|Chapter number/ }).fill('1001')
       await page.getByRole('button', { name: /跳转|Go/, exact: true }).click()
       await page.getByText('第1001章唯一正文。').waitFor()
