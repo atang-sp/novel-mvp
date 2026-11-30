@@ -631,9 +631,23 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       }
       const local = readLocal()
       try { localStorage.setItem(deviceKey, deviceId.current) } catch {}
-      const cloud = initialCloudDraft || null
-      const savedLocal = local && !local.cleanupPending && local.sequence <= latestSequence
+      let cloud = initialCloudDraft || null
+      let savedLocal = local && !local.cleanupPending && local.sequence <= latestSequence
         ? await getCommittedChapter(storyId, local.id, local.content, local.sequence).catch(() => null) : null
+      if (local?.cleanupPending && local.localDirty === false && !cloud && local.sequence <= latestSequence) {
+        const requests = promptRequestIdsSchema.safeParse(local.prompt_request_ids ?? [])
+        const state = instructionStateSchema.safeParse(local.instruction_state ?? {})
+        try {
+          cloud = await getCloudDraft(storyId)
+          if (!cloud && requests.success && state.success) {
+            savedLocal = await getCommittedChapter(storyId, local.id, local.content, local.sequence, {
+              prompt: local.prompt,
+              promptRequestIds: requests.data,
+              state: relocateInstructionState(state.data, local.content, local.content.trim()) ?? {},
+            })
+          }
+        } catch { /* Keep the local draft when cloud status is unavailable. */ }
+      }
       if (savedLocal && local) {
         if (cloud && cloud.id === local.id && cloud.sequence === local.sequence && cloud.content === local.content && cloud.prompt === local.prompt &&
           samePromptRequests(local.prompt_request_ids, cloud.prompt_request_ids) && sameInstructionState(local.instruction_state, cloud.instruction_state)) {

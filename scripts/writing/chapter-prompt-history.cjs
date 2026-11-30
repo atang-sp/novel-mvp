@@ -97,8 +97,8 @@ async function main() {
     const reader = `${origin}/zh/stories/${storyId}`
     const storyApi = `/api/stories/${storyId}`
     browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH })
-    async function openReader() {
-      const tab = await browser.newPage()
+    async function openReader(options) {
+      const tab = await browser.newPage(options)
       tab.setDefaultTimeout(15000)
       tab.on('request', request => {
         if (request.method() !== 'POST') return
@@ -274,10 +274,51 @@ async function main() {
     await page.close()
     page = await openReader()
     await scan(8, await until(local, 'Cloud draft was not restored'), 'cloud-restored')
+
+    const deleteRoute = '**/writing-action/deleteCloudDraft'
+    let cloudDeleted = false
+    if (advanced) {
+      await page.route(deleteRoute, async route => {
+        cloudDeleted = await route.fetch().then(async response => response.ok() && await response.json() === true).catch(() => false)
+        await route.abort('failed')
+      })
+    }
     const saved = await save(8)
     assert.equal(saved.id, draft.id)
+    if (advanced) {
+      const pending = await until(async () => {
+        const draft = await local()
+        return draft?.cleanupPending ? draft : null
+      }, 'Lost cleanup response did not leave a pending local draft')
+      assert.equal(cloudDeleted, true, 'Cloud draft delete must actually commit')
+      await page.unroute(deleteRoute)
+      evidence.checkpoints.push({ checkpoint: 'cleanup-response-lost', sequence: 8 })
+
+      const otherIds = pending.prompt_request_ids.slice(0, -1)
+      const otherDevice = await openReader({ storageState: { cookies: [], origins: [{
+        origin, localStorage: [{ name: storageKey, value: JSON.stringify({ ...pending, prompt_request_ids: otherIds }) }],
+      }] } })
+      await otherDevice.locator('#chapter-select option[value=""]').waitFor({ state: 'attached', timeout: 5000 })
+      assert.deepEqual(await otherDevice.evaluate(key => JSON.parse(localStorage.getItem(key)).prompt_request_ids, storageKey), otherIds)
+      await otherDevice.close()
+      evidence.checkpoints.push({ checkpoint: 'cleanup-prompt-ids-differ', sequence: 8 })
+
+      const lookup = '**/writing-action/getCloudDraft'
+      await page.route(lookup, route => route.abort('failed'))
+      await Promise.all([
+        page.waitForEvent('requestfailed', request => request.url().endsWith('/writing-action/getCloudDraft')),
+        page.reload(),
+      ])
+      await page.locator('#chapter-select option[value=""]').waitFor({ state: 'attached' })
+      assert.equal((await local()).cleanupPending, true)
+      await page.unroute(lookup)
+      evidence.checkpoints.push({ checkpoint: 'cleanup-recheck-unavailable', sequence: 8 })
+    } else {
+      await until(async () => !(await local()), 'Local draft did not clear after saving')
+    }
     await page.reload()
     assert.equal((await api(page, storyApi + '/draft')).draft, null)
+    await until(async () => !(await local()), 'Saved chapter still has a local draft after reopening', 5000)
     await scan(8, saved, 'saved-eighth', true)
     assert.equal(writeInputs.length, advanced ? 4 : 6)
     assert.equal(captures.filter(row => row.step === 'write').length, advanced ? 4 : 3)

@@ -23,6 +23,8 @@ node scripts/writing/chapter-prompt-history.cjs --tag
 
 `--tag` 使用标签创作的首章三阶段入口和自动章节计划。第 8 章允许读取作为既有大纲的第 1 章摘要，同时校验开篇要求、第 1 章指令和首章计划的标记均未进入第 8 章请求。该模式的证据写入 `.test-artifacts/writing/chapter-prompt-history-tag/`。
 
+进阶创作用例在本地数据库实际删除云草稿后丢弃删除响应，复现已保存章节刷新后仍被当作草稿的情况。用例验证请求 ID 不同或云端查询失败时保留本机副本。云端查询恢复且已保存版本与草稿一致时，刷新后通过正式章节入口回读第 8 章的三条记录。
+
 ## 生产浏览器
 
 在专用账号上使用一份 Playwright storage state。请将登录态保存在工作树外，限制文件权限，并为专用账号保留至少七点额度。通过 `WRITING_PROD_ACCOUNT_EMAIL` 提供账号邮箱供运行前核对。若生产 SHA 已更新，先准备其独立 checkout 并保留已安装的 Node 依赖，然后指向它。

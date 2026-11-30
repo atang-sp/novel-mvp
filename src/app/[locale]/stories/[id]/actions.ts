@@ -63,13 +63,13 @@ export async function queueLegacyContinuityRebuild(storyId: string, locale: stri
 }
 
 type CommittedChapter = { id: string; sequence: number; content: string; title?: string; review_status?: 'passed' | 'skipped' | 'unverified' }
-type CommitInstructions = { prompt: string; promptRequestIds: string[]; state: InstructionState; status: 'passed' | 'skipped' }
+type CommitInstructions = { prompt: string; promptRequestIds: string[]; state: InstructionState; status?: 'passed' | 'skipped' }
 type CommittedVersion = CommittedChapter & { prompt_used: string | null; prompt_request_ids: string[]; instruction_state: InstructionState }
 const committedVersionColumns = 'id, sequence, content, title, review_status, prompt_used, prompt_request_ids, instruction_state'
 
 function matchesCommit(row: CommittedVersion | null, content: string, sequence: number, instructions?: CommitInstructions) {
   return !!row && row.content === content && row.sequence === sequence && (!instructions ||
-    (row.prompt_used === instructions.prompt && row.review_status === instructions.status &&
+    (row.prompt_used === instructions.prompt && (instructions.status === undefined || row.review_status === instructions.status) &&
       samePromptRequests(row.prompt_request_ids, instructions.promptRequestIds) &&
       sameInstructionState(row.instruction_state, instructions.state)))
 }
