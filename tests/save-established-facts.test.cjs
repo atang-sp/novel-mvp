@@ -239,8 +239,8 @@ test('reversing the contents and container is not preservation', async () => {
 test('an unrelated action on the same object does not substantiate a state change', async () => {
   const sample = { ...letter, instruction: '必须写明信封原有封蜡的颜色。', bad: '她把信封搁在窗台。信封上凝着白蜡。' }
   const row = await frozenSave(fixedReview(sample.bad, [{
-    before: { source: 'earlierText', quote: '她用绿色蜡封信', subjectQuote: '蜡', stateQuote: '绿色' },
-    after: { quote: '信封上凝着白蜡', subjectQuote: '蜡', stateQuote: '白' },
+    before: { source: 'earlierText', quote: '她用绿色蜡封信', subjectQuote: '封', stateQuote: '绿色' },
+    after: { quote: '信封上凝着白蜡', subjectQuote: '封', stateQuote: '白' },
     explanationQuote: '她把信封搁在窗台', relation: 'changed',
   }]), database, sample, 'bad')
   assert.equal(row.review.requirementFindings[0].status, 'unverified')
