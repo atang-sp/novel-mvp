@@ -31,12 +31,8 @@ export const jaPromptProvider: PromptProvider = {
     return ''
   },
 
-  formatChapterSegment(sequence, title, content) {
-    return `第 ${sequence} 章${title ? ` · ${title}` : ''}\n${content}`
-  },
-
-  formatLoreCard(name, category, content, state) {
-    const stateText = formatLoreEntityState(state, 'ja')
+  formatLoreCard(name, category, content, state, aliases) {
+    const stateText = formatLoreEntityState(state, 'ja', aliases)
     return `【${name}】(${category})：${content}${stateText ? `\n現在の状態：${stateText}` : ''}`
   },
 
@@ -77,33 +73,25 @@ export const jaPromptProvider: PromptProvider = {
       ? 'これは短編小説です。世界観や背景設定の描写は簡潔にし、すぐに本題に入ってください。'
       : 'これは長編小説です。世界観の緻密な伏線と背景設定に重点を置いてください。'
 
-    const planHeaderNote = hasExplicitInstruction
-      ? '（注：以下の章計画は弱い参考情報にすぎません。作者のこの章への要望と矛盾する場合は、無条件で作者の要望を優先してください。）\n'
-      : ''
     const outlineParts = [
       hasMeaningfulText(longTermOutline, ['なし', '无', '無', 'None']) ? longTermOutline.trim() : 'なし',
-      chapterPlanText?.trim() ? `${planHeaderNote}${chapterPlanText.trim()}` : '',
+      chapterPlanText?.trim() ? chapterPlanText.trim() : '',
     ].filter(Boolean).join('\n\n')
 
-    const priorSection = hasMeaningfulText(priorText, ['なし', '无', '無', 'None'])
-      ? `${priorText.trim()}\n\n（前章の末尾で確立された場所・所持品・人物の心身状態を自然に引き継ぎ、末尾の繰り返しは避けてください。）`
-      : 'なし'
-
     const sections = [
+      `[著者のこの章への要望]\n${instruction?.trim() || 'アウトラインと直近の展開に沿って自然に章を進めてください。'}\n著者の今回の要望に沿って今後の展開を決めてください。`,
       `[世界観と初期設定]\n${premise || 'なし'}`,
       `[長期アウトラインと本章計画]\n${outlineParts}`,
       `[関連 Lorebook]\n${loreText || 'なし'}`,
-      `[直近のあらすじ（時系列順）]\n${priorSection}`,
+      priorText.trim() && `[物語の進行と確定事項]\n${priorText.trim()}`,
       reviewPreferences?.trim() ? `[作品の執筆・品質方針]\n${reviewPreferences.trim()}` : '',
       defaultGenrePreference?.trim() && !hasExplicitInstruction
         ? `[デフォルトジャンル参考（作者の設定・タグ・作品方針・本章の指示によって明確に上書き可能）]\n${defaultGenrePreference.trim()}`
         : '',
-      `[著者のこの章への要望——最優先事項（章計画より優先）]\n${instruction?.trim() || 'アウトラインと直近の展開に沿って自然に章を進めてください。'}\n上記の要望はこの章における最優先事項です。章計画と矛盾する場合は無条件で著者の要望に従ってください。`,
       `[文字数と出力制約]\n${[
         variantInstruction,
         lengthNote,
         `第 ${sequence} 章のみを作成してください。文字数の目安：${lengthRange}。ペース配分を整え、会話や動作の途中で途切れず、完結した段落と自然な区切りで終えてください。`,
-        '【執筆前セルフチェック】著者の要望と除外事項への適合、人称と前文からの連続性を確認し、章タイトルや章番号を出力せず本文のみを出力してください。',
       ].filter(Boolean).join('\n')}`,
     ].filter(Boolean)
 
@@ -133,7 +121,7 @@ export const jaPromptProvider: PromptProvider = {
     ].filter(Boolean).join('\n\n')
 
     const latestDirective = continuationInstruction?.trim()
-      ? `${continuationInstruction.trim()}\n今回の続筆指示が当初目標や計画と矛盾する場合は、無条件で今回の続筆指示を最優先してください。`
+      ? `${continuationInstruction.trim()}\n今回の指示に沿って進め、確定事項、適用中の制約と除外事項を守ってください。`
       : '現在のブレークポイントの末尾から自然に書き継ぎ、既出の本文を繰り返さずに物語を進めてください。'
 
     const outputTask = continuationTask?.trim() || sameChapterContinuationTask(sequence, 'ja')
@@ -141,18 +129,17 @@ export const jaPromptProvider: PromptProvider = {
       variantInstruction,
       `今回の続筆の文字数目安：${lengthRange}。ブレークポイントから自然に展開を進め、文や動作の途中で途切れず完結した段落で収束させてください。`,
       outputTask,
-      '【執筆前セルフチェック】今回の続筆指示と除外事項を最優先で守り、ブレークポイントの状態と人称を維持し、章タイトルや次章番号は絶対に出力しないでください。',
     ].filter(Boolean).join('\n')
 
     const sections = [
+      `【今回の続筆で厳守すべき核心指示——最優先事項】\n${latestDirective}`,
       `[世界観とコア資料]\n${coreArchive}`,
       `[関連 Lorebook]\n${loreText || 'なし'}`,
-      `[これまでの要約]\n${hasMeaningfulText(priorText, ['なし', '无', '無', 'None']) ? priorText.trim() : 'なし'}`,
+      priorText.trim() && `[物語の進行と確定事項]\n${priorText.trim()}`,
       reviewPreferences?.trim() ? `[作品の執筆・品質方針]\n${reviewPreferences.trim()}` : '',
       `[本章の既出本文（続筆のベース）]\n${existingProse}\n\n末尾のブレークポイントから自然に書き継ぎ、既出の文章を絶対に繰り返さないでください。`,
       originalChapterGoal?.trim() ? `[本章の当初目標（背景参考のみ；矛盾する場合は最新の続筆指示を優先）]\n${originalChapterGoal.trim()}` : '',
       activeDirections?.trim() ? `[現在も有効な章全体の制約]\n${activeDirections.trim()}` : '',
-      `【今回の続筆で厳守すべき核心指示——最優先事項】\n${latestDirective}`,
       `[今回の続筆文字数と出力制約]\n${constraints}`,
     ].filter(Boolean)
 
@@ -168,7 +155,7 @@ export const jaPromptProvider: PromptProvider = {
     partialBlock,
     activeDirections,
     loreText,
-    priorChapterSummary,
+    writingMemory,
     storyLength,
     reviewPreferences,
     supplementalInstruction,
@@ -220,21 +207,21 @@ export const jaPromptProvider: PromptProvider = {
     }
 
     const sections = [
+      supplementalInstruction?.trim()
+        ? `【今回の続筆／本段階で厳守すべき核心指示——最優先事項】\n${supplementalInstruction.trim()}\n上記の指示は前段階の設定やデフォルトのペース参考より優先されます。矛盾する場合は無条件で本指示に従ってください。`
+        : '',
+      `[著者の特定要求]\n${instruction}`,
       loreText ? `[全巻の世界観と状態記憶ライブラリ]\n${loreText}` : '',
       outline,
       chapterPlanText?.trim() ? `[本章の専用計画]\n${chapterPlanText.trim()}` : '',
-      priorChapterSummary ? `[前章のあらすじ]\n${priorChapterSummary}` : '',
+      writingMemory ? `[物語の進行と確定事項]\n${writingMemory}` : '',
       `[世界観とキャラクター設定]\n${premise}`,
       reviewPreferences?.trim() ? `[作品の執筆・品質方針]\n${reviewPreferences.trim()}` : '',
-      `[著者の特定要求]\n${instruction}`,
       context ? `[すでに生成された前段のプロット]\n${context}\n\n上記の前段のプロットを踏まえ、スムーズに続きを書いてください。すでに生成された内容は繰り返さないでください。` : '',
       stageInstruction,
       lengthRange ? `この段階で追加する本文の目安（著者の指定を優先）：${lengthRange}字。` : '',
       partialBlock?.trim(),
       activeDirections,
-      supplementalInstruction?.trim()
-        ? `【今回の続筆／本段階で厳守すべき核心指示——最優先事項】\n${supplementalInstruction.trim()}\n上記の指示は前段階の設定やデフォルトのペース参考より優先されます。矛盾する場合は無条件で本指示に従ってください。`
-        : '',
       '[全巻の世界観と状態記憶ライブラリ]で指定された視点、キャラクターの身分、この章独自の目標を厳格に遵守してください。章タイトルや章番号を出力せず本文のみを出力してください。',
     ].filter(Boolean)
 

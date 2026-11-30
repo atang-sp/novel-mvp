@@ -18,6 +18,7 @@ const supplement = '第一条续写指令标记：询问交接时刻。'
 const redirection = '第二条续写指令标记：到仓库辨认封条。'
 const legacyInstruction = '历史章节指令：在码头等待。'
 const firstRecap = '第1章：陆遥确认了登记册的签名。'
+const priorFact = '第七章收尾时，灰色账簿在桌边，陆遥等候交接人。'
 const priorProse = '陆遥把第七章的灰色账簿留在桌边，等人来交接。'
 const prose = [
   '陆遥听见门外一声短哨，翻开登记册，把夹在纸间的蓝绳看了两遍。',
@@ -69,7 +70,7 @@ async function main() {
         return modelResponse(body, stageProse[nextStage++])
       }
       if (step === 'plan') {
-        const objective = prompt.startsWith('请为第1章') ? openingPlan : eighthPlan
+        const objective = /(?:^|\n)请为第1章/.test(prompt) ? openingPlan : eighthPlan
         return modelResponse(body, JSON.stringify({ objective, beats: planBeats, requiredPayoffs: [] }))
       }
       if (step === 'extract') return modelResponse(body, JSON.stringify({
@@ -171,7 +172,8 @@ async function main() {
           assert(record.generation_prompt.includes(opening))
           assert(record.generation_prompt.includes(firstGoal))
         } else {
-          assert(record.generation_prompt.includes(priorProse))
+          assert(!record.generation_prompt.includes(priorProse))
+          assert(record.generation_prompt.includes(priorFact))
           assert(!record.generation_prompt.includes(opening))
           assert(!record.generation_prompt.includes(firstGoal))
           assert(!record.generation_prompt.includes(openingPlan))
@@ -231,7 +233,9 @@ async function main() {
           sequence === 2 ? legacyInstruction : null])
     }
     await database.db.query(`update public.stories set last_memory_sequence=7,
-      settings=jsonb_set(settings,'{serialState,lastReviewedChapter}','7'::jsonb) where id=$1`, [storyId])
+      settings=jsonb_set(jsonb_set(settings,'{serialState,lastReviewedChapter}','7'::jsonb),
+        '{serialState,facts}', $2::jsonb) where id=$1`, [storyId,
+      JSON.stringify([{ key: '灰色账簿归属', value: priorFact, evidence: { chapter: 7, quote: priorProse } }])])
     if (!advanced) {
       await database.db.query('update public.stories set long_term_outline=$2 where id=$1', [storyId, firstRecap])
     }

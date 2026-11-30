@@ -8,20 +8,22 @@ export type ActivatableLoreCard = {
 const INTERNAL_STATE_KEYS = new Set(['source', 'identityId', 'evidence', 'stateEvidence', 'aliasEvidence'])
 
 const STATE_FIELD_LABELS: Record<string, Record<string, string>> = {
-  zh: { physicalState: '身体状态', physical_state: '身体状态', mentalState: '心理状态', mental_state: '心理状态' },
-  'zh-TW': { physicalState: '身體狀態', physical_state: '身體狀態', mentalState: '心理狀態', mental_state: '心理狀態' },
-  en: { physicalState: 'Physical state', physical_state: 'Physical state', mentalState: 'Mental state', mental_state: 'Mental state' },
-  ja: { physicalState: '身体状態', physical_state: '身体状態', mentalState: '心理状態', mental_state: '心理状態' },
+  zh: { aliases: '别名', physicalState: '身体状态', physical_state: '身体状态', mentalState: '心理状态', mental_state: '心理状态' },
+  'zh-TW': { aliases: '別名', physicalState: '身體狀態', physical_state: '身體狀態', mentalState: '心理狀態', mental_state: '心理狀態' },
+  en: { aliases: 'Aliases', physicalState: 'Physical state', physical_state: 'Physical state', mentalState: 'Mental state', mental_state: 'Mental state' },
+  ja: { aliases: '別名', physicalState: '身体状態', physical_state: '身体状態', mentalState: '心理状態', mental_state: '心理状態' },
 }
 
-export function formatLoreEntityState(state: unknown, locale = 'zh'): string {
-  if (!state || typeof state !== 'object' || Array.isArray(state)) return ''
+export function formatLoreEntityState(state: unknown, locale = 'zh', aliases?: string[] | null): string {
+  const fields = state && typeof state === 'object' && !Array.isArray(state) ? Object.entries(state) : []
   const labels = STATE_FIELD_LABELS[locale] || STATE_FIELD_LABELS.zh
   const colon = locale === 'en' ? ': ' : '：'
   const separator = locale === 'en' ? '; ' : '；'
-  const parts: string[] = []
+  const formattedAliases = aliases?.map(alias => alias.trim()).filter(Boolean).join(locale === 'en' ? ', ' : '、')
+  const parts = formattedAliases ? [`${labels.aliases}${colon}${formattedAliases}`] : []
 
-  for (const [key, value] of Object.entries(state)) {
+  for (const [key, value] of fields) {
+    if (key === 'aliases' && formattedAliases) continue
     if (INTERNAL_STATE_KEYS.has(key) || value === null || value === undefined) continue
     let formatted = ''
     if (typeof value === 'string') {

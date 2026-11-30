@@ -20,14 +20,15 @@ export async function prepareSplitChapterPlan(admin: ReturnType<typeof getSupaba
   if (!parsed.success) return 'unavailable'
   if (parsed.data.chapterPlans.some(plan => plan.chapter === sequence)) return 'ready'
 
-  const [draft, chapters] = await Promise.all([
+  const [draft, chapters, lore] = await Promise.all([
     admin.from('story_drafts').select('instruction_state')
       .eq('story_id', storyId).eq('id', chapterId).eq('sequence', sequence).maybeSingle(),
-    admin.from('story_segments').select('id, sequence, title, content')
-      .eq('story_id', storyId).lt('sequence', sequence).order('sequence', { ascending: false }).limit(3),
+    admin.from('story_segments').select('id, sequence')
+      .eq('story_id', storyId).lt('sequence', sequence).order('sequence', { ascending: false }).limit(1),
+    admin.from('lore_cards').select('name, aliases, category, content, entity_state, pinned, archived').eq('story_id', storyId),
   ])
   const state = instructionStateSchema.safeParse(draft.data?.instruction_state)
-  if (draft.error || chapters.error || !draft.data || !state.success || state.data.splitFromChapterId !== splitFromChapterId ||
+  if (draft.error || chapters.error || lore.error || !draft.data || !state.success || state.data.splitFromChapterId !== splitFromChapterId ||
     chapters.data?.[0]?.id !== splitFromChapterId || chapters.data[0].sequence !== sequence - 1) return 'unavailable'
   const limit = await checkChapterPlanLimit(admin, userId)
   if (!limit.ok) return 'unavailable'
@@ -37,7 +38,7 @@ export async function prepareSplitChapterPlan(admin: ReturnType<typeof getSupaba
   })
   const plan = await ensureChapterPlan({
     admin, storyId, userId, sequence, settings: story.settings, premise: story.premise || '',
-    outline: story.long_term_outline, reviewPreferences, recentSegments: chapters.data,
+    outline: story.long_term_outline, reviewPreferences, loreCards: lore.data || [],
     existingProse: input.content, directions: formatWritingDirections(sources, { excludeKinds: ['preferences'] }), signal,
   })
   return plan.ok ? 'ready' : plan.error === 'CONTINUITY_CONTEXT_PENDING' ? 'pending' : 'unavailable'

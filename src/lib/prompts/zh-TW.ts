@@ -32,12 +32,8 @@ export const zhTWPromptProvider: PromptProvider = {
     return ''
   },
 
-  formatChapterSegment(sequence, title, content) {
-    return `第 ${sequence} 章${title ? ` · ${title}` : ''}\n${content}`
-  },
-
-  formatLoreCard(name, category, content, state) {
-    const stateText = formatLoreEntityState(state, 'zh-TW')
+  formatLoreCard(name, category, content, state, aliases) {
+    const stateText = formatLoreEntityState(state, 'zh-TW', aliases)
     return `【${name}】(${category})：${content}${stateText ? `\n當前狀態：${stateText}` : ''}`
   },
 
@@ -78,33 +74,25 @@ export const zhTWPromptProvider: PromptProvider = {
       ? '這是一篇短篇小說，請直奔主題，精簡世界觀和背景設定的描寫。'
       : '這是一篇長篇小說，請注重世界觀的細緻鋪墊和背景設定。'
 
-    const planHeaderNote = hasExplicitInstruction
-      ? '（註：以下逐章計畫僅作弱參考；如與作者本章要求衝突，必須無條件以作者本章要求為準。）\n'
-      : ''
     const outlineParts = [
       hasMeaningfulText(longTermOutline, '無') && hasMeaningfulText(longTermOutline, '无') ? longTermOutline.trim() : '無',
-      chapterPlanText?.trim() ? `${planHeaderNote}${chapterPlanText.trim()}` : '',
+      chapterPlanText?.trim() ? chapterPlanText.trim() : '',
     ].filter(Boolean).join('\n\n')
 
-    const priorSection = hasMeaningfulText(priorText, '無') && hasMeaningfulText(priorText, '无')
-      ? `${priorText.trim()}\n\n（請自然承接前情結尾確立的地點、物品持有狀態與人物身心狀態，不要複演前文結尾。）`
-      : '無'
-
     const sections = [
+      `[作者本章要求]\n${instruction?.trim() || '按照大綱與前情自然推進本章劇情。'}\n作者本章要求決定後續劇情。`,
       `[世界觀與初始背景]\n${premise || '無'}`,
       `[長期大綱與本章計畫]\n${outlineParts}`,
       `[相關 Lorebook]\n${loreText || '無'}`,
-      `[近期前情（按時間順序排列）]\n${priorSection}`,
+      priorText.trim() && `[劇情進度與既定事實]\n${priorText.trim()}`,
       reviewPreferences?.trim() ? `[作品創作與質檢偏好]\n${reviewPreferences.trim()}` : '',
       defaultGenrePreference?.trim() && !hasExplicitInstruction
         ? `[預設題材參考（可被作者設定、標籤選擇、作品偏好或本章指令明確覆蓋）]\n${defaultGenrePreference.trim()}`
         : '',
-      `[作者本章要求——最高優先級，必須優先於逐章計畫執行]\n${instruction?.trim() || '按照大綱與前情自然推進本章劇情。'}\n上述要求是本章創作的首要指令。如果與逐章計畫存在衝突，無條件以作者要求為準。`,
       `[篇幅與輸出約束]\n${[
         variantInstruction,
         lengthNote,
         `請務必使用繁體中文。只創作第 ${sequence} 章，目標篇幅：${lengthRange}。合理規劃行文節奏，確保本次輸出以完整段落和自然結尾收束，絕不在對話或動作中途斷裂。`,
-        '【動筆前自檢】確認對齊作者要求與排除項、保持人稱與前情銜接、不輸出章節標題或編號後，直接輸出正文。',
       ].filter(Boolean).join('\n')}`,
     ].filter(Boolean)
 
@@ -134,7 +122,7 @@ export const zhTWPromptProvider: PromptProvider = {
     ].filter(Boolean).join('\n\n')
 
     const latestDirective = continuationInstruction?.trim()
-      ? `${continuationInstruction.trim()}\n如上述本次續寫指令與本章最初目標或既有計畫衝突，無條件以本次續寫指令為準。`
+      ? `${continuationInstruction.trim()}\n以本次指令推進，遵守既定事實、仍生效的約束和排除項。`
       : '從當前斷點末尾自然銜接，繼續推進本章情節與人物張力，絕不重複已有正文。'
 
     const outputTask = continuationTask?.trim() || sameChapterContinuationTask(sequence, 'zh-TW')
@@ -142,18 +130,17 @@ export const zhTWPromptProvider: PromptProvider = {
       variantInstruction,
       `請務必使用繁體中文。本次續寫目標篇幅：${lengthRange}。請確保從斷點自然推進並在合理節點以完整段落收束，不要在句子或動作中途斷裂。`,
       outputTask,
-      '【動筆前自檢】優先對齊本次續寫要求與所有排除項、保持斷點狀態與人稱一致、絕不輸出章節標題或下一章編號。',
     ].filter(Boolean).join('\n')
 
     const sections = [
+      `【本次續寫必須嚴格執行的核心指令——最高優先級】\n${latestDirective}`,
       `[世界觀與核心檔案]\n${coreArchive}`,
       `[相關 Lorebook]\n${loreText || '無'}`,
-      `[前情摘要]\n${hasMeaningfulText(priorText, '無') && hasMeaningfulText(priorText, '无') ? priorText.trim() : '無'}`,
+      priorText.trim() && `[劇情進度與既定事實]\n${priorText.trim()}`,
       reviewPreferences?.trim() ? `[作品創作與質檢偏好]\n${reviewPreferences.trim()}` : '',
       `[本章已生成正文（作為續寫基底）]\n${existingProse}\n\n請從斷點末尾自然銜接，絕對不要重複已有文字。`,
       originalChapterGoal?.trim() ? `[本章最初總目標（僅作背景參考；如有衝突以最新續寫指令為準）]\n${originalChapterGoal.trim()}` : '',
       activeDirections?.trim() ? `[當前仍生效的整章約束]\n${activeDirections.trim()}` : '',
-      `【本次續寫必須嚴格執行的核心指令——最高優先級】\n${latestDirective}`,
       `[本次續寫篇幅與輸出約束]\n${constraints}`,
     ].filter(Boolean)
 
@@ -169,7 +156,7 @@ export const zhTWPromptProvider: PromptProvider = {
     partialBlock,
     activeDirections,
     loreText,
-    priorChapterSummary,
+    writingMemory,
     storyLength,
     reviewPreferences,
     supplementalInstruction,
@@ -221,21 +208,21 @@ ${allowImmediateDiscipline ? '結合上下文與作者要求自然推進實質�
     }
 
     const sections = [
+      supplementalInstruction?.trim()
+        ? `【本次續寫／本階段必須嚴格執行的核心指令——最高優先級】\n${supplementalInstruction.trim()}\n上述指令優先於前序階段設定與預設節奏參考；如存在衝突，無條件按本指令執行。`
+        : '',
+      `[作者特定要求]\n${instruction}`,
       loreText ? `[全書世界觀與狀態記憶庫]\n${loreText}` : '',
       outline,
       chapterPlanText?.trim() ? `[本章專屬計畫]\n${chapterPlanText.trim()}` : '',
-      priorChapterSummary ? `[上一章前情提要]\n${priorChapterSummary}` : '',
+      writingMemory ? `[劇情進度與既定事實]\n${writingMemory}` : '',
       `[世界觀與角色設定]\n${premise}`,
       reviewPreferences?.trim() ? `[作品創作與質檢偏好]\n${reviewPreferences.trim()}` : '',
-      `[作者特定要求]\n${instruction}`,
       context ? `[已生成的前序情節]\n${context}\n\n請順滑續寫，不要重複已生成的內容。` : '',
       stageInstruction,
       lengthRange ? `本階段目標新增篇幅（可按作者要求調整）：${lengthRange} 字。` : '',
       partialBlock?.trim(),
       activeDirections,
-      supplementalInstruction?.trim()
-        ? `【本次續寫／本階段必須嚴格執行的核心指令——最高優先級】\n${supplementalInstruction.trim()}\n上述指令優先於前序階段設定與預設節奏參考；如存在衝突，無條件按本指令執行。`
-        : '',
       '請務必全程使用繁體中文，嚴格遵守[全書世界觀與狀態記憶庫]指定的敘述人稱、角色身份和本章獨有目標。直接輸出正文，不要輸出章節標題或編號。',
     ].filter(Boolean)
 

@@ -1,5 +1,5 @@
 import { resolveChapterInstructions } from '@/lib/resolve-chapter-instructions'
-import { activeBreakpointDirections, chapterDirection, formatWritingDirections, instructionStateSchema, requestsChapterPlanChange } from '@/lib/chapter-instructions'
+import { activeBreakpointDirections, formatWritingDirections, instructionStateSchema, requestsChapterPlanChange } from '@/lib/chapter-instructions'
 import { streamText } from 'ai'
 import { z } from 'zod'
 import { createClient } from '@/utils/supabase/server'
@@ -8,7 +8,7 @@ import { getAiModel } from '@/lib/ai-provider'
 import { DEFAULT_GENERATION_TEMPERATURE } from '@/lib/ai-config'
 import { getPromptProvider } from '@/lib/prompts'
 import { activeLorePrompt, formatPinnedLorePrefix } from '@/lib/lore-activation'
-import { SerialStateSchema, advancedSerialPromptState, formatChapterPlanForWriting, isPresetChapterPlan } from '@/lib/serial-continuity'
+import { SerialStateSchema, formatChapterPlanForWriting, isPresetChapterPlan } from '@/lib/serial-continuity'
 import { advancedStoryInstruction, advancedWritingSystem, buildAdvancedWritingPrompt } from '@/lib/prompts/advanced'
 import { sameChapterContinuationTask } from '@/lib/chapter-boundary'
 import { chapterContextWindow } from '@/lib/chapter-handoff'
@@ -18,7 +18,7 @@ import { generationPromptReference, promptRequestIdsSchema, promptSnapshotUnavai
 import { finalizeGenerationPromptScope, recordGenerationPrompt } from '@/lib/record-generation-prompt'
 import { MAX_CHAPTER_LENGTH, chapterLengthLimit, chapterTextWithinLimit } from '@/lib/chapter-limits'
 import { stageLengthTarget } from '@/lib/chapter-lengths'
-import { writingOutline } from '@/lib/memory-context'
+import { writingMemory, writingOutline } from '@/lib/memory-context'
 
 export const maxDuration = 120
 export const runtime = 'nodejs'
@@ -147,13 +147,12 @@ export async function POST(request: Request) {
     hasProse: hasExistingProse, existingLength, currentRequestId: input.requestId,
     originalChapterGoal: effectiveGoal, omitOpening: !chapterGoal, keepOpening: !!chapterGoal,
   })
-  const latest = chapterDirection(input.requestId, 'continuation', input.supplementalInstruction)
   const planDirections = formatWritingDirections([
     ...(!chapterGoal && opening ? [opening] : []),
     ...(chapterGoal ? [chapterGoal] : []),
     ...activeSources,
-    ...(latest ? [latest] : []),
   ], { mode: hasExistingProse ? 'continuation' : 'chapter' })
+  const stageLength = input.length && stageLengthTarget(input.length, authorInstruction === undefined ? 4 - input.stage : 1, existingLength)
   const existingPlan = serialState.data.chapterPlans.find(plan => plan.chapter === 1)
   const refreshPlan = Boolean((input.refreshPlan ?? requestsChapterPlanChange(input.supplementalInstruction || '')) ||
     input.instructionState?.planRefreshPending || isPresetChapterPlan(existingPlan) ||
@@ -172,12 +171,12 @@ export async function POST(request: Request) {
       ? { ok: true, state: serialState.data }
       : await ensureChapterPlan({
           admin, storyId: input.storyId, userId: user.id, sequence: 1,
-          directions: planDirections,
+          directions: planDirections, latestDirection: input.supplementalInstruction,
           existingProse: (input.context + input.partial) || undefined,
           reviewPreferences,
           refresh: refreshPlan,
           premise: background, outline: story.long_term_outline, settings,
-          recentSegments: [], signal,
+          lengthRange: stageLength ? `${stageLength.range} 字` : undefined, loreCards: loreCards || [], signal,
         })
   } catch { ensuredPlan = { ok: false, error: 'CHAPTER_PLAN_UNAVAILABLE' } }
   if (!ensuredPlan.ok) {
@@ -227,19 +226,21 @@ export async function POST(request: Request) {
     ? `${plan1.objective}\n${plan1.beats.join('\n')}\n${plan1.requiredPayoffs.join('\n')}`
     : ''
   const focusText = [input.supplementalInstruction, ...activeSources.map(source => source.text), instruction].filter(Boolean).join('\n')
+  const sceneFocus = [input.supplementalInstruction || instruction, ...activeSources.map(source => source.text), rawExistingProse.slice(-1500)]
+    .filter(Boolean).join('\n')
   const searchText = [
     background,
     reviewPreferences,
     activeSources.map(source => source.text).join('\n'),
     input.supplementalInstruction || '',
     instruction,
-    plan1SearchText,
+    chapterGoal || input.supplementalInstruction ? '' : plan1SearchText,
     input.context,
     input.partial,
   ].filter(Boolean).join('\n').toLowerCase()
   const loreText = activeLorePrompt(loreCards || [], searchText, card =>
-    `${card.pinned && authorInstruction === undefined ? `${formatPinnedLorePrefix(card.category, card.name, locale)}\n` : ''}${prompts.formatLoreCard(card.name, card.category, card.content, card.entity_state)}`,
-  undefined, `${focusText}\n${rawExistingProse.slice(-1500)}`)
+    `${card.pinned && authorInstruction === undefined ? `${formatPinnedLorePrefix(card.category, card.name, locale)}\n` : ''}${prompts.formatLoreCard(card.name, card.category, card.content, card.entity_state, card.aliases)}`,
+  undefined, sceneFocus)
 
   const existingProseText = rawExistingProse.length > 4000
     ? chapterContextWindow(rawExistingProse, { locale, focusText })
@@ -252,13 +253,13 @@ export async function POST(request: Request) {
     : input.partial
 
   const chapterPlanText = authorInstruction === undefined
-    ? formatChapterPlanForWriting(currentState.data, 1, { isWeakReference: Boolean(chapterGoal || latest || activeSources.length) })
+    ? formatChapterPlanForWriting(currentState.data, 1, { isWeakReference: Boolean(chapterGoal || input.supplementalInstruction || activeSources.length) })
     : ''
   const activeDirections = formatWritingDirections(activeSources, {
     mode: hasExistingProse ? 'continuation' : 'chapter',
     includePremise: false,
   })
-  const stageLength = input.length && stageLengthTarget(input.length, authorInstruction === undefined ? 4 - input.stage : 1, existingLength)
+  const memory = JSON.stringify(writingMemory(currentState.data, 1, sceneFocus, authorInstruction !== undefined))
   const outline = writingOutline(settings, story.long_term_outline)
 
   const partialBlock = partialText
@@ -275,7 +276,7 @@ export async function POST(request: Request) {
     authorInstruction !== undefined
       ? buildAdvancedWritingPrompt({
           authorInstruction,
-          continuity: JSON.stringify(advancedSerialPromptState(currentState.data, 1)),
+          continuity: memory,
           outline,
           lore: loreText,
           reviewPreferences,
@@ -299,6 +300,7 @@ export async function POST(request: Request) {
             partialBlock,
             activeDirections,
             loreText,
+            writingMemory: memory,
             chapterPlanText,
             reviewPreferences,
             supplementalInstruction: input.supplementalInstruction,

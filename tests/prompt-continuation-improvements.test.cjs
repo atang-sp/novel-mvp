@@ -43,10 +43,11 @@ test('author outline survives recap growth and a chapter-numbered legacy outline
   assert.doesNotMatch(context, /开场只写灯塔/)
 })
 
-test('P0: new chapter prompt orders chronological prior chapters and avoids blank recent chapter on Ch 2', async () => {
+test('P0: new chapter uses persisted recaps and the last chapter handoff without saved prose', async () => {
   const captured = []
   const state = defaultSerialState('第三人称', '主角')
   state.lastReviewedChapter = 2
+  state.facts = [{ key: '章末物品归属', value: '账本仍在林野手上', evidence: { chapter: 2, quote: '第二章末尾内容。' } }]
   state.chapterPlans = [{ chapter: 3, objective: '对质核账', beats: ['进书房', '亮出账本'], requiredPayoffs: [] }]
   const supabase = {
     auth: { getUser: async () => ({ data: { user: { id: 'owner' } }, error: null }) },
@@ -60,7 +61,7 @@ test('P0: new chapter prompt orders chronological prior chapters and avoids blan
                   data: {
                     id: storyId,
                     premise: '这是全书世界观与长期前提设定。',
-                    long_term_outline: '第一卷调查失窃案。',
+                    long_term_outline: '第一卷调查失窃案。\n第1章：林野开始查账。\n第2章：林野约好当面对质。',
                     review_preferences: '多写人物神态反应，避免说教。',
                     settings: { serialState: state, language: 'zh', storyLength: 'long' },
                     last_memory_sequence: 2,
@@ -74,20 +75,13 @@ test('P0: new chapter prompt orders chronological prior chapters and avoids blan
       }
       if (table === 'story_segments') {
         return {
-          select: () => ({
-            eq: () => ({
-              order: () => ({
-                limit: async () => ({
-                  // Supabase returns DESC order; generate/route.ts must reverse to Ch 1 -> Ch 2.
-                  data: [
-                    { sequence: 2, title: '夜访', content: '第二章末尾内容。' },
-                    { sequence: 1, title: '起风', content: '第一章末尾内容。' },
-                  ],
-                  error: null,
-                }),
-              }),
-            }),
-          }),
+          select: columns => {
+            assert.equal(columns, 'sequence')
+            return { eq: () => ({ order: () => ({ limit: async count => {
+              assert.equal(count, 1)
+              return { data: [{ sequence: 2 }], error: null }
+            } }) }) }
+          },
         }
       }
       return { select: () => ({ eq: async () => ({ data: [], error: null }) }) }
@@ -151,11 +145,10 @@ test('P0: new chapter prompt orders chronological prior chapters and avoids blan
   assert.equal(captured.length, 1)
   const { prompt, temperature } = captured[0]
   assert.equal(temperature, DEFAULT_GENERATION_TEMPERATURE)
-  const ch1Pos = prompt.indexOf('第一章末尾内容')
-  const ch2Pos = prompt.indexOf('第二章末尾内容')
-  assert.ok(ch1Pos > 0 && ch2Pos > ch1Pos, 'Prior chapters should be ordered Ch 1 then Ch 2')
+  assert.match(prompt, /第1章：林野开始查账。\n第2章：林野约好当面对质。/)
+  assert.match(prompt, /账本仍在林野手上/)
+  assert.doesNotMatch(prompt, /第二章末尾内容/)
   assert.ok(prompt.includes('多写人物神态反应，避免说教'))
-  assert.ok(!prompt.includes('[近期前情]\n无'))
 })
 
 test('P0: in-chapter continuation uses dedicated continuation prompt, strips finished ranges and raw UTF-16 JSON, and enables low reasoning', async () => {
@@ -313,8 +306,8 @@ test('P0: in-chapter continuation uses dedicated continuation prompt, strips fin
   assert.ok(prompt.includes('保持冷静压抑感'))
   const goalIndex = prompt.indexOf('原章初衷：先调查书房')
   const latestIndex = prompt.indexOf('本次续写必须严格执行的核心指令')
-  assert.ok(goalIndex > 0 && latestIndex > goalIndex)
-  assert.ok(prompt.slice(latestIndex).includes('改写去码头接头，打开加密铁盒，不要回书房'))
+  assert.ok(latestIndex >= 0 && goalIndex > latestIndex)
+  assert.ok(prompt.slice(latestIndex, goalIndex).includes('改写去码头接头，打开加密铁盒，不要回书房'))
   assert.ok(prompt.includes('弱参考——作者已给出明确指令'))
 })
 

@@ -12,7 +12,7 @@ const storyId = '00000000-0000-4000-8000-000000000001'
 const draftId = '00000000-0000-4000-8000-000000000002'
 const owner = '00000000-0000-4000-8000-000000000003'
 
-function createSandbox({ premise, previous, facts = [], promises = [], settings = {}, plan, snapshots = [] }) {
+function createSandbox({ premise, previous, facts = [], promises = [], settings = {}, plan, snapshots = [], loreCards = [] }) {
   const state = defaultSerialState('', premise, settings.creationMode === 'advanced')
   state.lastReviewedChapter = previous ? 1 : 0
   state.facts = facts
@@ -28,7 +28,7 @@ function createSandbox({ premise, previous, facts = [], promises = [], settings 
     auth: { getUser: async () => ok({ user: { id: owner } }) },
     from(table) {
       if (table === 'author_requirement_extractions') return cache
-      const data = { stories: [story], serial_state_snapshots: [{ story_id: storyId, chapter: 0, state: story.settings.serialState }], story_segments: segments, lore_cards: [], generation_prompt_snapshots: snapshots }[table]
+      const data = { stories: [story], serial_state_snapshots: [{ story_id: storyId, chapter: 0, state: story.settings.serialState }], story_segments: segments, lore_cards: loreCards, generation_prompt_snapshots: snapshots }[table]
       if (!data) throw new Error(`Unmapped fixture table: ${table}`)
       let rows = [...data]
       const query = {

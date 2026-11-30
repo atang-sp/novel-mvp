@@ -21,11 +21,14 @@ test('a split draft plan uses the submitted text and instructions after checking
   const admin = {
     from(table) {
       const query = {
-        select: () => query,
+        select: columns => {
+          if (table === 'story_segments') assert.equal(columns, 'id, sequence')
+          return query
+        },
         eq: () => query,
         lt: () => query,
         order: () => query,
-        limit: async () => ({ data: [{ id: splitFromChapterId, sequence: 1, content: '前章正文。' }] }),
+        limit: async () => ({ data: [{ id: splitFromChapterId, sequence: 1 }] }),
         maybeSingle: async () => table === 'stories'
           ? { data: { settings: { serialState: state }, last_memory_sequence: 1 } }
           : { data: { content: '尚未同步的旧正文。', instruction_state: { splitFromChapterId } } },

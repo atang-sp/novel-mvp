@@ -25,7 +25,6 @@ test('missing plan is generated, validated, and atomically persisted before gene
   const result = await testCase.ensureChapterPlan({
     admin: testCase.admin, storyId: 'story-1', userId: 'user-1', sequence: 6,
     premise: 'Audit story', outline: 'Previous findings', settings: { serialState: testCase.state },
-    recentSegments: [{ sequence: 5, content: 'The fifth chapter ended with a signed receipt.' }],
   })
   assert.equal(result.ok, true)
   assert.equal(result.state.chapterPlans.at(-1).chapter, 6)
@@ -50,7 +49,7 @@ test('preparing the next chapter recovers from a transient provider rejection an
   const { ensureChapterPlan, admin, state, calls } = fixture({ model })
   const result = await ensureChapterPlan({
     admin, storyId: 'story-1', userId: 'user-1', sequence: 6,
-    premise: 'Audit story', settings: { serialState: state }, recentSegments: [],
+    premise: 'Audit story', settings: { serialState: state },
   })
   assert.equal(result.ok, true)
   assert.equal(attempts, 2)
@@ -62,7 +61,7 @@ test('invalid generated plans and persistence failures return retryable unavaila
   const invalid = fixture({ generated: { objective: 'too short', beats: ['one beat'], requiredPayoffs: [] } })
   const invalidResult = await invalid.ensureChapterPlan({
     admin: invalid.admin, storyId: 'story-1', userId: 'user-1', sequence: 6,
-    premise: 'Audit story', settings: { serialState: invalid.state }, recentSegments: [],
+    premise: 'Audit story', settings: { serialState: invalid.state },
   })
   assert.deepEqual(invalidResult, { ok: false, error: 'CHAPTER_PLAN_UNAVAILABLE' })
   assert.equal(invalid.calls.length, 0)
@@ -70,7 +69,7 @@ test('invalid generated plans and persistence failures return retryable unavaila
   const failed = fixture({ persistError: 'database unavailable' })
   const failedResult = await failed.ensureChapterPlan({
     admin: failed.admin, storyId: 'story-1', userId: 'user-1', sequence: 6,
-    premise: 'Audit story', settings: { serialState: failed.state }, recentSegments: [],
+    premise: 'Audit story', settings: { serialState: failed.state },
   })
   assert.deepEqual(failedResult, { ok: false, error: 'CHAPTER_PLAN_UNAVAILABLE' })
 })
@@ -81,7 +80,7 @@ test('a concurrent plan write is accepted after the atomic RPC reports a stale s
   const testCase = fixture({ persistStatus: 'stale', persistedState: { ...state, chapterPlans: [...state.chapterPlans, winningPlan] } })
   const result = await testCase.ensureChapterPlan({
     admin: testCase.admin, storyId: 'story-1', userId: 'user-1', sequence: 6,
-    premise: 'Audit story', settings: { serialState: state }, recentSegments: [],
+    premise: 'Audit story', settings: { serialState: state },
   })
   assert.equal(result.ok, true)
   assert.deepEqual(result.state.chapterPlans.at(-1), winningPlan)
@@ -110,7 +109,7 @@ test('legacy inferred themes do not override the author’s current plan directi
   })
   const result = await module.ensureChapterPlan({
     admin, storyId: 'story-1', userId: 'user-1', sequence: 6,
-    premise: '训诫与管教的故事', directions: '本章只核对文件。', settings: { serialState: state }, recentSegments: [],
+    premise: '训诫与管教的故事', directions: '本章只核对文件。', settings: { serialState: state },
   })
   assert.equal(attempt, 1)
   assert.equal(result.ok, true)
@@ -133,7 +132,7 @@ test('plan generation accepts first attempt when theme directive is covered', as
   })
   const result = await module.ensureChapterPlan({
     admin, storyId: 'story-1', userId: 'user-1', sequence: 6,
-    premise: '训诫与管教的故事', settings: { serialState: state }, recentSegments: [],
+    premise: '训诫与管教的故事', settings: { serialState: state },
   })
   assert.equal(attempt, 1)
   assert.equal(result.ok, true)
