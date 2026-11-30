@@ -373,6 +373,7 @@
     "request": "{number}回目の生成",
     "openingInstruction": "冒頭の指示",
     "authorInstruction": "執筆指示",
+    "originalChapterInstruction": "この章の最初の執筆指示",
     "defaultInstruction": "システム既定",
     "noInstruction": "なし",
     "supplementalInstruction": "追加指示",

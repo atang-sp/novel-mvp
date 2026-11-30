@@ -13,7 +13,7 @@ function providerClient(config, scope, transport) {
   return createOpenAICompatible({
     ...config,
     async fetch(url, init) {
-      const { captures, route, arm, target } = scope()
+      const { captures, route, arm, target, requestId } = scope()
       const body = JSON.parse(init.body)
       const step = modelStep(body, route)
       if (step === target && arm) {
@@ -22,7 +22,7 @@ function providerClient(config, scope, transport) {
       }
       const { thinking, reasoning_effort, ...input } = body
       const started = performance.now()
-      const row = { step, path: new URL(url).pathname, body, inputHash: hash(JSON.stringify(input)) }
+      const row = { step, requestId, path: new URL(url).pathname, body, inputHash: hash(JSON.stringify(input)) }
       captures.push(row)
       function read(packet) {
         row.actualModel = packet.model || row.actualModel

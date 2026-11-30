@@ -101,9 +101,10 @@ const routeFor = pathname => ({
   '/api/generate': 'generate', '/api/evaluate': 'evaluate', '/api/refine': 'refine',
   '/api/revision-impact': 'revisionImpact', '/api/memory': 'memoryStatus',
 }[pathname] ?? (pathname.endsWith('/commit') ? 'commit' : pathname.endsWith('/draft') ? 'draft' :
-  pathname.endsWith('/chapters') ? 'chapters' : pathname.endsWith('/draft/prompts') ? 'draftPrompts' : null))
+  pathname.endsWith('/chapters') ? 'chapters' : pathname.endsWith('/draft/prompts') ? 'draftPrompts' :
+  pathname.endsWith('/prompts') ? 'chapterPrompts' : null))
 
-function fixtureServer(run, database, bundle, evidence) {
+function fixtureServer(run, database, bundle, evidence, reader = { title: '渡口的档袋', premise }) {
   return createServer(async (req, res) => {
     try {
       const url = new URL(req.url, 'http://127.0.0.1')
@@ -121,7 +122,8 @@ function fixtureServer(run, database, bundle, evidence) {
         const { rows: [story] } = await database.db.query('select last_memory_sequence from public.stories where id=$1', [storyId])
         const latest = initialSegments.at(-1)?.sequence ?? 0
         const initialMemoryUpdate = latest > story.last_memory_sequence ? { sequence: latest, status: 'pending' } : null
-        const state = { storyId, title: '渡口的档袋', premise, initialSegments, initialMemoryUpdate, advanced: true, initialLength: 'short' }
+        const initialCloudDraft = await run.action('getCloudDraft', database, [storyId])
+        const state = { storyId, initialSegments, initialCloudDraft, initialMemoryUpdate, advanced: true, initialLength: 'short', ...reader }
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
         return res.end(`<html lang="zh"><meta charset="utf-8"><style>[data-slot="dialog-content"],[data-slot="alert-dialog-content"]{position:fixed;top:8%;left:10%;width:80%;background:white;z-index:10}</style><div id="root"></div><script id="reader-state" type="application/json">${JSON.stringify(state).replace(/</g, '\\u003c')}</script><script src="/bundle.js"></script></html>`)
       }
@@ -144,7 +146,8 @@ function fixtureServer(run, database, bundle, evidence) {
       if (!route) return send({}, 404)
       const controller = new AbortController()
       res.on('close', () => controller.abort())
-      const response = await run(route, database, input, { url: url.href, captures: evidence.sdkRequests, signal: controller.signal, headers: req.headers })
+      const segmentId = route === 'chapterPrompts' ? pathname.split('/').at(-2) : undefined
+      const response = await run(route, database, input, { url: url.href, segmentId, captures: evidence.sdkRequests, signal: controller.signal, headers: req.headers })
       if (res.destroyed) return response.body?.cancel()
       res.writeHead(response.status, Object.fromEntries(response.headers))
       if (response.body) {
@@ -323,4 +326,5 @@ async function main() {
   }
 }
 
-main().catch(error => { console.error(error); process.exitCode = 1 })
+module.exports = { fixtureServer }
+if (require.main === module) main().catch(error => { console.error(error); process.exitCode = 1 })

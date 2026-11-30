@@ -373,6 +373,7 @@
     "request": "Generation {number}",
     "openingInstruction": "Opening instructions",
     "authorInstruction": "Writing instructions",
+    "originalChapterInstruction": "Original chapter instructions",
     "defaultInstruction": "System default",
     "noInstruction": "None",
     "supplementalInstruction": "Additional instructions",

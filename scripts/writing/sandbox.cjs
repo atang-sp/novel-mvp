@@ -110,9 +110,9 @@ function createHarness(transport) {
   const run = async (route, sandbox, input, options = {}) => {
     const url = options.url ?? `http://localhost/api/${route}`
     const method = ['chapterPrompts', 'chapters', 'draft', 'memoryStatus'].includes(route) ? 'GET' : 'POST'
-    return scoped.run({ ...options, route, sandbox }, () => routes[route](new Request(url, {
+    return scoped.run({ ...options, route, sandbox, requestId: input?.requestId }, () => routes[route](new Request(url, {
       method, headers: options.headers, ...(method === 'POST' && { body: JSON.stringify(input) }), signal: options.signal,
-    }), { params: Promise.resolve({ id: storyId, segmentId: sandbox.segments?.at(-1)?.id }) }))
+    }), { params: Promise.resolve({ id: storyId, segmentId: options.segmentId ?? sandbox.segments?.at(-1)?.id }) }))
   }
   run.action = (name, sandbox, args, options = {}) => scoped.run({ ...options, sandbox }, () => actions[name](...args))
   return run

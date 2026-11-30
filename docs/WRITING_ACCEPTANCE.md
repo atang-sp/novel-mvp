@@ -11,6 +11,15 @@ npm run test:writing:fixture
 
 浏览器操作实际的阅读器组件，生成、计划、质检、修订和提示词接口运行应用处理器。数据库边界使用内存存储，模型响应使用固定正文。采集点位于 AI SDK 发出 OpenAI-compatible 请求的位置，保存完整的 system 和 user 消息、模型参数、计划、检查清单、正文范围和回读证据。CI 执行这一入口与语料验证。数据库迁移和保存凭据由现有数据库测试覆盖。
 
+## 章节提示词回归
+
+```sh
+npx playwright install chromium
+node scripts/writing/chapter-prompt-history.cjs
+```
+
+隔离用例从阅读器生成第 1 章和第 8 章，再普通续写和覆盖旧目标续写各一次。通过请求 ID 核对 SDK 消息、真实迁移后的本地数据库快照、草稿和已保存章节的回读，以及面板逐条展开的原文。用例覆盖未同步草稿、刷新、从云草稿恢复和正式保存。合成标记、提示词哈希和截图写入 `.test-artifacts/writing/chapter-prompt-history/`。
+
 ## 生产浏览器
 
 在专用账号上使用一份 Playwright storage state。请将登录态保存在工作树外，限制文件权限，并为专用账号保留至少七点额度。通过 `WRITING_PROD_ACCOUNT_EMAIL` 提供账号邮箱供运行前核对。若生产 SHA 已更新，先准备其独立 checkout 并保留已安装的 Node 依赖，然后指向它。

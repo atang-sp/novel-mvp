@@ -373,6 +373,7 @@
     "request": "第 {number} 次生成",
     "openingInstruction": "開篇要求",
     "authorInstruction": "創作指令",
+    "originalChapterInstruction": "本章原始創作指令",
     "defaultInstruction": "系統預設",
     "noInstruction": "無",
     "supplementalInstruction": "補充指令",

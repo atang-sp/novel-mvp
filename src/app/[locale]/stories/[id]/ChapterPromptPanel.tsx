@@ -126,7 +126,8 @@ function PromptHistory({ endpoint, draftBody, draftInstruction }: PromptEndpoint
           {' · '}{request.model}
         </p>
         <section>
-          <h3 className="font-semibold">{t(request.stage ? 'openingInstruction' : 'authorInstruction')}</h3>
+          <h3 className="font-semibold">{t(request.stage ? 'openingInstruction'
+            : request.mode === 'continuation' ? 'originalChapterInstruction' : 'authorInstruction')}</h3>
           {request.is_default && <p className="mt-2 text-sm opacity-80">{t('defaultInstruction')}</p>}
           {(request.author_instruction.trim() || !request.is_default) && (
             <PromptText>{request.author_instruction || t('noInstruction')}</PromptText>
@@ -137,7 +138,7 @@ function PromptHistory({ endpoint, draftBody, draftInstruction }: PromptEndpoint
           <PromptText>{request.supplemental_instruction || t('noInstruction')}</PromptText>
         </section>
         <RequestDetails key={request.request_id} endpoint={endpoint} draftBody={draftBody} request={request} />
-      </> : !legacyInstruction && <p>{t('notRecorded')}</p>}
+      </> : <p>{t('notRecorded')}</p>}
     </div>
   )
 }
