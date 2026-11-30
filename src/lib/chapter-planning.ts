@@ -1,24 +1,27 @@
 import { generateText } from 'ai'
 import { getAiModel } from '@/lib/ai-provider'
-import { GeneratedChapterPlanSchema, SerialStateSchema, parseJsonObject, serialPromptState, type SerialState } from '@/lib/serial-continuity'
+import { GeneratedChapterPlanSchema, SerialStateSchema, parseJsonObject, type SerialState } from '@/lib/serial-continuity'
 import type { getSupabaseAdmin } from '@/lib/supabase-admin'
-import { writingOutline } from '@/lib/memory-context'
+import { writingMemory, writingOutline } from '@/lib/memory-context'
+import { activeLorePrompt, type ActivatableLoreCard } from '@/lib/lore-activation'
+import { getPromptProvider } from './prompts/index'
 
 type AdminClient = ReturnType<typeof getSupabaseAdmin>
-type ChapterExcerpt = { sequence: number; title?: string | null; content: string }
 type PlanInput = {
   admin: AdminClient
   storyId: string
   userId: string
   sequence: number
   directions?: string
+  latestDirection?: string
   existingProse?: string
   premise: string
   outline?: string | null
   reviewPreferences?: string
   refresh?: boolean
   settings: Record<string, unknown>
-  recentSegments: ChapterExcerpt[]
+  lengthRange?: string
+  loreCards?: (ActivatableLoreCard & { category: string; content: string; entity_state: unknown })[]
   signal?: AbortSignal
 }
 
@@ -48,39 +51,37 @@ export async function ensureChapterPlan(input: PlanInput): Promise<PlanResult> {
   let generatedPlan
   try {
     const ai = await getAiModel()
-    const context = {
-      ...serialPromptState({ ...current, themeDirectives: [] }, input.sequence),
-      chapterPlan: input.refresh ? current.chapterPlans.find(plan => plan.chapter === input.sequence) : undefined,
-      previousPlans: current.chapterPlans.filter(plan => plan.chapter < input.sequence).slice(-3),
-      recentChapters: [...input.recentSegments].reverse().map(segment => ({
-        sequence: segment.sequence,
-        title: segment.title || '',
-        ending: segment.content.slice(-1400),
-      })),
-      outline: writingOutline(input.settings, input.outline),
-    }
     const preferences = input.reviewPreferences?.trim()
     const directions = input.directions?.trim()
+    const latestDirection = input.latestDirection?.trim()
     const prose = input.existingProse
-    const basePrompt = `请为第${input.sequence}章生成一个可由正文核验的专属计划。给出 objective、2 至 5 个 beats，以及 0 至 6 个 requiredPayoffs。每个节拍和回收点都必须能在本章正文中通过明确事件或原句验证。不要复写旧章目标。
-
-规划准则：
-1. 严格围绕以下「故事设定」、${preferences ? '「作品创作与质检偏好」、' : ''}「作者当前生效指令」${prose ? '、「本章已有草稿」' : ''}与「recentChapters（近期前情）」构思 objective、beats 和 requiredPayoffs；按作品真实基调与当前指令推进，切勿套用无关模板或擅自编造脱离设定的步骤。
-2. 若「作者当前生效指令」包含明确写法要求、场景选择或剧情转向，objective 与 beats 必须体现作者要求的方向，不得强行插入与指令冲突或无关的环节。${prose ? '\n3. 若已提供「本章已有草稿」，必须与已写内容保持连贯，只规划后续尚未写出部分的推进节拍（beats），确保与作者最新指令一致。' : ''}${input.refresh ? '\n旧章计划仅供参考。删除已发生的节拍，只保留仍适用于后续正文且与新指令相容的事项。已确立的事实和到期承诺仍然有效。' : ''}
-
-[故事设定]
-${input.premise.slice(0, 6000)}${preferences ? `\n\n[作品创作与质检偏好]\n${preferences}` : ''}${directions ? `\n\n[作者当前生效指令]\n${directions}` : ''}
-
-[既有全书状态]
-${JSON.stringify(context)}`
-    const draftContext = prose
-      ? `\n\n[本章已有草稿]\n${prose.length <= 8000 ? prose : `${prose.slice(0, 4000)}\n…\n${prose.slice(-4000)}`}\n请承接以上已有正文已经发生的事件与人物状态，仅针对剩余未写完的篇幅制定契合最新指令的 beats，并保留需要本章兑现的既有承诺。`
-      : ''
+    const outline = writingOutline(input.settings, input.outline)
+    const focus = [latestDirection || directions, prose?.slice(-1500)].filter(Boolean).join('\n')
+    const memory = writingMemory(current, input.sequence, focus)
+    const prompts = getPromptProvider(typeof input.settings.language === 'string' ? input.settings.language : 'zh')
+    const lore = activeLorePrompt(input.loreCards || [],
+      [focus, input.premise, prose, memory.handoff && JSON.stringify(memory.handoff)].filter(Boolean).join('\n'),
+      card => prompts.formatLoreCard(card.name, card.category, card.content, card.entity_state, card.aliases), 4000, focus)
+    const priorPlan = input.refresh ? current.chapterPlans.find(plan => plan.chapter === input.sequence) : undefined
+    const prompt = [
+      latestDirection && `[作者本次指令]\n${latestDirection}`,
+      directions && `[作者当前生效指令]\n${directions}`,
+      `请为第${input.sequence}章给出 objective、2 至 5 个 beats 和 0 至 6 个 requiredPayoffs。objective 为字符串，beats 与 requiredPayoffs 均为字符串数组。每项须能由正文中的事件或原句核验。`,
+      input.lengthRange && `本次目标新增篇幅：${input.lengthRange}。作者另有指定时以作者为准。`,
+      '依据既定事实和章末交接规划。需要改变时间、地点、人物状态或物品归属时，安排可理解的过渡。安排行将到期或已经到期的承诺。',
+      priorPlan && `[待替换的本章计划]\n${JSON.stringify(priorPlan)}\n仅保留尚未写出且与当前指令相容的节拍。`,
+      `[故事设定]\n${input.premise.slice(0, 6000)}`,
+      preferences && `[作品创作与质检偏好]\n${preferences}`,
+      outline,
+      lore !== '无' && `[相关设定卡]\n${lore}`,
+      `[剧情进度与既定事实]\n${JSON.stringify(memory)}`,
+      prose && `[本章已有草稿]\n${prose.length <= 8000 ? prose : `${prose.slice(0, 4000)}\n…\n${prose.slice(-4000)}`}\n从断点规划剩余篇幅，承接本章已发生的事。`,
+    ].filter(Boolean).join('\n\n').toWellFormed()
     const result = await generateText({
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       model: ai.model as any,
-      system: '你是连载小说的剧情策划。只返回一个 JSON 对象，不要 Markdown 或解释。计划必须承接已发生事实与作者明确指令，不得把尚未兑现的承诺标记为已兑现。',
-      prompt: basePrompt + draftContext,
+      system: '你是连载小说的剧情策划。只返回一个 JSON 对象，不要 Markdown 或解释。保持既定事实连贯，以作者当前指令决定后续剧情。计划中的承诺仍待正文兑现。',
+      prompt,
       temperature: 0.2,
       abortSignal: AbortSignal.any([input.signal || new AbortController().signal, AbortSignal.timeout(30000)]),
       maxOutputTokens: 1200,

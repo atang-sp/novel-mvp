@@ -36,7 +36,6 @@ export function buildAdvancedWritingPrompt(input: {
   task: string
   outline?: string | null
   lore?: string
-  previousChapters?: string
   reviewPreferences?: string
   existingProse?: string
   activeDirections?: string
@@ -45,17 +44,15 @@ export function buildAdvancedWritingPrompt(input: {
   variantInstruction?: string
 }) {
   return [
-    `[Author's story brief]\n${input.authorInstruction}`,
+    input.continuationInstruction?.trim() && `[Latest author directions for the continuation — HIGHEST PRIORITY]\n${input.continuationInstruction.trim()}`,
     input.chapterInstruction && `[Author's directions for this chapter]\n${input.chapterInstruction}`,
-    `[Established story facts]\n${input.continuity}`,
+    `[Author's story brief]\n${input.authorInstruction}`,
+    `[Story progress and established facts]\n${input.continuity}`,
     input.outline && `[Recent story summary]\n${input.outline}`,
     input.lore && `[Relevant story notes]\n${input.lore}`,
-    input.previousChapters && `[Previous chapters]\n${input.previousChapters}`,
     input.reviewPreferences?.trim() && `[Author's story preferences]\n${input.reviewPreferences.trim()}`,
     input.existingProse && `[Prose already written in this chapter]\n${input.existingProse}`,
-    input.existingProse ? 'Continue from the end of the supplied prose. Do not repeat it.' : '',
     input.activeDirections?.trim() && `[Active chapter-wide constraints]\n${input.activeDirections.trim()}`,
-    input.continuationInstruction?.trim() && `[Latest author directions for the continuation — HIGHEST PRIORITY]\n${input.continuationInstruction.trim()}`,
     input.variantInstruction && `[Requested emphasis]\n${input.variantInstruction}`,
     `[Writing task]\n${input.task}`,
   ].filter(Boolean).join('\n\n').toWellFormed()

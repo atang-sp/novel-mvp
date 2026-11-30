@@ -3,8 +3,7 @@ export type Locale = 'zh' | 'en' | 'zh-TW' | 'ja';
 export interface PromptProvider {
   getSystemPrompt(options?: { suppressDefaultTrope?: boolean }): string;
   getVariantInstruction(variant?: 'psychology' | 'action' | 'plot'): string;
-  formatChapterSegment(sequence: number, title: string | null, content: string): string;
-  formatLoreCard(name: string, category: string, content: string, state: unknown): string;
+  formatLoreCard(name: string, category: string, content: string, state: unknown, aliases?: string[] | null): string;
   buildGenerationPrompt(params: {
     premise: string;
     longTermOutline: string;
@@ -48,7 +47,7 @@ export interface PromptProvider {
     partialBlock?: string;
     activeDirections?: string;
     loreText?: string;
-    priorChapterSummary?: string;
+    writingMemory?: string;
     outline?: string;
     storyLength?: 'long' | 'short';
     reviewPreferences?: string;

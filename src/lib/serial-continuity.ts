@@ -367,113 +367,24 @@ export function defaultSerialState(
   return state
 }
 
-/**
- * Format the current chapter plan and non-evidence continuity state into
- * readable Chinese sections for prose generation prompts.
- */
+/** Render the current plan as pacing guidance for prose generation. */
 export function formatChapterPlanForWriting(
   state: SerialState,
   chapter: number,
-  options?: { isWeakReference?: boolean; maxChars?: number },
+  options?: { isWeakReference?: boolean },
 ): string {
-  const maxChars = options?.maxChars ?? 6000
-  if (maxChars <= 0) return ''
+  const plan = state.chapterPlans.find(item => item.chapter === chapter)
+  if (!plan) return ''
 
-  const chapterPlan = state.chapterPlans.find(item => item.chapter === chapter)
-  const sections: string[] = []
-  let totalLength = 0
-
-  const pushSection = (section: string): boolean => {
-    if (!section) return true
-    const added = section.length + (sections.length > 0 ? 2 : 0)
-    if (totalLength + added > maxChars) return false
-    sections.push(section)
-    totalLength += added
-    return true
-  }
-
-  if (chapterPlan) {
-    const planHeader = options?.isWeakReference
-      ? '[参考节奏计划（弱参考——作者已给出明确指令，如有任何冲突必须无条件以作者指令为准，切勿强行套回旧计划）]'
-      : `[第${chapter}章节奏计划]`
-    const planLines = [
-      planHeader,
-      `章节目标：${chapterPlan.objective}`,
-      `关键节拍：\n${chapterPlan.beats.map((beat, index) => `${index + 1}. ${beat}`).join('\n')}`,
-    ]
-    if (chapterPlan.requiredPayoffs.length) {
-      planLines.push(`必需回收点：\n${chapterPlan.requiredPayoffs.map(payoff => `- ${payoff}`).join('\n')}`)
-    }
-    const planText = planLines.join('\n')
-    if (!pushSection(planText)) {
-      return planText.slice(0, maxChars)
-    }
-  }
-
-  const metaLines: string[] = [
-    `叙述视角：${state.pov === 'first' ? '第一人称' : '第三人称'}`,
-  ]
-  if (state.protagonist && state.protagonist !== '主角') {
-    metaLines.push(`主要人物：${state.protagonist.slice(0, 200)}`)
-  }
-  if (hasRequiredLocalArc(state) && !state.localArc.resolvedBy) {
-    metaLines.push(`阶段目标（第${state.localArc.dueChapter}章前）：${state.localArc.goal.slice(0, 500)}`)
-  }
-
-  const recent = <T extends { evidence: Evidence }>(items: T[]) =>
-    [...items].sort((left, right) => right.evidence.chapter - left.evidence.chapter)
-
-  const openPromises = [...state.promises.filter(item => !item.resolvedBy)]
-    .sort((left, right) => left.dueChapter - right.dueChapter)
-    .map(item => `- [第${item.dueChapter}章到期｜${item.id}] ${item.description.slice(0, 300)}`)
-
-  const unresolvedLines = recent(state.unresolved)
-    .map(item => `- ${item.key}：${item.value.slice(0, 500)}`)
-
-  const characterLines = recent(state.characters).map(item => {
-    const aliases = item.aliases.length
-      ? `（别名：${item.aliases.slice(0, 10).map(alias => alias.slice(0, 100)).join('、')}）`
-      : ''
-    const states = [
-      item.physicalState ? `身体状态：${item.physicalState.slice(0, 300)}` : '',
-      item.mentalState ? `心理状态：${item.mentalState.slice(0, 300)}` : '',
-    ].filter(Boolean).join('；')
-    return `- ${item.name.slice(0, 100)}${aliases}：${item.role.slice(0, 500)}${states ? `（${states}）` : ''}`
-  })
-
-  const factLines = recent(state.facts)
-    .map(item => `- ${item.key}：${item.value.slice(0, 500)}`)
-
-  const timelineLines = recent(state.timeline)
-    .map(item => `- ${item.key}：${item.value.slice(0, 500)}`)
-
-  const groups: { title: string; lines: string[] }[] = [
-    { title: '【已确立的连续性设定】', lines: metaLines },
-    { title: '【待兑现承诺】', lines: openPromises },
-    { title: '【未解线索】', lines: unresolvedLines },
-    { title: '【已知人物】', lines: characterLines },
-    { title: '【既定事实】', lines: factLines },
-    { title: '【时间线】', lines: timelineLines },
-  ]
-
-  for (const group of groups) {
-    if (!group.lines.length) continue
-    const kept: string[] = []
-    let groupLength = group.title.length
-    const separatorCost = sections.length > 0 ? 2 : 0
-    if (totalLength + separatorCost + groupLength > maxChars) break
-    for (const line of group.lines) {
-      const lineCost = 1 + line.length
-      if (totalLength + separatorCost + groupLength + lineCost > maxChars) break
-      kept.push(line)
-      groupLength += lineCost
-    }
-    if (kept.length) {
-      pushSection(`${group.title}\n${kept.join('\n')}`)
-    }
-  }
-
-  return sections.join('\n\n').slice(0, maxChars)
+  const heading = options?.isWeakReference
+    ? '[参考节奏计划（弱参考——作者已给出明确指令）]'
+    : `[第${chapter}章节奏计划]`
+  return [
+    heading,
+    `章节目标：${plan.objective}`,
+    `关键节拍：\n${plan.beats.map((beat, index) => `${index + 1}. ${beat}`).join('\n')}`,
+    plan.requiredPayoffs.length ? `计划回收点：\n${plan.requiredPayoffs.map(payoff => `- ${payoff}`).join('\n')}` : '',
+  ].filter(Boolean).join('\n')
 }
 
 function evidenceInText(item: Evidence, chapter: number, text: string): boolean {

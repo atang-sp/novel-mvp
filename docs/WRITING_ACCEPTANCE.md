@@ -21,6 +21,8 @@ node scripts/writing/chapter-prompt-history.cjs --tag
 
 隔离用例从阅读器生成第 1 章和第 8 章，再普通续写和覆盖旧目标续写各一次。通过请求 ID 核对 SDK 消息、真实迁移后的本地数据库快照、草稿和已保存章节的回读，以及面板逐条展开的原文。用例覆盖未同步草稿、刷新、从云草稿恢复和正式保存。合成标记、提示词哈希和截图写入 `.test-artifacts/writing/chapter-prompt-history/`。
 
+第 8 章的实际生成请求包含第 7 章持久化的物品归属，已保存的章末原句和事实证据原句均不进入生成快照。
+
 在第 8 章草稿打开提示词面板后，用例切换到第 1 章查阅原文，再切回第 8 章核对本章的生成和续写。长篇阅读器测试同时覆盖按章号访问尚未加载到目录的章节。
 
 `--tag` 使用标签创作的首章三阶段入口和自动章节计划。第 8 章允许读取作为既有大纲的第 1 章摘要，同时校验开篇要求、第 1 章指令和首章计划的标记均未进入第 8 章请求。该模式的证据写入 `.test-artifacts/writing/chapter-prompt-history-tag/`。
@@ -70,6 +72,25 @@ A/B 从同一份作者简报和固定断点进入实际续写、修订与普通�
   }
 }
 ```
+
+## 章间上下文配对
+
+使用相同合成语料分别验证三种输入，凭据沿用本地 OpenCode Go 执行环境。
+
+```sh
+git worktree add --detach ../novel-mvp-lean-context-baseline a68abd7
+npm ci --prefix ../novel-mvp-lean-context-baseline
+WRITING_APPLICATION_DIR=../novel-mvp-lean-context-baseline node scripts/writing/serial-context.cjs --live
+node scripts/writing/serial-context.cjs --final --live
+node scripts/writing/serial-context.cjs --window --live
+node --test tests/serial-context.test.cjs
+```
+
+基线配对在 AI SDK 的传输出口移除最近三章的正文和章末原文，逐条比对实际发送的消息，确认本章断点、指令顺序、模型、思考参数和输出预算相同。普通创作的正文对照使用冻结的计划响应，另跑真实规划对照。最终版运行实际应用模板。窗口对照使用最终版模板和两个未持久化的本章前段线索，对比现行窗口和末三段。去掉 `--live` 可以运行确定性替身。
+
+521 tokens 是该批短合成正文样本的实测中位数。输入随所选设定卡、作者大纲、章节摘要、连续性事实、本章断点和每轮指令的长度变化。有效设定卡会传入名称、别名、正文和状态，章末持续指令会随尚在作用范围内的续写请求一并送达。
+
+各轮 `captures.json` 位于 `.test-artifacts/writing/serial-context-*/`，含完整合成消息、正文、模型状态、provider token 用量、首个非空正文和响应结束时间。规划使用非流式请求，记录总耗时。生成与分段生成按请求 ID 对照 system、user 和原有提示词快照，规划消息在 SDK 采证中独立记录。对照失败或未完成的轮次会保留响应证据并返回非零退出状态。
 
 ## 2026-11-29 验收结论
 

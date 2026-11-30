@@ -25,6 +25,11 @@ function providerClient(config, scope, transport) {
       const row = { step, requestId, path: new URL(url).pathname, body, inputHash: hash(JSON.stringify(input)) }
       captures.push(row)
       function read(packet) {
+        if (packet.usage) {
+          row.inputTokens = packet.usage.prompt_tokens ?? row.inputTokens
+          row.outputTokens = packet.usage.completion_tokens ?? row.outputTokens
+          row.cachedInputTokens = packet.usage.prompt_tokens_details?.cached_tokens ?? row.cachedInputTokens
+        }
         row.actualModel = packet.model || row.actualModel
         row.providerRequestId ||= packet.id
         const choice = packet.choices?.[0]

@@ -1,4 +1,4 @@
-import { activeBreakpointDirections, chapterDirection, formatWritingDirections, instructionStateSchema, requestsChapterPlanChange } from '@/lib/chapter-instructions'
+import { activeBreakpointDirections, formatWritingDirections, instructionStateSchema, requestsChapterPlanChange } from '@/lib/chapter-instructions'
 import { resolveChapterInstructions } from '@/lib/resolve-chapter-instructions'
 import { streamText } from 'ai'
 import { z } from 'zod'
@@ -12,10 +12,10 @@ import { chapterLengths } from '@/lib/chapter-lengths'
 import { MAX_CHAPTER_LENGTH, chapterLengthLimit, chapterTextWithinLimit } from '@/lib/chapter-limits'
 import { getPromptProvider } from '@/lib/prompts'
 import { activeLorePrompt, formatPinnedLorePrefix } from '@/lib/lore-activation'
-import { SerialStateSchema, advancedSerialPromptState, formatChapterPlanForWriting, isPresetChapterPlan } from '@/lib/serial-continuity'
+import { SerialStateSchema, formatChapterPlanForWriting, isPresetChapterPlan } from '@/lib/serial-continuity'
 import { advancedStoryInstruction, advancedWritingSystem, buildAdvancedWritingPrompt, isAdvancedStory } from '@/lib/prompts/advanced'
 import { checkChapterPlanLimit, ensureChapterPlan } from '@/lib/chapter-planning'
-import { writingOutline } from '@/lib/memory-context'
+import { writingMemory, writingOutline } from '@/lib/memory-context'
 import { chapterContextWindow } from '@/lib/chapter-handoff'
 import { generationPromptReference, promptRequestIdsSchema, promptSnapshotUnavailable } from '@/lib/generation-prompt'
 import { finalizeGenerationPromptScope, recordGenerationPrompt } from '@/lib/record-generation-prompt'
@@ -47,15 +47,15 @@ const requestSchema = z.object({
 
 function localizedHandoffReminder(locale: string): string {
   if (locale === 'en') {
-    return '\n\n[Continuity Handoff Note] Carry forward the locations, possessions, character conditions, and scene state established at the end of the recent chapters above. If a state changes, establish the transition before relying on the new state. Do not repeat the ending of the previous chapter.'
+    return '\n\n[Continuity Handoff Note] Carry forward established locations, possessions, character conditions and unfinished business. For a jump in time or place, signal the shift and account for changes relevant to the scene.'
   }
   if (locale === 'zh-TW') {
-    return '\n\n[前情銜接提醒] 延續上述近期前情結尾已確立的地點、物品持有狀態與人物處境；如狀態發生改變，須先寫出過渡再依據新狀態展開，不要重複前章結尾。'
+    return '\n\n[前情銜接提醒] 承接已確立的地點、物品歸屬、人物處境與待辦事項。遇到時空跳轉時，標明轉場並交代與場景相關的變化。'
   }
   if (locale === 'ja') {
-    return '\n\n[直前の章からの引き継ぎ注意] 上記の直近の章の末尾で確立された場所、所持品、人物の状況を引き継いでください。状態が変化する場合は、先に移行を描写してから新しい状態に基づいて展開し、前章の末尾を繰り返さないでください。'
+    return '\n\n[直前の章からの引き継ぎ注意] 確立された場所、所持品、人物の状況、未完了の事柄を引き継いでください。時間や場所が変わる場合は、切り替わりを示し、場面に関わる変化を伝えてください。'
   }
-  return '\n\n[前情衔接提醒] 延续上述近期前情结尾已确立的地点、物品持有状态与人物处境；如状态发生改变，须先写出过渡再依据新状态展开，不要重复前章结尾。'
+  return '\n\n[前情衔接提醒] 承接已确立的地点、物品归属、人物处境和待办事项。遇到时空跳转时，标明转场并交代与场景相关的变化。'
 }
 
 function localizedContinuationPriorityNote(locale: string): string {
@@ -85,9 +85,9 @@ export async function POST(request: Request) {
   const existingLength = input.continuation?.length ?? 0
   if (existingLength >= MAX_CHAPTER_LENGTH) return Response.json({ error: chapterLengthLimit }, { status: 409 })
 
-  const [{ data: story, error: storyError }, { data: recentSegments, error: segmentsError }, { data: loreCards, error: loreError }] = await Promise.all([
+  const [{ data: story, error: storyError }, { data: latestSegment, error: segmentsError }, { data: loreCards, error: loreError }] = await Promise.all([
     supabase.from('stories').select('id, premise, long_term_outline, settings, last_memory_sequence, review_preferences').eq('id', input.storyId).eq('user_id', user.id).single(),
-    supabase.from('story_segments').select('sequence, title, content').eq('story_id', input.storyId).order('sequence', { ascending: false }).limit(3),
+    supabase.from('story_segments').select('sequence').eq('story_id', input.storyId).order('sequence', { ascending: false }).limit(1),
     supabase.from('lore_cards').select('name, aliases, category, content, entity_state, pinned, archived').eq('story_id', input.storyId),
   ])
   if (storyError || !story) return new Response('小说不存在或无权访问。', { status: 404 })
@@ -125,7 +125,7 @@ export async function POST(request: Request) {
 
   const initialState = SerialStateSchema.safeParse(settings.serialState)
   if (!initialState.success || story.last_memory_sequence !== input.sequence - 1 ||
-    (recentSegments?.[0]?.sequence || 0) !== input.sequence - 1) {
+    (latestSegment?.[0]?.sequence || 0) !== input.sequence - 1) {
     return Response.json({ error: 'CONTINUITY_CONTEXT_PENDING' }, { status: 409 })
   }
 
@@ -167,8 +167,6 @@ export async function POST(request: Request) {
     background = sources.find(source => source.key === 'premise')?.text || ''
     const chapterGoal = sources.find(source => source.kind === 'chapter')
     effectiveOriginalGoal = chapterGoal?.text.trim() || ''
-    const latest = chapterDirection(input.requestId, 'continuation', input.supplementalInstruction,
-      { start: existingLength, end: MAX_CHAPTER_LENGTH })
     const activeSources = activeBreakpointDirections(sources, {
       hasProse,
       existingLength,
@@ -179,7 +177,7 @@ export async function POST(request: Request) {
       mode: hasProse ? 'continuation' : 'chapter',
       includePremise: false,
     })
-    const planSources = [...(chapterGoal ? [chapterGoal] : []), ...activeSources, ...(latest ? [latest] : [])]
+    const planSources = [...(chapterGoal ? [chapterGoal] : []), ...activeSources]
     planDirections = formatWritingDirections(planSources, { mode: hasProse ? 'continuation' : 'chapter' })
   } catch {
     await refundPlan(promptSnapshotUnavailable)
@@ -188,6 +186,8 @@ export async function POST(request: Request) {
   const authorInstruction = advancedStoryInstruction(settings, story.premise || '')
   const existingPlan = initialState.data.chapterPlans.find(plan => plan.chapter === input.sequence)
   const missingPlan = !existingPlan
+  const chapterLength = chapterLengths[input.length]
+  const lengthRange = chapterLength.range
   const refreshPlan = Boolean((input.refreshPlan ?? requestsChapterPlanChange(latestDirection)) || instructionState?.planRefreshPending ||
     (!input.reservationId && (isPresetChapterPlan(existingPlan) || (hasExplicitInstruction && !hasProse && !input.previousRequestId))))
   let ensuredPlan: Awaited<ReturnType<typeof ensureChapterPlan>>
@@ -203,12 +203,12 @@ export async function POST(request: Request) {
       ? { ok: true, state: initialState.data }
       : await ensureChapterPlan({
           admin, storyId: input.storyId, userId: user.id, sequence: input.sequence,
-          directions: planDirections,
+          directions: planDirections, latestDirection,
           existingProse: (refreshPlan || instructionState?.splitFromChapterId || missingPlan) ? input.continuation : undefined,
           refresh: refreshPlan,
           reviewPreferences,
           premise: background, outline: story.long_term_outline, settings,
-          recentSegments: recentSegments || [], signal,
+          lengthRange, loreCards: loreCards || [], signal,
         })
   } catch { ensuredPlan = { ok: false, error: 'CHAPTER_PLAN_UNAVAILABLE' } }
   if (!ensuredPlan.ok) {
@@ -239,13 +239,14 @@ export async function POST(request: Request) {
     latestDirection ? localizedContinuationPriorityNote(locale) : '',
   ].filter(Boolean).join('\n')
 
-  const orderedSegments = [...(recentSegments || [])].reverse()
   const focusText = [latestDirection, activeDirections, effectiveOriginalGoal].filter(Boolean).join('\n')
-  const segmentsText = orderedSegments
-    .map(segment => prompts.formatChapterSegment(segment.sequence, segment.title, chapterContextWindow(segment.content, { locale, focusText })))
-    .filter(Boolean)
-    .join('\n\n')
-  const priorText = segmentsText ? `${segmentsText}${localizedHandoffReminder(locale)}` : ''
+  const sceneFocus = [latestDirection || effectiveOriginalGoal, activeDirections, input.continuation?.slice(-1500)].filter(Boolean).join('\n')
+  const memory = writingMemory(serialState.data, input.sequence, sceneFocus, authorInstruction !== undefined)
+  const lastChapter = memory.handoff ? JSON.stringify(memory.handoff) : ''
+  const priorText = [
+    JSON.stringify(memory),
+    !hasProse && lastChapter ? localizedHandoffReminder(locale).trim() : '',
+  ].filter(Boolean).join('\n')
   const existingProseText = hasProse ? chapterContextWindow(input.continuation, { locale, focusText }) : ''
 
   const currentPlan = serialState.data.chapterPlans.find(plan => plan.chapter === input.sequence)
@@ -256,34 +257,28 @@ export async function POST(request: Request) {
     authorInstruction ?? '',
     background,
     reviewPreferences,
-    effectiveOriginalGoal,
-    activeDirections,
-    input.supplementalInstruction || '',
-    planSearchText,
-    input.continuation || '',
-    orderedSegments.map(s => s.content).join('\n'),
+    hasExplicitInstruction ? '' : planSearchText,
+    sceneFocus,
+    input.continuation,
+    lastChapter,
   ].filter(Boolean).join('\n').toLowerCase()
   const loreText = activeLorePrompt(loreCards || [], searchText, card =>
-    `${card.pinned && authorInstruction === undefined ? `${formatPinnedLorePrefix(card.category, card.name, locale)}\n` : ''}${prompts.formatLoreCard(card.name, card.category, card.content, card.entity_state)}`,
-  undefined, `${focusText}\n${input.continuation?.slice(-1500) || orderedSegments.at(-1)?.content.slice(-1500) || ''}`)
+    `${card.pinned && authorInstruction === undefined ? `${formatPinnedLorePrefix(card.category, card.name, locale)}\n` : ''}${prompts.formatLoreCard(card.name, card.category, card.content, card.entity_state, card.aliases)}`,
+  undefined, sceneFocus)
 
-  const chapterLength = chapterLengths[input.length]
-  const lengthRange = chapterLength.range
   const variantInstruction = prompts.getVariantInstruction(input.variant)
   const outline = writingOutline(settings, story.long_term_outline)
   const chapterPlanText = authorInstruction === undefined
     ? formatChapterPlanForWriting(serialState.data, input.sequence, { isWeakReference: hasExplicitInstruction })
     : ''
 
-  const emptyPrior = locale === 'en' ? 'None' : locale === 'ja' ? 'なし' : locale === 'zh-TW' ? '無' : '无'
   const prompt = (
     authorInstruction !== undefined
       ? buildAdvancedWritingPrompt({
           authorInstruction: input.sequence === 1 ? authorInstruction : background,
-          continuity: JSON.stringify(advancedSerialPromptState(serialState.data, input.sequence)),
+          continuity: priorText,
           outline,
           lore: loreText,
-          previousChapters: priorText,
           reviewPreferences,
           existingProse: existingProseText || undefined,
           chapterInstruction: effectiveOriginalGoal || undefined,
@@ -301,7 +296,7 @@ export async function POST(request: Request) {
               longTermOutline: outline,
               chapterPlanText,
               loreText,
-              priorText: priorText || emptyPrior,
+              priorText,
               reviewPreferences,
               existingProse: existingProseText,
               originalChapterGoal: effectiveOriginalGoal,
@@ -319,7 +314,7 @@ export async function POST(request: Request) {
                 longTermOutline: outline,
                 chapterPlanText,
                 loreText,
-                priorText: priorText || emptyPrior,
+                priorText,
                 reviewPreferences,
                 instruction: latestDirection || effectiveOriginalGoal,
                 continuation: existingProseText,
@@ -339,7 +334,7 @@ export async function POST(request: Request) {
               longTermOutline: outline,
               chapterPlanText,
               loreText,
-              priorText: priorText || emptyPrior,
+              priorText,
               reviewPreferences,
               instruction: latestDirection || effectiveOriginalGoal,
               variantInstruction,

@@ -1,4 +1,4 @@
-import type { SerialState } from './serial-continuity'
+import { hasRequiredLocalArc, type SerialState } from './serial-continuity'
 
 type LoreCard = {
   name: string
@@ -68,4 +68,70 @@ export function memoryLoreContext(cards: LoreCard[], maxChars = 4000): string {
     selected.push(compact)
   }
   return JSON.stringify(selected)
+}
+
+const writingTerms = new Intl.Segmenter(undefined, { granularity: 'word' })
+
+export function writingMemory(state: SerialState, sequence: number, focusText: string, advanced = false) {
+  const focus = focusText.toLocaleLowerCase()
+  const terms = new Set([...writingTerms.segment(focus)].filter(part => part.isWordLike && part.segment.length > 1)
+    .map(part => part.segment))
+  const characters = state.characters.map(item => ({
+    chapter: (item.stateEvidence ?? item.evidence).chapter,
+    name: item.name.slice(0, 100),
+    aliases: item.aliases.slice(0, 10).map(alias => alias.slice(0, 100)),
+    role: item.role.slice(0, 300),
+    physicalState: item.physicalState?.slice(0, 160),
+    mentalState: item.mentalState?.slice(0, 160),
+  }))
+  const compactFact = (item: SerialState['facts'][number]) => ({
+    chapter: item.evidence.chapter, key: item.key.slice(0, 100), value: item.value.slice(0, 280),
+  })
+  const facts = state.facts.map(compactFact)
+  const timeline = state.timeline.map(compactFact)
+  const unresolved = state.unresolved.map(compactFact)
+  const previous = sequence - 1
+  const handoff = previous > 0 ? {
+    chapter: previous,
+    characters: characters.filter(item => item.chapter === previous),
+    facts: facts.filter(item => item.chapter === previous),
+    timeline: timeline.filter(item => item.chapter === previous),
+    openThreads: unresolved.filter(item => item.chapter === previous),
+  } : undefined
+
+  function select<T extends { chapter: number }>(items: T[], text: (item: T) => string, maxChars: number) {
+    const ranked = items.filter(item => item.chapter < previous).map(item => ({
+      item, rank: [...writingTerms.segment(text(item).toLocaleLowerCase())]
+        .filter(part => terms.has(part.segment)).length,
+    })).sort((left, right) => right.rank - left.rank || right.item.chapter - left.item.chapter)
+    const selected: T[] = []
+    let remaining = maxChars
+    for (const { item } of ranked) {
+      const size = JSON.stringify(item).length + 1
+      if (size > remaining) continue
+      selected.push(item)
+      remaining -= size
+    }
+    return selected
+  }
+  const promises = state.promises.filter(item => !item.resolvedBy && item.evidence.chapter < sequence)
+    .sort((left, right) => left.dueChapter - right.dueChapter)
+    .map(item => ({ dueChapter: item.dueChapter, description: item.description.slice(0, 280) }))
+
+  return {
+    handoff,
+    archive: {
+      pov: advanced ? undefined : state.pov,
+      protagonist: advanced ? undefined : state.protagonist.slice(0, 100),
+      localArc: !advanced && hasRequiredLocalArc(state) && !state.localArc.resolvedBy
+        ? { goal: state.localArc.goal.slice(0, 500), dueChapter: state.localArc.dueChapter }
+        : undefined,
+      characters: select(characters, item => [item.name, ...item.aliases, item.role].join(' '), 1200),
+      facts: select(facts, item => item.key + ' ' + item.value, 1800),
+      timeline: select(timeline, item => item.key + ' ' + item.value, 600),
+      openThreads: select(unresolved, item => item.key + ' ' + item.value, 700),
+      duePromises: promises.filter(item => item.dueChapter <= sequence),
+      upcomingPromises: promises.filter(item => item.dueChapter > sequence).slice(0, 6),
+    },
+  }
 }
