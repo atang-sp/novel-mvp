@@ -961,7 +961,9 @@ if (fs.existsSync(localLib)) {
     await draftPromptRecords.selectOption({ label: '第 1 次生成' });
     assert.equal(await draftPromptPanel.getByText('检查封蜡', { exact: true }).count(), 0);
     assert.equal(await draftPromptPanel.getByText('当次续写原文', { exact: true }).count(), 0);
-    await draftPromptPanel.getByRole('button', { name: '关闭' }).press('Enter');
+    await draftPromptPanel.getByRole('button', { name: '关闭', exact: true }).focus();
+    await continuationPage.keyboard.press('Escape');
+    await draftPromptPanel.waitFor({ state: 'hidden' });
 
     mode = 'success';
     await resume.click();
