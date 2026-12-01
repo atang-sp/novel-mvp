@@ -59,16 +59,17 @@ function recallTerms(text: string) {
   return { hanPhrases, english: [...new Set(english)], chapter: chapter ? Number(chapter[1] ?? chapter[2]) : undefined }
 }
 
-function relevance(text: string, item: ReferenceCandidate, aliasNames: string[], query: ReturnType<typeof recallTerms>) {
+function relevance(text: string, item: ReferenceCandidate, aliases: { mention: string; names: string[] }[], query: ReturnType<typeof recallTerms>) {
   if (query.chapter && item.chapter && item.chapter !== query.chapter) return { rank: 0, anchor: '' }
   const content = normalize(item.label + ' ' + item.value)
   const compact = content.replace(/的/g, '')
-  const names = [...item.names, ...aliasNames.filter(name => mentions(content, name))]
-  const exact = Math.max(0, ...names.filter(name => mentions(text, name) || aliasNames.includes(name)).map(name => 10 + name.length))
+  const matchingAliases = aliases.filter(group => group.names.some(name => mentions(content, name)))
+  const mentionedNames = [...item.names.filter(name => mentions(text, name)), ...matchingAliases.map(group => group.mention)]
+  const exact = Math.max(0, ...mentionedNames.map(name => 10 + name.length))
   // A compound like 黄铜钥匙 can identify a record within a longer label.
   // An isolated shared noun cannot pick among similar objects.
   const anchor = [...query.hanPhrases].filter(phrase => compact.includes(phrase))
-    .sort((a, b) => b.length - a.length)[0] ?? ''
+    .sort((a, b) => b.length - a.length)[0] ?? normalize(matchingAliases[0]?.mention ?? '')
   const contentWords = query.english.length ? new Set(lexical(content)) : undefined
   const overlap = query.english.filter(word => contentWords?.has(word)).length
   return { rank: Math.max(exact, anchor.length, overlap > 1 ? overlap : 0), anchor }
@@ -76,11 +77,13 @@ function relevance(text: string, item: ReferenceCandidate, aliasNames: string[],
 
 function rankedReferences(catalog: ReferenceCandidate[], directions: string) {
   if (!directions.trim()) return []
-  const aliasNames = catalog.filter(item => item.kind === 'lore' &&
-    item.names.some(name => mentions(directions, name))).flatMap(item => item.names)
+  const aliases = catalog.filter(item => item.kind === 'lore' || item.kind === 'character').flatMap(item => {
+    const mention = item.names.find(name => mentions(directions, name))
+    return mention ? [{ mention, names: item.names }] : []
+  })
   const query = recallTerms(directions)
   const matches = catalog.filter(item => item.kind !== 'promise').map(item => ({
-    item, ...relevance(directions, item, aliasNames, query),
+    item, ...relevance(directions, item, aliases, query),
   })).filter(({ rank }) => rank > 0)
   return matches.filter(({ item, anchor }) => !anchor || !matches.some(other => other.item.kind === item.kind &&
     other.anchor.length > anchor.length && other.anchor.includes(anchor)))

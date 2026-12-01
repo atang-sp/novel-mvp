@@ -216,7 +216,7 @@ test('retire the conflicting clause while keeping the original author’s compat
   await seedCase(database, redirect)
   const run = fixtureRun(redirect, { plan: { retiredDirections: [{ key: 'chapter', quote: retired }] } })
   const writing = await generate(run, database, redirect, { legacyInstruction: goal })
-  const review = await reviewGenerated(run, database, redirect, writing, redirect.good, { chapterInstruction: goal, prompt: goal })
+  const review = await reviewGenerated(run, database, redirect, writing, redirect.good, { chapterInstruction: goal, prompt: goal, instruction: goal })
   const writerPrompt = promptOf(writing.calls.find(call => call.step === 'write'))
   const reviewPrompt = promptOf(review.calls.find(call => call.step === 'review'))
   for (const prompt of [writerPrompt, reviewPrompt]) {
@@ -283,4 +283,75 @@ test('the author’s manually picked reference is reused while resuming the same
     supplementalInstruction: undefined, instruction: '继续', referenceIds: [] })
   assert.equal(resumed.http, 200)
   assert(promptOf(resumed.calls.find(call => call.step === 'write')).includes(referenceIds[0]))
+})
+
+test('known aliases and an exact quote with the wrong source label still verify the real fact', async () => {
+  const sample = {
+    ...recall,
+    instruction: '沿用潮锁此前写明的纹路辨认物件。',
+    good: '林岚认出握柄有三道斜纹的潮锁，捡起原来那一把。',
+  }
+  await seedCase(database, sample, { cards: [{ name: '黄铜钥匙', content: '该钥匙的登记别名是潮锁。', aliases: ['潮锁'] }] })
+  const run = fixtureRun(sample, { subjectQuote: '潮锁', factSource: 'lore' })
+  const writing = await generate(run, database, sample)
+  const result = await reviewGenerated(run, database, sample, writing, sample.good)
+  assert(result.actuallySaved)
+  assert.equal(result.review.requirementFindings[0].factChecks[0].before.source, 'serialFacts')
+})
+
+test('a historical generation snapshot without references still resolves the fact for an older draft', async () => {
+  await seedCase(database, recall)
+  const run = fixtureRun(recall)
+  const writing = await generate(run, database, recall)
+  await database.db.query('update public.generation_prompt_snapshots set writing_context=null where request_id=$1',
+    [writing.input.requestId])
+  const row = await reviewGenerated(run, database, recall, writing, recall.good)
+  assert(row.actuallySaved)
+  assert.equal(row.review.requirementFindings[0].factChecks[0].before.quote, brassFact)
+})
+
+test('clearing the original goal without adding a new direction persists the new chapter plan', async () => {
+  await seedCase(database, redirect)
+  const run = fixtureRun(redirect)
+  const writing = await generate(run, database, redirect, {
+    supplementalInstruction: undefined, instruction: '继续写本章', isDefaultInstruction: true,
+    legacyInstruction: oldPlan.objective, instructionState: { planRefreshPending: true, chapterGoalCleared: true },
+  })
+  assert.equal(writing.http, 200)
+  const stateColumn = await database.db.query("select settings->'serialState' as state from public.stories where id=$1",
+    [writing.input.storyId])
+  const active = stateColumn.rows[0].state.chapterPlans.find(plan => plan.chapter === 4)
+  assert.deepEqual(active, replacement)
+})
+
+test('comparing the unchanged key handle cannot hide a different set of cuts', async () => {
+  await seedCase(database, recall)
+  const run = fixtureRun(recall, { factState: '钥匙柄', afterFactState: '钥匙柄', relation: 'preserved' })
+  const writing = await generate(run, database, recall)
+  const row = await reviewGenerated(run, database, recall, writing, recall.bad)
+  assert.equal(row.review.requirementFindings[0].status, 'unmet')
+  assert.equal(row.review.requirementFindings[0].factChecks[0].after.stateQuote, '两道竖纹')
+  assert(!row.receipt)
+  assert.equal(row.commit.error, 'REVIEW_REQUIRED')
+})
+
+test('manually selecting one of two objects with a shared alias restricts eligible evidence', async () => {
+  const { fact, noise } = require('./fixtures/creation-engine-p0.cjs')
+  const otherFact = '暗扣铜匙的钥匙柄上刻着两道竖纹'
+  const facts = [fact, { key: '暗扣铜匙刻纹', value: otherFact, evidence: { chapter: 1, quote: otherFact } }, ...noise]
+  const sample = { ...recall, instruction: '沿用旧锁原有的纹路辨认物件。', bad: '林岚借钥匙柄上的两道竖纹认出了旧锁。' }
+  await seedCase(database, sample, { facts, first: brassFact + '。' + otherFact,
+    cards: [{ name: '黄铜钥匙', content: '一个也被称为旧锁的物件。', aliases: ['旧锁'] },
+      { name: '暗扣铜匙', content: '另一个也被称为旧锁的物件。', aliases: ['旧锁'] }] })
+  const run = fixtureRun(sample, { factQuote: otherFact, factState: '两道竖纹', subjectQuote: '旧锁', relation: 'preserved' })
+  const { references } = await (await run('draftPrompts', database, { sequence: 4, referenceQuery: '黄铜' })).json()
+  const referenceIds = [references.find(item => item.kind === 'fact').id]
+  const writing = await generate(run, database, sample, { referenceIds })
+  const writer = promptOf(writing.calls.find(call => call.step === 'write'))
+  const selection = JSON.parse(writer.split('[本轮引用的关键设定 / Referenced story facts]\n')[1].split('\n')[0])
+  assert(!selection.some(item => item.value === otherFact))
+  const row = await reviewGenerated(run, database, sample, writing, sample.bad)
+  assert.equal(row.review.requirementFindings[0].status, 'unverified')
+  assert(!row.receipt)
+  assert.equal(row.commit.error, 'REVIEW_REQUIRED')
 })

@@ -426,9 +426,11 @@ export async function POST(request: Request) {
   }
 
   try {
+    const inputInstruction = parsed.data.instruction || ''
+    const mirrorsChapterInstruction = parsed.data.chapterInstruction?.trim() === inputInstruction.trim()
     const reviewInstruction = instructionInput.instruction_state?.chapterGoalCleared
       ? manualRevisionInstruction || ''
-      : parsed.data.instruction || ''
+      : mirrorsChapterInstruction ? savedChapterInstruction : inputInstruction
     const ignoreOldPlan = instructionInput.instruction_state?.planRefreshPending &&
       !scopedReviewPlan?.hasScopedPlan
     if (ignoreOldPlan) chapterPlan = undefined
@@ -510,10 +512,6 @@ export async function POST(request: Request) {
         const followingText = rawText.slice(targetSpan.end, targetSpan.end + 2500)
         const chapterInstruction = savedChapterInstruction || reviewInstruction
         modelCalls++
-        const reviewScopedRequirements = savePreflight && effective.sources.length > 0 &&
-          (scopedReviewPlan?.hasScopedPlan || focusedReferences.some(item => item.kind !== 'promise'))
-        const checklistOutput = reviewScopedRequirements
-          ? '先完整输出 requirementFindings（逐个填写清单 ID）及 unlistedRequirements（无漏项用 []），再输出评分、计划和批注。两数组是必填字段。\n' : ''
         const response = streamText({
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           model: ai.model as any,

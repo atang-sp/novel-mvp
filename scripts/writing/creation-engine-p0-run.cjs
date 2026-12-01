@@ -51,8 +51,8 @@ function fixtureRun(sample, options = {}) {
         requirementFindings: checklist.map(({ id }) => ({
           id, status: wasBad && sample.id === redirect.id ? 'unmet' : 'met', detail: '核对作者指令。', evidence,
           ...(sample.id === recall.id && !options.omitEvidence ? { factChecks: [{
-            before: { source: 'serialFacts', quote: options.factQuote ?? brassFact, subjectQuote: '黄铜钥匙', stateQuote: options.factState ?? '三道斜纹' },
-            after: { quote: evidence, subjectQuote: options.subjectQuote ?? '黄铜钥匙', stateQuote: wasBad ? '两道竖纹' : options.factState ?? '三道斜纹' },
+            before: { source: options.factSource ?? 'serialFacts', quote: options.factQuote ?? brassFact, subjectQuote: '黄铜钥匙', stateQuote: options.factState ?? '三道斜纹' },
+            after: { quote: evidence, subjectQuote: options.subjectQuote ?? '黄铜钥匙', stateQuote: options.afterFactState ?? (wasBad ? '两道竖纹' : options.factState ?? '三道斜纹') },
             relation: options.relation ?? (wasBad ? 'contradicted' : 'preserved'),
           }] } : {}),
         })),

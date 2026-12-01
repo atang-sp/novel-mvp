@@ -83,7 +83,7 @@ async function main() {
         return modelResponse(body, JSON.stringify({
           literaryScores: { prose: 87, continuity: 88, plotProgress: 86 }, feedback: '已核对正文。',
           paragraphComments: [], paragraphScores: [], plotEvidence: { quote, resolvedPromises: [] },
-          requirementFindings: [],
+          requirementFindings: [], unlistedRequirements: [],
           ...(prompt.includes('计划节拍：') && { planEvidence: {
             objectiveQuote: quote, beats: planBeats.map(beat => ({ beat, quote })), requiredPayoffs: [],
           } }),
