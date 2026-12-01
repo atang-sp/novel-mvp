@@ -258,7 +258,7 @@ function verifyCapture(evidence, sandbox) {
   assert(carried.indexOf('当前仍生效的整章约束') < carried.indexOf(through))
   assert(!carried.includes('【续写指令】' + local))
   assert(calls('plan').some(row => user(row).includes('[作者当前生效指令]') && user(row).includes(opening)))
-  assert(calls('plan').some(row => user(row).includes(local) && /旧章计划仅供参考|仅保留尚未写出且与当前指令相容的节拍/.test(user(row)) && user(row).includes(fixture.start)))
+  assert(calls('plan').some(row => user(row).includes(local) && user(row).includes('replacedBeats、replacedPayoffs') && user(row).includes(fixture.start)))
   assert(calls('write').every(row => user(row).includes(through)))
   const extracted = calls('extract').flatMap(row => JSON.parse(user(row)))
   for (const instruction of [opening, local, through, revision]) {

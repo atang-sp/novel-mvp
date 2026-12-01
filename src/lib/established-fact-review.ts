@@ -51,7 +51,16 @@ export function verifyFactChecks(
   }
   const parsed = z.array(comparison).max(16).safeParse(reported)
   if (!parsed.success) return { checks: [], complete: false }
-  const checks = parsed.data.filter(({ before, after, relation, explanationQuote }) => {
+  const comparisons = parsed.data.map(check => {
+    if (!sources.selected) return check
+    // The model can mislabel an exact excerpt. Its source is assigned from
+    // the verified target records, never from the proposed label.
+    const archive = sources.serialFacts?.some(text => text.includes(check.before.quote))
+    const lore = sources.lore?.some(text => text.includes(check.before.quote))
+    if (archive === lore || (!archive && !lore)) return check
+    return { ...check, before: { ...check.before, source: archive ? 'serialFacts' as const : 'lore' as const } }
+  })
+  const checks = comparisons.filter(({ before, after, relation, explanationQuote }) => {
     const range = requirement.source.range
     const earlierEnd = range === 'chapter' ? content.lastIndexOf(after.quote)
       : range ? content.lastIndexOf(after.quote, range.end - after.quote.length) : -1

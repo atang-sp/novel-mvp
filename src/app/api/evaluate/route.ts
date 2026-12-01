@@ -510,6 +510,10 @@ export async function POST(request: Request) {
         const followingText = rawText.slice(targetSpan.end, targetSpan.end + 2500)
         const chapterInstruction = savedChapterInstruction || reviewInstruction
         modelCalls++
+        const reviewScopedRequirements = savePreflight && effective.sources.length > 0 &&
+          (scopedReviewPlan?.hasScopedPlan || focusedReferences.some(item => item.kind !== 'promise'))
+        const checklistOutput = reviewScopedRequirements
+          ? '先完整输出 requirementFindings（逐个填写清单 ID）及 unlistedRequirements（无漏项用 []），再输出评分、计划和批注。两数组是必填字段。\n' : ''
         const response = streamText({
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           model: ai.model as any,
@@ -692,11 +696,15 @@ ${JSON.stringify(scopedReviewPlan.promptScopes)}
       }, remaining)
       try {
         modelCalls++
+        const reviewScopedRequirements = savePreflight && effective.sources.length > 0 &&
+          (scopedReviewPlan?.hasScopedPlan || focusedReferences.some(item => item.kind !== 'promise'))
+        const checklistOutput = reviewScopedRequirements
+          ? '先完整输出 requirementFindings（逐个填写清单 ID）及 unlistedRequirements（无漏项用 []），再输出评分、计划和批注。两数组是必填字段。\n' : ''
         const response = streamText({
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           model: ai.model as any,
           output: Output.json(),
-          system: `${CRITIC_CHAPTER_PROMPT}\n\n${languageInstruction}${factOutputGuidance}${sourceReviewOutput}`,
+          system: `${checklistOutput}${CRITIC_CHAPTER_PROMPT}\n\n${languageInstruction}${factOutputGuidance}${sourceReviewOutput}`,
           prompt: reviewPrompt + correction,
           temperature: 0.1,
           maxOutputTokens: 8000,
@@ -734,6 +742,9 @@ ${JSON.stringify(scopedReviewPlan.promptScopes)}
             if (conflict) reviewed.requestAdherence = { followed: false, detail: conflict.issue, basis: conflict.basis }
           }
           reported = parsedReview as typeof reported
+          if (reviewScopedRequirements && (!Array.isArray(reported.requirementFindings) || !Array.isArray(reported.unlistedRequirements))) {
+            throw new Error('Missing requirement findings or unlisted requirements')
+          }
           modelReview = reviewed
           break
         } catch (error) {
@@ -744,7 +755,7 @@ ${JSON.stringify(scopedReviewPlan.promptScopes)}
           if (attempt === 2 || request.signal.aborted || reviewDeadline - Date.now() < MIN_GENERATION_MS) throw error
           // The model cannot see its previous output, so the retry restates the
           // output contract instead of narrating the failure category.
-          correction = `\n\n[重试提醒] 重新生成完整 JSON。literaryScores 包含三个 0–100 整数；${chapterPlan ? 'planEvidence 按计划原文逐项列出节拍与回收点，缺少证据时填空字符串；' : ''}所有引用逐字复制原文；resolvedPromises 只列出能引证的已兑现承诺。${isChapterRevision ? '返回 revisionGoal，判定为 met 时逐字引用改稿。' : manualRevisionInstruction ? '必须返回 requestAdherence；如未落实，逐字引用本次要求并使用 basis.source="instruction"。' : ''}`
+          correction = `\n\n[重试提醒] 重新生成完整 JSON。literaryScores 包含三个 0–100 整数；${chapterPlan ? 'planEvidence 按计划原文逐项列出节拍与回收点，缺少证据时填空字符串；' : ''}${reviewScopedRequirements ? '必须填写 requirementFindings 及 unlistedRequirements 数组；' : ''}所有引用逐字复制原文；resolvedPromises 只列出能引证的已兑现承诺。${isChapterRevision ? '返回 revisionGoal，判定为 met 时逐字引用改稿。' : manualRevisionInstruction ? '必须返回 requestAdherence；如未落实，逐字引用本次要求并使用 basis.source="instruction"。' : ''}`
         }
       } finally {
         clearTimeout(attemptTimer)

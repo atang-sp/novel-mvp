@@ -1384,7 +1384,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
           const content = appendChapterProse(requestDraft.content, accepted, requestDraft.sequence)
           const instructionState = recordContinuationOutput(requestDraft.instruction_state,
             { start: content.length - accepted.length, end: content.length },
-            supplementalInstruction ? { id: requestId, throughEnd: overrideGoal || (continueThroughEnd ?? requestsChapterRemainder(supplementalInstruction)) } : undefined)
+            supplementalInstruction || nextWritingReferences.length ? { id: requestId, throughEnd: Boolean(supplementalInstruction) && (overrideGoal || (continueThroughEnd ?? requestsChapterRemainder(supplementalInstruction))) } : undefined)
           installDraft({ ...requestDraft, content, instruction_state: instructionState, prompt_request_ids: appendedRequests, localDirty: true })
         }
         if (accepted.length < text.length) {
@@ -1540,7 +1540,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
               const nextContent = appendChapterProse(stageBase, accepted, workingDraft.sequence)
               const instructionState = recordContinuationOutput(stageInstructionState,
                 { start: nextContent.length - accepted.length, end: nextContent.length },
-                stageSupplement ? { id: requestId, throughEnd: overrideGoal || (continueThroughEnd ?? requestsChapterRemainder(stageSupplement)) } : undefined)
+                stageSupplement || nextWritingReferences.length ? { id: requestId, throughEnd: Boolean(stageSupplement) && (overrideGoal || (continueThroughEnd ?? requestsChapterRemainder(stageSupplement))) } : undefined)
               workingDraft = {
                 ...workingDraft, content: nextContent,
                 instruction_state: instructionState, prompt_request_ids: requests, localDirty: true,

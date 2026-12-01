@@ -89,7 +89,7 @@ export async function ensureChapterPlan(input: PlanInput): Promise<PlanResult> {
       input.lengthRange && `本次目标新增篇幅：${input.lengthRange}。作者另有指定时以作者为准。`,
       '依据既定事实和章末交接规划。需要改变时间、地点、人物状态或物品归属时，安排可理解的过渡。安排行将到期或已经到期的承诺。',
       priorPlan && `[待调整的本章计划]\n${JSON.stringify(priorPlan)}`,
-      scopedPrior ? '只调整断点之后的计划，objective 写当前目标，beats 与 requiredPayoffs 只列新增项。另返回 replacedBeats、replacedPayoffs，逐字复制旧计划中尚未发生且与本次指令明确冲突的项；没有则返回空数组。保留相容项。completed 列出已经发生的旧项，每项包括旧计划原文 item 及已有草稿的逐字 quote。勿撤销已经发生的剧情或独立到期承诺。' :
+      scopedPrior ? '只调整断点之后的计划，objective 写当前目标，beats 与 requiredPayoffs 只列新增项。另返回 replacedBeats、replacedPayoffs，逐字复制旧计划中尚未发生且与本次指令明确冲突的项；没有则返回空数组。保留相容项。新增节拍只写可核查的最小动作。沿用已有的人物分工，不指定作者和正文尚未确定的人物分工、手续或道具。不把独立到期承诺重复列为新增节拍。completed 列出已经发生的旧项，每项包括旧计划原文 item 及已有草稿的逐字 quote。勿撤销已经发生的剧情或独立到期承诺。' :
         priorPlan && '保留尚待完成的相容节拍和独立到期承诺。',
       input.scopedRefresh && input.directionSources?.length && `[可调整的旧作者指令]
 ${JSON.stringify(input.directionSources)}

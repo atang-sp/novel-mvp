@@ -83,7 +83,7 @@ function rankedReferences(catalog: ReferenceCandidate[], directions: string) {
     item, ...relevance(directions, item, aliasNames, query),
   })).filter(({ rank }) => rank > 0)
   return matches.filter(({ item, anchor }) => !anchor || !matches.some(other => other.item.kind === item.kind &&
-    other.anchor.length >= anchor.length + 2 && other.anchor.includes(anchor)))
+    other.anchor.length > anchor.length && other.anchor.includes(anchor)))
     .sort((a, b) => b.rank - a.rank || (b.item.chapter ?? 0) - (a.item.chapter ?? 0))
 }
 
@@ -152,7 +152,7 @@ export async function verifyWritingReferences(client: Client, storyId: string, e
 export function formatWritingReferences(references: WritingReference[], review = false) {
   if (!references.length) return ''
   return `[本轮引用的关键设定 / Referenced story facts]\n${JSON.stringify(references.map(({ id, kind, label, chapter, value, quote, verified }) => ({
-    id, kind, label, chapter, ...(verified ? { value, ...(review && { quote }) } : { status: 'unverified' }),
+    id, kind, label, chapter, ...(verified ? { value, ...(review && { quote, source: kind === 'lore' ? 'lore' : 'serialFacts' }) } : { status: 'unverified' }),
   })))}`
 }
 

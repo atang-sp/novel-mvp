@@ -12,10 +12,11 @@ async function main() {
   assert(process.env.OPENCODE_GO_API_KEY, 'Missing isolated model credential')
   const commit = applicationCommit()
   if (arm === 'baseline') assert.equal(commit.slice(0, 7), 'ebc8e8b')
-  const output = path.join(artifactDir('creation-engine-p0-live'), arm + '.json')
+  const output = path.join(artifactDir(process.env.WRITING_P0_ARTIFACTS || 'creation-engine-p0-live'), arm + '.json')
   const report = { arm, commit, sourceHash: sourceHash(), reasoning: 'off', rows: [] }
   const jobs = [redirect, recall].flatMap(sample => ['bad', 'good'].map(variant => ({ sample, variant })))
   for (const { sample, variant } of jobs) {
+    assert.equal(sourceHash(), report.sourceHash, 'The application source changed during the comparison')
     console.log(arm, sample.id, variant, 'start')
     const database = await createWritingDb()
     const run = createHarness(async (url, init, row) => {
