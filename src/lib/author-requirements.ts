@@ -343,7 +343,7 @@ function checksCanConflict(earlier?: Check, later?: Check) {
 
 const styleOnlyDirection = /^(?:(?:接下来|接下來|后续|後續|本章|整章|请|請|尽量|盡量|用|使用|保持|让|讓)\s*)*(?:更?(?:自然|轻快|輕快|简洁|簡潔|流畅|流暢|口语化|口語化)的?(?:语气|語氣|措辞|措辭|文风|文風)|(?:语气|語氣|措辞|措辭|文风|文風)(?:变得|變得)?更?(?:自然|轻快|輕快|简洁|簡潔|流畅|流暢|口语化|口語化)(?:一[点點]|些)?)\s*[。.!！]?$/u
 
-export function verifyRequirementFindings(requirements: Requirement[], reported: unknown, content: string, factSources?: FactReviewSources): RequirementFinding[] {
+export function verifyRequirementFindings(requirements: Requirement[], reported: unknown, content: string, factSources?: FactReviewSources | ((requirement: Requirement) => FactReviewSources)): RequirementFinding[] {
   const rows = (Array.isArray(reported) ? reported : []).map(row => modelFinding.safeParse(row)).flatMap(row => row.success ? [row.data as ModelFinding] : [])
   return requirements.map((requirement, index) => {
     const { id, check, source, quote } = requirement
@@ -356,7 +356,8 @@ export function verifyRequirementFindings(requirements: Requirement[], reported:
     let checkedText = [scoped]
     let override: RequirementFinding['override']
     const semanticFinding = (allowNoEvidence = false): RequirementFinding => {
-      const facts = factSources && verifyFactChecks(row?.factChecks, requirement, content, checkedText, factSources)
+      const sources = typeof factSources === 'function' ? factSources(requirement) : factSources
+      const facts = sources && verifyFactChecks(row?.factChecks, requirement, content, checkedText, sources)
       const contradiction = facts?.checks.find(item => item.relation === 'contradicted')
       if (row && facts && contradiction) return {
         ...finding, status: 'unmet', evidence: contradiction.after.quote, factChecks: facts.checks,

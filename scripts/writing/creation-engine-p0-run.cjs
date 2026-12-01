@@ -32,12 +32,12 @@ function fixtureRun(sample, options = {}) {
     const prompt = promptOf(call)
     let result
     if (step === 'write' || step === 'stage') result = options.prose ?? sample.good
-    else if (step === 'plan') result = { ...replacement, ...options.plan }
+    else if (step === 'plan') result = { ...replacement, replacedBeats: [oldPlan.beats[1]], replacedPayoffs: [], ...options.plan }
     else if (step === 'extract') result = { sources: JSON.parse(prompt).map(({ version, text }) => ({
       version, requirements: [sample.instruction].filter(quote => text.includes(quote)).map(quote => ({ quote })),
     })) }
     else if (step === 'review') {
-      const chapter = prompt.split('[本章正文（段落编号仅供定位，不属于正文）]\n')[1].split('\n\n[')[0]
+      const chapter = prompt.split('[本章正文（段落编号仅供定位，不属于正文）]\n')[1].split('\n[生效指令原文及适用范围]')[0]
       const checklist = JSON.parse(prompt.split('[逐条核查清单]\n')[1].split('\n')[0])
       const wasBad = chapter.includes(sample.bad)
       const evidence = wasBad ? sample.bad : sample.good
@@ -46,8 +46,7 @@ function fixtureRun(sample, options = {}) {
       result = {
         literaryScores: { prose: 84, continuity: 84, plotProgress: 84 },
         feedback: '完成核对。', paragraphComments: [], paragraphScores: [], unlistedRequirements: [],
-        plotEvidence: { quote: evidence, resolvedPromises: chapter.includes(due.description.slice(0, 2)) ||
-          chapter.includes('柳原把签字笔还给周芹。') ? [{ id: due.id, quote: '柳原把签字笔还给周芹。' }] : [] },
+        plotEvidence: { quote: evidence, resolvedPromises: chapter.includes('柳原把签字笔还给周芹。') ? [{ id: due.id, quote: '柳原把签字笔还给周芹。' }] : [] },
         requirementFindings: checklist.map(({ id }) => ({
           id, status: wasBad && sample.id === redirect.id ? 'unmet' : 'met', detail: '核对作者指令。', evidence,
           ...(sample.id === recall.id && !options.omitEvidence ? { factChecks: [{
@@ -88,7 +87,7 @@ async function reviewGenerated(run, database, sample, writing, candidate, overri
     ...(sample.id === redirect.id ? { continuationThroughEnd: [request.requestId] } : {}),
     ...overrides.instructionState,
   }
-  const input = { storyId, draftId, sequence: request.sequence, text, instructionState, promptRequestIds, ...overrides }
+  const input = { storyId, draftId, sequence: request.sequence, text, promptRequestIds, ...overrides, instructionState }
   const cloudRevision = await database.writeDraft(input)
   return evaluateAndCommit(run, database, { ...input, cloudRevision })
 }

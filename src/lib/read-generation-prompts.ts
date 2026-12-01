@@ -3,7 +3,9 @@ import { legacyPromptInstruction, promptSnapshotMissing, promptSnapshotUnavailab
 
 type Client = Awaited<ReturnType<typeof createClient>>
 const headers = { 'Cache-Control': 'private, no-store' }
-const summaryColumns = 'request_id, created_at, mode, stage, variant, model, author_instruction, is_default, supplemental_instruction, chapter_instruction, scope_start, scope_end, stage_offset, history_incomplete, system_version'
+import { generationWritingContextSchema } from './generation-writing-context'
+
+const summaryColumns = 'request_id, created_at, mode, stage, variant, model, author_instruction, is_default, supplemental_instruction, chapter_instruction, scope_start, scope_end, stage_offset, history_incomplete, system_version, writing_context'
 
 export const promptHistoryNotFound = () => Response.json({ error: 'NOT_FOUND' }, { status: 404, headers })
 
@@ -46,7 +48,10 @@ export async function readGenerationPrompts(client: Client, source: {
     const batch = requestIds.slice(index, index + 50)
     const { data, error } = await snapshots(summaryColumns).in('request_id', batch)
     if (error || !data) return promptHistoryUnavailable(error?.code, batch[0])
-    const byId = new Map((data as unknown as PromptSummary[]).map(record => [record.request_id, record]))
+    const byId = new Map((data as unknown as (PromptSummary & { writing_context?: unknown })[]).map(({ writing_context, ...record }) => {
+      const references = generationWritingContextSchema.safeParse(writing_context).data?.references
+      return [record.request_id, { ...record, ...(references?.length && { references }) }]
+    }))
     for (const [offset, id] of batch.entries()) {
       const record = byId.get(id)
       if (!record) continue

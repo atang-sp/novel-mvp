@@ -106,7 +106,7 @@ async function capture(sample, arm, live, includeExtraContext) {
       row.sentBody = body
       if (live) return fetch(url, { ...init, body: JSON.stringify(body) })
     }
-    return modelResponse(body, row.step === 'plan' ? JSON.stringify(fixedPlan) : '隔离模型正文。')
+    return modelResponse(body, row.step === 'plan' ? JSON.stringify({ ...fixedPlan, replacedBeats: oldPlan.beats, replacedPayoffs: [] }) : '隔离模型正文。')
   })
   const response = await run('generate', sandbox, input, { captures: calls })
   const output = await response.text()

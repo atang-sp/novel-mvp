@@ -29,7 +29,7 @@ const comparison = z.object({
   explanationQuote: z.preprocess(value => value === '' ? undefined : value, quote.optional()),
 })
 export type FactCheck = z.infer<typeof comparison>
-export type FactReviewSources = Partial<Record<Exclude<z.infer<typeof source>, 'earlierText'>, readonly string[]>>
+export type FactReviewSources = Partial<Record<Exclude<z.infer<typeof source>, 'earlierText'>, readonly string[]>> & { selected?: boolean; unavailable?: boolean }
 
 const normalize = (text: string) => text.normalize('NFKC').trim().toLowerCase()
 const letters = (text: string) => text.match(/[\p{L}\p{N}]/gu)?.length ?? 0
@@ -45,6 +45,7 @@ export function verifyFactChecks(
   reported: unknown, requirement: Requirement, content: string, checkedText: string[], sources: FactReviewSources,
 ) {
   const requiredCount = requiredFactChecks(requirement)
+  if (sources.unavailable) return { checks: [], complete: false }
   if (reported === undefined || Array.isArray(reported) && reported.length === 0) {
     return requiredCount ? { checks: [], complete: false } : undefined
   }
@@ -57,6 +58,7 @@ export function verifyFactChecks(
     const sourceText = before.source === 'earlierText'
       ? [content.slice(0, Math.max(earlierEnd, 0))]
       : sources[before.source] ?? []
+    if (sources.selected && before.source !== 'serialFacts' && before.source !== 'lore') return false
     if (!grounded(before) || !grounded(after) ||
       !sourceText.some(text => text.includes(before.quote)) || !checkedText.some(text => text.includes(after.quote))) return false
     const explained = !!explanationQuote && letters(explanationQuote) >= 4 && !equal(explanationQuote, after.stateQuote) &&

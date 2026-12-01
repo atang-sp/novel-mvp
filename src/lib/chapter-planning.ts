@@ -1,9 +1,11 @@
 import { generateText } from 'ai'
+import { z } from 'zod'
 import { getAiModel } from '@/lib/ai-provider'
 import { GeneratedChapterPlanSchema, SerialStateSchema, parseJsonObject, type SerialState } from '@/lib/serial-continuity'
 import type { getSupabaseAdmin } from '@/lib/supabase-admin'
 import { writingMemory, writingOutline } from '@/lib/memory-context'
 import { activeLorePrompt, type ActivatableLoreCard } from '@/lib/lore-activation'
+import { continuationPlanSchema } from './generation-writing-context'
 import { getPromptProvider } from './prompts/index'
 
 type AdminClient = ReturnType<typeof getSupabaseAdmin>
@@ -19,13 +21,16 @@ type PlanInput = {
   outline?: string | null
   reviewPreferences?: string
   refresh?: boolean
+  continuationPlan?: SerialState['chapterPlans'][number]
+  scopedRefresh?: boolean
+  referencePrompt?: string
   settings: Record<string, unknown>
   lengthRange?: string
   loreCards?: (ActivatableLoreCard & { category: string; content: string; entity_state: unknown })[]
   signal?: AbortSignal
 }
 
-type PlanResult = { ok: true; state: SerialState } | { ok: false; error: 'CHAPTER_PLAN_UNAVAILABLE' | 'CONTINUITY_CONTEXT_PENDING' }
+type PlanResult = { ok: true; state: SerialState; continuationPlan?: SerialState['chapterPlans'][number] } | { ok: false; error: 'CHAPTER_PLAN_UNAVAILABLE' | 'CONTINUITY_CONTEXT_PENDING' }
 
 export async function checkChapterPlanLimit(admin: AdminClient, userId: string): Promise<{ ok: boolean; status: number }> {
   const minute = await admin.rpc('check_rate_limit', { p_scope: 'chapter-plan:minute', p_subject_hash: userId, p_window_seconds: 60, p_limit: 5 })
@@ -41,6 +46,12 @@ function parsePersistResult(data: unknown): { status?: string; serial_state?: un
   return (data || {}) as { status?: string; serial_state?: unknown }
 }
 
+const planChanges = z.object({
+  replacedBeats: z.array(z.string()).max(50),
+  replacedPayoffs: z.array(z.string()).max(50),
+  completed: z.array(z.object({ item: z.string(), quote: z.string().min(3).max(500) })).max(50).default([]),
+})
+
 export async function ensureChapterPlan(input: PlanInput): Promise<PlanResult> {
   const parsedState = SerialStateSchema.safeParse(input.settings.serialState)
   if (!parsedState.success) return { ok: false, error: 'CHAPTER_PLAN_UNAVAILABLE' }
@@ -49,6 +60,7 @@ export async function ensureChapterPlan(input: PlanInput): Promise<PlanResult> {
   if (!input.refresh && hasExistingPlan) return { ok: true, state: current }
 
   let generatedPlan
+  const scopedPrior = input.scopedRefresh ? input.continuationPlan ?? current.chapterPlans.find(plan => plan.chapter === input.sequence) : undefined
   try {
     const ai = await getAiModel()
     const preferences = input.reviewPreferences?.trim()
@@ -62,14 +74,17 @@ export async function ensureChapterPlan(input: PlanInput): Promise<PlanResult> {
     const lore = activeLorePrompt(input.loreCards || [],
       [focus, input.premise, prose, memory.handoff && JSON.stringify(memory.handoff)].filter(Boolean).join('\n'),
       card => prompts.formatLoreCard(card.name, card.category, card.content, card.entity_state, card.aliases), 4000, focus)
-    const priorPlan = input.refresh ? current.chapterPlans.find(plan => plan.chapter === input.sequence) : undefined
+    const priorPlan = scopedPrior ?? (input.refresh ? current.chapterPlans.find(plan => plan.chapter === input.sequence) : undefined)
     const prompt = [
       latestDirection && `[作者本次指令]\n${latestDirection}`,
       directions && `[作者当前生效指令]\n${directions}`,
       `请为第${input.sequence}章给出 objective、2 至 5 个 beats 和 0 至 6 个 requiredPayoffs。objective 为字符串，beats 与 requiredPayoffs 均为字符串数组。每项须能由正文中的事件或原句核验。`,
       input.lengthRange && `本次目标新增篇幅：${input.lengthRange}。作者另有指定时以作者为准。`,
       '依据既定事实和章末交接规划。需要改变时间、地点、人物状态或物品归属时，安排可理解的过渡。安排行将到期或已经到期的承诺。',
-      priorPlan && `[待替换的本章计划]\n${JSON.stringify(priorPlan)}\n仅保留尚未写出且与当前指令相容的节拍。`,
+      priorPlan && `[待调整的本章计划]\n${JSON.stringify(priorPlan)}`,
+      scopedPrior ? '只调整断点之后的计划，objective 写当前目标，beats 与 requiredPayoffs 只列新增项。另返回 replacedBeats、replacedPayoffs，逐字复制旧计划中尚未发生且与本次指令明确冲突的项；没有则返回空数组。保留相容项。completed 列出已经发生的旧项，每项包括旧计划原文 item 及已有草稿的逐字 quote。勿撤销已经发生的剧情或独立到期承诺。' :
+        priorPlan && '保留尚待完成的相容节拍和独立到期承诺。',
+      input.referencePrompt,
       `[故事设定]\n${input.premise.slice(0, 6000)}`,
       preferences && `[作品创作与质检偏好]\n${preferences}`,
       outline,
@@ -88,7 +103,20 @@ export async function ensureChapterPlan(input: PlanInput): Promise<PlanResult> {
       maxRetries: 1,
     })
     console.info('[ai.chapter-plan.finish]', { storyId: input.storyId, sequence: input.sequence, provider: ai.provider, model: ai.modelName, finishReason: result.finishReason, usage: result.usage })
-    generatedPlan = GeneratedChapterPlanSchema.parse({ ...parseJsonObject(result.text) as object, chapter: input.sequence })
+    const parsed = { ...parseJsonObject(result.text) as object, chapter: input.sequence }
+    generatedPlan = GeneratedChapterPlanSchema.parse(parsed)
+    if (scopedPrior) {
+      const changes = planChanges.parse(parsed)
+      const completed = new Set(changes.completed.filter(item => !!prose?.includes(item.quote)).map(item => item.item))
+      const merge = (items: string[], replaced: string[], added: string[]) =>
+        [...new Set([...items.filter(item => completed.has(item) || !replaced.includes(item)), ...added])]
+      const reconciled = {
+        ...generatedPlan,
+        beats: merge(scopedPrior.beats, changes.replacedBeats, generatedPlan.beats),
+        requiredPayoffs: merge(scopedPrior.requiredPayoffs, changes.replacedPayoffs, generatedPlan.requiredPayoffs),
+      }
+      return { ok: true, state: current, continuationPlan: continuationPlanSchema.parse(reconciled) }
+    }
   } catch (error) {
     console.error('[chapter.plan.generate]', error instanceof Error ? error.message : 'unknown')
     return { ok: false, error: 'CHAPTER_PLAN_UNAVAILABLE' }

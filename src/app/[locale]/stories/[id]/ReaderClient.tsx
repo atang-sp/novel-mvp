@@ -22,6 +22,7 @@ import InlineReviewCard from './InlineReviewCard'
 import InlineDiff from '@/components/InlineDiff'
 import ParagraphRevisionPanel, { type ParagraphComparison } from './ParagraphRevisionPanel'
 import ChapterPromptPanel from './ChapterPromptPanel'
+import type { WritingReference } from '@/lib/generation-writing-context'
 import RevisionImpact from './RevisionImpact'
 import RequirementChecklistDialog from './RequirementChecklistDialog'
 import InstructionScopeDialog from './InstructionScopeDialog'
@@ -157,6 +158,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const [livePremise, setLivePremise] = useState(premise)
   const [liveOutline, setLiveOutline] = useState(initialOutline)
   const [activeChapterPlan, setActiveChapterPlan] = useState<ChapterPlanSummary | null>(initialChapterPlan)
+  const [nextWritingReferences, setNextWritingReferences] = useState<WritingReference[]>([])
   const [continueThroughEnd, setContinueThroughEnd] = useState<boolean | null>(null)
   const [constraintsExpanded, setConstraintsExpanded] = useState(false)
   const [constraintsLoading, setConstraintsLoading] = useState(false)
@@ -1370,6 +1372,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         requestId, storyId, draftId: requestDraft.id, previousRequestId, instruction: prompt,
         isDefaultInstruction: !supplementalInstruction && !effectiveGoal,
         supplementalInstruction: supplementalInstruction || undefined,
+        referenceIds: nextWritingReferences.map(item => item.id),
         refreshPlan: overrideGoal || undefined,
         legacyInstruction: basePrompt, promptRequestIds: requestDraft.prompt_request_ids, instructionState: requestDraft.instruction_state,
         length, sequence: requestDraft.sequence, continuation: resume ? requestDraft.content : undefined,
@@ -1421,13 +1424,14 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       if (liveDraft.current?.prompt_request_ids.includes(requestId)) {
         setInstruction(current => current === instruction ? '' : current)
         setContinueThroughEnd(null)
+        setNextWritingReferences([])
       }
       notifyCredits('settled')
       generationAbort.current = null
       generating.current = false
       setIsGenerating(false)
     }
-  }, [advanced, chapterHeadings, continueThroughEnd, commitDraftPatch, draft, getDraftSource, installDraft, instruction, isSaving, length, memoryUpdate?.status, runEvaluation, saveError, latestSequence, storyId, t])
+  }, [advanced, chapterHeadings, continueThroughEnd, commitDraftPatch, draft, getDraftSource, installDraft, instruction, isSaving, length, memoryUpdate?.status, nextWritingReferences, runEvaluation, saveError, latestSequence, storyId, t])
 
   const handleMultiStage = useCallback(async (resume?: Draft, overrideGoal = false) => {
     if (generating.current || reviewAndSaveInFlight.current || isSaving || saveError || chapterHeadings.length) return
@@ -1502,6 +1506,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
           method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: controller.signal,
           body: JSON.stringify({ requestId, storyId, draftId: workingDraft.id, stage,
             previousRequestId: workingDraft.prompt_request_ids[0],
+            referenceIds: nextWritingReferences.map(item => item.id),
             instruction: workingDraft.prompt, length,
             ...(overrideGoal && stage === startStage ? { refreshPlan: true } : {}),
             ...(stageSupplement ? { supplementalInstruction: stageSupplement } : {}),
@@ -1594,6 +1599,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       if (liveDraft.current?.id === workingDraft.id && liveDraft.current.prompt_request_ids.length > initialRequestCount) {
         setInstruction(current => current.trim() === initialInput ? '' : current)
         setContinueThroughEnd(null)
+        setNextWritingReferences([])
       }
       notifyCredits('settled')
       generationAbort.current = null
@@ -1601,7 +1607,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       generating.current = false
       setIsGenerating(false)
     }
-  }, [advanced, chapterHeadings, commitDraftPatch, continueThroughEnd, getDraftSource, installDraft, instruction, isSaving, length, runEvaluation, saveError, chapterCount, storyId, t])
+  }, [advanced, chapterHeadings, commitDraftPatch, continueThroughEnd, getDraftSource, installDraft, instruction, isSaving, length, nextWritingReferences, runEvaluation, saveError, chapterCount, storyId, t])
 
   const handleFetchSuggestions = useCallback(() => {
     if (fetchingSuggestions || latestSequence === 0) return
@@ -2648,6 +2654,11 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         </div>
       </div>
 
+      {!chapterCount && !draft && (
+        <ChapterPromptPanel key={storyId} storyId={storyId} chapters={segments} selectedChapterId={null}
+          chapterCount={chapterCount} latestSequence={latestSequence} theme={theme} draft={null}
+          referencePicker={{ sequence: 1, selected: nextWritingReferences, onSelect: setNextWritingReferences, disabled: busy }} />
+      )}
       {(chapterCount > 0 || draft) && (
         <div className="flex flex-wrap items-center gap-3 rounded-xl border border-stone-200 bg-white p-3">
           {segments.length > 0 && segments[0].sequence > 1 && <Button variant="outline" size="sm" disabled={directoryBusy || busy} onClick={() => void loadDirectory('older')}>{t('loadOlder')}</Button>}
@@ -2661,6 +2672,8 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
           {(selectedChapter || draft) && (
             <ChapterPromptPanel key={storyId} storyId={storyId} chapters={segments} selectedChapterId={selectedChapter?.id ?? null}
               chapterCount={chapterCount} latestSequence={latestSequence} theme={theme}
+              referencePicker={{ sequence: draft?.sequence ?? latestSequence + 1, selected: nextWritingReferences,
+                onSelect: setNextWritingReferences, disabled: busy }}
               draft={draft && { id: draft.id, sequence: draft.sequence, requestIds: draft.prompt_request_ids, legacyPrompt: draft.content.trim() ? draft.prompt : null }} />
           )}
           {segments.length > 0 && segments.at(-1)!.sequence < latestSequence && <Button variant="outline" size="sm" disabled={directoryBusy || busy} onClick={() => void loadDirectory('newer')}>{t('loadNewer')}</Button>}

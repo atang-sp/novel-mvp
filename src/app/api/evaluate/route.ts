@@ -11,13 +11,15 @@ import { acquireAiRequestGuard } from '@/lib/ai-request-guard'
 import { acquireAiSlot, AiThrottleTimeoutError } from '@/lib/ai-throttle'
 import { hasEarlierParagraph } from '@/lib/paragraph-summary'
 import { activeLorePrompt } from '@/lib/lore-activation'
+import type { WritingReference } from '@/lib/generation-writing-context'
+import { formatWritingReferences, selectWritingReferences, verifyWritingReferences, writingReferenceCatalog } from '@/lib/writing-references'
 import { serialMemoryCards, writingOutline } from '@/lib/memory-context'
 import { chapterEnding } from '@/lib/chapter-handoff'
 import { refineParagraphSpan } from '@/lib/refine-patch'
 import { PARAGRAPH_REVIEW_PROMPT, paragraphReplacement, validateParagraphReview } from '@/lib/paragraph-review'
 import { promptRequestIdsSchema } from '@/lib/generation-prompt'
 import { chapterDirection, instructionStateSchema, instructionsForPrompt, relocateInstructionState } from '@/lib/chapter-instructions'
-import { instructionStateForReview, resolveChapterInstructions, type ChapterInstructionInput } from '@/lib/resolve-chapter-instructions'
+import { continuationPlanFor, instructionStateForReview, resolveChapterInstructions, type ChapterInstructionInput } from '@/lib/resolve-chapter-instructions'
 import { EXTRACTION_PROMPT, REQUIREMENT_REVIEW_PROMPT, REQUIREMENT_SOURCE_REVIEW_PROMPT, addAuthorRequirements, extractAuthorRequirements, hash, requirementChecklistVersion, requirementConfirmationSchema, reviewOriginalRequirements, verifyRequirementFindings, verifiedPlanOverrides } from '@/lib/author-requirements'
 import { ESTABLISHED_FACT_REVIEW_PROMPT, requiredFactChecks } from '@/lib/established-fact-review'
 import { issueChapterReceipt } from '@/lib/chapter-receipt'
@@ -179,7 +181,7 @@ export async function POST(request: Request) {
   }
   const chapterId = parsed.data.replacementSegmentId ?? parsed.data.draftId
   let effective: Awaited<ReturnType<typeof resolveChapterInstructions>> = {
-    sources: [chapterDirection('chapter', 'chapter', instructionInput.prompt)].filter(source => source !== undefined), historyIncomplete: false,
+    sources: [chapterDirection('chapter', 'chapter', instructionInput.prompt)].filter(source => source !== undefined), historyIncomplete: false, writingContexts: [],
   }
   let savedChapterInstruction = ''
   let reviewPreferences = ''
@@ -189,6 +191,8 @@ export async function POST(request: Request) {
   let suggestionContext = ''
   let longTermDirection = ''
   let relevantLore = '无'
+  let focusedReferences: WritingReference[] = []
+  const referenceIdsBySource = new Map<string, string[]>()
   if (parsed.data.storyId && parsed.data.sequence) {
     // Read the version before all dependent context reads; issuance checks it again.
     const loadStory = () => supabase.from('stories').select('premise, settings, last_memory_sequence, review_context_version, review_preferences, review_preferences_version, long_term_outline')
@@ -224,7 +228,7 @@ export async function POST(request: Request) {
       supabase.from('story_segments').select('sequence, content').eq('story_id', parsed.data.storyId)
         .eq('sequence', parsed.data.sequence - 1).limit(1),
       supabase.from('lore_cards')
-        .select('name, aliases, category, content, entity_state, pinned, archived').eq('story_id', parsed.data.storyId),
+        .select('id, name, aliases, category, content, entity_state, pinned, archived').eq('story_id', parsed.data.storyId),
     ])
     const settings = story.settings || {}
     longTermDirection = writingOutline(settings, parsed.data.replacementSegmentId ? undefined : story.long_term_outline)
@@ -315,7 +319,11 @@ export async function POST(request: Request) {
       // Legacy directives were inferred from keywords, not explicit user requirements.
       serialState.themeDirectives = []
       if (!advanced) {
-        chapterPlan = serialState.chapterPlans.find(plan => plan.chapter === parsed.data.sequence)
+        const scopedPlan = continuationPlanFor(effective.writingContexts, instructionInput.instruction_state, rawText.length, 'review')
+        chapterPlan = scopedPlan ?? serialState.chapterPlans.find(plan => plan.chapter === parsed.data.sequence)
+        if (scopedPlan) serialState = { ...serialState, chapterPlans: [
+          ...serialState.chapterPlans.filter(plan => plan.chapter !== parsed.data.sequence), scopedPlan,
+        ] }
         if (parsed.data.replacementSegmentId && !chapterPlan) {
           // A plan added after the prior snapshot belongs to this chapter.
           // Recover it without bringing later facts or character state into the review.
@@ -344,6 +352,39 @@ export async function POST(request: Request) {
     }
     if (loreError) return savePreflight ? preflightFailure('CONTINUITY_CONTEXT_PENDING')
       : Response.json({ error: 'LORE_CONTEXT_PENDING' }, { status: 503 })
+    if (serialState && !paragraph) {
+      const catalog = writingReferenceCatalog(serialState, parsed.data.sequence, reviewLore)
+      const current = new Map(catalog.map(item => [item.id, item]))
+      const fromHistory = new Map<string, WritingReference>()
+      for (const context of effective.writingContexts) {
+        for (const reference of context.references ?? []) fromHistory.set(reference.id, reference)
+      }
+      const selected = new Set<string>()
+      for (const source of effective.sources) {
+        if (source.range === null || !['chapter', 'opening', 'continuation', 'revision'].includes(source.kind)) continue
+        const bound = effective.writingContexts.find(context => context.requestId === source.key)?.referenceBindings?.[source.key] ??
+          effective.writingContexts.find(context => context.referenceBindings?.[source.key])?.referenceBindings?.[source.key]
+        // Historical drafts without bindings use the same selector against the
+        // current archive. A captured target stays fixed as evidence is rebuilt.
+        const ids = bound ?? selectWritingReferences(catalog, source.text).map(item => item.id)
+        if (ids.length) referenceIdsBySource.set(source.key, ids)
+        for (const id of ids) selected.add(id)
+      }
+      for (const id of fromHistory.keys()) selected.add(id)
+      for (const entry of catalog) if (entry.kind === 'promise') selected.add(entry.id)
+      const ids = [...selected].slice(0, 24)
+      try {
+        const verified = await verifyWritingReferences(supabase, parsed.data.storyId, ids.flatMap(id => current.get(id) ?? []))
+        const byId = new Map(verified.map(item => [item.id, item]))
+        focusedReferences = ids.flatMap<WritingReference>(id => {
+          const entry = byId.get(id)
+          const old = fromHistory.get(id)
+          return entry ? [entry] : old ? [{ ...old, verified: false }] : []
+        })
+      } catch {
+        return savePreflight ? preflightFailure('CONTINUITY_CONTEXT_PENDING') : Response.json({ error: 'CONTINUITY_CONTEXT_PENDING' }, { status: 503 })
+      }
+    }
     relevantLore = activeLorePrompt(reviewLore, [rawText, paragraph?.replacement, savedChapterInstruction, manualRevisionInstruction].filter(Boolean).join('\n'), card =>
       `${card.name}（${card.category}）：${card.content}${card.entity_state ? `\n当前状态：${JSON.stringify(card.entity_state)}` : ''}`, 4000)
   }
@@ -373,7 +414,8 @@ export async function POST(request: Request) {
     const reviewInstruction = instructionInput.instruction_state?.chapterGoalCleared
       ? manualRevisionInstruction || ''
       : parsed.data.instruction || ''
-    const ignoreOldPlan = instructionInput.instruction_state?.planRefreshPending
+    const ignoreOldPlan = instructionInput.instruction_state?.planRefreshPending &&
+      !continuationPlanFor(effective.writingContexts, instructionInput.instruction_state, rawText.length, 'review')
     if (ignoreOldPlan) chapterPlan = undefined
     const plan = serialState && (advanced || chapterPlan || ignoreOldPlan)
       ? advanced ? advancedSerialPromptState(serialState, parsed.data.sequence!, 4000)
@@ -521,7 +563,7 @@ requestAdherence 必须在指定范围内逐项核查上述要求。范围外原
     const reviewFactRequirements = !!chapterId && !!parsed.data.storyId && !!parsed.data.sequence &&
       !parsed.data.replacementSegmentId && !parsed.data.revisionOriginal && effective.sources.length > 0
     const factRecords = reviewFactRequirements ? serialState?.facts.filter(fact => plan?.facts.some(item => item.key === fact.key)) ?? [] : []
-    const factQuotes = []
+    const factQuotes: string[] = []
     let remainingFactQuoteChars = 2400
     for (const record of factRecords) {
       const { quote } = record.evidence
@@ -529,6 +571,9 @@ requestAdherence 必须在指定范围内逐项核查上述要求。范围外原
       factQuotes.push(quote)
       remainingFactQuoteChars -= quote.length
     }
+    const focusedById = new Map(focusedReferences.map(item => [item.id, item]))
+    const referenceIdsForRequirement = (item: typeof requirements[number]) =>
+      requiredFactChecks(item) ? referenceIdsBySource.get(item.source.key) ?? [] : []
     const factOutputGuidance = reviewFactRequirements
       ? '\n逐项返回 requirementFindings。依赖既定事实的要求须附 factChecks。所有以 Quote 结尾的字段只填可以在所引原文找到的逐字短引文。'
       : ''
@@ -554,6 +599,7 @@ ${priorChapterExcerpt ? '核对本章与上一章已经确立的状态是否衔�
 
 ${advanced ? '[已确立的故事事实]' : '[全书约束及本章计划]'}
 ${plan ? JSON.stringify(plan) : '无'}
+${focusedReferences.length ? formatWritingReferences(focusedReferences, true) + '\n' : ''}
 ${factQuotes.length ? `[故事档案的已存原文摘录（serialFacts）]\n${JSON.stringify(factQuotes)}\n` : ''}
 [本章正文（段落编号仅供定位，不属于正文）]
 ${reviewParagraphs(rawText).map((paragraph, index) => `[P${index + 1}] ${paragraph}`).join('\n\n')}
@@ -567,10 +613,11 @@ ${JSON.stringify(Object.fromEntries(scopes))}
 [逐条核查清单]
 ${JSON.stringify(requirements.map(item => {
   const factCount = reviewFactRequirements ? requiredFactChecks(item) : 0
-  return { id: item.id, quote: item.quote, sourceKey: item.source.key, source: item.source.kind, scope: item.source.range, ...(factCount && { factCount }) }
+  return { id: item.id, quote: item.quote, sourceKey: item.source.key, source: item.source.kind, scope: item.source.range, ...(factCount && { factCount, referenceIds: referenceIdsForRequirement(item) }) }
 }))}
 ${effective.sources.length ? REQUIREMENT_SOURCE_REVIEW_PROMPT : ''}
 ${REQUIREMENT_REVIEW_PROMPT}
+${focusedReferences.length ? '逐条核查有 referenceIds 的条目时，须比对这些对象的当前原文。用已核实条目的 quote，设定卡使用 value。对象或来源无法确定时填 unverified。' : ''}
 ${reviewFactRequirements ? ESTABLISHED_FACT_REVIEW_PROMPT + '\n' : ''}只给有明确问题的段落写批注，最多 12 条，严重问题优先；每个有批注的段落给一次三项评分。引用从目标段逐字复制，优先用 30 字以内的原句。
 plotEvidence.quote 复制能证明剧情推进的原句，找不到时留空。${advanced ? '作者允许静态场景、抒情和氛围段落。仅缺少情节推进不足以判为硬伤。' : ''}人物的认知、关系、风险或行动方向发生实质变化，也可作为推进证据。resolvedPromises 只填写已兑现承诺的原 ID 和原句。
 ${chapterPlan ? `
@@ -691,7 +738,21 @@ ${chapterPlan ? `
     const sourceReview = reviewOriginalRequirements(effective.sources, requirements, reported)
     requirements = sourceReview.requirements
     evalResult.requirementFindings = verifyRequirementFindings(requirements, sourceReview.findings, rawText,
-      reviewFactRequirements ? { ...reviewSources, serialFacts: [...(reviewSources.serialFacts ?? []), ...factQuotes] } : undefined)
+      reviewFactRequirements ? requirement => {
+        const ids = referenceIdsForRequirement(requirement)
+        if (!ids.length) return { ...reviewSources, serialFacts: [
+          ...(reviewSources.serialFacts ?? []), ...factQuotes,
+          ...focusedReferences.flatMap(item => item.verified && item.quote ? [item.quote] : []),
+        ] }
+        const entries = ids.map(id => focusedById.get(id))
+        const verified = entries.filter(item => item?.verified)
+        return {
+          selected: true,
+          unavailable: entries.some(item => !item?.verified),
+          serialFacts: verified.flatMap(item => item?.quote ?? []),
+          lore: verified.flatMap(item => item?.kind === 'lore' ? [item.value] : []),
+        }
+      } : undefined)
     evalResult.requirementConflict = sourceReview.conflict
     const softRevision = isChapterRevision && !requirements.some(item => item.source.key === parsed.data.revisionId)
     if (parsed.data.revisionId && manualRevisionInstruction) {

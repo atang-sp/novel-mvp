@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto'
 import type { getSupabaseAdmin } from '@/lib/supabase-admin'
 import { promptSnapshotUnavailable, type PromptSnapshotMode, type PromptVariant } from '@/lib/generation-prompt'
 
+import type { GenerationWritingContext } from '@/lib/generation-writing-context'
+
 export async function recordGenerationPrompt(admin: ReturnType<typeof getSupabaseAdmin>, snapshot: {
   requestId: string
   storyId: string
@@ -18,6 +20,7 @@ export async function recordGenerationPrompt(admin: ReturnType<typeof getSupabas
   scopeStart?: number
   stageOffset?: number
   supplementalInstruction?: string
+  writingContext?: GenerationWritingContext
   historyIncomplete: boolean
   system: string
   prompt: string
@@ -44,6 +47,7 @@ export async function recordGenerationPrompt(admin: ReturnType<typeof getSupabas
         system_prompt: snapshot.system,
         system_version: createHash('sha256').update(snapshot.system).digest('hex'),
         generation_prompt: snapshot.prompt,
+        writing_context: snapshot.writingContext ?? null,
       },
       p_previous_request_id: snapshot.previousRequestId ?? null,
     })

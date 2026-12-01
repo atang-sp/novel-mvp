@@ -357,6 +357,13 @@
     "loadError": "公开章节读取失败，请稍后重试。"
   },
   "ChapterPrompts": {
+    "usedReferences": "本轮引用的关键设定",
+    "pickReferences": "为下次生成补选设定（已选 {count} 项）",
+    "searchReferences": "查找物件、角色或事实",
+    "noReferences": "未找到设定",
+    "loreSource": "设定卡",
+    "referenceUnverified": "来源待核实",
+    "removeReference": "移除 {name}",
     "title": "生成提示词",
     "chapter": "章节",
     "close": "关闭",

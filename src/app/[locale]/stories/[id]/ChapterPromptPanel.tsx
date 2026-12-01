@@ -6,6 +6,7 @@ import { FileText } from 'lucide-react'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
 import { fetchChapterDirectory } from '@/lib/chapter-client'
+import type { WritingReference } from '@/lib/generation-writing-context'
 import type { ChapterListing } from '@/lib/chapter-pages'
 import { legacyPromptInstruction, promptSnapshotMissing, type ChapterPromptHistory, type PromptDetail, type PromptSummary } from '@/lib/generation-prompt'
 
@@ -146,10 +147,86 @@ function PromptHistory({ endpoint, draftBody, draftInstruction }: PromptEndpoint
           <h3 className="font-semibold">{t('supplementalInstruction')}</h3>
           <PromptText>{request.supplemental_instruction || t('noInstruction')}</PromptText>
         </section>
+        {request.references?.length ? <section>
+          <h3 className="font-semibold">{t('usedReferences')}</h3>
+          <ReferenceList references={request.references} />
+        </section> : null}
         <RequestDetails key={request.request_id} endpoint={endpoint} draftBody={draftBody} request={request} />
       </> : <p role="status">{t(history.requestPositions ? 'snapshotMissing' : 'notRecorded')}</p>}
     </div>
   )
+}
+
+function ReferenceList({ references }: { references: WritingReference[] }) {
+  const t = useTranslations('ChapterPrompts')
+  const reader = useTranslations('Reader')
+  return <ul className="mt-2 space-y-2 text-sm">
+    {references.map(item => <li key={item.id}>
+      <span className="font-medium">{item.label}</span>
+      {' · '}{item.chapter ? reader('chapterOption', { sequence: item.chapter }) : t('loreSource')}
+      <PromptText>{item.verified ? item.value : t('referenceUnverified')}</PromptText>
+    </li>)}
+  </ul>
+}
+
+type ReferencePickerProps = {
+  sequence: number
+  selected: readonly WritingReference[]
+  onSelect: (items: WritingReference[]) => void
+  disabled: boolean
+}
+
+function ReferencePicker({ storyId, sequence, selected, onSelect, disabled }: ReferencePickerProps & { storyId: string }) {
+  const t = useTranslations('ChapterPrompts')
+  const reader = useTranslations('Reader')
+  const [open, setOpen] = useState(false)
+  const [query, setQuery] = useState('')
+  const [options, setOptions] = useState<LoadState<WritingReference[]>>('loading')
+  useEffect(() => {
+    if (!open) return
+    const controller = new AbortController()
+    const timer = window.setTimeout(() => {
+      void fetchPrompts(`/api/stories/${storyId}/draft/prompts`, JSON.stringify({ referenceQuery: query, sequence }), controller.signal)
+        .then(async response => {
+          if (!response.ok) throw new Error()
+          const result = await response.json() as { references: WritingReference[] }
+          if (!controller.signal.aborted) setOptions(result.references)
+        }).catch(() => { if (!controller.signal.aborted) setOptions('failed') })
+    }, 180)
+    return () => { window.clearTimeout(timer); controller.abort() }
+  }, [open, query, sequence, storyId])
+
+  return <details className="rounded-md border border-current/20 p-3" onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary className="cursor-pointer font-medium">{t('pickReferences', { count: selected.length })}</summary>
+    {open && <div className="mt-2 space-y-2">
+      {selected.length > 0 && <ul className="flex flex-wrap gap-2">
+        {selected.map(item => <li key={item.id}>
+          <Button size="sm" variant="outline" disabled={disabled} aria-label={t('removeReference', { name: item.label })}
+            onClick={() => onSelect(selected.filter(entry => entry.id !== item.id))}>{item.label} ×</Button>
+        </li>)}
+      </ul>}
+      <input type="search" value={query} maxLength={200} placeholder={t('searchReferences')} aria-label={t('searchReferences')}
+        className="w-full rounded-md border border-current/30 bg-transparent px-2 py-2"
+        onChange={event => { setQuery(event.target.value); setOptions('loading') }} />
+      {options === 'failed' ? <p role="alert">{t('loadFailed')}</p> : options === 'loading' ? <p role="status">{t('loading')}</p>
+        : options.length === 0 ? <p role="status">{t('noReferences')}</p>
+        : <ul className="max-h-56 space-y-2 overflow-y-auto overscroll-contain">
+          {options.map(item => {
+            const chosen = selected.some(entry => entry.id === item.id)
+            return <li key={item.id}>
+              <label className="flex items-start gap-2 text-sm">
+                <input type="checkbox" className="mt-1" checked={chosen} disabled={disabled || (!chosen && selected.length >= 8)}
+                  onChange={() => onSelect(chosen ? selected.filter(entry => entry.id !== item.id) : [...selected, item])} />
+                <span><span className="font-medium">{item.label}</span>
+                  {' · '}{item.chapter ? reader('chapterOption', { sequence: item.chapter }) : t('loreSource')}
+                  <span className="block opacity-80">{item.value}</span>
+                </span>
+              </label>
+            </li>
+          })}
+        </ul>}
+    </div>}
+  </details>
 }
 
 type ChapterPromptBrowserProps = {
@@ -243,7 +320,9 @@ function ChapterPromptBrowser({ storyId, chapters, selectedChapterId, chapterCou
   )
 }
 
-export default function ChapterPromptPanel({ theme, ...props }: ChapterPromptBrowserProps & { theme: 'paper' | 'night' | 'eye' }) {
+export default function ChapterPromptPanel({ theme, referencePicker, ...props }: ChapterPromptBrowserProps & {
+  theme: 'paper' | 'night' | 'eye'; referencePicker?: ReferencePickerProps
+}) {
   const t = useTranslations('ChapterPrompts')
   const [open, setOpen] = useState(false)
   const colors = theme === 'night' ? 'bg-[#181615] text-stone-200 ring-stone-700 [color-scheme:dark]'
@@ -259,7 +338,10 @@ export default function ChapterPromptPanel({ theme, ...props }: ChapterPromptBro
           <DialogTitle>{t('title')}</DialogTitle>
           <DialogClose className={buttonVariants({ variant: 'ghost', size: 'sm' })}>{t('close')}</DialogClose>
         </div>
-        {open && <ChapterPromptBrowser {...props} />}
+        {open && <div className="space-y-4">
+          {referencePicker && <ReferencePicker storyId={props.storyId} {...referencePicker} />}
+          <ChapterPromptBrowser {...props} />
+        </div>}
       </DialogContent>
     </Dialog>
   )

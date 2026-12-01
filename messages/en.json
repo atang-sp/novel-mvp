@@ -357,6 +357,13 @@
     "loadError": "Could not load the public chapters. Please try again later."
   },
   "ChapterPrompts": {
+    "usedReferences": "Story facts used in this request",
+    "pickReferences": "Add facts to the next request ({count} selected)",
+    "searchReferences": "Search items, characters or facts",
+    "noReferences": "No matching facts",
+    "loreSource": "Lore card",
+    "referenceUnverified": "Source unverified",
+    "removeReference": "Remove {name}",
     "chapter": "Chapter",
     "title": "Generation prompts",
     "close": "Close",
