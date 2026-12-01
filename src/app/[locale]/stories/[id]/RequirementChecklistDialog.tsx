@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import type { RequirementChecklist, RequirementConfirmation } from '@/lib/author-requirements'
 
-type Selection = RequirementConfirmation['items'][number] & { checked: boolean; required: boolean }
+type Selection = RequirementConfirmation['items'][number] & { checked: boolean }
 
 export default function RequirementChecklistDialog({ checklist, previous, onFinish }: {
   checklist: RequirementChecklist
@@ -21,14 +21,8 @@ export default function RequirementChecklistDialog({ checklist, previous, onFini
     element?.showModal()
     return () => element?.close()
   }, [])
-  const [selections, setSelections] = useState<Selection[]>(() => checklist.sources.flatMap(source => {
-    const selected = new Set(previous?.items.filter(item => item.sourceKey === source.key).map(item => item.quote))
-    const suggestions = source.suggestions.map(item => ({
-      ...item, sourceKey: source.key, checked: item.required || !previous || selected.has(item.quote),
-    }))
-    return [...suggestions, ...[...selected].filter(quote => !suggestions.some(item => item.quote === quote))
-      .map(quote => ({ sourceKey: source.key, quote, checked: true, required: false }))]
-  }))
+  const [selections, setSelections] = useState<Selection[]>(() =>
+    (previous?.items ?? []).map(item => ({ ...item, checked: true })))
   const [unaddedQuotes, setUnaddedQuotes] = useState<Record<string, string>>({})
   const items = selections.filter(item => item.checked).map(({ sourceKey, quote }) => ({ sourceKey, quote }))
 
@@ -44,7 +38,7 @@ export default function RequirementChecklistDialog({ checklist, previous, onFini
             <p className="mt-2 max-h-40 overflow-y-auto whitespace-pre-wrap break-words text-sm text-muted-foreground">{source.text}</p>
           </details>
           {selections.filter(item => item.sourceKey === source.key).map(item => <label key={item.quote} className="flex items-start gap-2 text-sm">
-            <input type="checkbox" className="mt-1" checked={item.checked} disabled={item.required} onChange={event => {
+            <input type="checkbox" className="mt-1" checked={item.checked} onChange={event => {
               const checked = event.target.checked
               setSelections(current => current.map(selection => selection.sourceKey === source.key && selection.quote === item.quote
                 ? { ...selection, checked } : selection))
@@ -62,7 +56,7 @@ export default function RequirementChecklistDialog({ checklist, previous, onFini
             }
             setSelections(current => current.some(item => item.sourceKey === source.key && item.quote === quote)
               ? current.map(item => item.sourceKey === source.key && item.quote === quote ? { ...item, checked: true } : item)
-              : [...current, { sourceKey: source.key, quote, checked: true, required: false }])
+              : [...current, { sourceKey: source.key, quote, checked: true }])
             setUnaddedQuotes(current => ({ ...current, [source.key]: '' }))
           }}>
             <label htmlFor={`requirement-quote-${index}`} className="text-xs font-medium">{t('missingQuote')}</label>
@@ -78,9 +72,10 @@ export default function RequirementChecklistDialog({ checklist, previous, onFini
       </div>
       <div className="flex flex-wrap justify-end gap-2 border-t pt-3">
         <Button type="button" variant="outline" onClick={() => onFinish()}>{reader('cancel')}</Button>
-        <Button type="button" disabled={Object.values(unaddedQuotes).some(quote => quote.trim())}
+        <Button type="button" disabled={Object.values(unaddedQuotes).some(quote => quote.trim()) ||
+          items.length === 0 && !previous?.items.length}
           onClick={() => onFinish({ version: checklist.version, items })}>
-          {items.length ? t('confirm') : t('confirmEmpty')}
+          {t('confirm')}
         </Button>
       </div>
   </dialog>

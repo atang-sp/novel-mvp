@@ -47,7 +47,7 @@ async function evaluate(modelResult, content = chapter, locale = 'zh', options =
         }
       }
       if (options.error) throw options.error
-      return { text: Promise.resolve(options.raw ?? JSON.stringify(modelResult)), usage: Promise.resolve({}), finishReason: Promise.resolve(options.finishReason || 'stop') }
+      return { text: Promise.resolve(options.raw ?? JSON.stringify({ unlistedRequirements: [], ...modelResult })), usage: Promise.resolve({}), finishReason: Promise.resolve(options.finishReason || 'stop') }
     } },
     '@/utils/supabase/server': { createClient: async () => ({ auth: { getUser: async () => ({ data: { user: { id: 'owner' } } }) }, from }) },
     '@/lib/ai-provider': { getAiModel: async () => ({ model: {} }) },
@@ -57,15 +57,13 @@ async function evaluate(modelResult, content = chapter, locale = 'zh', options =
     '@/lib/paragraph-summary': { hasEarlierParagraph: async () => false },
     '@/lib/ai-request-guard': { acquireAiRequestGuard: async () => ({ ok: true, release: async () => { released++ } }) },
   })
-  const request = async confirmation => (await route.POST(new Request('http://localhost/api/evaluate', {
-    method: 'POST', body: JSON.stringify({ text: content, locale, requirementConfirmation: confirmation,
+  const request = async () => (await route.POST(new Request('http://localhost/api/evaluate', {
+    method: 'POST', body: JSON.stringify({ text: content, locale,
       ...(options.storyContext ? {storyId: '11111111-1111-4111-8111-111111111111', sequence: 1, draftId} : {}) }),
   }))).json()
   const result = await request()
   assert.equal(released, 1)
-  if (!result.requirementChecklist) return result
-  const { version, sources } = result.requirementChecklist
-  return request({ version, items: sources.flatMap(source => source.suggestions.map(({ quote }) => ({ sourceKey: source.key, quote }))) })
+  return result
 }
 
 test('body wording alone does not cause a fixed deduction', async () => {
@@ -385,7 +383,7 @@ function contextualReview({ replacement = false, issueReceipt = true, blocking =
         paragraphComments: blocking ? [{ paragraph: 1, quote: '我核对了原始凭证', issue: '尚未核验来源', suggestion: '核验来源', severity: 'blocking',
           basis: { kind: 'requirement', source: 'premise', quote: '必须确认凭证来源' } }] : [],
         requestAdherence: { followed: true, detail: '符合设定。' },
-        requirementFindings,
+        requirementFindings, unlistedRequirements: [],
         ...(typeof modelReview === 'function' ? modelReview({ requirementFindings, prompt }) : modelReview),
       }), finishReason: 'stop' }
     } },
@@ -396,13 +394,7 @@ function contextualReview({ replacement = false, issueReceipt = true, blocking =
     '@/lib/ai-request-guard': { acquireAiRequestGuard: async () => ({ ok: true, release: async () => {} }) },
   })
   const request = async overrides => (await POST(new Request('http://localhost/api/evaluate', { method: 'POST', body: JSON.stringify({ storyId, sequence, purpose, text, revisionSuggestion, ...(replacement ? { replacementSegmentId: segmentId } : { draftId }), ...requestInput, ...overrides }) }))).json()
-  return { run: async (overrides, confirm = true) => {
-    const result = await request(overrides)
-    const checklist = result.requirementChecklist
-    return confirm && checklist ? request({ ...overrides, requirementConfirmation: {
-      version: checklist.version, items: checklist.sources.flatMap(source => source.suggestions.map(({ quote }) => ({ sourceKey: source.key, quote }))),
-    } }) : result
-  },
+  return { run: request,
     get prompt() { return prompt }, get system() { return system }, get receipt() { return receipt } }
 }
 
@@ -772,41 +764,53 @@ test('only drafts without the prohibited closing line receive a passing receipt'
   }
 })
 
-test('empty extraction is pending until the author adds the missed direction or confirms no hard requirements', async () => {
+test('save reviews the original directions when automatic extraction misses a requirement', async () => {
   const direction = '请在最后一幕交代为何退信。'
-  const proof = '信封上标着查无此人，她只能将信退回。'
   const fixture = contextualReview({ premise: '', requestInput: { purpose: 'save', instruction: direction }, requirements: [],
-    modelReview: ({ prompt }) => {
-      if (!prompt.includes(proof)) return {}
-      const [item] = JSON.parse(/\[逐条核查清单\]\n([^\n]*)/.exec(prompt)[1])
-      return { requirementFindings: [{ id: item.id, status: 'met', evidence: proof, detail: '写明信件因收件人无法找到而退回。' }] }
-    },
+    modelReview: { unlistedRequirements: [{ sourceKey: 'chapter', quote: direction, status: 'unmet',
+      evidence: '我核对了原始凭证', detail: '没有交代退信原因。' }] },
   })
-  const pending = await fixture.run({}, false)
+  const result = await fixture.run()
+  assert.equal(result.requirementChecklist, undefined)
+  assert.deepEqual(result.requirementFindings.map(item => [item.quote, item.status]), [[direction, 'unmet']])
+  assert.equal(result.saveReviewReady, undefined)
   assert.equal(fixture.receipt, null)
-  assert.equal(fixture.prompt, '')
-  assert.equal(pending.saveReviewReady, undefined)
-  assert.equal(pending.requirementStatus, 'pending')
-  assert.equal(pending.requirementChecklist.sources[0].text, direction)
-  assert.deepEqual(pending.requirementChecklist.sources[0].suggestions, [])
-  const requirementConfirmation = { version: pending.requirementChecklist.version, items: [
-    { sourceKey: 'chapter', quote: direction },
-  ] }
-  const result = await fixture.run({ requirementConfirmation }, false)
-  assert.deepEqual(result.requirementFindings.map(item => [item.quote, item.status]), [[direction, 'unverified']])
-  assert.equal(fixture.receipt, null)
-  const corrected = await fixture.run({ text: `${chapter}${proof}`, requirementConfirmation }, false)
-  assert.equal(corrected.saveReviewReady, true)
-  assert.equal(fixture.receipt?.p_decision, 'passed')
+})
 
+test('a soft instruction is reviewed and can pass without a manual confirmation', async () => {
   const soft = contextualReview({ premise: '', requestInput: { purpose: 'save', instruction: '语气可以自然些。' } })
-  const empty = await soft.run({}, false)
-  assert.equal(soft.receipt, null)
-  const confirmed = await soft.run({ requirementConfirmation: { version: empty.requirementChecklist.version, items: [] } }, false)
-  assert.equal(confirmed.saveReviewReady, true)
-  assert.equal(confirmed.requirementStatus, 'confirmed-empty')
-  assert.deepEqual(confirmed.requirementFindings, [])
+  const reviewed = await soft.run()
+  assert.equal(reviewed.reviewStatus, 'complete')
+  assert.deepEqual(reviewed.requirementFindings, [])
+  assert.equal(reviewed.saveReviewReady, true)
   assert.equal(soft.receipt?.p_decision, 'passed')
+})
+
+test('save requires verified coverage of source text and rejects invented requirements', async () => {
+  for (const output of [undefined, [{ sourceKey: 'chapter', quote: '原文没有这句', status: 'met',
+    evidence: chapter, detail: '已经落实。' }]]) {
+    const fixture = contextualReview({ premise: '', requestInput: { purpose: 'save', instruction: '语气可以自然些。' },
+      modelReview: { unlistedRequirements: output } })
+    const result = await fixture.run()
+    assert.equal(result.errorCode, 'REQUIREMENTS_UNVERIFIED')
+    assert.equal(result.reviewStatus, 'incomplete')
+    assert.equal(result.saveReviewReady, undefined)
+    assert.equal(fixture.receipt, null)
+  }
+})
+
+test('an unresolved conflict quotes both original directions and holds the receipt', async () => {
+  const first = '请让林晚当场拆开信。'
+  const second = '请把拆信的场景留到下一章。'
+  const question = '林晚是这章拆信，还是下一章再拆？'
+  const fixture = contextualReview({ premise: '', requestInput: { purpose: 'save', instruction: first + second },
+    modelReview: { requirementConflict: { first: { sourceKey: 'chapter', quote: first },
+      second: { sourceKey: 'chapter', quote: second }, question } } })
+  const result = await fixture.run()
+  assert.deepEqual(result.requirementConflict, { quotes: [first, second], question })
+  assert.equal(result.retryable, false)
+  assert.equal(result.saveReviewReady, undefined)
+  assert.equal(fixture.receipt, null)
 })
 
 test('an explicit choice of one closing line accepts either alternative in the required position', async () => {
@@ -859,31 +863,34 @@ test('a closing restriction split across lines keeps its condition or exception'
   }
 })
 
-test('an unrelated conditional sentence does not expand the author-selected requirement', async () => {
+test('an author supplement uses the exact source quote without expanding an unrelated condition', async () => {
   const direction = '请在最后一幕交代为何退信。'
   const instruction = `她想，如果下雨就带伞。\n${direction}\n风格尽量轻快。`
   const fixture = contextualReview({ premise: '', requestInput: { purpose: 'save', instruction }, requirements: [] })
-  const pending = await fixture.run({}, false)
-  assert.deepEqual(pending.requirementChecklist.sources[0].suggestions, [])
-  const result = await fixture.run({ requirementConfirmation: { version: pending.requirementChecklist.version,
-    items: [{ sourceKey: 'chapter', quote: direction }],
-  } }, false)
-  assert.deepEqual(result.requirementFindings.map(item => item.quote), [direction])
-  assert.equal(fixture.receipt, null)
+  const initial = await fixture.run()
+  const version = initial.requirementSources.version
+  const result = await fixture.run({ requirementConfirmation: { version, items: [{ sourceKey: 'chapter', quote: direction }] } })
+  assert.deepEqual(result.requirementFindings.map(item => [item.quote, item.status]), [[direction, 'unverified']])
+  assert.equal(result.saveReviewReady, undefined)
+  assert.equal(fixture.receipt?.p_decision, 'passed', 'only the initial review issued a receipt')
+  const invalid = await fixture.run({ requirementConfirmation: { version, items: [{ sourceKey: 'chapter', quote: '不在原文中' }] } })
+  assert.equal(invalid.error, 'INVALID_REQUIREMENT_CONFIRMATION')
 })
 
-test('changing the author direction invalidates an empty confirmation and locked format rules must remain', async () => {
-  const fixture = contextualReview({ premise: '', requestInput: { purpose: 'save', instruction: '语气可以自然些。' } })
-  const first = await fixture.run({}, false)
-  const requirementConfirmation = { version: first.requirementChecklist.version, items: [] }
+test('empty or stale supplements cannot remove a programmatic requirement', async () => {
   const instruction = '不要以『全剧终。』结尾'
-  const changed = await fixture.run({ instruction, requirementConfirmation }, false)
-  assert.equal(changed.requirementStatus, 'pending')
-  assert.notEqual(changed.requirementChecklist.version, requirementConfirmation.version)
-  assert.deepEqual(changed.requirementChecklist.sources[0].suggestions, [{ quote: instruction, required: true }])
-  const empty = await fixture.run({ instruction, requirementConfirmation: { version: changed.requirementChecklist.version, items: [] } }, false)
-  assert.equal(empty.error, 'INVALID_REQUIREMENT_CONFIRMATION')
-  assert.equal(fixture.receipt, null)
+  const fixture = contextualReview({ premise: '', text: `${chapter}全剧终。`,
+    requestInput: { purpose: 'save', instruction: '语气可以自然些。' } })
+  const first = await fixture.run()
+  const priorReceipt = fixture.receipt
+  const stale = await fixture.run({ instruction, requirementConfirmation: { version: first.requirementSources.version, items: [] } })
+  assert.notEqual(stale.requirementSources.version, first.requirementSources.version)
+  const empty = await fixture.run({ instruction, requirementConfirmation: { version: stale.requirementSources.version, items: [] } })
+  for (const result of [stale, empty]) {
+    assert.equal(result.saveReviewReady, undefined)
+    assert.deepEqual(result.requirementFindings.map(item => [item.quote, item.status]), [[instruction, 'unmet']])
+  }
+  assert.equal(fixture.receipt, priorReceipt)
 })
 
 test('one character and generic praise cannot receive a verified high score', async () => {

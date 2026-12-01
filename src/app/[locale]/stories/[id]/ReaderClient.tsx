@@ -57,6 +57,7 @@ type SplitPreview = {
   input: ChapterSplitInput
   partition: NonNullable<ReturnType<typeof partitionChapter>>
   feedback?: string
+  issues?: string[]
   confirmUnreviewed?: boolean
 }
 type GachaReservation = { batchId: string; requests: Record<'psychology' | 'action' | 'plot', string> }
@@ -90,10 +91,7 @@ const incompleteReview = (message: string): EvalResult => ({ base_score: 100, ev
 
 type ChapterReviewResponse = { result: EvalResult } | { error: string; reviewPreferencesVersion?: number }
 
-async function requestChapterReview(body: string, isCurrent: () => boolean, signal: AbortSignal | undefined,
-  previous: RequirementConfirmation | undefined, confirm: (checklist: RequirementChecklist) => Promise<RequirementConfirmation | undefined>): Promise<ChapterReviewResponse | null> {
-  let confirmation = previous
-  let prompted = false
+async function requestChapterReview(body: string, isCurrent: () => boolean, signal?: AbortSignal): Promise<ChapterReviewResponse | null> {
   let retried = false
   for (;;) {
     const timeout = AbortSignal.timeout(250000)
@@ -102,21 +100,13 @@ async function requestChapterReview(body: string, isCurrent: () => boolean, sign
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
-        body: confirmation ? JSON.stringify({ ...JSON.parse(body), requirementConfirmation: confirmation }) : body,
+        body,
       })
       if (!response.ok) {
         const data = await response.json().catch(() => null) as { error?: string; reviewPreferencesVersion?: number } | null
         return { error: data?.error || String(response.status), reviewPreferencesVersion: data?.reviewPreferencesVersion }
       }
-      const result = await response.json() as EvalResult & { requirementChecklist?: RequirementChecklist }
-      if (result.requirementChecklist) {
-        if (!isCurrent()) return null
-        if (prompted) return { error: 'SOURCE_CHANGED' }
-        prompted = true
-        confirmation = await confirm(result.requirementChecklist)
-        if (!confirmation || !isCurrent()) return null
-        continue
-      }
+      const result = await response.json() as EvalResult
       const serverAlreadyRetried = ['REVIEW_TIMEOUT', 'REVIEW_THROTTLED', 'REVIEW_INVALID_JSON', 'REVIEW_INVALID_EVIDENCE'].includes(result.errorCode || '')
       if (result.reviewStatus === 'incomplete' && result.retryable === true && !serverAlreadyRetried && !retried && isCurrent()) {
         retried = true
@@ -196,6 +186,11 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const [choosingSplit, setChoosingSplit] = useState(false)
   const [draftReady, setDraftReady] = useState(false)
   const [editingDraft, setEditingDraft] = useState(false)
+  const openDraftEditor = () => {
+    setIsCriticOpen(false)
+    setEditingDraft(true)
+    window.requestAnimationFrame(() => document.getElementById('draft-editor')?.focus())
+  }
   const [isGenerating, setIsGenerating] = useState(false)
   const [currentStage, setCurrentStage] = useState<1 | 2 | 3 | null>(null)
   const [editSelection, setEditSelection] = useState<EditSelection | null>(null)
@@ -329,44 +324,8 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const evaluationRequestId = useRef(0)
   const [requirementChecklist, setRequirementChecklist] = useState<{ checklist: RequirementChecklist; previous?: RequirementConfirmation } | null>(null)
   const [scopeToLocate, setScopeToLocate] = useState<{ target: DraftPatchSource; key: string; kind: 'continuation' | 'revision'; quote: string } | null>(null)
-  const resolveRequirementChecklist = useRef<((confirmation?: RequirementConfirmation) => void) | null>(null)
-  const requirementConfirmations = useRef(new Map<string, RequirementConfirmation>())
-  const finishRequirementChecklist = useCallback((confirmation?: RequirementConfirmation) => {
-    const resolve = resolveRequirementChecklist.current
-    if (!resolve) return
-    resolveRequirementChecklist.current = null
-    setRequirementChecklist(null)
-    resolve(confirmation)
-  }, [])
-  useEffect(() => () => {
-    evaluationRequestId.current++
-    resolveRequirementChecklist.current?.()
-    resolveRequirementChecklist.current = null
-  }, [])
-  const requestConfirmedReview = useCallback(async (body: string, chapterId: string | null,
-    isCurrent: () => boolean, signal?: AbortSignal, reopenChecklist = false) => {
-    const previous = chapterId ? requirementConfirmations.current.get(chapterId) : undefined
-    const response = await requestChapterReview(body, isCurrent, signal, reopenChecklist ? undefined : previous, async checklist => {
-      if (signal?.aborted || !isCurrent()) return
-      finishRequirementChecklist()
-      let ownResolve: typeof resolveRequirementChecklist.current
-      const cancel = () => { if (ownResolve === resolveRequirementChecklist.current) finishRequirementChecklist() }
-      try {
-        const confirmation = await new Promise<RequirementConfirmation | undefined>(resolve => {
-          ownResolve = resolve
-          resolveRequirementChecklist.current = resolve
-          signal?.addEventListener('abort', cancel, { once: true })
-          setRequirementChecklist({ checklist, previous: previous?.version === checklist.version ? previous : undefined })
-        })
-        if (confirmation && chapterId && isCurrent() && !signal?.aborted) requirementConfirmations.current.set(chapterId, confirmation)
-        return confirmation
-      } finally { signal?.removeEventListener('abort', cancel) }
-    })
-    if (chapterId && response && 'error' in response && response.error === 'INVALID_REQUIREMENT_CONFIRMATION') {
-      requirementConfirmations.current.delete(chapterId)
-    }
-    return response
-  }, [finishRequirementChecklist])
+  const requirementSupplements = useRef(new Map<string, RequirementConfirmation>())
+  useEffect(() => () => { evaluationRequestId.current++ }, [])
   const evaluationQueue = useRef({ tail: Promise.resolve<unknown>(null), pending: new Map<string, PendingChapterReview>() })
   const reviewAndSaveInFlight = useRef(false)
   const generating = useRef(false)
@@ -498,7 +457,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
 
   const invalidateDraftReview = useCallback(() => {
     evaluationRequestId.current++
-    finishRequirementChecklist()
+    setRequirementChecklist(null)
     saveReviewedVersion.current = null
     setIsEvaluating(false)
     setEvalResult(null)
@@ -506,7 +465,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     setEvaluatedSourceId(null)
     setSaveRequiresReview(true)
     try { localStorage.removeItem(`novel_eval_${storyId}`) } catch {}
-  }, [finishRequirementChecklist, storyId])
+  }, [storyId])
 
   const syncReviewPreferencesVersion = useCallback((version: number | undefined) => {
     if (version === undefined || !Number.isSafeInteger(version) || version <= reviewPreferencesVersionRef.current) return false
@@ -811,7 +770,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
 
   const selectChapter = useCallback((chapter: Segment) => {
     evaluationRequestId.current += 1
-    finishRequirementChecklist()
+    setRequirementChecklist(null)
     refinementController.current?.abort()
     setIsEvaluating(false)
     setSelectedId(chapter.id)
@@ -822,7 +781,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     url.searchParams.set('chapter', String(chapter.sequence))
     url.searchParams.delete('init')
     window.history.replaceState(null, '', url)
-  }, [finishRequirementChecklist])
+  }, [])
 
   const openChapter = useCallback(async (sequence: number) => {
     if (!Number.isSafeInteger(sequence) || sequence < 1 || sequence > latestSequence) return
@@ -1032,7 +991,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     return true
   }, [installDraft, storyId, storageKey, selectChapter, fetchSuggestions, isPublic, latestSequence, t, updateLiveDraft])
 
-  const runEvaluation = useCallback(async (text: string, saved?: { id: string; sequence: number }, draftTarget?: Pick<Draft, 'id' | 'sequence' | 'content' | 'prompt' | 'prompt_request_ids' | 'instruction_state'>, signal?: AbortSignal, purpose: EvaluationPurpose = 'critique', publish = true, reopenChecklist = false): Promise<EvalResult | null> => {
+  const runEvaluation = useCallback(async (text: string, saved?: { id: string; sequence: number }, draftTarget?: Pick<Draft, 'id' | 'sequence' | 'content' | 'prompt' | 'prompt_request_ids' | 'instruction_state'>, signal?: AbortSignal, purpose: EvaluationPurpose = 'critique', publish = true): Promise<EvalResult | null> => {
     const requestId = publish ? ++evaluationRequestId.current : evaluationRequestId.current
     const sourceId = saved?.id || draftTarget?.id || draft?.id || null
     const sequence = saved?.sequence || draftTarget?.sequence || draft?.sequence || latestSequence + 1
@@ -1047,7 +1006,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     if (text.trim().length < 10) {
       if (publish) {
         setIsEvaluating(false)
-        setEvalResult(incompleteReview(t('incompleteReview')))
+        setEvalResult({ ...incompleteReview(t('draftTooShortForReview')), errorCode: 'DRAFT_TOO_SHORT' })
         setEvaluatedContent(evaluatedText)
         setEvaluatedSourceId(sourceId)
         setIsCriticOpen(true)
@@ -1056,15 +1015,14 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     }
     if (publish) {
       setIsEvaluating(true)
-      if (!reopenChecklist) {
-        setEvalResult(null)
-        setEvaluatedContent(null)
-        setEvaluatedSourceId(null)
-      }
+      setEvalResult(null)
+      setEvaluatedContent(null)
+      setEvaluatedSourceId(null)
       setIsCriticOpen(true)
     }
     const target = draftTarget ?? liveDraft.current
-    const body = JSON.stringify({ text, storyId, locale, sequence, purpose,
+    const supplement = sourceId ? requirementSupplements.current.get(sourceId) : undefined
+    const body = JSON.stringify({ text, storyId, locale, sequence, purpose, requirementConfirmation: supplement,
       ...(saved ? { replacementSegmentId: saved.id } : target ? {
         draftId: target.id, chapterInstruction: target.prompt,
         instruction: target.instruction_state?.chapterGoalCleared ? undefined : target.prompt,
@@ -1084,7 +1042,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
           const isCurrent = () => queued.requestId === evaluationRequestId.current && !signal?.aborted && (!followsLiveDraft || (
             draftVersion.current === currentSource.version && liveDraft.current?.id === sourceId))
           if (!isCurrent()) return null
-          return requestConfirmedReview(body, sourceId, isCurrent, signal, reopenChecklist)
+          return requestChapterReview(body, isCurrent, signal)
         }).finally(() => {
           if (queue.pending.get(body) === queued) queue.pending.delete(body)
         }),
@@ -1099,18 +1057,25 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       let result: EvalResult
       if ('result' in response) {
         result = response.result
+        if (sourceId && supplement && result.requirementSources?.version &&
+          result.requirementSources.version !== supplement.version && requirementSupplements.current.get(sourceId) === supplement) {
+          requirementSupplements.current.delete(sourceId)
+        }
       } else {
         const code = response.error
+        if (code === 'INVALID_REQUIREMENT_CONFIRMATION' && sourceId &&
+          requirementSupplements.current.get(sourceId) === supplement) requirementSupplements.current.delete(sourceId)
         const message = code === 'AI_CONCURRENCY_LIMITED' ? t('evaluateConcurrent')
           : code === 'RATE_LIMITED' || code === '429' ? t('evaluateRateLimited')
           : code === 'REVIEW_TIMEOUT' ? t('evaluateTimeout')
           : code === '401' ? t('evaluateSessionExpired')
-          : code === 'SOURCE_CHANGED' || code === 'SEGMENT_NOT_FOUND' ? t('sourceChanged')
+          : code === 'SOURCE_CHANGED' || code === 'SEGMENT_NOT_FOUND' || code === 'INVALID_REQUIREMENT_CONFIRMATION' ? t('sourceChanged')
           : t('evaluateUnavailable')
         result = { ...incompleteReview(message), errorCode: code }
       }
       const preferencesVersion = 'result' in response ? result.reviewPreferencesVersion : response.reviewPreferencesVersion
-      if (syncReviewPreferencesVersion(preferencesVersion) || (preferencesVersion ?? 0) !== reviewPreferencesVersionRef.current) return null
+      if (syncReviewPreferencesVersion(preferencesVersion) ||
+        (preferencesVersion !== undefined && preferencesVersion !== reviewPreferencesVersionRef.current)) return null
       if (publish && result.saveReviewReady === true && followsLiveDraft) saveReviewedVersion.current = draftVersion.current
       if (publish) {
         setEvalResult(result)
@@ -1124,7 +1089,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     } finally {
       if (publish && requestId === evaluationRequestId.current) setIsEvaluating(false)
     }
-  }, [storyId, draft?.id, draft?.sequence, draft?.prompt, getDraftSource, latestSequence, locale, t, updateCriticHistory, syncReviewPreferencesVersion, requestConfirmedReview])
+  }, [storyId, draft?.id, draft?.sequence, draft?.prompt, getDraftSource, latestSequence, locale, t, updateCriticHistory, syncReviewPreferencesVersion])
 
   const handleRefine = useCallback(async () => {
     if (!draft || refinementController.current || isRefining || isEvaluating || isSaving || generating.current || rewriteBusy || reviewAndSaveInFlight.current || evalResult?.reviewStatus !== 'complete' || evalResult.rubricVersion !== CRITIC_RUBRIC_VERSION || evaluatedSourceId !== draft.id || evaluatedContent !== draftText) return
@@ -1321,7 +1286,12 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         return
       }
       if (!preview.confirmUnreviewed && (review?.reviewStatus !== 'complete' || review.needsRevision || review.saveReviewReady !== true)) {
-        setSplitPreview({ ...preview, feedback: review?.feedback || t('incompleteReview') })
+        setSplitPreview({ ...preview, feedback: review?.feedback || t('incompleteReview'), issues: review ? [
+          ...(review.requirementConflict ? [review.requirementConflict.question] : []),
+          ...(review.requirementFindings ?? []).filter(item => item.status !== 'met').map(item => `“${item.quote}” ${item.detail}`),
+          ...(review.continuityIssues ?? []).filter(issue => issue.blocking).map(issue => issue.detail),
+          ...(review.paragraphComments ?? []).filter(comment => comment.severity === 'blocking').map(comment => comment.suggestion),
+        ] : undefined })
         return
       }
       if (await persistDraft(finished, preview.confirmUnreviewed, preview.input)) {
@@ -1977,12 +1947,13 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       checkActive()
       if (automatic && baseline?.reviewStatus !== 'complete') throw new Error('REVIEW_INCOMPLETE')
       const quote = candidate.comment?.quote ?? normalizeProseNewlines(candidate.before).slice(0, 240)
-      const response = await requestConfirmedReview(JSON.stringify({ storyId, locale, sequence: target.sequence,
+      const response = await requestChapterReview(JSON.stringify({ storyId, locale, sequence: target.sequence,
+        requirementConfirmation: requirementSupplements.current.get(target.id),
         replacementSegmentId: target.id, text: content, revisionId: revision?.id,
         revisionSuggestion: { paragraph: target.number, quote, issue: tCritic('paragraphEdit'),
           suggestion: candidate.instruction.slice(0, 2000) || tCritic('restoreBest'),
           revisionInstruction: candidate.instruction || undefined },
-      }), target.id, () => epoch === evaluationRequestId.current && paragraphTargetIsCurrent(target), signal)
+      }), () => epoch === evaluationRequestId.current && paragraphTargetIsCurrent(target), signal)
       checkActive()
       if (!response) { setSuggestionStatus(''); return }
       if ('error' in response) throw new Error(response.error)
@@ -2350,12 +2321,13 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       const updated = replaceSourceSpan(selection.source, span, replacement)
       const isCurrent = () => !controller.signal.aborted && epoch === evaluationRequestId.current &&
         (selection.segmentId ? visibleRevision.current.id === selection.segmentId : isCurrentDraftSelection(selection))
-      const response = await requestConfirmedReview(JSON.stringify({ storyId, locale, sequence: chapter.sequence, text: updated,
+      const response = await requestChapterReview(JSON.stringify({ storyId, locale, sequence: chapter.sequence, text: updated,
+        requirementConfirmation: requirementSupplements.current.get(chapter.id),
         instruction, revisionId: preview.revisionId, restoreVersionId: preview.restoreVersionId,
         ...(selection.segmentId ? { replacementSegmentId: selection.segmentId } : { revisionOriginal: selection.source, ...draftInstructionContext(draft),
           instructionState: relocateInstructionState(draft?.instruction_state, selection.source, updated) }),
         revisionScope: 'chapter',
-      }), chapter.id, isCurrent, controller.signal)
+      }), isCurrent, controller.signal)
       if (!response || !isCurrent()) return
       if ('error' in response) throw new Error(t('reviewFailed'))
       const review = response.result
@@ -2701,7 +2673,13 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       {busy && !isSplitting && <ProgressStatus compact label={statusLabel} activeText={!!draftText && !isSaving}
         hint={isSaving ? t('savingCurrent') : draftText ? t('streamingHint') : t('connectingHint')} />}
       {selectedChapter?.review_status === 'skipped' && <p role="status" className="py-2 text-sm text-amber-700 dark:text-amber-300">{t('savedWithoutReview')}</p>}
-      {requirementChecklist && <RequirementChecklistDialog key={requirementChecklist.checklist.version} {...requirementChecklist} onFinish={finishRequirementChecklist} />}
+      {requirementChecklist && <RequirementChecklistDialog key={requirementChecklist.checklist.version} {...requirementChecklist} onFinish={supplement => {
+        setRequirementChecklist(null)
+        if (!supplement || !visibleSourceId) return
+        if (supplement.items.length) requirementSupplements.current.set(visibleSourceId, supplement)
+        else requirementSupplements.current.delete(visibleSourceId)
+        void runEvaluation(visibleText, selectedChapter, undefined, undefined, selectedChapter ? 'critique' : 'save')
+      }} />}
       {scopeToLocate && <InstructionScopeDialog content={scopeToLocate.target.content} quote={scopeToLocate.quote} onFinish={finishScopeLocation} />}
       {splitPreview && draft && <AlertDialog open onOpenChange={open => { if (!open) setSplitPreview(null) }}>
         <AlertDialogContent className="max-h-[90dvh] overflow-auto sm:max-w-2xl">
@@ -2716,10 +2694,15 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
             ))}
           </div>
           {splitPreview.feedback && <p role="alert" className="whitespace-pre-wrap text-sm text-rose-700 dark:text-rose-300">{splitPreview.feedback}</p>}
+          {!!splitPreview.issues?.length && <ul className="list-disc space-y-1 pl-5 text-sm">
+            {[...new Set(splitPreview.issues)].map(issue => <li key={issue}>{issue}</li>)}
+          </ul>}
           <AlertDialogFooter>
             <Button variant="outline" onClick={() => setSplitPreview(splitPreview.confirmUnreviewed ? { ...splitPreview, confirmUnreviewed: false } : null)}>{t('cancel')}</Button>
-            {splitPreview.feedback && !splitPreview.confirmUnreviewed && <Button variant="outline"
-              onClick={() => setSplitPreview({ ...splitPreview, confirmUnreviewed: true })}>{t('directSave')}</Button>}
+            {splitPreview.feedback && !splitPreview.confirmUnreviewed && <>
+              <Button variant="outline" onClick={() => { setSplitPreview(null); setChoosingSplit(false); openDraftEditor() }}>{t('editDraft')}</Button>
+              <Button variant="outline" onClick={() => setSplitPreview({ ...splitPreview, confirmUnreviewed: true })}>{t('directSave')}</Button>
+            </>}
             <Button variant={splitPreview.confirmUnreviewed ? 'destructive' : 'default'} disabled={busy || isEvaluating || isRefining || !!conflictDialog}
               onClick={() => void confirmSplit()}>{t(splitPreview.confirmUnreviewed ? 'confirmSaveWithoutReview' : 'confirmSplit')}</Button>
           </AlertDialogFooter>
@@ -2842,6 +2825,9 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
           {revisionReview?.requestAdherence && <p>{revisionReview.requestAdherence.detail}</p>}
           {revisionReview?.revisionGoal?.detail && <p>{revisionReview.revisionGoal.detail}</p>}
           {revisionReview?.revisionGoal?.evidence && <blockquote>{revisionReview.revisionGoal.evidence}</blockquote>}
+          {revisionReview?.requirementConflict && <p>{revisionReview.requirementConflict.question}</p>}
+          {revisionReview?.requirementFindings?.filter(finding => finding.status !== 'met').map(finding =>
+            <p key={finding.id}>“{finding.quote}” · {finding.detail || tCritic(`requirement.${finding.status}`)}</p>)}
           {rewritePreview.selection.segmentId && rewritePreview.review && <div className="space-y-2">
             <p className="whitespace-pre-wrap">{rewritePreview.review.feedback}</p>
             {(rewritePreview.review.continuityIssues || []).map((issue, index) => <p key={`c${index}`}>{issue.detail} {issue.evidence}</p>)}
@@ -2956,6 +2942,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
               : 'prose-p:text-lg prose-p:leading-loose'
           }`}>
             {selectedChapter && !selectedChapter.content ? <p role={chapterLoadError ? 'alert' : 'status'}>{chapterLoadError ? '章节加载失败，请重新选择。' : '…'}</p> : !selectedChapter && draft && editingDraft ? <Textarea
+              id="draft-editor"
               aria-label={t('editDraftAria')}
               value={draftText}
               disabled={isSaving || isGenerating}
@@ -3119,8 +3106,39 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         isOpen={isCriticOpen}
         onClose={() => setIsCriticOpen(false)}
         onRefine={() => void handleRefine()}
-        onReEvaluate={() => { setRefineMessage(''); setRefineFailed(false); void runEvaluation(visibleText, selectedChapter) }}
-        onEditRequirements={draft && !selectedChapter ? () => void runEvaluation(visibleText, undefined, undefined, undefined, 'critique', true, true) : undefined}
+        onReEvaluate={() => {
+          setRefineMessage('')
+          setRefineFailed(false)
+          const purpose = selectedChapter || !currentEvalResult || currentEvalResult.errorCode === 'CHAPTER_PLAN_MISSING' ? 'critique' : 'save'
+          void runEvaluation(visibleText, selectedChapter, undefined, undefined, purpose)
+        }}
+        onEditRequirements={currentEvalResult?.requirementSources && visibleSourceId ? () => {
+          const checklist = currentEvalResult.requirementSources!
+          const previous = requirementSupplements.current.get(visibleSourceId)
+          setRequirementChecklist({ checklist, previous: previous?.version === checklist.version ? previous : undefined })
+        } : undefined}
+        onEditDraft={draft && !selectedChapter && !busy && !conflictDialog ? openDraftEditor : undefined}
+        onOpenRevision={(selectedChapter || draft) && !rewritePreview && !busy && !conflictDialog ? quote => {
+          setIsCriticOpen(false)
+          if (quote) setRevisionInstruction(current => {
+            const addition = current.trim() ? `${current.trim()}
+${quote}` : quote
+            return current.includes(quote) || addition.length > 4000 ? current : addition
+          })
+          document.getElementById('revision-instruction')?.focus()
+        } : undefined}
+        onOpenContinuation={draft && !selectedChapter && !busy && memoryReady ? () => {
+          setIsCriticOpen(false)
+          document.getElementById('chapter-instruction')?.focus()
+        } : undefined}
+        onRetryMemory={memoryUpdate?.status === 'failed' ? () => {
+          setIsCriticOpen(false)
+          void retryMemory()
+        } : undefined}
+        onWakeMemory={memoryStuck ? () => {
+          setIsCriticOpen(false)
+          void wakeMemory()
+        } : undefined}
         onLocateRequirement={draft && !selectedChapter ? locateRequirement : undefined}
         onAcceptAndSave={draft && !selectedChapter ? () => void handleAcceptAndSave() : undefined}
         onDirectSave={draft && !selectedChapter ? () => void handleDirectSave() : undefined}
