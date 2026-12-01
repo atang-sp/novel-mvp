@@ -20,14 +20,20 @@ after(async () => {
 
 function fixedReview(evidence, factChecks, status = 'met') {
   return createHarness(async (_url, _init, { body, step }) => {
-    assert.equal(step, 'review')
     const prompt = body.messages.find(row => row.role === 'user').content
+    if (step === 'extract') {
+      const sources = JSON.parse(prompt).map(({ version }) => ({ version, requirements: [] }))
+      return Response.json({ id: 'extraction-fixture', model: body.model,
+        choices: [{ index: 0, message: { role: 'assistant', content: JSON.stringify({ sources }) }, finish_reason: 'stop' }] })
+    }
+    assert.equal(step, 'review')
     const checklist = JSON.parse(prompt.split('[逐条核查清单]\n')[1].split('\n')[0])
     const content = JSON.stringify({
       literaryScores: { prose: 80, continuity: 80, plotProgress: 80 },
       feedback: '质检完成。',
       paragraphComments: [], paragraphScores: [],
       plotEvidence: { quote: evidence, resolvedPromises: [] },
+      unlistedRequirements: [],
       requirementFindings: checklist.map(({ id }) => ({ id, status, evidence, detail: '核对封蜡和化名。', factChecks })),
     })
     const chunk = choice => 'data: ' + JSON.stringify({ id: 'save-regression', model: body.model, choices: [{ index: 0, ...choice }] }) + '\n\n'
@@ -46,7 +52,7 @@ const alias = (prose, observed, relation) => ({
 test('ordinary save rejects a verified alias contradiction even if the summary calls it compliant', async () => {
   const run = fixedReview(letter.bad, [alias('文书说北窗是老余', '老余', 'contradicted')])
   const row = await frozenSave(run, database, letter, 'bad')
-  assert.equal(row.modelCalls, 1)
+  assert.equal(row.calls.filter(call => call.step === 'review').length, 1)
   assert.equal(row.reviewStatus, 'complete')
   assert.equal(row.review.requirementFindings[0].status, 'unmet')
   assert.equal(row.review.requirementFindings[0].factChecks[0].before.stateQuote, '顾鸢')
@@ -58,7 +64,7 @@ test('ordinary save rejects a verified alias contradiction even if the summary c
 
 async function assertNormalSave(sample, version, checks) {
   const row = await frozenSave(fixedReview(sample[version], checks), database, sample, version)
-  assert.equal(row.modelCalls, 1)
+  assert.equal(row.calls.filter(call => call.step === 'review').length, 1)
   assert.equal(row.reviewStatus, 'complete')
   assert.equal(row.review.requirementFindings[0].status, 'met')
   assert.equal(row.saveReady, true)
@@ -84,7 +90,7 @@ test('missing, fabricated and out-of-scope comparisons hold the ordinary receipt
     [{ ...original, before: { ...original.before, quote: letter.fact }, after: { ...original.before } }],
     [{ ...original, after: { ...original.after, stateQuote: '老余' } }]]) {
     const row = await frozenSave(fixedReview(letter.good, checks), database, letter, 'good')
-    assert.equal(row.modelCalls, 1)
+    assert.equal(row.calls.filter(call => call.step === 'review').length, 1)
     assert.equal(row.reviewStatus, 'incomplete')
     assert.equal(row.review.requirementFindings[0].status, 'unverified')
     assert.equal(row.saveReady, false)
@@ -158,7 +164,7 @@ const contradictions = [
 for (const [sample, before, after] of contradictions) {
   test(`ordinary save rejects the grounded contradiction in ${sample.id}`, async () => {
     const row = await frozenSave(fixedReview(sample.bad, [{ before, after, relation: 'contradicted' }]), database, sample, 'bad')
-    assert.equal(row.modelCalls, 1)
+    assert.equal(row.calls.filter(call => call.step === 'review').length, 1)
     assert.equal(row.review.requirementFindings[0].status, 'unmet')
     assert.equal(row.receipt, false)
     assert.equal(row.commit.error, 'REVIEW_REQUIRED')

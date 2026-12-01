@@ -1,4 +1,4 @@
-import type { RequirementFinding } from './author-requirements'
+import type { RequirementChecklist, RequirementConflict, RequirementFinding } from './author-requirements'
 import { normalizeProseNewlines, proseMarkdownParagraphs } from './prose-paragraphs'
 
 const requirementSources = ['premise', 'chapterInstruction', 'instruction', 'revisionInstruction'] as const
@@ -93,7 +93,8 @@ export interface EvalResult {
   continuityIssues?: { code: string; detail: string; evidence?: string; blocking: boolean }[]
   plotEvidence?: { quote: string; resolvedPromises: { id: string; quote: string }[]; localArcPayoffQuote?: string }
   requirementFindings?: RequirementFinding[]
-  requirementStatus?: 'pending' | 'confirmed' | 'confirmed-empty'
+  requirementSources?: RequirementChecklist
+  requirementConflict?: RequirementConflict
   instructionHistoryIncomplete?: boolean
   planOverrides?: { item: string; requirementId: string; quote: string; replacementQuote: string; detail: string }[]
   scorePending?: boolean

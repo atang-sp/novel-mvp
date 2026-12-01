@@ -870,6 +870,9 @@ if (fs.existsSync(localLib)) {
     assert.equal(reviewRequests.at(-1).instruction, '续写规则测试');
     assert.equal(lastRequest.legacyInstruction, '续写规则测试');
     assert.equal(reviewRequests.at(-1).text, previous + '\n\n雪松的冷香中，空气仿佛凝固。  \r\n她打开旧账簿。\\\n硬换行后继续。');
+    await rulePage.locator('#critic-panel').getByRole('button', { name: '去续写并补齐计划' }).click();
+    assert.equal(await rulePage.locator('#chapter-instruction').evaluate(el => document.activeElement === el), true);
+    await rulePage.getByRole('button', { name: /^主编质检/ }).first().click();
     await rulePage.locator('#critic-re-eval-btn').click();
     await rulePage.locator('#critic-panel').getByText(/独立点评已返回/).waitFor();
     assert.equal(reviewRequests.at(-1).purpose, 'critique');
@@ -958,7 +961,9 @@ if (fs.existsSync(localLib)) {
     await draftPromptRecords.selectOption({ label: '第 1 次生成' });
     assert.equal(await draftPromptPanel.getByText('检查封蜡', { exact: true }).count(), 0);
     assert.equal(await draftPromptPanel.getByText('当次续写原文', { exact: true }).count(), 0);
-    await draftPromptPanel.getByRole('button', { name: '关闭' }).press('Enter');
+    await draftPromptPanel.getByRole('button', { name: '关闭', exact: true }).focus();
+    await continuationPage.keyboard.press('Escape');
+    await draftPromptPanel.waitFor({ state: 'hidden' });
 
     mode = 'success';
     await resume.click();
@@ -1163,51 +1168,85 @@ if (fs.existsSync(localLib)) {
     await impactPage.locator('article').getByText(setup).waitFor();
     await impactPage.close();
 
+    reviewPreferencesVersion = 0;
+    reviewPreferences = '';
     const checklistPage = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
     checklistPage.on('pageerror', error => errors.push(error.stack || error.message));
     const missingRequirement = '请在最后一幕交代为何退信。';
     await checklistPage.addInitScript(prompt => localStorage.setItem('novel-draft:00000000-0000-4000-8000-000000000001', JSON.stringify({
       id: '00000000-0000-4000-8000-000000000031', sequence: 3, prompt,
-      content: '她把信封放在窗边，最后决定原样退回。', deviceId: 'requirements-test', cloudRevision: 0, localDirty: true,
+      content: '她把信封放在窗边，最后决定原样退回。\n\n门外有人在等她答复。', deviceId: 'requirements-test', cloudRevision: 0, localDirty: true,
     })), missingRequirement);
     const checklistVersion = '1'.repeat(64);
-    let confirmedRequests = 0;
+    const requirementRequests = [];
+    let reportMode = 'requirement';
     await checklistPage.route('**/api/evaluate', async route => {
       const body = route.request().postDataJSON();
-      assert.ok(['save', 'critique'].includes(body.purpose));
+      requirementRequests.push(body);
+      assert.equal(body.purpose, 'save');
       assert.equal(body.instruction, missingRequirement);
-      if (!body.requirementConfirmation) return route.fulfill({ json: { reviewStatus: 'incomplete', needsRevision: true,
-        requirementStatus: 'pending', requirementChecklist: { version: checklistVersion, sources: [
-          { key: 'chapter', kind: 'chapter', range: 'chapter', text: missingRequirement, suggestions: [] },
-        ] },
-      } });
-      confirmedRequests++;
-      assert.deepEqual(body.requirementConfirmation, { version: checklistVersion, items: [{ sourceKey: 'chapter', quote: missingRequirement }] });
+      if (reportMode === 'preflight') return route.fulfill({ json: { reviewStatus: 'incomplete', needsRevision: true,
+        errorCode: 'DETERMINISTIC_BLOCKED', retryable: false, feedback: '请处理下列正文问题，再重新质检。',
+        continuityIssues: [{ code: 'EXACT_DUPLICATE', detail: '删去重复正文。', blocking: true }], reviewPreferencesVersion: 0 } });
+      if (reportMode === 'conflict') return route.fulfill({ json: { ...reviewPayload(), reviewStatus: 'incomplete', needsRevision: true, retryable: false,
+        requirementConflict: { quotes: [missingRequirement, '把退信原因留到下一章。'], question: '这章交代退信原因，还是留到下一章？' } } });
+      if (reportMode === 'recovered') return route.fulfill({ json: { ...reviewPayload(), saveReviewReady: true } });
       return route.fulfill({ json: { ...reviewPayload(80, '还没有写明退信的原因。'), needsRevision: true, reviewPreferencesVersion: 0,
-        requirementStatus: 'confirmed', requirementFindings: [{ id: 'missing', quote: missingRequirement, status: 'unmet', detail: '还没有写明退信的原因。' }],
+        requirementSources: { version: checklistVersion, sources: [{ key: 'chapter', kind: 'chapter', range: 'chapter', text: missingRequirement }] },
+        requirementFindings: [{ id: 'missing', quote: missingRequirement, status: 'unmet', detail: '还没有写明退信的原因。' }],
       } });
     });
     await checklistPage.goto(fixtureUrl);
     const checklistSave = checklistPage.getByRole('button', { name: /^完成第 \d+ 章$/ });
-    const checklist = checklistPage.getByRole('dialog', { name: '确认硬性要求' });
+    const report = checklistPage.locator('#critic-panel');
+    const checklist = checklistPage.getByRole('dialog', { name: '补充漏检要求' });
     await checklistSave.click();
-    await checklist.getByText(missingRequirement, { exact: true }).waitFor();
-    await checklist.getByRole('button', { name: '取消' }).click();
-    await checklist.waitFor({ state: 'hidden' });
-    assert.equal(confirmedRequests, 0);
-    await checklistSave.click();
-    await checklist.getByLabel('遗漏的要求原文').fill(missingRequirement);
-    assert.equal(await checklist.getByRole('button', { name: '确认没有硬性要求并质检' }).isEnabled(), false);
-    await checklist.getByRole('button', { name: '加入清单' }).click();
-    assert.equal(await checklist.getByRole('checkbox', { name: missingRequirement }).isChecked(), true);
-    await checklist.getByRole('button', { name: '确认清单并质检' }).click();
-    await checklistPage.locator('#critic-panel').getByText(missingRequirement, { exact: false }).waitFor();
-    assert.equal(confirmedRequests, 1);
+    await report.getByText(missingRequirement, { exact: false }).waitFor();
+    assert.equal(await checklist.count(), 0);
+    assert.equal(requirementRequests.length, 1);
+    assert.equal(requirementRequests[0].requirementConfirmation, undefined);
     assert.equal(await checklistPage.evaluate(() => JSON.parse(localStorage.getItem('chapters')).length), 2);
-    await checklistPage.getByRole('button', { name: '修改核查清单' }).click();
-    assert.equal(await checklist.getByRole('checkbox', { name: missingRequirement }).isChecked(), true);
-    await checklist.getByRole('button', { name: '取消' }).click();
-    await checklistPage.locator('#critic-panel').getByText(missingRequirement, { exact: false }).waitFor();
+    await report.getByRole('button', { name: '按这条要求修订' }).click();
+    assert.equal(await checklistPage.locator('#revision-instruction').inputValue(), missingRequirement);
+    assert.equal(await checklistPage.locator('#revision-instruction').evaluate(el => document.activeElement === el), true);
+    await checklistSave.click();
+    await report.getByRole('button', { name: '补充漏检要求' }).click();
+    await checklist.getByLabel('遗漏的要求原文').fill(missingRequirement);
+    assert.equal(await checklist.getByRole('button', { name: '重新质检' }).isEnabled(), false);
+    await checklist.getByRole('button', { name: '加入清单' }).click();
+    await checklist.getByRole('button', { name: '重新质检' }).click();
+    await report.getByText(missingRequirement, { exact: false }).waitFor();
+    assert.deepEqual(requirementRequests.at(-1).requirementConfirmation, {
+      version: checklistVersion, items: [{ sourceKey: 'chapter', quote: missingRequirement }],
+    });
+
+    reportMode = 'conflict';
+    await report.getByRole('button', { name: '关闭主编面板' }).click();
+    await checklistSave.click();
+    await report.getByText('这章交代退信原因，还是留到下一章？').waitFor();
+    await report.getByRole('button', { name: '填写你的决定' }).click();
+    assert.equal(await checklistPage.locator('#revision-instruction').evaluate(el => document.activeElement === el), true);
+
+    reportMode = 'preflight';
+    await checklistPage.getByRole('button', { name: '选择分章位置' }).click();
+    await checklistPage.getByRole('button', { name: '从此处另起一章' }).click();
+    const splitPreview = checklistPage.getByRole('alertdialog', { name: '预览分章' });
+    await splitPreview.getByRole('button', { name: '质检并确认分章' }).press('Enter');
+    await splitPreview.getByText('删去重复正文。').waitFor();
+    await splitPreview.getByRole('button', { name: '直接编辑草稿' }).press('Enter');
+    await checklistPage.getByRole('textbox', { name: '编辑未提交章节草稿' }).waitFor();
+    assert.equal(await checklistPage.evaluate(() => JSON.parse(localStorage.getItem('chapters')).length), 2);
+
+    await checklistSave.click();
+    await report.getByText('删去重复正文。').waitFor();
+    await report.getByRole('button', { name: '打开草稿编辑器' }).click();
+    const recoveryEditor = checklistPage.getByRole('textbox', { name: '编辑未提交章节草稿' });
+    await checklistPage.waitForFunction(() => document.activeElement?.id === 'draft-editor');
+    await recoveryEditor.fill('信封上标着查无此人，她只能将信退回。');
+    reportMode = 'recovered';
+    await checklistSave.click();
+    await checklistPage.waitForFunction(() => JSON.parse(localStorage.getItem('chapters')).length === 3);
+    assert.equal(requirementRequests.at(-1).text, '信封上标着查无此人，她只能将信退回。');
     await checklistPage.close();
 
     reviewMode = 'complete';

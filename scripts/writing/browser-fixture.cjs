@@ -31,6 +31,7 @@ function fixtureReview(prompt) {
     requestAdherence: { followed: true, detail: '修改已应用。' },
     plotEvidence: { quote: proof, resolvedPromises: chapter?.includes(handoff) ? [{ id: due.id, quote: handoff }] : [] },
     planEvidence: { objectiveQuote: proof, beats: planned.beats.map(beat => ({ beat, quote: proof })), requiredPayoffs: [] },
+    unlistedRequirements: [],
     requirementFindings: requirements.map(({ id, scope }) => {
       const scoped = typeof scope === 'object' && scope ? scopes[`${scope.start}:${scope.end}`] || '' : chapter
       const evidence = scoped?.trim().split(/(?<=。)/u).find(part => part && !part.startsWith('\n'))?.trim() || proof
@@ -279,7 +280,8 @@ function verifyCapture(evidence, sandbox) {
   const { start, end: scopeEnd } = active.find(row => row.key === localId).range
   assert.equal(scopes[`${start}:${scopeEnd}`], scopedText)
   assert(user(finalReview).includes(fact) && user(finalReview).includes(due.description))
-  assert(user(finalReview).includes('照常检查独立的既定事实和连续性问题'))
+  assert(user(finalReview).includes('Independently read every original author source'))
+  assert(user(finalReview).includes('Established facts, due promises and the local arc remain independent'))
   const [refined] = calls('refine')
   assert(system(refined).includes('本次'))
   assert(user(refined).includes(revision))

@@ -18,7 +18,7 @@ import { PARAGRAPH_REVIEW_PROMPT, paragraphReplacement, validateParagraphReview 
 import { promptRequestIdsSchema } from '@/lib/generation-prompt'
 import { chapterDirection, instructionStateSchema, instructionsForPrompt, relocateInstructionState } from '@/lib/chapter-instructions'
 import { instructionStateForReview, resolveChapterInstructions, type ChapterInstructionInput } from '@/lib/resolve-chapter-instructions'
-import { EXTRACTION_PROMPT, REQUIREMENT_REVIEW_PROMPT, confirmedAuthorRequirements, extractAuthorRequirements, hash, requirementChecklistVersion, requirementConfirmationSchema, verifyRequirementFindings, verifiedPlanOverrides, type RequirementChecklist } from '@/lib/author-requirements'
+import { EXTRACTION_PROMPT, REQUIREMENT_REVIEW_PROMPT, REQUIREMENT_SOURCE_REVIEW_PROMPT, addAuthorRequirements, extractAuthorRequirements, hash, requirementChecklistVersion, requirementConfirmationSchema, reviewOriginalRequirements, verifyRequirementFindings, verifiedPlanOverrides } from '@/lib/author-requirements'
 import { ESTABLISHED_FACT_REVIEW_PROMPT, requiredFactChecks } from '@/lib/established-fact-review'
 import { issueChapterReceipt } from '@/lib/chapter-receipt'
 
@@ -396,29 +396,20 @@ export async function POST(request: Request) {
         return extracted.sources
       } finally { release() }
     })
-    const needsConfirmation = effective.sources.length > 0 && !paragraph && !reviewingSavedText
-    const checklistVersion = needsConfirmation ? requirementChecklistVersion(effective.sources,
+    const canSupplementRequirements = effective.sources.length > 0 && !paragraph
+    const checklistVersion = canSupplementRequirements ? requirementChecklistVersion(effective.sources,
       [user.id, parsed.data.storyId, chapterId, parsed.data.sequence, reviewedContextVersion, reviewPreferencesVersion]) : undefined
     const confirmation = parsed.data.requirementConfirmation
-    const confirmed = checklistVersion && confirmation?.version === checklistVersion
-      ? confirmedAuthorRequirements(effective.sources, confirmation) : undefined
-    if (confirmed === null) {
-      resultCode = 'INVALID_REQUIREMENT_CONFIRMATION'
-      return Response.json({ error: resultCode }, { status: 422 })
-    }
-    const requirements = confirmed ?? await extractRequirements(effective.sources)
-    if (checklistVersion && !confirmed) {
-      const requirementChecklist: RequirementChecklist = {
-        version: checklistVersion,
-        sources: effective.sources.map(source => ({ ...source, suggestions: requirements
-          .filter(item => item.source === source).map(item => ({ quote: item.quote, required: !!item.check })) })),
+    let requirements = await extractRequirements(effective.sources)
+    if (checklistVersion && confirmation?.version === checklistVersion) {
+      const supplemented = addAuthorRequirements(effective.sources, requirements, confirmation.items)
+      if (!supplemented) {
+        resultCode = 'INVALID_REQUIREMENT_CONFIRMATION'
+        return Response.json({ error: resultCode, reviewPreferencesVersion }, { status: 422 })
       }
-      resultCode = 'REQUIREMENTS_PENDING_CONFIRMATION'
-      return Response.json({ reviewStatus: 'incomplete', needsRevision: true, requirementStatus: 'pending',
-        requirementChecklist, reviewPreferencesVersion })
+      requirements = supplemented
     }
-    const softRevision = !!confirmed && !!manualRevisionInstruction && !!parsed.data.revisionId &&
-      parsed.data.revisionScope === 'chapter' && !requirements.some(item => item.source.key === parsed.data.revisionId)
+    const isChapterRevision = !!manualRevisionInstruction && !!parsed.data.revisionId && parsed.data.revisionScope === 'chapter'
     const reviewSources: ReviewSources = {
       premise: [savedPremise],
       chapterInstruction: effective.sources.filter(source => ['chapter', 'opening', 'continuation'].includes(source.kind)).map(source => source.text),
@@ -511,9 +502,7 @@ Return beforeRequirementFindings and afterRequirementFindings for the correspond
       ? `[单条批注与对应段落的修订前后对照]\n${suggestionContext}\n请照常完成整章评审，并重点核查改后段落是否引入或加重硬伤。批注是编辑建议，revisionInstruction 是用户提供的该段修订要求。已存在且未被加重的问题继续写入整章评审。\n`
       : revisionOriginal && (parsed.data.revisionScope || parsed.data.revisionSelection || rawText !== revisionOriginal.trim())
         ? `[修订范围]\n${parsed.data.revisionScope || '未指定'}\n[修订前正文]\n${revisionOriginal}\n${parsed.data.revisionSelection ? `[允许修改的原文片段]\n${parsed.data.revisionSelection}\n` : ''}比较修订前后，核查本次要求、指定保留内容及范围外是否出现未经要求的实质改动。\n` : ''
-    const revisionAdherenceGuidance = softRevision
-      ? '[本次润色目标]\n' + manualRevisionInstruction + '\n作者确认本次润色目标没有新的硬性要求。比较原稿与改稿，独立判断改稿是否实现了该目标。返回 revisionGoal {status:"met"|"unmet"|"unverified",detail,evidence}。detail 解释具体变化，met 必须附逐字摘自改稿的 evidence。继续核查原有写作要求、既定事实及连续性。'
-      : manualRevisionInstruction
+    const revisionAdherenceGuidance = manualRevisionInstruction
       ? `[本次修订的要求与需保留的内容]
 ${manualRevisionInstruction}
 requestAdherence 必须在指定范围内逐项核查上述要求。范围外原有内容不计为违反本次排除要求，并须检查范围外是否被擅自改动。
@@ -530,7 +519,7 @@ requestAdherence 必须在指定范围内逐项核查上述要求。范围外原
       remainingScopeText -= range.end - range.start
     }
     const reviewFactRequirements = !!chapterId && !!parsed.data.storyId && !!parsed.data.sequence &&
-      !parsed.data.replacementSegmentId && !parsed.data.revisionOriginal && requirements.some(item => !item.check)
+      !parsed.data.replacementSegmentId && !parsed.data.revisionOriginal && effective.sources.length > 0
     const factRecords = reviewFactRequirements ? serialState?.facts.filter(fact => plan?.facts.some(item => item.key === fact.key)) ?? [] : []
     const factQuotes = []
     let remainingFactQuoteChars = 2400
@@ -542,6 +531,9 @@ requestAdherence 必须在指定范围内逐项核查上述要求。范围外原
     }
     const factOutputGuidance = reviewFactRequirements
       ? '\n逐项返回 requirementFindings。依赖既定事实的要求须附 factChecks。所有以 Quote 结尾的字段只填可以在所引原文找到的逐字短引文。'
+      : ''
+    const sourceReviewOutput = effective.sources.length
+      ? '\n返回逐条核查 requirementFindings，并必须返回 unlistedRequirements 数组。回看指令原文后确实没有漏列项时填 []。'
       : ''
     const reviewPrompt = `[用户保存的原始设定]
 ${savedPremise || '无'}
@@ -567,6 +559,7 @@ ${factQuotes.length ? `[故事档案的已存原文摘录（serialFacts）]\n${J
 ${reviewParagraphs(rawText).map((paragraph, index) => `[P${index + 1}] ${paragraph}`).join('\n\n')}
 
 ${revisionAdherenceGuidance}
+${isChapterRevision ? '同时比较原稿与改稿，独立判断改稿是否实现了修订目标。返回 revisionGoal {status:"met"|"unmet"|"unverified",detail,evidence}。detail 解释具体变化，met 须附逐字摘自改稿的 evidence。' : ''}
 [生效指令原文及适用范围]
 ${JSON.stringify(instructionsForPrompt(effective.sources))}
 [适用范围对应的逐字正文]
@@ -574,9 +567,9 @@ ${JSON.stringify(Object.fromEntries(scopes))}
 [逐条核查清单]
 ${JSON.stringify(requirements.map(item => {
   const factCount = reviewFactRequirements ? requiredFactChecks(item) : 0
-  return { id: item.id, quote: item.quote, source: item.source.kind, scope: item.source.range, ...(factCount && { factCount }) }
+  return { id: item.id, quote: item.quote, sourceKey: item.source.key, source: item.source.kind, scope: item.source.range, ...(factCount && { factCount }) }
 }))}
-${confirmed ? '这份清单已经作者确认，是逐条核查写作硬性要求的依据。照常检查独立的既定事实和连续性问题。' : ''}
+${effective.sources.length ? REQUIREMENT_SOURCE_REVIEW_PROMPT : ''}
 ${REQUIREMENT_REVIEW_PROMPT}
 ${reviewFactRequirements ? ESTABLISHED_FACT_REVIEW_PROMPT + '\n' : ''}只给有明确问题的段落写批注，最多 12 条，严重问题优先；每个有批注的段落给一次三项评分。引用从目标段逐字复制，优先用 30 字以内的原句。
 plotEvidence.quote 复制能证明剧情推进的原句，找不到时留空。${advanced ? '作者允许静态场景、抒情和氛围段落。仅缺少情节推进不足以判为硬伤。' : ''}人物的认知、关系、风险或行动方向发生实质变化，也可作为推进证据。resolvedPromises 只填写已兑现承诺的原 ID 和原句。
@@ -587,7 +580,7 @@ ${chapterPlan ? `
 计划节拍：${JSON.stringify(chapterPlan.beats)}
 必需回收点：${JSON.stringify(chapterPlan.requiredPayoffs)}` : ''}`
     // Leave time to return a response within the route's maxDuration.
-    let reported: { requirementFindings?: unknown; planOverrides?: unknown; revisionGoal?: unknown } = {}
+    let reported: { requirementFindings?: unknown; unlistedRequirements?: unknown; requirementConflict?: unknown; planOverrides?: unknown; revisionGoal?: unknown } = {}
     let modelReview: ReturnType<typeof validateCriticChapter> | undefined
     let correction = ''
     for (let attempt = 1; attempt <= 2; attempt++) {
@@ -629,7 +622,7 @@ ${chapterPlan ? `
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           model: ai.model as any,
           output: Output.json(),
-          system: `${CRITIC_CHAPTER_PROMPT}\n\n${languageInstruction}${factOutputGuidance}`,
+          system: `${CRITIC_CHAPTER_PROMPT}\n\n${languageInstruction}${factOutputGuidance}${sourceReviewOutput}`,
           prompt: reviewPrompt + correction,
           temperature: 0.1,
           maxOutputTokens: 8000,
@@ -677,7 +670,7 @@ ${chapterPlan ? `
           if (attempt === 2 || request.signal.aborted || reviewDeadline - Date.now() < MIN_GENERATION_MS) throw error
           // The model cannot see its previous output, so the retry restates the
           // output contract instead of narrating the failure category.
-          correction = `\n\n[重试提醒] 重新生成完整 JSON。literaryScores 包含三个 0–100 整数；${chapterPlan ? 'planEvidence 按计划原文逐项列出节拍与回收点，缺少证据时填空字符串；' : ''}所有引用逐字复制原文；resolvedPromises 只列出能引证的已兑现承诺。${softRevision ? '返回 revisionGoal，判定为 met 时逐字引用改稿。' : manualRevisionInstruction ? '必须返回 requestAdherence；如未落实，逐字引用本次要求并使用 basis.source="instruction"。' : ''}`
+          correction = `\n\n[重试提醒] 重新生成完整 JSON。literaryScores 包含三个 0–100 整数；${chapterPlan ? 'planEvidence 按计划原文逐项列出节拍与回收点，缺少证据时填空字符串；' : ''}所有引用逐字复制原文；resolvedPromises 只列出能引证的已兑现承诺。${isChapterRevision ? '返回 revisionGoal，判定为 met 时逐字引用改稿。' : manualRevisionInstruction ? '必须返回 requestAdherence；如未落实，逐字引用本次要求并使用 basis.source="instruction"。' : ''}`
         }
       } finally {
         clearTimeout(attemptTimer)
@@ -695,9 +688,12 @@ ${chapterPlan ? `
     // chapter static; quotes here are already verified verbatim.
     const planProgressQuote = evalResult.planEvidence?.objectiveQuote || evalResult.planEvidence?.beats.find(item => item.quote)?.quote
     if (!evidence.quote && planProgressQuote) evidence.quote = planProgressQuote
-    evalResult.requirementFindings = verifyRequirementFindings(requirements, reported.requirementFindings, rawText,
+    const sourceReview = reviewOriginalRequirements(effective.sources, requirements, reported)
+    requirements = sourceReview.requirements
+    evalResult.requirementFindings = verifyRequirementFindings(requirements, sourceReview.findings, rawText,
       reviewFactRequirements ? { ...reviewSources, serialFacts: [...(reviewSources.serialFacts ?? []), ...factQuotes] } : undefined)
-    if (confirmed) evalResult.requirementStatus = confirmed.length ? 'confirmed' : 'confirmed-empty'
+    evalResult.requirementConflict = sourceReview.conflict
+    const softRevision = isChapterRevision && !requirements.some(item => item.source.key === parsed.data.revisionId)
     if (parsed.data.revisionId && manualRevisionInstruction) {
       const ids = new Set(requirements.filter(item => item.source.key === parsed.data.revisionId).map(item => item.id))
       const revisionFindings = evalResult.requirementFindings.filter(item => ids.has(item.id))
@@ -719,7 +715,6 @@ ${chapterPlan ? `
       if (known.length) return known.some(item => item.status !== 'met')
       const source = [...effective.sources].reverse().find(item => item.text.includes(basis.quote))
       if (!source) return true
-      if (confirmed) return false
       findings.push({ id: hash(JSON.stringify([source.key, basis.quote])).slice(0, 24), quote: basis.quote,
         sourceKey: source.key, source: source.kind, range: source.range, detail, status: 'unverified' })
       return true
@@ -747,7 +742,8 @@ ${chapterPlan ? `
       if (!advanced && hasRequiredLocalArc(serialState) && parsed.data.sequence >= serialState.localArc.dueChapter && !serialState.localArc.resolvedBy &&
         (!evidence.localArcPayoffQuote || !rawText.includes(evidence.localArcPayoffQuote))) continuityIssues.push({ code: 'LOCAL_ARC_OPEN', detail: serialState.localArc.goal, blocking: true })
     }
-    const requirementReviewComplete = evalResult.requirementFindings.every(item => item.status !== 'unverified')
+    const requirementReviewComplete = sourceReview.complete && !sourceReview.conflict &&
+      evalResult.requirementFindings.every(item => item.status !== 'unverified')
     const reviewStatus = contextComplete && requirementReviewComplete ? 'complete' : 'incomplete'
     if (!contextComplete) continuityIssues.push({ code: 'MISSING_CONTEXT', detail: advanced ? '缺少前情，未完成连续性评审' : '缺少全书计划或前情，未完成连续性评审', blocking: true })
     evalResult.continuityIssues = continuityIssues
@@ -775,13 +771,17 @@ ${chapterPlan ? `
       throw new Error('Review preferences changed during evaluation')
     }
 
-    resultCode = !contextComplete ? 'MISSING_CONTEXT' : !requirementReviewComplete ? 'REQUIREMENTS_UNVERIFIED'
+    resultCode = !contextComplete ? 'MISSING_CONTEXT' : sourceReview.conflict ? 'REQUIREMENTS_CONFLICT'
+      : !requirementReviewComplete ? 'REQUIREMENTS_UNVERIFIED'
       : evalResult.rubricIncomplete ? 'PARTIAL_RUBRIC' : needsRevision ? 'NEEDS_REVISION' : 'COMPLETE'
     return Response.json({
       ...evalResult,
       needsRevision,
       reviewPreferencesVersion,
-      retryable: !requirementReviewComplete,
+      errorCode: !sourceReview.complete ? 'REQUIREMENTS_UNVERIFIED' : undefined,
+      retryable: !sourceReview.conflict && (!sourceReview.complete ||
+        evalResult.requirementFindings.some(item => item.status === 'unverified' && item.range !== null)),
+      ...(checklistVersion && { requirementSources: { version: checklistVersion, sources: effective.sources } }),
       saveReviewReady: (savePreflight && canSave && contextComplete) || undefined,
     })
   } catch (error) {

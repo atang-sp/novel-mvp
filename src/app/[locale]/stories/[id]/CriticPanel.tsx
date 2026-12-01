@@ -23,6 +23,11 @@ interface CriticPanelProps {
   onRefine: () => void
   onReEvaluate: () => void
   onEditRequirements?: () => void
+  onEditDraft?: () => void
+  onOpenRevision?: (quote?: string) => void
+  onOpenContinuation?: () => void
+  onRetryMemory?: () => void
+  onWakeMemory?: () => void
   onLocateRequirement?: (finding: RequirementFinding) => void
   onAcceptAndSave?: () => void
   onDirectSave?: () => void
@@ -51,6 +56,11 @@ export default function CriticPanel({
   stopRefineLabel,
   onReEvaluate,
   onEditRequirements,
+  onEditDraft,
+  onOpenRevision,
+  onOpenContinuation,
+  onRetryMemory,
+  onWakeMemory,
   onLocateRequirement,
   onAcceptAndSave,
   onDirectSave,
@@ -105,6 +115,13 @@ export default function CriticPanel({
     !(evalReport.needsRevision ?? checkNeedsRevision(evalReport))
   const violations = (evalReport?.evaluations || []).filter(e => e.violated)
   const passings = (evalReport?.evaluations || []).filter(e => !e.violated)
+
+  const actionsDisabled = isEvaluating || isRefining || isSaving
+  const needsTextChanges = !!evalReport && (!isIncomplete || ['DETERMINISTIC_BLOCKED', 'DRAFT_TOO_SHORT'].includes(evalReport.errorCode ?? '') ||
+    evalReport.requirementFindings?.some(item => item.status === 'unmet') ||
+    evalReport.continuityIssues?.some(issue => issue.blocking && !['MISSING_CONTEXT', 'REVIEW_FAILED'].includes(issue.code)))
+  const retryLabel = evalReport?.errorCode === 'CHAPTER_PLAN_MISSING' ? t('reviewDraftOnly')
+    : canRefine ? t('retryChapterReview') : t('retryParagraphComments')
 
 
   const handleExport = async () => {
@@ -174,10 +191,10 @@ export default function CriticPanel({
             onClick={onReEvaluate}
             disabled={isEvaluating || isRefining || isSaving}
             className="h-7 px-2 text-xs text-stone-500 hover:text-stone-900 dark:hover:text-stone-100"
-            title={evalReport && isLegacy && !isIncomplete ? t('updateRubric') : evalReport ? t('retryParagraphComments') : t('generateParagraphComments')}
+            title={evalReport && isLegacy && !isIncomplete ? t('updateRubric') : evalReport ? retryLabel : t('generateParagraphComments')}
           >
             <RotateCcw className={`w-3.5 h-3.5 mr-1 ${isEvaluating ? 'animate-spin' : ''}`} />
-            {isEvaluating ? t('evaluatingShort') : evalReport && isLegacy && !isIncomplete ? t('updateRubric') : evalReport ? t('retryParagraphComments') : t('generateParagraphComments')}
+            {isEvaluating ? t('evaluatingShort') : evalReport && isLegacy && !isIncomplete ? t('updateRubric') : evalReport ? retryLabel : t('generateParagraphComments')}
           </Button>}
           <button
             type="button"
@@ -249,9 +266,16 @@ export default function CriticPanel({
       {!isEvaluating && evalReport && (
         <div className={`p-5 space-y-4 overflow-y-auto ${chapterComparison ? 'max-h-[27vh]' : 'max-h-[65vh]'}`}>
           {evalReport.instructionHistoryIncomplete && <p className="text-xs text-stone-600 dark:text-stone-400">{t('instructionHistoryIncomplete')}</p>}
-          {evalReport.requirementStatus === 'confirmed-empty' && <p className="text-xs text-stone-600 dark:text-stone-400">{tChecklist('confirmedEmpty')}</p>}
-          {onEditRequirements && (evalReport.requirementStatus === 'confirmed' || evalReport.requirementStatus === 'confirmed-empty') &&
-            <Button type="button" variant="outline" size="sm" disabled={isRefining || isSaving} onClick={onEditRequirements}>{tChecklist('edit')}</Button>}
+          {evalReport.errorCode === 'REQUIREMENTS_UNVERIFIED' && <p className="text-xs">{t('requirementsUnverified')}</p>}
+          {evalReport.requirementConflict && (
+            <section aria-label={t('requirementConflict')} className="space-y-2 rounded-lg border border-amber-400 p-3 text-xs">
+              <strong>{t('requirementConflict')}</strong>
+              <p>{evalReport.requirementConflict.question}</p>
+              {evalReport.requirementConflict.quotes.map(quote => <blockquote key={quote} className="border-l-2 pl-2">“{quote}”</blockquote>)}
+              {onOpenRevision && <Button type="button" size="sm" variant="outline" disabled={actionsDisabled}
+                onClick={() => onOpenRevision()}>{t('resolveRequirementConflict')}</Button>}
+            </section>
+          )}
           {!!evalReport.requirementFindings?.length && (
             <section aria-label={t('requestAdherence')} className="space-y-2 text-xs">
               <h4 className="font-semibold">{t('requestAdherence')}</h4>
@@ -265,6 +289,8 @@ export default function CriticPanel({
                     <Button type="button" variant="outline" size="sm" disabled={isSaving || isRefining}
                       onClick={() => onLocateRequirement(finding)}>{tChecklist('locateScope')}</Button>}
                   {finding.detail && <p>{finding.detail}</p>}
+                  {finding.status === 'unmet' && onOpenRevision && <Button type="button" variant="outline" size="sm"
+                    className="mt-2" disabled={actionsDisabled} onClick={() => onOpenRevision(finding.quote)}>{t('reviseForRequirement')}</Button>}
                   {finding.evidence && <blockquote className="mt-1 border-l-2 pl-2">“{finding.evidence}”</blockquote>}
                   {finding.override && <p className="mt-1">{t('overriddenBy')} “{finding.override.quote}”</p>}
                 </div>
@@ -316,11 +342,11 @@ export default function CriticPanel({
                   </>
                 )}
               </div>
-              <p className="text-xs text-stone-600 dark:text-stone-400">
+              {!isIncomplete && <p className="text-xs text-stone-600 dark:text-stone-400">
                 {isPassing
                   ? violations.length ? t('passedWithNotes', { count: violations.length }) : t('passedDescription')
-                  : isIncomplete ? t('reviewNeedsRevisionDescription') : scorePending ? t('partialScoringDescription') : violations.length ? t('violationDescription', { count: violations.length }) : t('reviewNeedsRevisionDescription')}
-              </p>
+                  : scorePending ? t('partialScoringDescription') : violations.length ? t('violationDescription', { count: violations.length }) : t('reviewNeedsRevisionDescription')}
+              </p>}
             </div>
 
             {/* Score Pill */}
@@ -338,6 +364,21 @@ export default function CriticPanel({
 
           {/* Action Row */}
           <div className="flex flex-col gap-2 pt-1">
+            {!isPassing && !evalReport.requirementConflict && needsTextChanges && (onEditDraft || onOpenRevision) && (
+              <div className="flex flex-wrap gap-2">
+                {onEditDraft && <Button type="button" size="sm" variant="outline" disabled={actionsDisabled} onClick={onEditDraft}>{t('openDraftEditor')}</Button>}
+                {onOpenRevision && <Button type="button" size="sm" variant="outline" disabled={actionsDisabled}
+                  onClick={() => onOpenRevision()}>{t('openRevision')}</Button>}
+              </div>
+            )}
+            {evalReport.errorCode === 'CHAPTER_PLAN_MISSING' && onOpenContinuation && (
+              <Button type="button" variant="outline" disabled={actionsDisabled} onClick={onOpenContinuation}>{t('continueToBuildPlan')}</Button>
+            )}
+            {(evalReport.errorCode === 'PREVIOUS_MEMORY_PENDING' || evalReport.continuityIssues?.some(issue => issue.code === 'MISSING_CONTEXT')) &&
+              (onRetryMemory || onWakeMemory) && <Button type="button" variant="outline" disabled={actionsDisabled}
+                onClick={onRetryMemory ?? onWakeMemory}>{tReader(onRetryMemory ? 'retryMemory' : 'wakeMemory')}</Button>}
+            {onEditRequirements && <Button type="button" variant="outline" size="sm" disabled={actionsDisabled}
+              onClick={onEditRequirements}>{tChecklist('edit')}</Button>}
             {!isPassing && evalReport.reviewStatus === 'complete' && canRefine && !isLegacy && (
               <Button
                 id="critic-auto-refine-btn"
@@ -348,10 +389,6 @@ export default function CriticPanel({
                 <Wand2 className={`w-4 h-4 ${isRefining ? 'animate-spin' : ''}`} />
                 {isRefining ? t('refining') : t('refine')}
               </Button>
-            )}
-
-            {!isPassing && evalReport.reviewStatus === 'complete' && !canRefine && (
-              <p className="text-xs text-stone-500 dark:text-stone-400">{t('savedRefineHint')}</p>
             )}
 
             {onAcceptAndSave && (

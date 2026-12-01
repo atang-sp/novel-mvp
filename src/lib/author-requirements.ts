@@ -6,15 +6,16 @@ import { verifyFactChecks, type FactCheck, type FactReviewSources } from './esta
 import type { getSupabaseAdmin } from '@/lib/supabase-admin'
 
 const quoteSchema = z.string().min(1).max(4000).refine(quote => !!quote.trim())
+const sourceQuoteSchema = z.object({ sourceKey: z.string().min(1).max(100), quote: quoteSchema })
 const extractionSchema = z.array(z.object({ quote: quoteSchema })).max(120)
 export const requirementConfirmationSchema = z.object({
   version: z.string().regex(/^[a-f0-9]{64}$/),
-  items: z.array(z.object({ sourceKey: z.string().min(1).max(100), quote: quoteSchema })).max(1200),
+  items: z.array(sourceQuoteSchema).max(1200),
 })
 export type RequirementConfirmation = z.infer<typeof requirementConfirmationSchema>
 export type RequirementChecklist = {
   version: string
-  sources: (InstructionSource & { suggestions: { quote: string; required: boolean }[] })[]
+  sources: InstructionSource[]
 }
 type LiteralCheck = { kind: 'include' | 'exclude'; values: string[]; position?: 'start' | 'end'; choice?: 'one' | 'any'; sentence?: true }
 type CountCheck = { kind: 'paragraphs' | 'characters' | 'words'; min: number; max: number }
@@ -196,20 +197,18 @@ export function requirementChecklistVersion(sources: InstructionSource[], contex
     source.range === 'chapter' ? 'chapter' : 'scoped'])]))
 }
 
-export function confirmedAuthorRequirements(sources: InstructionSource[], confirmation: RequirementConfirmation): Requirement[] | null {
+export function addAuthorRequirements(sources: InstructionSource[], requirements: Requirement[],
+  items: RequirementConfirmation['items']): Requirement[] | null {
+  if (!items.length) return requirements
   const bySource = new Map(sources.map(source => [source.key, { source, quotes: new Set<string>() }]))
   if (bySource.size !== sources.length) return null
-  for (const { sourceKey, quote } of confirmation.items) {
+  for (const { source, quote } of requirements) bySource.get(source.key)?.quotes.add(quote)
+  for (const { sourceKey, quote } of items) {
     const entry = bySource.get(sourceKey)
     if (!entry || !entry.source.text.includes(quote)) return null
     entry.quotes.add(completeQuote(entry.source, quote))
   }
-  const requirements: Requirement[] = []
-  for (const { source, quotes } of bySource.values()) {
-    if (explicitClauses(source).some(quote => programCheck(quote) && !quotes.has(quote))) return null
-    requirements.push(...requirementsFor(source, [...quotes]))
-  }
-  return requirements
+  return [...bySource.values()].flatMap(({ source, quotes }) => requirementsFor(source, [...quotes]))
 }
 
 export async function extractAuthorRequirements(
@@ -262,6 +261,50 @@ const modelFinding = z.object({
   id: z.string(), status: z.enum(['met', 'unmet', 'unverified']), evidence: quoteSchema.optional(),
   detail: z.string().trim().min(1).max(2000), overrideId: z.string().optional(), overrideQuote: quoteSchema.optional(), factChecks: z.unknown().optional(),
 })
+
+const sourceReviewSchema = z.array(modelFinding.omit({ id: true }).extend(sourceQuoteSchema.shape)).max(120)
+const conflictSchema = z.object({
+  first: sourceQuoteSchema,
+  second: sourceQuoteSchema,
+  question: z.string().trim().min(1).max(500),
+})
+export type RequirementConflict = { quotes: [string, string]; question: string }
+
+export function reviewOriginalRequirements(sources: InstructionSource[], requirements: Requirement[],
+  report: { requirementFindings?: unknown; unlistedRequirements?: unknown; requirementConflict?: unknown }) {
+  const findings: unknown[] = Array.isArray(report.requirementFindings) ? [...report.requirementFindings] : []
+  if (!sources.length) return { requirements, findings, complete: true }
+  const unlisted = sourceReviewSchema.safeParse(report.unlistedRequirements)
+  if (!unlisted.success) return { requirements, findings, complete: false }
+  const merged = addAuthorRequirements(sources, requirements, unlisted.data)
+  if (!merged) return { requirements, findings, complete: false }
+  const listed = new Set(requirements.map(item => item.id))
+  for (const { sourceKey, quote, ...row } of unlisted.data) {
+    const item = merged.find(candidate => candidate.source.key === sourceKey && candidate.quote === quote)
+    if (item && !listed.has(item.id)) findings.push({ ...row, id: item.id })
+  }
+  if (report.requirementConflict == null) return { requirements: merged, findings, complete: true }
+  const parsed = conflictSchema.safeParse(report.requirementConflict)
+  if (!parsed.success) return { requirements: merged, findings, complete: false }
+  const { first, second, question } = parsed.data
+  const firstSource = sources.find(source => source.key === first.sourceKey && source.text.includes(first.quote))
+  const secondSource = sources.find(source => source.key === second.sourceKey && source.text.includes(second.quote))
+  if (!firstSource?.range || !secondSource?.range || first.quote === second.quote ||
+    (firstSource.range !== 'chapter' && secondSource.range !== 'chapter' &&
+      (firstSource.range.start >= secondSource.range.end || secondSource.range.start >= firstSource.range.end))) {
+    return { requirements: merged, findings, complete: false }
+  }
+  const conflict: RequirementConflict = { quotes: [first.quote, second.quote], question }
+  return { requirements: merged, findings, complete: true, conflict }
+}
+
+export const REQUIREMENT_SOURCE_REVIEW_PROMPT = `Independently read every original author source in [生效指令原文及适用范围], even with an empty checklist.
+[核对指令原文是否有漏列项]
+先找出原文里的明确要求，再和[逐条核查清单]比对。漏列是指清单里没有这条要求，与正文有没有做到无关。清单为空时，原文里的每条明确要求都属于漏列项。即使正文已经做到，也要返回这条要求及证据，status 填 "met"。
+返回 unlistedRequirements 数组。每条填 {sourceKey,quote,status,evidence,detail,factChecks?}。sourceKey 复制生效指令的 key，quote 逐字复制该指令里的一条完整要求，包括条件和例外。按清单条目相同的规则核查正文和既定事实。未落实时引用最接近要求的正文，并说明缺少什么。可选偏好、举例和描述性设定无需收录。逐个比对原文后没有漏列项，才填 []。
+如果 requestAdherence 或批注指出了清单里没有的明确要求，也须在 unlistedRequirements 核查同一条原文。
+如果两条要求在同一范围内确实互斥，且无法依较新或更具体的指令判断优先级，返回 requirementConflict: {first:{sourceKey,quote},second:{sourceKey,quote},question}。两条完整指令都要逐字引用，question 只问一个具体的剧情选择，使用报告语言。作者已明确改向时按新指令核查。其余情况省略 requirementConflict。`
+
 
 function verdict(check: Check, texts: string[]) {
   if ('values' in check) {
