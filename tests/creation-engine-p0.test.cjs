@@ -355,3 +355,14 @@ test('manually selecting one of two objects with a shared alias restricts eligib
   assert(!row.receipt)
   assert.equal(row.commit.error, 'REVIEW_REQUIRED')
 })
+
+test('ordinary planning gets the same selected fact and chapter source as prose generation', async () => {
+  await seedCase(database, recall, { advanced: false })
+  const writing = await generate(fixtureRun(recall), database, recall, { refreshPlan: true })
+  assert.equal(writing.http, 200)
+  assert.deepEqual(writing.calls.map(call => call.step), ['plan', 'write'])
+  const entries = writing.calls.map(call => JSON.parse(promptOf(call)
+    .split('[本轮引用的关键设定 / Referenced story facts]\n')[1].split('\n')[0]))
+  assert.deepEqual(entries[0], entries[1])
+  assert(entries[0].some(item => item.chapter === 1 && item.value === brassFact))
+})
