@@ -101,7 +101,7 @@ async function main() {
     const prompt = body.messages.find(item => item.role === 'user')?.content
     let content
     let pause = false
-    if (step === 'plan') content = JSON.stringify(planned)
+    if (step === 'plan') content = JSON.stringify({ ...planned, replacedBeats: [], replacedPayoffs: [] })
     else if (step === 'stage') {
       const stage = /^\s*\[阶段 (\d)/m.exec(prompt)
       if (prompt.includes(fixture.localEnd) || prompt.includes(fixture.stageTwo)) {

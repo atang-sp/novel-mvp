@@ -1,3 +1,4 @@
+import { applyRetiredPlanDirections, planForSaveReview } from '@/lib/scoped-chapter-plan'
 import { advancedStoryInstruction } from '@/lib/prompts/advanced'
 import { generateText, Output, streamText } from 'ai'
 import { z } from 'zod'
@@ -12,14 +13,15 @@ import { acquireAiSlot, AiThrottleTimeoutError } from '@/lib/ai-throttle'
 import { hasEarlierParagraph } from '@/lib/paragraph-summary'
 import { activeLorePrompt } from '@/lib/lore-activation'
 import type { WritingReference } from '@/lib/generation-writing-context'
-import { formatWritingReferences, selectWritingReferences, verifyWritingReferences, writingReferenceCatalog } from '@/lib/writing-references'
+import { ambiguousReferenceTarget, formatWritingReferences, referenceAliases, selectWritingReferences, verifyWritingReferences,
+  withoutReferencedFacts, writingReferenceCatalog, type ReferenceCandidate } from '@/lib/writing-references'
 import { serialMemoryCards, writingOutline } from '@/lib/memory-context'
 import { chapterEnding } from '@/lib/chapter-handoff'
 import { refineParagraphSpan } from '@/lib/refine-patch'
 import { PARAGRAPH_REVIEW_PROMPT, paragraphReplacement, validateParagraphReview } from '@/lib/paragraph-review'
 import { promptRequestIdsSchema } from '@/lib/generation-prompt'
 import { chapterDirection, instructionStateSchema, instructionsForPrompt, relocateInstructionState } from '@/lib/chapter-instructions'
-import { continuationPlanFor, instructionStateForReview, resolveChapterInstructions, type ChapterInstructionInput } from '@/lib/resolve-chapter-instructions'
+import { instructionStateForReview, resolveChapterInstructions, type ChapterInstructionInput } from '@/lib/resolve-chapter-instructions'
 import { EXTRACTION_PROMPT, REQUIREMENT_REVIEW_PROMPT, REQUIREMENT_SOURCE_REVIEW_PROMPT, addAuthorRequirements, extractAuthorRequirements, hash, requirementChecklistVersion, requirementConfirmationSchema, reviewOriginalRequirements, verifyRequirementFindings, verifiedPlanOverrides } from '@/lib/author-requirements'
 import { ESTABLISHED_FACT_REVIEW_PROMPT, requiredFactChecks } from '@/lib/established-fact-review'
 import { issueChapterReceipt } from '@/lib/chapter-receipt'
@@ -146,6 +148,7 @@ export async function POST(request: Request) {
   let advanced = false
   let contextComplete = false
   let serialState: SerialState | null = null
+  let scopedReviewPlan: ReturnType<typeof planForSaveReview>
   let chapterPlan: SerialState['chapterPlans'][number] | undefined
   let reviewedMemorySequence = 0
   let reviewedContextVersion = 0
@@ -193,6 +196,8 @@ export async function POST(request: Request) {
   let relevantLore = '无'
   let focusedReferences: WritingReference[] = []
   const referenceIdsBySource = new Map<string, string[]>()
+  const manuallyPickedBySource = new Map<string, string[]>()
+  const referenceCandidates = new Map<string, ReferenceCandidate>()
   if (parsed.data.storyId && parsed.data.sequence) {
     // Read the version before all dependent context reads; issuance checks it again.
     const loadStory = () => supabase.from('stories').select('premise, settings, last_memory_sequence, review_context_version, review_preferences, review_preferences_version, long_term_outline')
@@ -292,11 +297,16 @@ export async function POST(request: Request) {
       const code = cause instanceof Error ? cause.message : 'PROMPT_HISTORY_UNAVAILABLE'
       return Response.json({ error: code }, { status: code === 'INVALID_PROMPT_HISTORY' ? 422 : 503 })
     }
-    savedChapterInstruction = effective.sources.find(source => source.kind === 'chapter')?.text || ''
     savedPremise = effective.sources.find(source => source.kind === 'premise')?.text || ''
     const stateResult = SerialStateSchema.safeParse(rawState)
     const { data: prior, error: priorError } = priorResult
     priorChapterExcerpt = chapterEnding(prior?.[0]?.content)
+    if (stateResult.success && !advanced) {
+      const base = stateResult.data.chapterPlans.find(plan => plan.chapter === parsed.data.sequence)
+      scopedReviewPlan = planForSaveReview(effective.writingContexts, instructionInput.instruction_state, rawText.length, base)
+      effective.sources = applyRetiredPlanDirections(effective.sources, scopedReviewPlan?.retiredDirections)
+    }
+    savedChapterInstruction = effective.sources.find(source => source.kind === 'chapter')?.text || ''
     if (savePreflight) {
       if (priorError) return preflightFailure('CONTINUITY_CONTEXT_PENDING')
       const previousSequence = parsed.data.sequence - 1
@@ -304,7 +314,7 @@ export async function POST(request: Request) {
         stateResult.data.lastReviewedChapter !== previousSequence ||
         (prior?.[0]?.sequence ?? 0) !== previousSequence ||
         (previousSequence > 0 && !prior?.[0]?.content?.trim())) return preflightFailure('PREVIOUS_MEMORY_PENDING')
-      if (!advanced && !stateResult.data.chapterPlans.some(plan => plan.chapter === parsed.data.sequence)) return preflightFailure('CHAPTER_PLAN_MISSING')
+      if (!advanced && !scopedReviewPlan) return preflightFailure('CHAPTER_PLAN_MISSING')
     }
     const { data: loreCards, error: loreError } = loreResult
     if (loreError && !savePreflight) return Response.json({ error: 'LORE_CONTEXT_PENDING' }, { status: 503 })
@@ -319,10 +329,9 @@ export async function POST(request: Request) {
       // Legacy directives were inferred from keywords, not explicit user requirements.
       serialState.themeDirectives = []
       if (!advanced) {
-        const scopedPlan = continuationPlanFor(effective.writingContexts, instructionInput.instruction_state, rawText.length, 'review')
-        chapterPlan = scopedPlan ?? serialState.chapterPlans.find(plan => plan.chapter === parsed.data.sequence)
-        if (scopedPlan) serialState = { ...serialState, chapterPlans: [
-          ...serialState.chapterPlans.filter(plan => plan.chapter !== parsed.data.sequence), scopedPlan,
+        chapterPlan = scopedReviewPlan?.plan
+        if (chapterPlan && scopedReviewPlan?.hasScopedPlan) serialState = { ...serialState, chapterPlans: [
+          ...serialState.chapterPlans.filter(plan => plan.chapter !== parsed.data.sequence), chapterPlan,
         ] }
         if (parsed.data.replacementSegmentId && !chapterPlan) {
           // A plan added after the prior snapshot belongs to this chapter.
@@ -355,15 +364,21 @@ export async function POST(request: Request) {
     if (serialState && !paragraph) {
       const catalog = writingReferenceCatalog(serialState, parsed.data.sequence, reviewLore)
       const current = new Map(catalog.map(item => [item.id, item]))
+      for (const item of catalog) referenceCandidates.set(item.id, item)
       const fromHistory = new Map<string, WritingReference>()
       for (const context of effective.writingContexts) {
-        for (const reference of context.references ?? []) fromHistory.set(reference.id, reference)
+        for (const reference of context.references ?? []) {
+          fromHistory.set(reference.id, reference)
+          if (!referenceCandidates.has(reference.id)) referenceCandidates.set(reference.id, { ...reference, names: [reference.label] })
+        }
       }
       const selected = new Set<string>()
       for (const source of effective.sources) {
         if (source.range === null || !['chapter', 'opening', 'continuation', 'revision'].includes(source.kind)) continue
-        const bound = effective.writingContexts.find(context => context.requestId === source.key)?.referenceBindings?.[source.key] ??
-          effective.writingContexts.find(context => context.referenceBindings?.[source.key])?.referenceBindings?.[source.key]
+        const capture = effective.writingContexts.find(context => context.requestId === source.key && context.referenceBindings?.[source.key]) ??
+          effective.writingContexts.find(context => context.referenceBindings?.[source.key])
+        const bound = capture?.referenceBindings?.[source.key]
+        if (capture?.manualReferenceIds?.length) manuallyPickedBySource.set(source.key, capture.manualReferenceIds)
         // Historical drafts without bindings use the same selector against the
         // current archive. A captured target stays fixed as evidence is rebuilt.
         const ids = bound ?? selectWritingReferences(catalog, source.text).map(item => item.id)
@@ -415,11 +430,12 @@ export async function POST(request: Request) {
       ? manualRevisionInstruction || ''
       : parsed.data.instruction || ''
     const ignoreOldPlan = instructionInput.instruction_state?.planRefreshPending &&
-      !continuationPlanFor(effective.writingContexts, instructionInput.instruction_state, rawText.length, 'review')
+      !scopedReviewPlan?.hasScopedPlan
     if (ignoreOldPlan) chapterPlan = undefined
-    const plan = serialState && (advanced || chapterPlan || ignoreOldPlan)
-      ? advanced ? advancedSerialPromptState(serialState, parsed.data.sequence!, 4000)
-        : serialPromptState(ignoreOldPlan ? { ...serialState, chapterPlans: [] } : serialState, parsed.data.sequence!, 4000)
+    const reviewState = serialState && withoutReferencedFacts(serialState, focusedReferences)
+    const plan = reviewState && (advanced || chapterPlan || ignoreOldPlan)
+      ? advanced ? advancedSerialPromptState(reviewState, parsed.data.sequence!, 4000)
+        : serialPromptState(ignoreOldPlan ? { ...reviewState, chapterPlans: [] } : reviewState, parsed.data.sequence!, 4000)
       : undefined
     const extractRequirements = (sources: typeof effective.sources) => sources.length === 0 ? Promise.resolve([]) : extractAuthorRequirements(getSupabaseAdmin(), sources, async missing => {
       const remaining = Math.min(60000, reviewDeadline - Date.now() - MIN_GENERATION_MS)
@@ -464,6 +480,7 @@ export async function POST(request: Request) {
         ...plan.characters.flatMap(character => [character.name, character.role, character.physicalState || '', character.mentalState || '']),
         ...plan.facts.map(fact => fact.value),
         ...plan.timeline.map(event => event.value),
+        ...focusedReferences.flatMap(item => item.verified && item.quote ? [item.quote] : []),
       ] : [],
     }
     const languageInstruction = outputLocale === 'ja' ? '利用者向けの説明は日本語で書き、引用は原文のままにしてください。' : outputLocale === 'en'
@@ -572,8 +589,15 @@ requestAdherence 必须在指定范围内逐项核查上述要求。范围外原
       remainingFactQuoteChars -= quote.length
     }
     const focusedById = new Map(focusedReferences.map(item => [item.id, item]))
-    const referenceIdsForRequirement = (item: typeof requirements[number]) =>
-      requiredFactChecks(item) ? referenceIdsBySource.get(item.source.key) ?? [] : []
+    const referenceTargetsForRequirement = (item: typeof requirements[number]) => {
+      if (!requiredFactChecks(item)) return []
+      const candidates = (referenceIdsBySource.get(item.source.key) ?? []).flatMap(id => referenceCandidates.get(id) ?? [])
+      const manual = (manuallyPickedBySource.get(item.source.key) ?? []).filter(id => candidates.some(target => target.id === id))
+      const matches = selectWritingReferences(candidates, item.quote)
+      const relevantManual = manual.filter(id => matches.some(target => target.id === id))
+      if (matches.length) return selectWritingReferences(candidates, item.quote, relevantManual)
+      return manual.length ? candidates.filter(target => manual.includes(target.id)) : candidates
+    }
     const factOutputGuidance = reviewFactRequirements
       ? '\n逐项返回 requirementFindings。依赖既定事实的要求须附 factChecks。所有以 Quote 结尾的字段只填可以在所引原文找到的逐字短引文。'
       : ''
@@ -613,7 +637,7 @@ ${JSON.stringify(Object.fromEntries(scopes))}
 [逐条核查清单]
 ${JSON.stringify(requirements.map(item => {
   const factCount = reviewFactRequirements ? requiredFactChecks(item) : 0
-  return { id: item.id, quote: item.quote, sourceKey: item.source.key, source: item.source.kind, scope: item.source.range, ...(factCount && { factCount, referenceIds: referenceIdsForRequirement(item) }) }
+  return { id: item.id, quote: item.quote, sourceKey: item.source.key, source: item.source.kind, scope: item.source.range, ...(factCount && { factCount, referenceIds: referenceTargetsForRequirement(item).map(target => target.id) }) }
 }))}
 ${effective.sources.length ? REQUIREMENT_SOURCE_REVIEW_PROMPT : ''}
 ${REQUIREMENT_REVIEW_PROMPT}
@@ -623,6 +647,9 @@ plotEvidence.quote 复制能证明剧情推进的原句，找不到时留空。$
 ${chapterPlan ? `
 本章有计划，须填写 planEvidence。objectiveQuote 引用目标推进或完成的原句。beats 和 requiredPayoffs 按计划原文顺序逐项列出，beat/payoff 字段与计划完全一致。找不到证据的 quote 留空。${PLAN_EVIDENCE_GUIDANCE}
 若经作者确认或生效的本章指令、修订要求或覆盖后续正文的续写改向指令明确改变了本章走向，并实质取代了尚未完成的计划项，请勿以 PLAN_NOT_FULFILLED 阻断本章，而应在 planOverrides 中按要求报告（填写被取代的计划 item、对应的 requirementId、quote 以及实际正文的 replacementQuote）。
+${scopedReviewPlan?.hasScopedPlan ? `[计划项的适用范围（UTF-16，半开区间）]
+${JSON.stringify(scopedReviewPlan.promptScopes)}
+新的计划项只用适用范围内的正文作证。保留的已完成事项可以用断点前的正文。` : ''}
 计划目标：${chapterPlan.objective}
 计划节拍：${JSON.stringify(chapterPlan.beats)}
 必需回收点：${JSON.stringify(chapterPlan.requiredPayoffs)}` : ''}`
@@ -726,6 +753,9 @@ ${chapterPlan ? `
     }
     if (!modelReview) throw new Error('Review validation failed')
     const evalResult = modelReview
+    if (evalResult.planEvidence && scopedReviewPlan?.hasScopedPlan) {
+      evalResult.planEvidence = scopedReviewPlan.scopeEvidence(evalResult.planEvidence, rawText)
+    }
     const evidence = evalResult.plotEvidence
     if (!evidence) throw new Error('Missing plot evidence')
     // A fulfilled chapter plan is itself plot progression: the judge sometimes
@@ -739,16 +769,17 @@ ${chapterPlan ? `
     requirements = sourceReview.requirements
     evalResult.requirementFindings = verifyRequirementFindings(requirements, sourceReview.findings, rawText,
       reviewFactRequirements ? requirement => {
-        const ids = referenceIdsForRequirement(requirement)
-        if (!ids.length) return { ...reviewSources, serialFacts: [
+        const targets = referenceTargetsForRequirement(requirement)
+        if (!targets.length) return { ...reviewSources, serialFacts: [
           ...(reviewSources.serialFacts ?? []), ...factQuotes,
           ...focusedReferences.flatMap(item => item.verified && item.quote ? [item.quote] : []),
         ] }
-        const entries = ids.map(id => focusedById.get(id))
+        const entries = targets.map(({ id }) => focusedById.get(id))
         const verified = entries.filter(item => item?.verified)
         return {
           selected: true,
-          unavailable: entries.some(item => !item?.verified),
+          unavailable: entries.some(item => !item?.verified) || ambiguousReferenceTarget(targets, requirement.quote),
+          aliases: referenceAliases([...referenceCandidates.values()], verified.filter(item => item !== undefined)),
           serialFacts: verified.flatMap(item => item?.quote ?? []),
           lore: verified.flatMap(item => item?.kind === 'lore' ? [item.value] : []),
         }
@@ -792,7 +823,7 @@ ${chapterPlan ? `
         ...beats.flatMap(item => item.quote ? [] : [item.beat]),
         ...requiredPayoffs.flatMap(item => item.quote ? [] : [item.payoff]),
       ]
-      evalResult.planOverrides = verifiedPlanOverrides(reported.planOverrides, requirements,
+      evalResult.planOverrides = verifiedPlanOverrides(scopedReviewPlan?.hasScopedPlan ? undefined : reported.planOverrides, requirements,
         evalResult.requirementFindings, outstanding, rawText)
       continuityIssues.push(...missingPlanEvidenceIssues(chapterPlan, evalResult.planEvidence, outputLocale === 'ja' ? 'en' : outputLocale,
         new Set(evalResult.planOverrides.map(item => item.item))))

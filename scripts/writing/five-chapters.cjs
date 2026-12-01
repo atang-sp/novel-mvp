@@ -75,7 +75,7 @@ function fixtureTransport() {
       assert(evidence, 'Expected fixture prose in reviewer input')
       output = {
         literaryScores: { prose: 85, continuity: 86, plotProgress: 84 },
-        feedback: '已核对本次正文。',
+        feedback: '已核对本次正文。', unlistedRequirements: [],
         paragraphComments: [], paragraphScores: [],
         plotEvidence: { quote: evidence, resolvedPromises: body.includes(payoff) ? [{ id: promise.id, quote: payoff }] : [] },
         requirementFindings: checklist.map(({ id, quote }) => {

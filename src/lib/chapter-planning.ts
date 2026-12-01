@@ -5,7 +5,9 @@ import { GeneratedChapterPlanSchema, SerialStateSchema, parseJsonObject, type Se
 import type { getSupabaseAdmin } from '@/lib/supabase-admin'
 import { writingMemory, writingOutline } from '@/lib/memory-context'
 import { activeLorePrompt, type ActivatableLoreCard } from '@/lib/lore-activation'
-import { continuationPlanSchema } from './generation-writing-context'
+import { continuationPlanSchema, retiredPlanDirectionsSchema, type GenerationWritingContext, type WritingReference } from './generation-writing-context'
+import { withoutReferencedFacts } from './writing-references'
+import { chapterPlanVersion } from './scoped-chapter-plan'
 import { getPromptProvider } from './prompts/index'
 
 type AdminClient = ReturnType<typeof getSupabaseAdmin>
@@ -23,14 +25,17 @@ type PlanInput = {
   refresh?: boolean
   continuationPlan?: SerialState['chapterPlans'][number]
   scopedRefresh?: boolean
+  directionSources?: { key: string; text: string }[]
+  inheritedPlanChanges?: GenerationWritingContext['planChanges']
   referencePrompt?: string
+  references?: WritingReference[]
   settings: Record<string, unknown>
   lengthRange?: string
   loreCards?: (ActivatableLoreCard & { category: string; content: string; entity_state: unknown })[]
   signal?: AbortSignal
 }
 
-type PlanResult = { ok: true; state: SerialState; continuationPlan?: SerialState['chapterPlans'][number] } | { ok: false; error: 'CHAPTER_PLAN_UNAVAILABLE' | 'CONTINUITY_CONTEXT_PENDING' }
+type PlanResult = { ok: true; state: SerialState; continuationPlan?: SerialState['chapterPlans'][number]; planChanges?: GenerationWritingContext['planChanges'] } | { ok: false; error: 'CHAPTER_PLAN_UNAVAILABLE' | 'CONTINUITY_CONTEXT_PENDING' }
 
 export async function checkChapterPlanLimit(admin: AdminClient, userId: string): Promise<{ ok: boolean; status: number }> {
   const minute = await admin.rpc('check_rate_limit', { p_scope: 'chapter-plan:minute', p_subject_hash: userId, p_window_seconds: 60, p_limit: 5 })
@@ -49,6 +54,7 @@ function parsePersistResult(data: unknown): { status?: string; serial_state?: un
 const planChanges = z.object({
   replacedBeats: z.array(z.string()).max(50),
   replacedPayoffs: z.array(z.string()).max(50),
+  retiredDirections: retiredPlanDirectionsSchema.default([]),
   completed: z.array(z.object({ item: z.string(), quote: z.string().min(3).max(500) })).max(50).default([]),
 })
 
@@ -57,10 +63,11 @@ export async function ensureChapterPlan(input: PlanInput): Promise<PlanResult> {
   if (!parsedState.success) return { ok: false, error: 'CHAPTER_PLAN_UNAVAILABLE' }
   const current = parsedState.data
   const hasExistingPlan = current.chapterPlans.some(plan => plan.chapter === input.sequence)
-  if (!input.refresh && hasExistingPlan) return { ok: true, state: current }
+  if (!input.refresh && (hasExistingPlan || input.continuationPlan)) return { ok: true, state: current }
 
   let generatedPlan
-  const scopedPrior = input.scopedRefresh ? input.continuationPlan ?? current.chapterPlans.find(plan => plan.chapter === input.sequence) : undefined
+  const basePlan = current.chapterPlans.find(plan => plan.chapter === input.sequence)
+  const scopedPrior = input.scopedRefresh ? input.continuationPlan ?? basePlan : undefined
   try {
     const ai = await getAiModel()
     const preferences = input.reviewPreferences?.trim()
@@ -69,7 +76,7 @@ export async function ensureChapterPlan(input: PlanInput): Promise<PlanResult> {
     const prose = input.existingProse
     const outline = writingOutline(input.settings, input.outline)
     const focus = [latestDirection || directions, prose?.slice(-1500)].filter(Boolean).join('\n')
-    const memory = writingMemory(current, input.sequence, focus)
+    const memory = writingMemory(withoutReferencedFacts(current, input.references ?? []), input.sequence, focus)
     const prompts = getPromptProvider(typeof input.settings.language === 'string' ? input.settings.language : 'zh')
     const lore = activeLorePrompt(input.loreCards || [],
       [focus, input.premise, prose, memory.handoff && JSON.stringify(memory.handoff)].filter(Boolean).join('\n'),
@@ -84,6 +91,9 @@ export async function ensureChapterPlan(input: PlanInput): Promise<PlanResult> {
       priorPlan && `[待调整的本章计划]\n${JSON.stringify(priorPlan)}`,
       scopedPrior ? '只调整断点之后的计划，objective 写当前目标，beats 与 requiredPayoffs 只列新增项。另返回 replacedBeats、replacedPayoffs，逐字复制旧计划中尚未发生且与本次指令明确冲突的项；没有则返回空数组。保留相容项。completed 列出已经发生的旧项，每项包括旧计划原文 item 及已有草稿的逐字 quote。勿撤销已经发生的剧情或独立到期承诺。' :
         priorPlan && '保留尚待完成的相容节拍和独立到期承诺。',
+      input.scopedRefresh && input.directionSources?.length && `[可调整的旧作者指令]
+${JSON.stringify(input.directionSources)}
+如旧作者指令的独立叙事条款与本次指令明确冲突且尚未落实，返回 retiredDirections [{key,quote}]。quote 只逐字复制要取代的完整条款，不含相邻相容条款。没有则返回 []。不得移除既定事实或独立承诺。`,
       input.referencePrompt,
       `[故事设定]\n${input.premise.slice(0, 6000)}`,
       preferences && `[作品创作与质检偏好]\n${preferences}`,
@@ -105,6 +115,14 @@ export async function ensureChapterPlan(input: PlanInput): Promise<PlanResult> {
     console.info('[ai.chapter-plan.finish]', { storyId: input.storyId, sequence: input.sequence, provider: ai.provider, model: ai.modelName, finishReason: result.finishReason, usage: result.usage })
     const parsed = { ...parseJsonObject(result.text) as object, chapter: input.sequence }
     generatedPlan = GeneratedChapterPlanSchema.parse(parsed)
+    const retiredDirections = input.scopedRefresh ? retiredPlanDirectionsSchema.parse(
+      (parsed as { retiredDirections?: unknown }).retiredDirections ?? []).filter(item =>
+      input.directionSources?.some(source => source.key === item.key && source.text.includes(item.quote))) : []
+    const mergedRetired = [...input.inheritedPlanChanges?.retiredDirections ?? [], ...retiredDirections].slice(-30)
+    if (input.scopedRefresh && !scopedPrior) {
+      return { ok: true, state: current, continuationPlan: generatedPlan,
+        planChanges: { baseVersion: chapterPlanVersion(basePlan), newBeats: generatedPlan.beats, newPayoffs: generatedPlan.requiredPayoffs, retiredDirections: mergedRetired } }
+    }
     if (scopedPrior) {
       const changes = planChanges.parse(parsed)
       const completed = new Set(changes.completed.filter(item => !!prose?.includes(item.quote)).map(item => item.item))
@@ -115,7 +133,12 @@ export async function ensureChapterPlan(input: PlanInput): Promise<PlanResult> {
         beats: merge(scopedPrior.beats, changes.replacedBeats, generatedPlan.beats),
         requiredPayoffs: merge(scopedPrior.requiredPayoffs, changes.replacedPayoffs, generatedPlan.requiredPayoffs),
       }
-      return { ok: true, state: current, continuationPlan: continuationPlanSchema.parse(reconciled) }
+      return { ok: true, state: current, continuationPlan: continuationPlanSchema.parse(reconciled), planChanges: {
+        baseVersion: chapterPlanVersion(basePlan),
+        newBeats: generatedPlan.beats.filter(item => !scopedPrior.beats.includes(item)),
+        newPayoffs: generatedPlan.requiredPayoffs.filter(item => !scopedPrior.requiredPayoffs.includes(item)),
+        retiredDirections: mergedRetired,
+      } }
     }
   } catch (error) {
     console.error('[chapter.plan.generate]', error instanceof Error ? error.message : 'unknown')

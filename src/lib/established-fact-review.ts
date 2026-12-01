@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import type { Requirement } from './author-requirements'
 
-const contextReference = /既定|已(?:经|經)?(?:确立|確立)|(?:原先|原有|原本|原来|原來|早先|此前|先前|先ほど|以前の|既存の)|(?:化名|代号|代號)所指|(?:谁|誰)持有|取回|交还|交還|\b(?:established|already known|previously|originally|original (?:state|owner|color|colour|number|contents)|prior (?:state|owner|facts?)|get (?:it |\w+ )?back)\b/i
+const contextReference = /沿用|承接|照旧|照舊|保留原|延续原|延續原|\breuse\b|既定|已(?:经|經)?(?:确立|確立)|(?:原先|原有|原本|原来|原來|早先|此前|先前|先ほど|以前の|既存の)|(?:化名|代号|代號)所指|(?:谁|誰)持有|取回|交还|交還|\b(?:established|already known|previously|originally|original (?:state|owner|color|colour|number|contents)|prior (?:state|owner|facts?)|get (?:it |\w+ )?back)\b/i
 
 const aliasReference = /化名|别名|別名|假名|代号|代號|别称|別稱|\b(?:alias|pseudonym|codename|nickname)\b/i
 const targetAction = /交代|(?:明确|明確)|(?:辨认|辨認|认出|認出)|取回|交还|交還|(?:打开|打開)|\b(?:identify|retrieve|return|open|recognize)\b/i
@@ -29,7 +29,7 @@ const comparison = z.object({
   explanationQuote: z.preprocess(value => value === '' ? undefined : value, quote.optional()),
 })
 export type FactCheck = z.infer<typeof comparison>
-export type FactReviewSources = Partial<Record<Exclude<z.infer<typeof source>, 'earlierText'>, readonly string[]>> & { selected?: boolean; unavailable?: boolean }
+export type FactReviewSources = Partial<Record<Exclude<z.infer<typeof source>, 'earlierText'>, readonly string[]>> & { selected?: boolean; unavailable?: boolean; aliases?: string[][] }
 
 const normalize = (text: string) => text.normalize('NFKC').trim().toLowerCase()
 const letters = (text: string) => text.match(/[\p{L}\p{N}]/gu)?.length ?? 0
@@ -68,7 +68,9 @@ export function verifyFactChecks(
     if (relation === 'different-entity') return !sameSubject
     if (relation === 'preserved' && aliasReference.test(requirement.quote) && aliasReference.test(before.quote) &&
       equal(before.subjectQuote, after.stateQuote) && equal(before.stateQuote, after.subjectQuote)) return true
-    const linked = sameSubject || (explained && explanationQuote.includes(before.subjectQuote) && explanationQuote.includes(after.subjectQuote))
+    const knownAlias = sources.aliases?.some(names => names.some(name => equal(name, before.subjectQuote)) &&
+      names.some(name => equal(name, after.subjectQuote)))
+    const linked = sameSubject || knownAlias || (explained && explanationQuote.includes(before.subjectQuote) && explanationQuote.includes(after.subjectQuote))
     if (!linked) return false
     if (relation === 'preserved') return equal(before.stateQuote, after.stateQuote)
     if (relation === 'contradicted') return !equal(before.stateQuote, after.stateQuote)

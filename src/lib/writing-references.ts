@@ -6,15 +6,15 @@ import type { getSupabaseAdmin } from './supabase-admin'
 
 type Client = ReturnType<typeof getSupabaseAdmin>
 type ReferenceCard = ActivatableLoreCard & { id?: string; content: string; entity_state: unknown }
-type Candidate = WritingReference & { names: string[] }
+export type ReferenceCandidate = WritingReference & { names: string[] }
 
 const version = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const normalize = (text: string) => text.normalize('NFKC').toLowerCase()
 const words = new Intl.Segmenter(undefined, { granularity: 'word' })
 const lexical = (text: string) => [...words.segment(normalize(text))].filter(item => item.isWordLike).map(item => item.segment)
 
-export function writingReferenceCatalog(state: SerialState, sequence: number, cards: ReferenceCard[]): Candidate[] {
-  const create = (kind: Candidate['kind'], key: string, value: string, evidence?: Evidence, names: string[] = [key]): Candidate => ({
+export function writingReferenceCatalog(state: SerialState, sequence: number, cards: ReferenceCard[]): ReferenceCandidate[] {
+  const create = (kind: ReferenceCandidate['kind'], key: string, value: string, evidence?: Evidence, names: string[] = [key]): ReferenceCandidate => ({
     id: kind + ':' + version(key).slice(0, 32), kind, label: key.slice(0, 300),
     value: value.slice(0, 600), chapter: evidence?.chapter, quote: evidence?.quote, names,
   })
@@ -45,7 +45,7 @@ function mentions(text: string, name: string) {
 }
 
 function recallTerms(text: string) {
-  const tokens = lexical(text)
+  const tokens = lexical(text).filter(token => token !== '的')
   const hanPhrases = new Set<string>()
   for (let index = 0; index < tokens.length; index++) {
     for (let size = 2; size <= 5 && index + size <= tokens.length; size++) {
@@ -59,47 +59,74 @@ function recallTerms(text: string) {
   return { hanPhrases, english: [...new Set(english)], chapter: chapter ? Number(chapter[1] ?? chapter[2]) : undefined }
 }
 
-function relevance(text: string, item: Candidate, aliasNames: string[], query: ReturnType<typeof recallTerms>) {
-  if (query.chapter && item.chapter && item.chapter !== query.chapter) return 0
+function relevance(text: string, item: ReferenceCandidate, aliasNames: string[], query: ReturnType<typeof recallTerms>) {
+  if (query.chapter && item.chapter && item.chapter !== query.chapter) return { rank: 0, anchor: '' }
   const content = normalize(item.label + ' ' + item.value)
+  const compact = content.replace(/的/g, '')
   const names = [...item.names, ...aliasNames.filter(name => mentions(content, name))]
   const exact = Math.max(0, ...names.filter(name => mentions(text, name) || aliasNames.includes(name)).map(name => 10 + name.length))
   // A compound like 黄铜钥匙 can identify a record within a longer label.
   // An isolated shared noun cannot pick among similar objects.
-  const compound = Math.max(0, ...[...query.hanPhrases].filter(phrase => content.includes(phrase)).map(phrase => phrase.length))
+  const anchor = [...query.hanPhrases].filter(phrase => compact.includes(phrase))
+    .sort((a, b) => b.length - a.length)[0] ?? ''
   const contentWords = query.english.length ? new Set(lexical(content)) : undefined
   const overlap = query.english.filter(word => contentWords?.has(word)).length
-  return Math.max(exact, compound, overlap > 1 ? overlap : 0)
+  return { rank: Math.max(exact, anchor.length, overlap > 1 ? overlap : 0), anchor }
 }
 
-export function selectWritingReferences(catalog: Candidate[], directions: string, selected: readonly string[] = []) {
-  if (!directions.trim() && !selected.length) return []
+function rankedReferences(catalog: ReferenceCandidate[], directions: string) {
+  if (!directions.trim()) return []
   const aliasNames = catalog.filter(item => item.kind === 'lore' &&
     item.names.some(name => mentions(directions, name))).flatMap(item => item.names)
   const query = recallTerms(directions)
-  const matches = catalog.filter(item => item.kind !== 'promise').map(item => ({ item, rank: relevance(directions, item, aliasNames, query) }))
-    .filter(({ rank }) => rank > 0)
+  const matches = catalog.filter(item => item.kind !== 'promise').map(item => ({
+    item, ...relevance(directions, item, aliasNames, query),
+  })).filter(({ rank }) => rank > 0)
+  return matches.filter(({ item, anchor }) => !anchor || !matches.some(other => other.item.kind === item.kind &&
+    other.anchor.length >= anchor.length + 2 && other.anchor.includes(anchor)))
     .sort((a, b) => b.rank - a.rank || (b.item.chapter ?? 0) - (a.item.chapter ?? 0))
-  return [...new Map([...selected.flatMap(id => catalog.find(item => item.id === id) ?? []),
-    ...matches.filter(({ item, rank }) => !matches.some(other => other.item.kind === item.kind && other.rank >= rank + 2 &&
-      item.kind === 'fact' && (item.label.includes(other.item.label) || other.item.label.includes(item.label)))).slice(0, 8).map(({ item }) => item)].map(item => [item.id, item])).values()]
 }
 
-export async function writingReferencesForRequest(client: Client, storyId: string, catalog: Candidate[],
-  directions: { key: string; text: string }[], selected: readonly string[] = [], requestId: string) {
+export function selectWritingReferences(catalog: ReferenceCandidate[], directions: string, selected: readonly string[] = []) {
+  const matches = rankedReferences(catalog, directions)
+  const chosen = new Set(selected)
+  const selectedAnchors = new Set(matches.filter(match => chosen.has(match.item.id) && match.anchor)
+    .map(match => match.item.kind + ':' + match.anchor))
+  const automatic = matches.filter(match => chosen.has(match.item.id) || !selectedAnchors.has(match.item.kind + ':' + match.anchor))
+  return [...new Map([...selected.flatMap(id => catalog.find(item => item.id === id) ?? []),
+    ...automatic.slice(0, 8).map(({ item }) => item)].map(item => [item.id, item])).values()]
+}
+
+export function ambiguousReferenceTarget(target: ReferenceCandidate[], directions: string) {
+  const anchors = new Set<string>()
+  for (const { item, anchor } of rankedReferences(target, directions)) {
+    if (item.kind !== 'fact' || !anchor) continue
+    if (anchors.has(anchor)) return true
+    anchors.add(anchor)
+  }
+  return false
+}
+
+export function referenceAliases(catalog: ReferenceCandidate[], facts: WritingReference[]) {
+  return catalog.filter(item => ['lore', 'character'].includes(item.kind) && item.names.length > 1 &&
+    facts.some(fact => fact.id === item.id || item.names.some(name => mentions(fact.label + ' ' + fact.value, name))))
+    .map(item => item.names)
+}
+
+export async function writingReferencesForRequest(client: Client, storyId: string, catalog: ReferenceCandidate[],
+  directions: { key: string; text: string }[], selected: readonly string[] = [], selectionSource: string) {
   const manual = selected.map(id => catalog.find(item => item.id === id))
   if (manual.some(item => !item)) throw new Error('Reference selection is stale')
   const matching = directions.map(direction => {
-    const automatic = selectWritingReferences(catalog, direction.text)
-    const chosen = direction.key === requestId ? manual.filter(item => item !== undefined) : []
-    return { key: direction.key, entries: [...new Map([...chosen, ...automatic].map(item => [item.id, item])).values()] }
+    const entries = selectWritingReferences(catalog, direction.text, direction.key === selectionSource ? selected : [])
+    return { key: direction.key, entries }
   })
   const unique = new Map([...manual.filter(item => item !== undefined), ...matching.flatMap(item => item.entries),
     ...catalog.filter(item => item.kind === 'promise').slice(0, 8)].map(item => [item.id, item]))
   const references = await verifyWritingReferences(client, storyId, [...unique.values()].slice(0, 24))
   const referenceBindings = Object.fromEntries(matching.filter(item => item.entries.length)
     .map(item => [item.key, item.entries.map(entry => entry.id)]))
-  return { references, referenceBindings }
+  return { references, referenceBindings, manualReferenceIds: selected.length ? [...selected] : undefined }
 }
 
 export async function verifyWritingReferences(client: Client, storyId: string, entries: WritingReference[]): Promise<WritingReference[]> {
@@ -127,4 +154,19 @@ export function formatWritingReferences(references: WritingReference[], review =
   return `[本轮引用的关键设定 / Referenced story facts]\n${JSON.stringify(references.map(({ id, kind, label, chapter, value, quote, verified }) => ({
     id, kind, label, chapter, ...(verified ? { value, ...(review && { quote }) } : { status: 'unverified' }),
   })))}`
+}
+
+export function withoutReferencedFacts(state: SerialState, references: WritingReference[]): SerialState {
+  const facts = new Set(references.filter(item => item.kind === 'fact').map(item => item.id))
+  if (!facts.size) return state
+  return { ...state, facts: state.facts.filter(item => !facts.has('fact:' + version(item.key).slice(0, 32))) }
+}
+
+export function writingContextForSnapshot<T extends { references: WritingReference[] }>(context: T) {
+  return {
+    ...context,
+    // A writing snapshot needs identity and provenance. The review reloads
+    // the verifiable excerpt directly from the current source chapter.
+    references: context.references.map(item => ({ ...item, quote: undefined })),
+  }
 }

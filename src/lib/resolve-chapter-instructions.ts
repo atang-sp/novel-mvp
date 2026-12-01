@@ -2,7 +2,7 @@ import { chapterDirection, relocateInstructionState, storyInstructionSources, ty
 import { legacyPromptInstruction, type PromptSnapshotMode } from '@/lib/generation-prompt'
 import type { getSupabaseAdmin } from '@/lib/supabase-admin'
 
-import { generationWritingContextSchema, type GenerationWritingContext } from './generation-writing-context'
+import { generationWritingContextSchema } from './generation-writing-context'
 
 export type ChapterInstructionInput = {
   prompt: string
@@ -103,18 +103,4 @@ export async function resolveChapterInstructions(client: ReturnType<typeof getSu
 
 export function instructionStateForReview(state: InstructionState | null | undefined, content: string) {
   return relocateInstructionState(state, content, content.trim()) ?? {}
-}
-
-export function continuationPlanFor(
-  contexts: (GenerationWritingContext & { requestId: string })[],
-  state: InstructionState | null | undefined,
-  length: number,
-  mode: 'write' | 'review',
-) {
-  return contexts.findLast(({ requestId, continuationPlan }) => {
-    const range = state?.ranges?.[requestId]
-    if (!continuationPlan || !range || range.start >= length || range.end > length) return false
-    return state?.continuationThroughEnd?.includes(requestId) ||
-      (mode === 'write' ? state?.unfinishedContinuation === requestId : range.end === length)
-  })?.continuationPlan
 }

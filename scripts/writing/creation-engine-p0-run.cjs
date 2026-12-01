@@ -1,3 +1,4 @@
+const { performance } = require('node:perf_hooks')
 const { randomUUID } = require('node:crypto')
 const { createHarness, createSandbox, draftId, storyId } = require('./sandbox.cjs')
 const { modelResponse } = require('./browser-fixture.cjs')
@@ -51,8 +52,8 @@ function fixtureRun(sample, options = {}) {
           id, status: wasBad && sample.id === redirect.id ? 'unmet' : 'met', detail: '核对作者指令。', evidence,
           ...(sample.id === recall.id && !options.omitEvidence ? { factChecks: [{
             before: { source: 'serialFacts', quote: options.factQuote ?? brassFact, subjectQuote: '黄铜钥匙', stateQuote: options.factState ?? '三道斜纹' },
-            after: { quote: evidence, subjectQuote: '黄铜钥匙', stateQuote: wasBad ? '两道竖纹' : options.factState ?? '三道斜纹' },
-            relation: wasBad ? 'contradicted' : 'preserved',
+            after: { quote: evidence, subjectQuote: options.subjectQuote ?? '黄铜钥匙', stateQuote: wasBad ? '两道竖纹' : options.factState ?? '三道斜纹' },
+            relation: options.relation ?? (wasBad ? 'contradicted' : 'preserved'),
           }] } : {}),
         })),
         ...(plan ? { planEvidence: {
@@ -72,9 +73,19 @@ async function generate(run, database, sample, overrides = {}, { route = 'genera
     continuation: sample.prefix, legacyInstruction: '', instruction: sample.instruction,
     supplementalInstruction: sample.instruction, refreshPlan: false, ...overrides }
   const calls = []
+  const started = performance.now()
   const response = await run(route, database, input, { target: route === 'stage' ? 'stage' : 'write', arm, captures: calls })
-  const output = await response.text()
-  return { input, calls, http: response.status, output }
+  let output = ''
+  let firstMs
+  if (response.body) {
+    const decoder = new TextDecoder()
+    for await (const chunk of response.body) {
+      output += decoder.decode(chunk, { stream: true })
+      if (firstMs === undefined && output.includes('"type":"text-delta"')) firstMs = performance.now() - started
+    }
+    output += decoder.decode()
+  }
+  return { input, calls, http: response.status, output, firstMs, totalMs: performance.now() - started }
 }
 
 async function reviewGenerated(run, database, sample, writing, candidate, overrides = {}) {

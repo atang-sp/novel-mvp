@@ -71,7 +71,7 @@ async function main() {
       }
       if (step === 'plan') {
         const objective = /(?:^|\n)请为第1章/.test(prompt) ? openingPlan : eighthPlan
-        return modelResponse(body, JSON.stringify({ objective, beats: planBeats, requiredPayoffs: [] }))
+        return modelResponse(body, JSON.stringify({ objective, beats: planBeats, requiredPayoffs: [], replacedBeats: [], replacedPayoffs: [] }))
       }
       if (step === 'extract') return modelResponse(body, JSON.stringify({
         sources: JSON.parse(prompt).map(({ version }) => ({ version, requirements: [] })),

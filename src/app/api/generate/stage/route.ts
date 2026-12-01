@@ -1,4 +1,5 @@
-import { continuationPlanFor, resolveChapterInstructions } from '@/lib/resolve-chapter-instructions'
+import { applyRetiredPlanDirections, planAtBreakpoint } from '@/lib/scoped-chapter-plan'
+import { resolveChapterInstructions } from '@/lib/resolve-chapter-instructions'
 import { activeBreakpointDirections, formatWritingDirections, instructionStateSchema, requestsChapterPlanChange } from '@/lib/chapter-instructions'
 import { streamText } from 'ai'
 import { z } from 'zod'
@@ -20,7 +21,7 @@ import { MAX_CHAPTER_LENGTH, chapterLengthLimit, chapterTextWithinLimit } from '
 import { stageLengthTarget } from '@/lib/chapter-lengths'
 import { writingMemory, writingOutline } from '@/lib/memory-context'
 import { factSelectionSchema } from '@/lib/generation-writing-context'
-import { formatWritingReferences, writingReferenceCatalog, writingReferencesForRequest } from '@/lib/writing-references'
+import { formatWritingReferences, withoutReferencedFacts, writingContextForSnapshot, writingReferenceCatalog, writingReferencesForRequest } from '@/lib/writing-references'
 
 export const maxDuration = 120
 export const runtime = 'nodejs'
@@ -126,7 +127,9 @@ export async function POST(request: Request) {
     } catch { console.error('[credits.stage-plan-settle.pending]', { requestId: input.requestId, code: reason }) }
   }
 
-  let inheritedPlan: ReturnType<typeof continuationPlanFor>
+  const existingPlan = serialState.data.chapterPlans.find(plan => plan.chapter === 1)
+  let resumedReferences: string[] | undefined
+  let inheritedPlan: ReturnType<typeof planAtBreakpoint>
   let sources: Awaited<ReturnType<typeof resolveChapterInstructions>>['sources'] = []
   try {
     const resolved = await resolveChapterInstructions(supabase, {
@@ -136,7 +139,9 @@ export async function POST(request: Request) {
       preferences: reviewPreferences,
     })
     sources = resolved.sources
-    inheritedPlan = continuationPlanFor(resolved.writingContexts, input.instructionState, existingLength, 'write')
+    if (!input.supplementalInstruction) resumedReferences = resolved.writingContexts.find(context =>
+      context.requestId === input.instructionState?.unfinishedContinuation)?.manualReferenceIds
+    inheritedPlan = planAtBreakpoint(resolved.writingContexts, input.instructionState, existingLength, existingPlan)
   } catch {
     await refundPlan(promptSnapshotUnavailable)
     return Response.json({ error: promptSnapshotUnavailable, retryable: true }, { status: 503 })
@@ -152,28 +157,28 @@ export async function POST(request: Request) {
     hasProse: hasExistingProse, existingLength, currentRequestId: input.requestId,
     originalChapterGoal: effectiveGoal, omitOpening: !chapterGoal, keepOpening: !!chapterGoal,
   })
-  const planSources = [
+  const planSources = applyRetiredPlanDirections([
     ...(!chapterGoal && opening ? [opening] : []),
     ...(chapterGoal ? [chapterGoal] : []),
     ...activeSources,
-  ]
+  ], inheritedPlan?.planChanges?.retiredDirections)
   const planDirections = formatWritingDirections(planSources, { mode: hasExistingProse ? 'continuation' : 'chapter' })
   const referenceDirections = [
     ...(input.supplementalInstruction ? [{ key: input.requestId, text: input.supplementalInstruction }] : []), ...planSources,
   ]
   const stageLength = input.length && stageLengthTarget(input.length, authorInstruction === undefined ? 4 - input.stage : 1, existingLength)
-  const existingPlan = serialState.data.chapterPlans.find(plan => plan.chapter === 1)
   const redirect = Boolean(input.refreshPlan || requestsChapterPlanChange(input.supplementalInstruction || '') ||
     input.instructionState?.planRefreshPending)
-  const scopedRefresh = hasExistingProse && redirect && !!existingPlan
+  const scopedRefresh = hasExistingProse && redirect && Boolean(input.supplementalInstruction)
   const refreshPlan = Boolean(redirect || (!inheritedPlan && isPresetChapterPlan(existingPlan)) ||
     (chapterGoal && input.stage === 1 && !input.previousRequestId && !hasExistingProse))
-  const missingPlan = !existingPlan
+  const missingPlan = !existingPlan && !inheritedPlan
   let selectedContext: Awaited<ReturnType<typeof writingReferencesForRequest>>
   try {
     const catalog = writingReferenceCatalog(serialState.data, 1, loreCards || [])
     selectedContext = await writingReferencesForRequest(supabase, input.storyId, catalog,
-      referenceDirections, input.referenceIds, input.requestId)
+      referenceDirections, input.referenceIds?.length ? input.referenceIds : resumedReferences,
+      input.supplementalInstruction ? input.requestId : input.instructionState?.unfinishedContinuation ?? (chapterGoal ? 'chapter' : 'opening'))
   } catch {
     await refundPlan('writing_context_unavailable')
     return Response.json({ error: 'CONTINUITY_CONTEXT_PENDING', retryable: true }, { status: 503 })
@@ -196,7 +201,8 @@ export async function POST(request: Request) {
           directions: planDirections, latestDirection: input.supplementalInstruction,
           existingProse: (input.context + input.partial) || undefined,
           reviewPreferences,
-          refresh: refreshPlan, scopedRefresh, continuationPlan: inheritedPlan, referencePrompt,
+          refresh: refreshPlan, scopedRefresh, continuationPlan: inheritedPlan?.plan, referencePrompt, references,
+          inheritedPlanChanges: inheritedPlan?.planChanges, directionSources: planSources,
           premise: background, outline: story.long_term_outline, settings,
           lengthRange: stageLength ? `${stageLength.range} 字` : undefined, loreCards: loreCards || [], signal,
         })
@@ -216,7 +222,9 @@ export async function POST(request: Request) {
   const prompts = getPromptProvider(locale)
   const tagIds = Array.isArray(settings.tagIds) ? settings.tagIds.filter((id): id is string => typeof id === 'string') : []
   const elementIds = Array.isArray(settings.elementIds) ? settings.elementIds.filter((id): id is string => typeof id === 'string') : []
-  const instruction = effectiveGoal
+  const currentSources = applyRetiredPlanDirections(planSources, ensuredPlan.planChanges?.retiredDirections)
+  const instruction = currentSources.find(source => source.kind === 'chapter' || source.kind === 'opening')?.text || ''
+  const remainingDirections = currentSources.filter(source => source.kind !== 'chapter' && (source.kind !== 'opening' || chapterGoal))
   const negatesPunishment = /(?:不要|不得|禁止|别|不写|不用)\s*(?:任何)?(?:惩罚|训诫|体罚|打屁股|光屁股|挨打|脱裤|露|晾晒|戒尺|藤条)/i.test(
     [input.supplementalInstruction, instruction].filter(Boolean).join('\n'),
   )
@@ -243,18 +251,18 @@ export async function POST(request: Request) {
     input.supplementalInstruction || activeSources.length ? localizedStageContinuationPriorityNote(locale) : '',
   ].filter(Boolean).join('\n')
 
-  const continuationPlan = ensuredPlan.continuationPlan ?? inheritedPlan
+  const continuationPlan = ensuredPlan.continuationPlan ?? inheritedPlan?.plan
   const plan1 = continuationPlan ?? currentState.data.chapterPlans.find(plan => plan.chapter === 1)
   const plan1SearchText = plan1
     ? `${plan1.objective}\n${plan1.beats.join('\n')}\n${plan1.requiredPayoffs.join('\n')}`
     : ''
-  const focusText = [input.supplementalInstruction, ...activeSources.map(source => source.text), instruction].filter(Boolean).join('\n')
-  const sceneFocus = [input.supplementalInstruction || instruction, ...activeSources.map(source => source.text), rawExistingProse.slice(-1500)]
+  const focusText = [input.supplementalInstruction, ...remainingDirections.map(source => source.text), instruction].filter(Boolean).join('\n')
+  const sceneFocus = [input.supplementalInstruction || instruction, ...remainingDirections.map(source => source.text), rawExistingProse.slice(-1500)]
     .filter(Boolean).join('\n')
   const searchText = [
     background,
     reviewPreferences,
-    activeSources.map(source => source.text).join('\n'),
+    remainingDirections.map(source => source.text).join('\n'),
     input.supplementalInstruction || '',
     instruction,
     chapterGoal || input.supplementalInstruction ? '' : plan1SearchText,
@@ -278,11 +286,11 @@ export async function POST(request: Request) {
   const chapterPlanText = authorInstruction === undefined
     ? formatChapterPlanForWriting(currentState.data, 1, { isWeakReference: Boolean(chapterGoal || input.supplementalInstruction || activeSources.length), continuationPlan })
     : ''
-  const activeDirections = formatWritingDirections(activeSources, {
+  const activeDirections = formatWritingDirections(remainingDirections, {
     mode: hasExistingProse ? 'continuation' : 'chapter',
     includePremise: false,
   })
-  const memory = [referencePrompt, JSON.stringify(writingMemory(currentState.data, 1, sceneFocus, authorInstruction !== undefined))].filter(Boolean).join('\n')
+  const memory = [referencePrompt, JSON.stringify(writingMemory(withoutReferencedFacts(currentState.data, references), 1, sceneFocus, authorInstruction !== undefined))].filter(Boolean).join('\n')
   const outline = writingOutline(settings, story.long_term_outline)
 
   const partialBlock = partialText
@@ -386,7 +394,7 @@ export async function POST(request: Request) {
     isDefault: !snapshotInstruction.trim(),
     historyIncomplete: !input.previousRequestId && Boolean(input.context.trim() || input.partial.trim()),
     writingContext: ensuredPlan.continuationPlan || references.length
-        ? { ...selectedContext, continuationPlan: ensuredPlan.continuationPlan } : undefined,
+        ? { ...writingContextForSnapshot(selectedContext), continuationPlan: ensuredPlan.continuationPlan, planChanges: ensuredPlan.planChanges } : undefined,
     system, prompt,
   })
   if (!recorded) {
