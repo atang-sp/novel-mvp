@@ -152,14 +152,14 @@ export default function CriticPanel({
     <aside
       id="critic-panel"
       aria-label={t('aria')}
-      className={`fixed bottom-0 right-0 sm:bottom-6 sm:right-6 z-50 w-full sm:max-w-xl rounded-t-2xl sm:rounded-2xl border shadow-2xl backdrop-blur-xl transition-all duration-300 animate-in fade-in slide-in-from-bottom-5 ${
+      className={`flex max-h-[75dvh] w-full flex-col rounded-2xl border shadow-lg backdrop-blur-xl transition-all duration-300 animate-in fade-in slide-in-from-bottom-5 lg:sticky lg:top-6 lg:w-[21rem] xl:w-96 lg:max-h-[calc(100dvh-3rem)] ${
         isNight
           ? 'bg-stone-900/95 border-stone-700/80 text-stone-100 shadow-black/60'
           : 'bg-white/95 border-stone-200/90 text-stone-800 shadow-stone-400/40'
       }`}
     >
       {/* Header bar */}
-      <div className="flex items-center justify-between px-5 py-3.5 border-b border-stone-200/40 dark:border-stone-800/60 bg-gradient-to-r from-rose-500/10 via-amber-500/5 to-transparent rounded-t-2xl">
+      <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 px-4 py-3 sm:px-5 sm:py-3.5 border-b border-stone-200/40 dark:border-stone-800/60 bg-gradient-to-r from-rose-500/10 via-amber-500/5 to-transparent rounded-t-2xl">
         <div className="flex items-center gap-2.5">
           <div className="p-1.5 rounded-lg bg-rose-500/15 text-rose-500 ring-1 ring-rose-500/30">
             <Flame className="w-4 h-4 animate-pulse" />
@@ -245,7 +245,7 @@ export default function CriticPanel({
         {onPreviewBest && <Button type="button" variant="outline" size="sm" disabled={isEvaluating || isRefining || isSaving} onClick={onPreviewBest}>{t('restoreBestChapter')}</Button>}
       </div>}
 
-      {chapterComparison && <section aria-label={t('revisionComparison')} className="mx-5 my-3 max-h-[42vh] space-y-2 overflow-y-auto rounded-lg border p-3 text-xs">
+      {chapterComparison && <section aria-label={t('revisionComparison')} className="mx-4 my-2 shrink-0 max-h-[30dvh] space-y-2 overflow-y-auto rounded-lg border p-3 text-xs sm:mx-5">
         <div className="flex gap-3">
           <strong>{chapterComparison.beforeScore === undefined ? t('unscored') : t('beforeScore', { score: chapterComparison.beforeScore })}</strong>
           <strong>{t('afterScore', { score: chapterComparison.score })}</strong>
@@ -264,7 +264,7 @@ export default function CriticPanel({
 
       {/* Main Content */}
       {!isEvaluating && evalReport && (
-        <div className={`p-5 space-y-4 overflow-y-auto ${chapterComparison ? 'max-h-[27vh]' : 'max-h-[65vh]'}`}>
+        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4 sm:p-5">
           {evalReport.instructionHistoryIncomplete && <p className="text-xs text-stone-600 dark:text-stone-400">{t('instructionHistoryIncomplete')}</p>}
           {evalReport.errorCode === 'REQUIREMENTS_UNVERIFIED' && <p className="text-xs">{t('requirementsUnverified')}</p>}
           {evalReport.requirementConflict && (

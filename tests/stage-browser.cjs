@@ -498,6 +498,70 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
     await vanishedPage.getByText('冲突中的本地正文').waitFor()
     await vanishedContext.close()
 
+    const sameProseContext = await browser.newContext()
+    const sameProse = '雨点打在站台铁皮棚上，两个人站在钟表底下谁都没有先开口。' + '风从铁轨尽头吹过来，带着铁锈和潮湿的煤烟气。'.repeat(3)
+    await sameProseContext.addInitScript(({ content }) => {
+      localStorage.setItem('novel-draft:00000000-0000-4000-8000-000000000001', JSON.stringify({
+        id: '00000000-0000-4000-8000-000000000041',
+        sequence: 3,
+        prompt: '写甲在雨夜交付回执',
+        content,
+        instruction_state: { chapterGoalCleared: true },
+        deviceId: 'dev-local-diff-goal',
+        cloudRevision: 1,
+        localDirty: true,
+      }))
+      localStorage.setItem('cloudDraft', JSON.stringify({
+        id: '00000000-0000-4000-8000-000000000041',
+        sequence: 3,
+        prompt: '写乙在港口质问真相',
+        content,
+        device_id: 'dev-cloud-diff-goal',
+        revision: 2,
+        updated_at: '2026-12-02T09:00:00.000Z',
+      }))
+    }, { content: sameProse })
+    const sameProsePage = await sameProseContext.newPage()
+    await sameProsePage.goto(`http://127.0.0.1:${server.address().port}`)
+    const sameProseDialog = sameProsePage.getByRole('dialog')
+    await sameProseDialog.getByRole('heading', { name: '草稿版本冲突' }).waitFor()
+    const sameProseDiffs = sameProseDialog.getByRole('region', { name: '实际差异对比' })
+    await sameProseDiffs.getByText('两份草稿正文内容完全一致').waitFor()
+    await sameProseDiffs.getByText('本章目标指令不同').waitFor()
+    await sameProseDiffs.getByText(/写甲在雨夜交付回执/).waitFor()
+    await sameProseDiffs.getByText(/写乙在港口质问真相/).waitFor()
+    await sameProseContext.close()
+
+    const tailDiffContext = await browser.newContext()
+    const longPrefix = '第一段已经写得足够长，用来确保前缀远远超过一百二十个字的截断阈值。'.repeat(4) + '\n\n' + '第二段同样保持两份草稿完全一致，验证差异只出现在后文末尾段落。'.repeat(4)
+    await tailDiffContext.addInitScript(({ prefix }) => {
+      localStorage.setItem('novel-draft:00000000-0000-4000-8000-000000000001', JSON.stringify({
+        id: '00000000-0000-4000-8000-000000000042',
+        sequence: 3,
+        prompt: '',
+        content: prefix + '\n\n本地第三段结尾。',
+        deviceId: 'dev-local-tail',
+        cloudRevision: 1,
+        localDirty: true,
+      }))
+      localStorage.setItem('cloudDraft', JSON.stringify({
+        id: '00000000-0000-4000-8000-000000000042',
+        sequence: 3,
+        prompt: '',
+        content: prefix + '\n\n云端第三段结尾。',
+        device_id: 'dev-cloud-tail',
+        revision: 2,
+        updated_at: '2026-12-02T09:05:00.000Z',
+      }))
+    }, { prefix: longPrefix })
+    const tailDiffPage = await tailDiffContext.newPage()
+    await tailDiffPage.goto(`http://127.0.0.1:${server.address().port}`)
+    const tailDiffDialog = tailDiffPage.getByRole('dialog')
+    await tailDiffDialog.getByRole('heading', { name: '草稿版本冲突' }).waitFor()
+    await tailDiffDialog.getByText('本地第三段结尾。').waitFor()
+    await tailDiffDialog.getByText('云端第三段结尾。').waitFor()
+    await tailDiffContext.close()
+
     const splitContext = await browser.newContext({ viewport: { width: 390, height: 844 } })
     const splitPage = await splitContext.newPage()
     const splitUrl = `http://127.0.0.1:${server.address().port}/?library&advanced&split`

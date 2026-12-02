@@ -2,7 +2,7 @@ import { diffArrays } from 'diff'
 import { proseMarkdownParagraphs, proseParagraphSpans } from '@/lib/prose-paragraphs'
 import { resolveRefinePatch } from '@/lib/refine-patch'
 
-type RevisionChange = {
+export type RevisionChange = {
   before: string[]
   after: string[]
   beforeStart: number
