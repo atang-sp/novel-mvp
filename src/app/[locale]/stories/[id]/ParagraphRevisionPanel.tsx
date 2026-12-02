@@ -12,9 +12,21 @@ export type ParagraphComparison = {
   beforeScore: number
   score: number
   detail?: string
+  requirementFindings?: ParagraphAssessment['requirementFindings']
   introducedBlocking?: boolean
   instructionMissed?: boolean
   applied?: boolean
+}
+
+function ParagraphRequirements({ findings }: { findings?: ParagraphAssessment['requirementFindings'] }) {
+  const t = useTranslations('CriticPanel')
+  return findings?.filter(finding => finding.status !== 'met').map(finding => (
+    <div key={finding.id} className="border-l-2 border-amber-400 pl-2">
+      <p><strong>{t(`requirement.${finding.status}`)}</strong> · “{finding.quote}”</p>
+      {finding.detail && <p>{finding.detail}</p>}
+      {finding.evidence && <blockquote>“{finding.evidence}”</blockquote>}
+    </div>
+  ))
 }
 
 export default function ParagraphRevisionPanel({ number, score, bestScore, canRestore, assessment, comparison,
@@ -51,6 +63,7 @@ export default function ParagraphRevisionPanel({ number, score, bestScore, canRe
       {assessment && <div className="space-y-1 text-xs">
         <p>{t('scoreContinuity')} {assessment.literaryScores.continuity} · {t('scorePlot')} {assessment.literaryScores.plotProgress} · {t('scoreProse')} {assessment.literaryScores.prose}</p>
         <p>{assessment.feedback}</p>
+        <ParagraphRequirements findings={assessment.requirementFindings} />
         {assessment.blocking.map(issue => <div key={`${issue.code}-${issue.quote}-${issue.basis.quote}`} className="text-rose-700 dark:text-rose-300">
           <p>{issue.detail}</p>
           <blockquote>“{issue.quote}”</blockquote>
@@ -74,6 +87,7 @@ export default function ParagraphRevisionPanel({ number, score, bestScore, canRe
         </div>
         <InlineDiff before={comparison.before} after={comparison.replacement} />
         {comparison.detail && <p>{comparison.detail}</p>}
+        {!comparison.applied && <ParagraphRequirements findings={comparison.requirementFindings} />}
         {comparison.introducedBlocking && <p className="text-rose-700 dark:text-rose-300">{t('newBlocking')}</p>}
         {comparison.instructionMissed && <p>{t('instructionMissed')}</p>}
         {comparison.applied ? <p>{t('comparisonApplied')}</p> : <>

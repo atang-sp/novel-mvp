@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import { requestsChapterPlanChange, type InstructionSource } from '@/lib/chapter-instructions'
 import { reviewParagraphs } from '@/lib/eval-judge'
-import { verifyFactChecks, type FactCheck, type FactReviewSources } from './established-fact-review'
+import { verifyFactChecks, type FactCheck, type FactEvidenceGap, type FactReviewSources } from './established-fact-review'
 import type { getSupabaseAdmin } from '@/lib/supabase-admin'
 
 const quoteSchema = z.string().min(1).max(4000).refine(quote => !!quote.trim())
@@ -31,6 +31,7 @@ export type RequirementFinding = {
   detail: string
   evidence?: string
   factChecks?: FactCheck[]
+  factEvidenceGap?: FactEvidenceGap
   override?: { id: string; quote: string }
 }
 
@@ -363,10 +364,14 @@ export function verifyRequirementFindings(requirements: Requirement[], reported:
         ...finding, status: 'unmet', evidence: contradiction.after.quote, factChecks: facts.checks,
         detail: row.status === 'unmet' ? row.detail : `“${contradiction.before.quote}” → “${contradiction.after.quote}”`,
       }
-      if (facts && (!facts.complete || facts.missingTarget && row?.status === 'met')) return pending()
+      if (facts && (!facts.complete || facts.missingTarget && row?.status === 'met')) {
+        return { ...pending(), ...(facts.gap && { factEvidenceGap: facts.gap }) }
+      }
       const evidence = facts?.checks[0]?.after.quote ?? (allowNoEvidence ? undefined : row?.evidence)
       if (!row || row.status === 'unverified' || (!allowNoEvidence && (!evidence ||
-        !checkedText.some(text => text.includes(evidence)) || (evidence.match(/[\p{L}\p{N}]/gu) ?? []).length < 3))) return pending(row?.detail)
+        !checkedText.some(text => text.includes(evidence)) || (evidence.match(/[\p{L}\p{N}]/gu) ?? []).length < 3))) {
+        return { ...pending(row?.detail), ...(facts?.gap && { factEvidenceGap: facts.gap }) }
+      }
       return { ...finding, status: row.status, detail: row.detail, evidence, override, ...(facts && { factChecks: facts.checks }) }
     }
     if (row?.overrideId) {

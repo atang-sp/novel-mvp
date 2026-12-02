@@ -1,6 +1,6 @@
 import { applyRetiredPlanDirections, planForSaveReview } from '@/lib/scoped-chapter-plan'
 import { advancedStoryInstruction } from '@/lib/prompts/advanced'
-import { generateText, Output, streamText } from 'ai'
+import { APICallError, generateText, Output, streamText } from 'ai'
 import { z } from 'zod'
 import { createHash } from 'node:crypto'
 import { createClient } from '@/utils/supabase/server'
@@ -20,10 +20,11 @@ import { chapterEnding } from '@/lib/chapter-handoff'
 import { refineParagraphSpan } from '@/lib/refine-patch'
 import { PARAGRAPH_REVIEW_PROMPT, paragraphReplacement, validateParagraphReview } from '@/lib/paragraph-review'
 import { promptRequestIdsSchema } from '@/lib/generation-prompt'
-import { chapterDirection, instructionStateSchema, instructionsForPrompt, relocateInstructionState } from '@/lib/chapter-instructions'
+import { chapterDirection, instructionStateSchema, instructionsForPrompt, relocateInstructionState, type InstructionSource } from '@/lib/chapter-instructions'
 import { instructionStateForReview, resolveChapterInstructions, type ChapterInstructionInput } from '@/lib/resolve-chapter-instructions'
-import { EXTRACTION_PROMPT, REQUIREMENT_REVIEW_PROMPT, REQUIREMENT_SOURCE_REVIEW_PROMPT, addAuthorRequirements, extractAuthorRequirements, hash, requirementChecklistVersion, requirementConfirmationSchema, reviewOriginalRequirements, verifyRequirementFindings, verifiedPlanOverrides } from '@/lib/author-requirements'
-import { ESTABLISHED_FACT_REVIEW_PROMPT, requiredFactChecks } from '@/lib/established-fact-review'
+import { EXTRACTION_PROMPT, REQUIREMENT_REVIEW_PROMPT, REQUIREMENT_SOURCE_REVIEW_PROMPT, addAuthorRequirements, extractAuthorRequirements, hash, requirementChecklistVersion, requirementConfirmationSchema, reviewOriginalRequirements, verifiedPlanOverrides, type Requirement } from '@/lib/author-requirements'
+import { ESTABLISHED_FACT_REVIEW_PROMPT, FACT_COMPARISON_INSTRUCTIONS, requiredFactChecks, type FactReviewSources } from '@/lib/established-fact-review'
+import { assessFactEvidence, FACT_EVIDENCE_SUPPLEMENT_PROMPT } from '@/lib/fact-evidence-supplement'
 import { issueChapterReceipt } from '@/lib/chapter-receipt'
 
 export const maxDuration = 240
@@ -33,9 +34,11 @@ export const runtime = 'nodejs'
 // the deadline so the route can still return a structured failure response
 // within maxDuration. Below MIN_GENERATION_MS a model call cannot produce a
 // full review, so it fails fast with REVIEW_TIMEOUT instead of truncating.
-// Both are env-overridable so tests can shrink the clock.
+// Timings are env-overridable so tests can shrink the clock.
 const REVIEW_BUDGET_MS = Number(process.env.REVIEW_BUDGET_MS) || 220_000
 const MIN_GENERATION_MS = Number(process.env.MIN_GENERATION_MS) || 45_000
+const STREAM_IDLE_MS = Number(process.env.REVIEW_STREAM_IDLE_MS) || 45_000
+const MAX_QUEUE_WAIT_MS = 15_000
 const PLAN_EVIDENCE_GUIDANCE = '按叙事作用核查计划目标和节拍。若正文以不同方式实现了同等叙事效果，引用实际实现的原句。角色改变方向可以推动剧情，但若目标是建立明确的短期目标，须有可追踪的行动方向。必需回收点须有同一承诺实际兑现的引文。'
 const revisionGoalSchema = z.object({
   status: z.enum(['met', 'unmet', 'unverified']),
@@ -121,16 +124,24 @@ export async function POST(request: Request) {
     return Response.json({ error: 'TEXT_TOO_SHORT', message: '文字过短，无需质检。' }, { status: 400 })
   }
   const targetSpan = paragraph && refineParagraphSpan(rawText, paragraph.number)
-  if (paragraph && (!targetSpan || (paragraph.replacement !== undefined && !paragraphReplacement(rawText, paragraph.number, paragraph.replacement)))) {
+  const paragraphEdit = paragraph?.replacement !== undefined ? paragraphReplacement(rawText, paragraph.number, paragraph.replacement) : null
+  if (paragraph && (!targetSpan || (paragraph.replacement !== undefined && !paragraphEdit))) {
     return Response.json({ error: 'INVALID_SUGGESTION_PATCH' }, { status: 422 })
   }
+
+  const paragraphRevisionSource = paragraphEdit && paragraph?.replacement !== undefined
+    ? chapterDirection('paragraph-revision', 'revision', paragraph.revisionInstruction,
+      { start: paragraphEdit.span.start, end: paragraphEdit.span.start + paragraph.replacement.length })
+    : undefined
+  const intersectsReviewedParagraph = (range: InstructionSource['range']) =>
+    !targetSpan || range === null || range === 'chapter' || (range.start < targetSpan.end && targetSpan.start < range.end)
+  const followsEditedParagraph = (range: InstructionSource['range']) =>
+    !!paragraphEdit && range !== null && range !== 'chapter' && paragraphEdit.span.end <= range.start
 
   const savePreflight = parsed.data.purpose === 'save'
   let guard: Extract<Awaited<ReturnType<typeof acquireAiRequestGuard>>, { ok: true }> | undefined
   let failureCode = 'REVIEW_PROVIDER_ERROR'
-  // Set when our own deadline timer aborts a generation attempt, so the outer
-  // catch can tell a genuine review timeout apart from provider failures.
-  let deadlineFired = false
+  let phase: 'context' | 'requirements' | 'paragraph' | 'review' | 'validation' | 'receipt' = 'context'
   let modelCalls = 0
   let resultCode = 'NOT_COMPLETED'
   let blockingRuleIds: string[] = []
@@ -361,7 +372,7 @@ export async function POST(request: Request) {
     }
     if (loreError) return savePreflight ? preflightFailure('CONTINUITY_CONTEXT_PENDING')
       : Response.json({ error: 'LORE_CONTEXT_PENDING' }, { status: 503 })
-    if (serialState && !paragraph) {
+    if (serialState) {
       const catalog = writingReferenceCatalog(serialState, parsed.data.sequence, reviewLore)
       const current = new Map(catalog.map(item => [item.id, item]))
       for (const item of catalog) referenceCandidates.set(item.id, item)
@@ -373,7 +384,9 @@ export async function POST(request: Request) {
         }
       }
       const selected = new Set<string>()
-      for (const source of effective.sources) {
+      const relevantSources = effective.sources.filter(source => intersectsReviewedParagraph(source.range) || followsEditedParagraph(source.range))
+      if (paragraphRevisionSource) relevantSources.push(paragraphRevisionSource)
+      for (const source of relevantSources) {
         if (source.range === null || !['chapter', 'opening', 'continuation', 'revision'].includes(source.kind)) continue
         const capture = effective.writingContexts.find(context => context.requestId === source.key && context.referenceBindings?.[source.key]) ??
           effective.writingContexts.find(context => context.referenceBindings?.[source.key])
@@ -385,8 +398,10 @@ export async function POST(request: Request) {
         if (ids.length) referenceIdsBySource.set(source.key, ids)
         for (const id of ids) selected.add(id)
       }
-      for (const id of fromHistory.keys()) selected.add(id)
-      for (const entry of catalog) if (entry.kind === 'promise') selected.add(entry.id)
+      if (!paragraph) {
+        for (const id of fromHistory.keys()) selected.add(id)
+        for (const entry of catalog) if (entry.kind === 'promise') selected.add(entry.id)
+      }
       const ids = [...selected].slice(0, 24)
       try {
         const verified = await verifyWritingReferences(supabase, parsed.data.storyId, ids.flatMap(id => current.get(id) ?? []))
@@ -400,7 +415,7 @@ export async function POST(request: Request) {
         return savePreflight ? preflightFailure('CONTINUITY_CONTEXT_PENDING') : Response.json({ error: 'CONTINUITY_CONTEXT_PENDING' }, { status: 503 })
       }
     }
-    relevantLore = activeLorePrompt(reviewLore, [rawText, paragraph?.replacement, savedChapterInstruction, manualRevisionInstruction].filter(Boolean).join('\n'), card =>
+    relevantLore = activeLorePrompt(reviewLore, [rawText, paragraph?.replacement, savedChapterInstruction, manualRevisionInstruction, paragraphRevisionSource?.text].filter(Boolean).join('\n'), card =>
       `${card.name}（${card.category}）：${card.content}${card.entity_state ? `\n当前状态：${JSON.stringify(card.entity_state)}` : ''}`, 4000)
   }
   if (revisionOriginal && parsed.data.revisionSelection && !revisionOriginal.includes(parsed.data.revisionSelection)) {
@@ -443,7 +458,7 @@ export async function POST(request: Request) {
       const remaining = Math.min(60000, reviewDeadline - Date.now() - MIN_GENERATION_MS)
       if (remaining <= 0) throw new Error('Requirement extraction budget exhausted')
       const signal = AbortSignal.any([request.signal, AbortSignal.timeout(remaining)])
-      const release = await acquireAiSlot(Math.min(15000, remaining))
+      const release = await acquireAiSlot(Math.min(MAX_QUEUE_WAIT_MS, remaining), request.signal)
       try {
         modelCalls++
         const response = await generateText({
@@ -460,6 +475,7 @@ export async function POST(request: Request) {
     const checklistVersion = canSupplementRequirements ? requirementChecklistVersion(effective.sources,
       [user.id, parsed.data.storyId, chapterId, parsed.data.sequence, reviewedContextVersion, reviewPreferencesVersion]) : undefined
     const confirmation = parsed.data.requirementConfirmation
+    phase = 'requirements'
     let requirements = await extractRequirements(effective.sources)
     if (checklistVersion && confirmation?.version === checklistVersion) {
       const supplemented = addAuthorRequirements(effective.sources, requirements, confirmation.items)
@@ -485,15 +501,77 @@ export async function POST(request: Request) {
         ...focusedReferences.flatMap(item => item.verified && item.quote ? [item.quote] : []),
       ] : [],
     }
+    const reviewFactRequirements = !!parsed.data.storyId && !!parsed.data.sequence && (!!paragraph || !!chapterId && effective.sources.length > 0)
+    const factRecords = reviewFactRequirements ? serialState?.facts.filter(fact => plan?.facts.some(item => item.key === fact.key)) ?? [] : []
+    const factQuotes: string[] = []
+    let remainingFactQuoteChars = 2400
+    for (const record of factRecords) {
+      const { quote } = record.evidence
+      if (quote.length > remainingFactQuoteChars) continue
+      factQuotes.push(quote)
+      remainingFactQuoteChars -= quote.length
+    }
+    const focusedById = new Map(focusedReferences.map(item => [item.id, item]))
+    const referenceTargetsForRequirement = (item: Requirement) => {
+      if (!requiredFactChecks(item)) return []
+      const candidates = (referenceIdsBySource.get(item.source.key) ?? []).flatMap(id => referenceCandidates.get(id) ?? [])
+      const manual = (manuallyPickedBySource.get(item.source.key) ?? []).filter(id => candidates.some(target => target.id === id))
+      const matches = selectWritingReferences(candidates, item.quote)
+      const relevantManual = manual.filter(id => matches.some(target => target.id === id))
+      if (matches.length) return selectWritingReferences(candidates, item.quote, relevantManual)
+      return manual.length ? candidates.filter(target => manual.includes(target.id)) : candidates
+    }
     const languageInstruction = outputLocale === 'ja' ? '利用者向けの説明は日本語で書き、引用は原文のままにしてください。' : outputLocale === 'en'
       ? 'Write all user-facing explanations in English. Copy evidence quotes exactly from the story text and keep them in the original language.'
       : outputLocale === 'zh-TW'
         ? '所有面向使用者的說明、評語和細節都請使用繁體中文。證據引文須逐字引用正文，並保留原文語言。'
         : '所有面向使用者的说明、评语和细节都请使用简体中文。证据引文须逐字引用正文，并保留原文语言。'
+    const factSources: ((requirement: Requirement) => FactReviewSources) | undefined = reviewFactRequirements ? requirement => {
+      const targets = referenceTargetsForRequirement(requirement)
+      if (!targets.length) return { ...reviewSources, serialFacts: [...(reviewSources.serialFacts ?? []), ...factQuotes] }
+      const entries = targets.map(({ id }) => focusedById.get(id))
+      const verified = entries.filter(item => item?.verified)
+      return {
+        selected: true,
+        unavailable: entries.some(item => !item?.verified) || ambiguousReferenceTarget(targets, requirement.quote),
+        aliases: referenceAliases([...referenceCandidates.values()], verified.filter(item => item !== undefined)),
+        serialFacts: verified.flatMap(item => item?.quote ?? []),
+        lore: verified.flatMap(item => item?.kind === 'lore' ? [item.value] : []),
+      }
+    } : undefined
+    const factChecklistFields = (item: Requirement) => {
+      const factCount = reviewFactRequirements ? requiredFactChecks(item) : 0
+      return factCount ? { factCount, referenceIds: referenceTargetsForRequirement(item).map(target => target.id) } : {}
+    }
+    const supplementFactEvidence = async (prompt: string) => {
+      const deadline = paragraph ? Math.min(reviewDeadline, routeStartedAt + 76_000) : reviewDeadline
+      const remaining = Math.min(20_000, deadline - Date.now() - 2000)
+      if (request.signal.aborted || remaining < 1000) return null
+      const signal = AbortSignal.any([request.signal, AbortSignal.timeout(remaining)])
+      let release: (() => void) | undefined
+      try {
+        release = await acquireAiSlot(Math.min(2500, remaining), signal)
+        signal.throwIfAborted()
+        modelCalls++
+        const response = await generateText({
+          model: ai.model, output: Output.json(), prompt,
+          system: `${FACT_EVIDENCE_SUPPLEMENT_PROMPT}\n${FACT_COMPARISON_INSTRUCTIONS}\n${languageInstruction}`,
+          maxOutputTokens: 4000, maxRetries: 0, temperature: 0, abortSignal: signal,
+        })
+        if (response.finishReason !== 'stop' || signal.aborted) return null
+        return parseJsonObject(response.text)
+      } catch {
+        console.warn('[eval.fact_supplement]', { code: signal.aborted ? 'ABORTED' : 'UNAVAILABLE' })
+        return null
+      } finally {
+        release?.()
+      }
+    }
     if (paragraph && targetSpan) {
-      const applicable = requirements.filter(item => item.source.range === null || item.source.range === 'chapter' ||
-        (item.source.range.start < targetSpan.end && targetSpan.start < item.source.range.end))
-      const edited = paragraph.replacement ? paragraphReplacement(rawText, paragraph.number, paragraph.replacement) : null
+      // Later scoped requirements may cite the paragraph being rewritten as their historical evidence.
+      const applicable = requirements.filter(item => intersectsReviewedParagraph(item.source.range) ||
+        (followsEditedParagraph(item.source.range) && requiredFactChecks(item) > 0))
+      const edited = paragraphEdit
       const revisedRequirements = edited && paragraph.replacement ? applicable.map(item => {
         if (item.source.range === 'chapter' || !item.source.range) return item
         const id = '00000000-0000-4000-8000-000000000000'
@@ -501,34 +579,39 @@ export async function POST(request: Request) {
           { ...targetSpan, replacementLength: paragraph.replacement!.length })?.ranges?.[id] ?? null
         return { ...item, source: { ...item.source, range } }
       }) : applicable
-      const revisionSource = edited && chapterDirection('paragraph-revision', 'revision', paragraph.revisionInstruction,
-        { start: targetSpan.start, end: targetSpan.start + (paragraph.replacement?.length ?? 0) })
-      const additional = revisionSource ? await extractRequirements([revisionSource]) : []
-      const releaseSlot = await acquireAiSlot(15000)
+      const additional = paragraphRevisionSource ? await extractRequirements([paragraphRevisionSource]) : []
+      const afterRequirements = [...revisedRequirements, ...additional]
+      const needsFactEvidence = [...applicable, ...additional].some(requiredFactChecks)
+      const paragraphChecklist = (list: Requirement[]) => list.map(item => ({
+        id: item.id, quote: item.quote, range: item.source.range, ...factChecklistFields(item),
+      }))
+      phase = 'paragraph'
+      const releaseSlot = await acquireAiSlot(MAX_QUEUE_WAIT_MS, request.signal)
       let result: ReturnType<typeof validateParagraphReview>
+      let reported: { beforeRequirementFindings?: unknown; afterRequirementFindings?: unknown }
+      const before = rawText.slice(targetSpan.start, targetSpan.end)
+      const precedingText = rawText.slice(Math.max(0, targetSpan.start - 2500), targetSpan.start)
+      const followingText = rawText.slice(targetSpan.end, targetSpan.end + 2500)
+      const chapterInstruction = savedChapterInstruction || reviewInstruction
       try {
-        const before = rawText.slice(targetSpan.start, targetSpan.end)
-        const precedingText = rawText.slice(Math.max(0, targetSpan.start - 2500), targetSpan.start)
-        const followingText = rawText.slice(targetSpan.end, targetSpan.end + 2500)
-        const chapterInstruction = savedChapterInstruction || reviewInstruction
         modelCalls++
         const response = streamText({
-          // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          model: ai.model as any,
+          model: ai.model,
           output: Output.json(),
           system: `${PARAGRAPH_REVIEW_PROMPT}\n${languageInstruction}
 ${REQUIREMENT_REVIEW_PROMPT}
-Return beforeRequirementFindings and afterRequirementFindings for the corresponding checklists. Use exact evidence from the applicable full version. The after version differs from the before version only at the supplied paragraph.`,
+Return beforeRequirementFindings and afterRequirementFindings (when a replacement is supplied) for the corresponding checklists. Use exact evidence from the applicable full version. The after version differs from the before version only at the supplied paragraph.${needsFactEvidence ? `\n${FACT_COMPARISON_INSTRUCTIONS}\nPut each factChecks array inside its matching beforeRequirementFindings or afterRequirementFindings entry. Use the updated ranges in afterRequirements for the after version.` : ''}`,
           prompt: JSON.stringify({
             premise: savedPremise, chapterInstruction, reviewPreferences, lore: relevantLore,
             plan, priorChapter: priorChapterExcerpt, precedingText, followingText,
+            ...(needsFactEvidence && { serialFactQuotes: factQuotes, referencedFacts: formatWritingReferences(focusedReferences, true) }),
             paragraph: paragraph.number, before, after: paragraph.replacement,
             revisionInstruction: paragraph.revisionInstruction,
             authorSources: instructionsForPrompt(effective.sources),
             ...(applicable.length || additional.length ? {
               chapter: rawText,
-              beforeRequirements: applicable.map(({ id, quote, source }) => ({ id, quote, range: source.range })),
-              afterRequirements: [...revisedRequirements, ...additional].map(({ id, quote, source }) => ({ id, quote, range: source.range })),
+              beforeRequirements: paragraphChecklist(applicable),
+              afterRequirements: edited ? paragraphChecklist(afterRequirements) : undefined,
             } : {}),
           }),
           temperature: 0.1, maxOutputTokens: 6000, maxRetries: 0,
@@ -536,22 +619,26 @@ Return beforeRequirementFindings and afterRequirementFindings for the correspond
         })
         const responseText = await response.text
         if (await response.finishReason !== 'stop') throw new Error('Paragraph review incomplete')
-        const reported = parseJsonObject(responseText) as { beforeRequirementFindings?: unknown; afterRequirementFindings?: unknown }
+        reported = parseJsonObject(responseText) as typeof reported
         result = validateParagraphReview(reported, before, paragraph.replacement, {
           ...reviewSources, chapterInstruction: [chapterInstruction], instruction: [], surroundingText: [precedingText, followingText],
         })
-        if (edited && result.after) {
-          const previous = verifyRequirementFindings(applicable, reported.beforeRequirementFindings, rawText)
-          const revised = verifyRequirementFindings([...revisedRequirements, ...additional], reported.afterRequirementFindings, edited.content)
-          const missed = new Set(previous.filter(item => item.status === 'unmet').map(item => item.id))
-          const missedNow = new Set(revised.filter(item => item.status === 'unmet').map(item => item.id))
-          const addedIds = new Set(additional.map(item => item.id))
-          result.requirementsComplete = [...previous, ...revised].every(item => item.status !== 'unverified')
-          if (additional.length) result.instructionMet = revised.filter(item => addedIds.has(item.id)).every(item => item.status === 'met')
-          result.introducedBlocking ||= [...missedNow].some(id => !missed.has(id))
-          result.resolvedBlocking ||= [...missed].some(id => !missedNow.has(id))
-        }
       } finally { releaseSlot() }
+      const [previous, revised] = await assessFactEvidence([
+        { version: 'before', requirements: applicable, reported: reported.beforeRequirementFindings, content: rawText },
+        ...(edited ? [{ version: 'after' as const, requirements: afterRequirements, reported: reported.afterRequirementFindings, content: edited.content }] : []),
+      ], factSources, outputLocale, supplementFactEvidence)
+      if (previous.length) result.before.requirementFindings = previous
+      if (revised && result.after) {
+        if (revised.length) result.after.requirementFindings = revised
+        const missed = new Set(previous.filter(item => item.status === 'unmet').map(item => item.id))
+        const missedNow = new Set(revised.filter(item => item.status === 'unmet').map(item => item.id))
+        const addedIds = new Set(additional.map(item => item.id))
+        result.requirementsComplete = [...previous, ...revised].every(item => item.status !== 'unverified')
+        if (additional.length) result.instructionMet = revised.filter(item => addedIds.has(item.id)).every(item => item.status === 'met')
+        result.introducedBlocking ||= [...missedNow].some(id => !missed.has(id))
+        result.resolvedBlocking ||= [...missed].some(id => !missedNow.has(id))
+      }
       if (!await reviewPreferencesAreCurrent()) {
         resultCode = 'REVIEW_PREFERENCES_CHANGED'
         return Response.json({ error: resultCode, reviewPreferencesVersion }, { status: 409 })
@@ -578,27 +665,6 @@ requestAdherence 必须在指定范围内逐项核查上述要求。范围外原
       if (scopes.has(key)) continue
       scopes.set(key, rawText.slice(range.start, range.end))
       remainingScopeText -= range.end - range.start
-    }
-    const reviewFactRequirements = !!chapterId && !!parsed.data.storyId && !!parsed.data.sequence &&
-      !parsed.data.replacementSegmentId && !parsed.data.revisionOriginal && effective.sources.length > 0
-    const factRecords = reviewFactRequirements ? serialState?.facts.filter(fact => plan?.facts.some(item => item.key === fact.key)) ?? [] : []
-    const factQuotes: string[] = []
-    let remainingFactQuoteChars = 2400
-    for (const record of factRecords) {
-      const { quote } = record.evidence
-      if (quote.length > remainingFactQuoteChars) continue
-      factQuotes.push(quote)
-      remainingFactQuoteChars -= quote.length
-    }
-    const focusedById = new Map(focusedReferences.map(item => [item.id, item]))
-    const referenceTargetsForRequirement = (item: typeof requirements[number]) => {
-      if (!requiredFactChecks(item)) return []
-      const candidates = (referenceIdsBySource.get(item.source.key) ?? []).flatMap(id => referenceCandidates.get(id) ?? [])
-      const manual = (manuallyPickedBySource.get(item.source.key) ?? []).filter(id => candidates.some(target => target.id === id))
-      const matches = selectWritingReferences(candidates, item.quote)
-      const relevantManual = manual.filter(id => matches.some(target => target.id === id))
-      if (matches.length) return selectWritingReferences(candidates, item.quote, relevantManual)
-      return manual.length ? candidates.filter(target => manual.includes(target.id)) : candidates
     }
     const factOutputGuidance = reviewFactRequirements
       ? '\n逐项返回 requirementFindings。依赖既定事实的要求须附 factChecks。所有以 Quote 结尾的字段只填可以在所引原文找到的逐字短引文。'
@@ -638,8 +704,7 @@ ${JSON.stringify(instructionsForPrompt(effective.sources))}
 ${JSON.stringify(Object.fromEntries(scopes))}
 [逐条核查清单]
 ${JSON.stringify(requirements.map(item => {
-  const factCount = reviewFactRequirements ? requiredFactChecks(item) : 0
-  return { id: item.id, quote: item.quote, sourceKey: item.source.key, source: item.source.kind, scope: item.source.range, ...(factCount && { factCount, referenceIds: referenceTargetsForRequirement(item).map(target => target.id) }) }
+  return { id: item.id, quote: item.quote, sourceKey: item.source.key, source: item.source.kind, scope: item.source.range, ...factChecklistFields(item) }
 }))}
 ${effective.sources.length ? REQUIREMENT_SOURCE_REVIEW_PROMPT : ''}
 ${REQUIREMENT_REVIEW_PROMPT}
@@ -655,52 +720,49 @@ ${JSON.stringify(scopedReviewPlan.promptScopes)}
 计划目标：${chapterPlan.objective}
 计划节拍：${JSON.stringify(chapterPlan.beats)}
 必需回收点：${JSON.stringify(chapterPlan.requiredPayoffs)}` : ''}`
-    // Leave time to return a response within the route's maxDuration.
     let reported: { requirementFindings?: unknown; unlistedRequirements?: unknown; requirementConflict?: unknown; planOverrides?: unknown; revisionGoal?: unknown } = {}
     let modelReview: ReturnType<typeof validateCriticChapter> | undefined
+    const reviewScopedRequirements = savePreflight && effective.sources.length > 0 &&
+      (scopedReviewPlan?.hasScopedPlan || focusedReferences.some(item => item.kind !== 'promise'))
+    const checklistOutput = reviewScopedRequirements
+      ? '先完整输出 requirementFindings（逐个填写清单 ID）及 unlistedRequirements（无漏项用 []），再输出评分、计划和批注。两数组是必填字段。\n' : ''
     let correction = ''
+    phase = 'review'
     for (let attempt = 1; attempt <= 2; attempt++) {
-      failureCode = 'REVIEW_PROVIDER_ERROR'
-      let releaseSlot: (() => void) | undefined
-      try {
-        // Queueing may never eat into the minimum generation budget; otherwise
-        // a slow provider would turn the leftover time into a doomed attempt.
-        const queueBudget = reviewDeadline - Date.now() - MIN_GENERATION_MS
-        if (queueBudget <= 0) {
-          failureCode = 'REVIEW_TIMEOUT'
-          throw new Error('Review budget exhausted before generation')
-        }
-        releaseSlot = await acquireAiSlot(queueBudget)
-      } catch (error) {
-        if (error instanceof AiThrottleTimeoutError) {
-          console.warn('[ai.evaluate.throttle]', { code: 'AI_THROTTLE_TIMEOUT', waitedMs: error.message })
-          failureCode = 'REVIEW_THROTTLED'
-          throw new Error('AI review queue timeout')
-        }
-        throw error
+      const queueBudget = reviewDeadline - Date.now() - MIN_GENERATION_MS
+      if (queueBudget <= 0) {
+        failureCode = 'REVIEW_TIMEOUT'
+        throw new Error('Review budget exhausted before generation')
       }
-      // Abort the attempt ourselves when the deadline passes, so a mid-stream
-      // abort can be told apart from provider failures and client disconnects.
-      const attemptAbort = new AbortController()
+      const releaseSlot = await acquireAiSlot(queueBudget, request.signal)
       const remaining = reviewDeadline - Date.now()
       if (remaining < MIN_GENERATION_MS) {
         releaseSlot()
         failureCode = 'REVIEW_TIMEOUT'
         throw new Error('Review budget exhausted before generation')
       }
-      const attemptTimer = setTimeout(() => {
-        deadlineFired = true
-        attemptAbort.abort()
-      }, remaining)
+
+      const attemptAbort = new AbortController()
+      const idleTimeout = new DOMException('Review stream stopped making progress', 'TimeoutError')
+      const totalTimeout = new DOMException('Review deadline exceeded', 'TimeoutError')
+      const attemptStartedAt = Date.now()
+      let firstTextMs: number | undefined
+      let streamError: unknown
+      let retryable = false
+      let idleTimer: ReturnType<typeof setTimeout> | undefined
+      const startIdleTimer = () => {
+        clearTimeout(idleTimer)
+        idleTimer = setTimeout(() => attemptAbort.abort(idleTimeout), STREAM_IDLE_MS)
+      }
+      startIdleTimer()
+      const deadlineTimer = setTimeout(() => attemptAbort.abort(totalTimeout), remaining)
+      failureCode = 'REVIEW_PROVIDER_ERROR'
+
       try {
+        request.signal.throwIfAborted()
         modelCalls++
-        const reviewScopedRequirements = savePreflight && effective.sources.length > 0 &&
-          (scopedReviewPlan?.hasScopedPlan || focusedReferences.some(item => item.kind !== 'promise'))
-        const checklistOutput = reviewScopedRequirements
-          ? '先完整输出 requirementFindings（逐个填写清单 ID）及 unlistedRequirements（无漏项用 []），再输出评分、计划和批注。两数组是必填字段。\n' : ''
         const response = streamText({
-          // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          model: ai.model as any,
+          model: ai.model,
           output: Output.json(),
           system: `${checklistOutput}${CRITIC_CHAPTER_PROMPT}\n\n${languageInstruction}${factOutputGuidance}${sourceReviewOutput}`,
           prompt: reviewPrompt + correction,
@@ -708,58 +770,85 @@ ${JSON.stringify(scopedReviewPlan.promptScopes)}
           maxOutputTokens: 8000,
           abortSignal: AbortSignal.any([request.signal, attemptAbort.signal]),
           maxRetries: 0,
+          onChunk: ({ chunk }) => {
+            if ((chunk.type === 'text-delta' || chunk.type === 'reasoning-delta') && chunk.text.trim()) {
+              if (chunk.type === 'text-delta') firstTextMs ??= Date.now() - attemptStartedAt
+              startIdleTimer()
+            }
+          },
+          onError: ({ error }) => { streamError = error },
         })
         const fullText = await response.text
-        const usage = await response.usage
         const finishReason = await response.finishReason
-        console.info('[ai.evaluate.finish]', { storyId: parsed.data.storyId, sequence: parsed.data.sequence, contentHash: createHash('sha256').update(rawText).digest('hex').slice(0, 16), provider: ai.provider, model: ai.modelName, attempt, finishReason, usage, elapsedMs: Date.now() - startedAt })
+        const usage = await response.usage
+        request.signal.throwIfAborted()
+        attemptAbort.signal.throwIfAborted()
+        console.info('[ai.evaluate.finish]', { storyId: parsed.data.storyId, sequence: parsed.data.sequence, contentHash: createHash('sha256').update(rawText).digest('hex').slice(0, 16), provider: ai.provider, model: ai.modelName, attempt, finishReason, usage, firstTextMs, attemptMs: Date.now() - attemptStartedAt, elapsedMs: Date.now() - startedAt })
         if (finishReason === 'length') {
           failureCode = 'REVIEW_OUTPUT_TRUNCATED'
+          retryable = true
           throw new Error('Review output token limit reached')
         }
         if (finishReason === 'content-filter' || !fullText.trim()) {
           failureCode = 'REVIEW_EMPTY_OUTPUT'
+          retryable = finishReason !== 'content-filter' && !streamError
           throw new Error('No review output returned')
         }
+        if (finishReason !== 'stop' || streamError) {
+          retryable = !streamError
+          throw new Error('Review stream ended before successful completion')
+        }
+        // Only parse and validate a complete model response.
+        retryable = true
         let clean = fullText.trim()
         if (clean.startsWith('```json')) clean = clean.substring(7)
         if (clean.startsWith('```')) clean = clean.substring(3)
         if (clean.endsWith('```')) clean = clean.substring(0, clean.length - 3)
 
-        try {
-          failureCode = 'REVIEW_INVALID_JSON'
-          const parsedReview: unknown = JSON.parse(clean.trim())
-          failureCode = 'REVIEW_INVALID_EVIDENCE'
-          const reviewed = validateCriticChapter(parsedReview, rawText, chapterPlan, reviewSources, reviewingSavedText)
-          const adherence = reviewed.requestAdherence
-          if (manualRevisionInstruction && !parsed.data.revisionId && (!adherence || (!adherence.followed && adherence.basis?.source !== 'instruction'))) {
-            throw new Error('Missing verified adherence verdict for the requested revision')
-          }
-          if (manualRevisionInstruction && adherence?.followed) {
-            const conflict = reviewed.paragraphComments?.find(comment => comment.severity === 'blocking' && comment.basis?.source === 'instruction')
-            if (conflict) reviewed.requestAdherence = { followed: false, detail: conflict.issue, basis: conflict.basis }
-          }
-          reported = parsedReview as typeof reported
-          if (reviewScopedRequirements && (!Array.isArray(reported.requirementFindings) || !Array.isArray(reported.unlistedRequirements))) {
-            throw new Error('Missing requirement findings or unlisted requirements')
-          }
-          modelReview = reviewed
-          break
-        } catch (error) {
-          const reason = failureCode === 'REVIEW_INVALID_JSON' ? 'Invalid JSON' : error instanceof Error ? error.message : 'Invalid review'
-          console.warn('[eval.validation]', { attempt, code: failureCode, reason })
-          // A second attempt is pointless without a minimum generation budget;
-          // keep the first attempt's failure code instead of timing out.
-          if (attempt === 2 || request.signal.aborted || reviewDeadline - Date.now() < MIN_GENERATION_MS) throw error
-          // The model cannot see its previous output, so the retry restates the
-          // output contract instead of narrating the failure category.
-          correction = `\n\n[重试提醒] 重新生成完整 JSON。literaryScores 包含三个 0–100 整数；${chapterPlan ? 'planEvidence 按计划原文逐项列出节拍与回收点，缺少证据时填空字符串；' : ''}${reviewScopedRequirements ? '必须填写 requirementFindings 及 unlistedRequirements 数组；' : ''}所有引用逐字复制原文；resolvedPromises 只列出能引证的已兑现承诺。${isChapterRevision ? '返回 revisionGoal，判定为 met 时逐字引用改稿。' : manualRevisionInstruction ? '必须返回 requestAdherence；如未落实，逐字引用本次要求并使用 basis.source="instruction"。' : ''}`
+        failureCode = 'REVIEW_INVALID_JSON'
+        const parsedReview: unknown = JSON.parse(clean.trim())
+        failureCode = 'REVIEW_INVALID_EVIDENCE'
+        const reviewed = validateCriticChapter(parsedReview, rawText, chapterPlan, reviewSources, reviewingSavedText)
+        const adherence = reviewed.requestAdherence
+        if (manualRevisionInstruction && !parsed.data.revisionId && (!adherence || (!adherence.followed && adherence.basis?.source !== 'instruction'))) {
+          throw new Error('Missing verified adherence verdict for the requested revision')
+        }
+        if (manualRevisionInstruction && adherence?.followed) {
+          const conflict = reviewed.paragraphComments?.find(comment => comment.severity === 'blocking' && comment.basis?.source === 'instruction')
+          if (conflict) reviewed.requestAdherence = { followed: false, detail: conflict.issue, basis: conflict.basis }
+        }
+        reported = parsedReview as typeof reported
+        if (reviewScopedRequirements && (!Array.isArray(reported.requirementFindings) || !Array.isArray(reported.unlistedRequirements))) {
+          throw new Error('Missing requirement findings or unlisted requirements')
+        }
+        modelReview = reviewed
+        break
+      } catch (error) {
+        const cause = streamError ?? error
+        const providerError = APICallError.isInstance(cause) ? cause : undefined
+        const abortReason = attemptAbort.signal.reason
+        if (abortReason === idleTimeout || abortReason === totalTimeout) {
+          failureCode = 'REVIEW_TIMEOUT'
+          retryable = abortReason === idleTimeout
+        } else if (providerError) {
+          failureCode = 'REVIEW_PROVIDER_ERROR'
+          retryable = providerError.isRetryable && providerError.statusCode !== 429
+        }
+        console.warn('[ai.evaluate.attempt_failed]', {
+          attempt, code: failureCode, providerStatus: providerError?.statusCode, firstTextMs,
+          elapsedMs: Date.now() - attemptStartedAt, budgetLeftMs: reviewDeadline - Date.now(),
+        })
+        if (!retryable || attempt === 2 || request.signal.aborted || reviewDeadline - Date.now() <= MIN_GENERATION_MS) throw error
+        if (failureCode === 'REVIEW_OUTPUT_TRUNCATED' || failureCode === 'REVIEW_INVALID_JSON' || failureCode === 'REVIEW_INVALID_EVIDENCE') {
+          correction = `\n\n[重试提醒] 返回完整 JSON。literaryScores 包含三个 0–100 整数。${chapterPlan ? 'planEvidence 按计划原文逐项列出节拍与回收点，缺少证据时填空字符串。' : ''}${reviewScopedRequirements ? '必须填写 requirementFindings 及 unlistedRequirements 数组。' : ''}所有引用逐字复制原文，resolvedPromises 只列可核证的已兑现承诺。${isChapterRevision ? '返回 revisionGoal，判定为 met 时逐字引用改稿。' : manualRevisionInstruction ? '返回 requestAdherence，未落实时逐字引用本次要求并使用 basis.source="instruction"。' : ''}解释和引文保持简短，批注只列最重要的问题。`
         }
       } finally {
-        clearTimeout(attemptTimer)
-        releaseSlot?.()
+        clearTimeout(idleTimer)
+        clearTimeout(deadlineTimer)
+        releaseSlot()
       }
     }
+    phase = 'validation'
     if (!modelReview) throw new Error('Review validation failed')
     const evalResult = modelReview
     if (evalResult.planEvidence && scopedReviewPlan?.hasScopedPlan) {
@@ -776,23 +865,15 @@ ${JSON.stringify(scopedReviewPlan.promptScopes)}
     if (!evidence.quote && planProgressQuote) evidence.quote = planProgressQuote
     const sourceReview = reviewOriginalRequirements(effective.sources, requirements, reported)
     requirements = sourceReview.requirements
-    evalResult.requirementFindings = verifyRequirementFindings(requirements, sourceReview.findings, rawText,
-      reviewFactRequirements ? requirement => {
-        const targets = referenceTargetsForRequirement(requirement)
-        if (!targets.length) return { ...reviewSources, serialFacts: [
-          ...(reviewSources.serialFacts ?? []), ...factQuotes,
-          ...focusedReferences.flatMap(item => item.verified && item.quote ? [item.quote] : []),
-        ] }
-        const entries = targets.map(({ id }) => focusedById.get(id))
-        const verified = entries.filter(item => item?.verified)
-        return {
-          selected: true,
-          unavailable: entries.some(item => !item?.verified) || ambiguousReferenceTarget(targets, requirement.quote),
-          aliases: referenceAliases([...referenceCandidates.values()], verified.filter(item => item !== undefined)),
-          serialFacts: verified.flatMap(item => item?.quote ?? []),
-          lore: verified.flatMap(item => item?.kind === 'lore' ? [item.value] : []),
-        }
-      } : undefined)
+    const protectedQuotes = evalResult.paragraphComments?.flatMap(comment =>
+      comment.severity === 'blocking' && comment.basis?.kind === 'requirement' ? [comment.basis.quote] : []) ?? []
+    if (evalResult.requestAdherence?.followed === false && evalResult.requestAdherence.basis) {
+      protectedQuotes.push(evalResult.requestAdherence.basis.quote)
+    }
+    const [findings] = await assessFactEvidence([
+      { version: 'chapter', requirements, reported: sourceReview.findings, content: rawText },
+    ], factSources, outputLocale, contextComplete && sourceReview.complete && !sourceReview.conflict ? supplementFactEvidence : undefined, protectedQuotes)
+    evalResult.requirementFindings = findings
     evalResult.requirementConflict = sourceReview.conflict
     const softRevision = isChapterRevision && !requirements.some(item => item.source.key === parsed.data.revisionId)
     if (parsed.data.revisionId && manualRevisionInstruction) {
@@ -843,8 +924,8 @@ ${JSON.stringify(scopedReviewPlan.promptScopes)}
       if (!advanced && hasRequiredLocalArc(serialState) && parsed.data.sequence >= serialState.localArc.dueChapter && !serialState.localArc.resolvedBy &&
         (!evidence.localArcPayoffQuote || !rawText.includes(evidence.localArcPayoffQuote))) continuityIssues.push({ code: 'LOCAL_ARC_OPEN', detail: serialState.localArc.goal, blocking: true })
     }
-    const requirementReviewComplete = sourceReview.complete && !sourceReview.conflict &&
-      evalResult.requirementFindings.every(item => item.status !== 'unverified')
+    const requirementsUnverified = !sourceReview.complete || evalResult.requirementFindings.some(item => item.status === 'unverified')
+    const requirementReviewComplete = !requirementsUnverified && !sourceReview.conflict
     const reviewStatus = contextComplete && requirementReviewComplete ? 'complete' : 'incomplete'
     if (!contextComplete) continuityIssues.push({ code: 'MISSING_CONTEXT', detail: advanced ? '缺少前情，未完成连续性评审' : '缺少全书计划或前情，未完成连续性评审', blocking: true })
     evalResult.continuityIssues = continuityIssues
@@ -857,6 +938,7 @@ ${JSON.stringify(scopedReviewPlan.promptScopes)}
     const adoptionReceipt = !!revisionSuggestion && reviewStatus === 'complete' && !!chapterId
     if ((canSave || adoptionReceipt) && contextComplete && !reviewingSavedText && !parsed.data.revisionOriginal &&
       parsed.data.storyId && parsed.data.sequence && chapterId) {
+      phase = 'receipt'
       failureCode = 'REVIEW_RECEIPT_FAILED'
       const { data: issued, error: receiptError } = await issueChapterReceipt(getSupabaseAdmin(), {
         storyId: parsed.data.storyId, userId: user.id, chapterId, sequence: parsed.data.sequence, content: rawText,
@@ -879,23 +961,20 @@ ${JSON.stringify(scopedReviewPlan.promptScopes)}
       ...evalResult,
       needsRevision,
       reviewPreferencesVersion,
-      errorCode: !sourceReview.complete ? 'REQUIREMENTS_UNVERIFIED' : undefined,
+      errorCode: requirementsUnverified && !sourceReview.conflict ? 'REQUIREMENTS_UNVERIFIED' : undefined,
       retryable: !sourceReview.conflict && (!sourceReview.complete ||
         evalResult.requirementFindings.some(item => item.status === 'unverified' && item.range !== null)),
       ...(checklistVersion && { requirementSources: { version: checklistVersion, sources: effective.sources } }),
       saveReviewReady: (savePreflight && canSave && contextComplete) || undefined,
     })
   } catch (error) {
-    // Classification: our own deadline abort is a genuine review timeout.
-    // Everything else — provider/gateway failures, throttle overflow — keeps
-    // its own failure code instead of masquerading as "评审超时".
-    if (deadlineFired) failureCode = 'REVIEW_TIMEOUT'
+    if (error instanceof AiThrottleTimeoutError) failureCode = 'REVIEW_THROTTLED'
     resultCode = failureCode
     if (paragraph) {
       resultCode = error instanceof AiThrottleTimeoutError ? 'SERVER_BUSY' : 'REVIEW_INCOMPLETE'
       return Response.json({ error: resultCode, retryable: !request.signal.aborted }, { status: 503 })
     }
-    console.error('[eval.run]', { code: failureCode, elapsedMs: Date.now() - startedAt, budgetLeftMs: reviewDeadline - Date.now() })
+    console.error('[eval.run]', { phase, code: failureCode, elapsedMs: Date.now() - startedAt, budgetLeftMs: reviewDeadline - Date.now() })
     const messages: Record<string, [string, string, string]> = {
       REVIEW_TIMEOUT: ['评审超时，请稍后重试。', '複核逾時，請稍後重試。', 'The review timed out. Please try again.'],
       REVIEW_THROTTLED: ['质检排队超时，请稍后重试。', '質檢排隊逾時，請稍後重試。', 'The review queue is busy. Please try again.'],
@@ -924,6 +1003,6 @@ ${JSON.stringify(scopedReviewPlan.promptScopes)}
   }
   } finally {
     await guard?.release()
-    console.info('[eval.result]', { purpose: parsed.data.purpose || 'legacy', code: resultCode, blockingRuleIds, modelCalls, elapsedMs: Date.now() - routeStartedAt })
+    console.info('[eval.result]', { purpose: parsed.data.purpose || 'legacy', code: resultCode, phase, blockingRuleIds, modelCalls, elapsedMs: Date.now() - routeStartedAt })
   }
 }

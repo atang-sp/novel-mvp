@@ -245,7 +245,7 @@ test('serial chapter review requires exact evidence for the goal, every beat, an
 test('evaluation route reports model failure as incomplete and requiring revision', async () => {
   let released = 0
   const { POST } = loadTS('src/app/api/evaluate/route.ts', {
-    ai: { Output: require('ai').Output, streamText: () => { throw new Error('timeout') } },
+    ai: { ...require('ai'), streamText: () => { throw new Error('timeout') } },
     '@/utils/supabase/server': { createClient: async () => ({ auth: { getUser: async () => ({ data: { user: { id: 'owner' } } }) } }) },
     '@/lib/ai-provider': { getAiModel: async () => ({ model: {} }) },
     '@/lib/supabase-admin': { getSupabaseAdmin: () => { throw new Error('must not write receipt') } },
@@ -402,7 +402,7 @@ test('evaluation retries invalid evidence once and never accepts an unverified r
     // Missing required plot findings trigger the correction retry.
     const invalid = { ...valid, plotEvidence: undefined }
     const { POST } = loadTS('src/app/api/evaluate/route.ts', {
-      ai: { Output: require('ai').Output, streamText: options => {
+      ai: { ...require('ai'), streamText: options => {
         prompts.push(options.prompt)
         const output = recover && prompts.length === 2 ? valid : invalid
         return { text: Promise.resolve(JSON.stringify(output)), usage: Promise.resolve({}), finishReason: Promise.resolve('stop') }

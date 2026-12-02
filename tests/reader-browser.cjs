@@ -232,6 +232,12 @@ if (fs.existsSync(localLib)) {
         if (input.paragraph.replacement) Object.assign(result, {
           after: scores(paragraphReviewMode === 'lower' ? 67 : 91), comparison: '比较了原稿和改稿。', instructionMet: true, introducedBlocking: false,
         });
+        if (result.after && paragraphReviewMode === 'fact-pending') {
+          result.requirementsComplete = false;
+          result.after.requirementFindings = [{ id: 'fact', source: 'continuation', range: 'chapter',
+            quote: '保留原有柜门编号。', status: 'unverified', factEvidenceGap: 'currentQuote',
+            detail: '缺少适用正文中同时写明对象和当前值的引文。' }];
+        }
         res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(result)); return;
       }
       reviews++;
@@ -764,11 +770,16 @@ if (fs.existsSync(localLib)) {
     assert.equal(passageRequests[0].locale, 'zh');
     assert.deepEqual(JSON.parse(passageRequests[0].feedback), {paragraph: 1, quote: paragraphQuote, issue: paragraphIssue, suggestion: '补充事件起因'});
     passageMode = 'success';
-    paragraphReviewMode = 'lower';
+    paragraphReviewMode = 'fact-pending';
     await adoptionPage.getByRole('button', {name: '评分与修改第 1 段', exact: true}).click();
     const paragraphWorkspace = adoptionPage.getByRole('region', {name: '第 1 段评分与修改'});
     const userPrompt = '保留证据链，把开头写得简洁。';
     await paragraphWorkspace.getByRole('textbox', {name: '我的修改要求（可选）'}).fill(userPrompt);
+    await paragraphWorkspace.getByRole('button', {name: '改稿并复评', exact: true}).click();
+    await paragraphWorkspace.getByText('缺少适用正文中同时写明对象和当前值的引文。', {exact: true}).waitFor();
+    await paragraphWorkspace.getByText('当前正文已保留。', {exact: true}).waitFor();
+    assert.equal(await adoptionPage.locator('#novel-paragraph-1').innerText(), paragraphQuote);
+    paragraphReviewMode = 'lower';
     await paragraphWorkspace.getByRole('button', {name: '改稿并复评', exact: true}).click();
     await paragraphWorkspace.getByText('改稿 67 分', {exact: true}).waitFor();
     await paragraphWorkspace.getByText('当前正文已保留。', {exact: true}).waitFor();
@@ -800,7 +811,7 @@ if (fs.existsSync(localLib)) {
     await unflaggedParagraph.getByText('段落点评', {exact: true}).waitFor();
     assert.equal(paragraphReviewRequests.at(-1).paragraph.number, 2);
     assert.equal(reviews, fullReviewCount, 'standalone paragraph review does not request a chapter review');
-    assert.equal(passageRequests.length, 2);
+    assert.equal(passageRequests.length, 3);
     paragraphReviewMode = 'higher';
     await adoptionPage.close();
 
@@ -840,7 +851,7 @@ if (fs.existsSync(localLib)) {
     assert.equal(await savedAdoptionPage.evaluate(() => JSON.parse(localStorage.getItem('chapters'))[1].content), adoptionUpdated);
     assert.equal(await savedAdoptionPage.locator('#novel-paragraph-1').innerText(), adoptionUpdated.split('\n\n')[0]);
     assert.equal(reviewedWrites,1);
-    assert.equal(passageRequests.length,4);
+    assert.equal(passageRequests.length,5);
     await savedAdoptionPage.reload();
     await savedAdoptionPage.locator('#novel-paragraph-1').getByText(/草稿片段已经修复/).waitFor();
     await savedAdoptionPage.close();
@@ -1380,7 +1391,34 @@ if (fs.existsSync(localLib)) {
     await bypassPage.getByRole('button', {name:'重试保存', exact:true}).first().click();
     await bypassPage.getByText('未经质检通过', {exact:true}).waitFor();
     assert.deepEqual(await bypassPage.evaluate(() => window.saveModes), ['confirmed-unreviewed', 'confirmed-unreviewed']);
+    await bypassPage.evaluate(() => {
+      const chapters = JSON.parse(localStorage.getItem('chapters'));
+      chapters.at(-1).review_status = 'unverified';
+      localStorage.setItem('chapters', JSON.stringify(chapters));
+    });
+    await bypassPage.reload();
+    await bypassPage.getByRole('status').getByText('未经质检通过', { exact: true }).waitFor();
     await bypassPage.close();
+
+    const recoveryPage = await browser.newPage();
+    await seedDraft(recoveryPage, '档案员已核对签收单，准备提交这一版草稿。');
+    const recoveredReviews = [];
+    await recoveryPage.route('**/api/evaluate', async route => {
+      recoveredReviews.push(route.request().postDataJSON());
+      return route.fulfill({ json: recoveredReviews.length === 1 ? {
+        ...reviewPayload(0, '模型调用失败，可以重新质检。'),
+        reviewStatus: 'incomplete', errorCode: 'REVIEW_PROVIDER_ERROR', retryable: true, needsRevision: true,
+      } : { ...reviewPayload(), saveReviewReady: true } });
+    });
+    await recoveryPage.goto(fixtureUrl);
+    await recoveryPage.locator('#critic-toggle-btn').click();
+    await recoveryPage.getByText('模型调用失败，可以重新质检。', { exact: true }).waitFor();
+    assert.equal(recoveredReviews.length, 1, 'the browser must show the server outcome without starting another review');
+    await recoveryPage.locator('#critic-re-eval-btn').click();
+    await recoveryPage.locator('#critic-accept-save-btn').click();
+    await recoveryPage.getByText('本章已保存，可以继续创作。', { exact: true }).waitFor();
+    assert.deepEqual(recoveredReviews.map(request => request.purpose), ['save', 'save']);
+    await recoveryPage.close();
 
     const normalSavePage = await browser.newPage();
     await seedDraft(normalSavePage, '这份正稿先尝试跳过评审，随后改走普通保存。');
