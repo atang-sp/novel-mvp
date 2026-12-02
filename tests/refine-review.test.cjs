@@ -268,3 +268,28 @@ test('a 92-point repair beats a 94-point draft with a blocker for both chapter a
   assert.equal(shouldApplyParagraphRevision(paragraph, 94), true)
   assert.equal(shouldApplyParagraphRevision({ ...paragraph, introducedBlocking: true }, 94), false)
 })
+
+test('saved chapter candidate repair checks the saved base and can only patch the chosen candidate paragraph', async () => {
+  const candidate = '改稿的开头保留了已知时间。\n\n结尾未交代收信人。'
+  const request = {
+    scope: 'passage', paragraph: 2, originalText: candidate, revisionBase: original,
+    storyId: '11111111-1111-4111-8111-111111111111', sequence: 1,
+    replacementSegmentId: '22222222-2222-4222-8222-222222222222',
+    feedback: '结尾要交代收信人', revisionInstruction: '保留开头的时间，写明收信人是林晚。',
+  }
+  const records = { stories: { data: { premise: '约定在雨夜送信。' } }, segment: { content: original } }
+  const response = { text: JSON.stringify({ old: '未交代收信人', replacement: '交代林晚已收到信' }) }
+  const result = await refine(request, response, records)
+  assert.equal(result.status, 200)
+  assert.equal(result.body.start, candidate.indexOf('未交代收信人'))
+  assert.match(result.params.prompt, /保留开头的时间，写明收信人是林晚/)
+  assert.ok(result.params.prompt.includes(candidate))
+
+  const wrongParagraph = await refine(request, { text: JSON.stringify({ old: '改稿的开头', replacement: '更改开头' }) }, records)
+  assert.equal(wrongParagraph.status, 422)
+  assert.equal(wrongParagraph.body.error, 'TARGET_NOT_UNIQUE')
+  const stale = await refine({ ...request, revisionBase: '已过期的原文' }, response, records)
+  assert.equal(stale.status, 409)
+  assert.equal(stale.body.error, 'SOURCE_CHANGED')
+  assert.equal(stale.params, undefined)
+})

@@ -1046,37 +1046,65 @@ if (fs.existsSync(localLib)) {
 
     const revisionPage = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
     revisionPage.on('pageerror', error => errors.push(error.stack || error.message));
-    const originalRevisionDraft = '医生在病历中记录了排便情况，也记下了每天排尿的次数。';
-    const rejectedDraft = '医生详细记录了排便情况，也问她一天解几次小手。';
-    const revisedDraft = '医生详细记录了排便情况，并让她下次带来排便记录。';
+    const originalPassage = '医生在病历中记录了排便情况，也记下了每天排尿的次数。';
+    const rejectedPassage = '医生详细记录了排便情况，也问她一天解几次小手。';
+    const repairedPassage = '医生详细记录了排便情况，并让她下次带来排便记录。';
+    const middle = '两人坐回桌边，窗外的雨还在下。';
+    const last = '她道别后离开。';
+    const newLast = '她把病历收进包里，才起身道别。';
+    const chapter = (passage, ending) => [passage, middle, ending].join('\n\n');
+    const originalRevisionDraft = chapter(originalPassage, last);
+    const rejectedDraft = chapter(rejectedPassage, newLast);
+    const revisedDraft = chapter(repairedPassage, newLast);
     const extensivelyRevisedDraft = '新段落。'.repeat(1000);
     await revisionPage.addInitScript(content => localStorage.setItem('novel-draft:00000000-0000-4000-8000-000000000001', JSON.stringify({
       id: '00000000-0000-4000-8000-000000000003', sequence: 3, content, prompt: '', deviceId: 'revision-test', cloudRevision: 0, localDirty: true,
     })), originalRevisionDraft);
     const instruction = '只管大便排泄，不要管小便。';
     let revisionAttempts = 0;
+    let repairs = 0;
     await revisionPage.route('**/api/refine', async route => {
-      assert.equal(route.request().headers()['x-refine-keepalive'], '1');
       const body = route.request().postDataJSON();
-      assert.equal(body.originalText, revisionAttempts === 4 ? revisedDraft : originalRevisionDraft);
       assert.equal(body.revisionInstruction, instruction);
+      if (body.scope === 'passage') {
+        repairs++;
+        assert.equal(body.originalText, rejectedDraft);
+        assert.equal(body.paragraph, 1);
+        assert.equal(body.evidence, '一天解几次小手');
+        if (repairs === 1) return route.fulfill({ json: { old: newLast, replacement: '这一处没有要求改动。' } });
+        return route.fulfill({ json: { old: rejectedPassage, replacement: repairedPassage, start: 0, end: rejectedPassage.length } });
+      }
+      assert.equal(route.request().headers()['x-refine-keepalive'], '1');
+      assert.equal(body.originalText, revisionAttempts === 3 ? revisedDraft : originalRevisionDraft);
       if (++revisionAttempts === 1) return route.abort('connectionreset');
       if (revisionAttempts === 2) return route.fulfill({ body: '\n{"error":"NO_CHANGE"}', contentType: 'application/json' });
-      const content = revisionAttempts === 3 ? rejectedDraft : revisionAttempts === 4 ? revisedDraft : extensivelyRevisedDraft;
+      const content = revisionAttempts === 3 ? rejectedDraft : extensivelyRevisedDraft;
       return route.fulfill({ body: '\n\n' + JSON.stringify({ content }), contentType: 'application/json' });
     });
     let reviewAttempts = 0;
     await revisionPage.route('**/api/evaluate', async route => {
       const body = route.request().postDataJSON();
-      assert.equal(body.revisionOriginal, originalRevisionDraft);
       assert.equal(body.revisionScope, 'chapter');
       assert.equal(body.instruction, instruction);
-      assert.equal(body.text, reviewAttempts < 2 ? rejectedDraft : revisedDraft);
+      assert.equal(body.revisionOriginal, reviewAttempts === 6 ? revisedDraft : originalRevisionDraft);
       reviewAttempts++;
-      const requestAdherence = reviewAttempts === 1 ? undefined : reviewAttempts === 2
-        ? { followed: false, detail: '改稿仍用“解小手”描写排尿。' }
-        : { followed: true, detail: '改稿保留了排便，并删去了排尿情节。' };
-      return route.fulfill({ json: { reviewStatus: 'complete', needsRevision: false, requestAdherence } });
+      if (reviewAttempts === 1) return route.fulfill({ json: { reviewStatus: 'incomplete', needsRevision: true } });
+      if (reviewAttempts <= 3 || reviewAttempts === 5) {
+        assert.equal(body.text, rejectedDraft);
+        return route.fulfill({ json: { reviewStatus: 'complete', needsRevision: true,
+          requestAdherence: { followed: false, detail: '改稿仍用“解小手”描写排尿。' },
+          requirementFindings: [{ id: 'exclusion', quote: instruction, status: 'unmet', detail: '改稿仍用“解小手”描写排尿。', evidence: '一天解几次小手' }],
+        } });
+      }
+      if (reviewAttempts === 7) {
+        assert.equal(body.text, extensivelyRevisedDraft);
+        return route.fulfill({ json: { reviewStatus: 'incomplete', needsRevision: true,
+          continuityIssues: [{ code: 'REVIEW_FAILED', detail: '质检超时。', blocking: true }],
+        } });
+      }
+      assert.equal(body.text, revisedDraft);
+      return route.fulfill({ json: { reviewStatus: 'complete', needsRevision: false,
+        requestAdherence: { followed: true, detail: '改稿保留了排便，并删去了排尿情节。' } } });
     });
     await revisionPage.goto(fixtureUrl);
     const revisionField = revisionPage.locator('#revision-instruction');
@@ -1089,41 +1117,54 @@ if (fs.existsSync(localLib)) {
     await revisionPage.getByRole('alert').filter({ hasText: '模型返回的内容与原文相同' }).waitFor();
     await reviseChapter.click();
     const revisionPreview = revisionPage.getByRole('region', { name: '整章修订预览' });
-    const applyRevision = revisionPreview.getByRole('button', { name: '替换选中内容' });
-    const reviewRevision = revisionPreview.getByRole('button', { name: '评审修订稿' });
-    const inlineDiff = revisionPreview.locator('div:has(> ins):has(> del)');
-    const assertInlineDiff = async expectedReplacement => {
-      const { before, after } = await inlineDiff.evaluate(element => {
-        const parts = Array.from(element.children);
-        return {
-          before: parts.filter(part => part.tagName !== 'INS').map(part => part.textContent).join(''),
-          after: parts.filter(part => part.tagName !== 'DEL').map(part => part.textContent).join(''),
-        };
-      });
-      assert.equal(before, originalRevisionDraft);
-      assert.equal(after, expectedReplacement);
-    };
-    await assertInlineDiff(rejectedDraft);
-    assert.equal(await applyRevision.isDisabled(), true);
-    await reviewRevision.click();
+    const applyRevision = revisionPreview.getByRole('button', { name: '采纳修订' });
+    const reviewRevision = revisionPreview.getByRole('button', { name: '重试质检' });
+    const changes = revisionPreview.locator('[data-revision-change]');
+    await revisionPreview.getByText('2 处修改').waitFor();
+    assert.equal(await changes.count(), 2);
+    assert.equal(await revisionPreview.getByText(middle, { exact: true }).first().isVisible(), false);
+    await revisionPreview.getByRole('button', { name: '下一处' }).click();
+    assert.equal(await changes.first().evaluate(element => element === document.activeElement), true);
+    await revisionPreview.getByRole('button', { name: '下一处' }).click();
+    assert.equal(await changes.last().evaluate(element => element === document.activeElement), true);
+    await changes.first().getByText('展开前后文').click();
+    assert.equal(await revisionPreview.getByText(middle, { exact: true }).first().isVisible(), true);
     await revisionPreview.getByText('评审未完成，请重试。').waitFor();
     assert.equal(await applyRevision.isDisabled(), true);
     await reviewRevision.click();
     await revisionPreview.getByText('改稿仍用“解小手”描写排尿。').waitFor();
     assert.equal(await applyRevision.isDisabled(), true);
-    assert.equal(await revisionPage.locator('article').getByText(originalRevisionDraft).count(), 1);
-    await revisionPreview.getByRole('button', { name: '调整要求并重新生成' }).click();
-    await reviseChapter.click();
-    await assertInlineDiff(revisedDraft);
-    await reviewRevision.click();
+    assert.equal(await revisionPage.locator('article').getByText(originalPassage).count(), 1);
+    await revisionPreview.getByRole('button', { name: '稍后处理' }).click();
+    await revisionPage.reload();
+    await revisionPage.getByRole('button', { name: '继续上次修订' }).click();
+    const repair = revisionPreview.getByRole('button', { name: '让 AI 修这一处' });
+    await revisionPreview.getByRole('button', { name: '定位到该段' }).click();
+    await revisionPreview.locator('#revision-located-paragraph').getByText(rejectedPassage).waitFor();
+    await repair.click();
+    await revisionPage.getByRole('alert').filter({ hasText: '这次未能完成局部修复' }).waitFor();
+    assert.equal(await applyRevision.isDisabled(), true);
+    await repair.click();
+    await revisionPreview.getByText('评审已确认本次修改要求已落实。').waitFor();
+    await revisionPreview.getByRole('button', { name: '换回上一版改稿' }).click();
+    await revisionPreview.getByText('改稿仍用“解小手”描写排尿。').waitFor();
+    await revisionPreview.getByRole('button', { name: '手动编辑该段' }).click();
+    await revisionPreview.getByRole('textbox', { name: '手动编辑该段' }).fill(repairedPassage);
+    await revisionPreview.getByRole('button', { name: '应用并重新质检' }).click();
     await revisionPreview.getByText('评审已确认本次修改要求已落实。').waitFor();
     await applyRevision.click();
-    await revisionPage.locator('article').getByText(revisedDraft).waitFor();
+    await revisionPage.locator('article').getByText(repairedPassage).waitFor();
     await revisionField.fill(instruction);
     await reviseChapter.click();
-    await revisionPreview.locator('ins').waitFor();
-    assert.equal(await revisionPreview.locator('del').textContent(), revisedDraft);
-    assert.equal(await revisionPreview.locator('ins').textContent(), extensivelyRevisedDraft);
+    await revisionPreview.getByText(extensivelyRevisedDraft, { exact: true }).waitFor();
+    assert.equal(await revisionPreview.locator('del').count(), 0);
+    await revisionPreview.getByText('质检超时。').waitFor();
+    assert.equal(await revisionPreview.getByRole('button', { name: '选择要修的段落' }).count(), 0);
+    assert.equal(reviewAttempts, 7);
+    await revisionPreview.getByRole('button', { name: '放入草稿继续编辑' }).click();
+    await revisionPage.locator('#draft-editor').waitFor();
+    assert.equal(await revisionPage.locator('#draft-editor').inputValue(), extensivelyRevisedDraft);
+    assert.equal(await revisionPage.evaluate(() => window.saveModes?.length ?? 0), 0);
     await revisionPage.close();
 
     const impactPage = await browser.newPage();
@@ -1137,6 +1178,15 @@ if (fs.existsSync(localLib)) {
       { id: 'two', sequence: 2, content: laterPassage },
     ]);
     await impactPage.route('**/api/refine', route => route.fulfill({ json: { content: revisedSetup } }));
+    let impactReviews = 0;
+    await impactPage.route('**/api/evaluate', async route => {
+      const input = route.request().postDataJSON();
+      assert.equal(input.replacementSegmentId, impactChapterId);
+      assert.equal(input.text, revisedSetup);
+      if (++impactReviews === 1) return route.fulfill({ json: { reviewStatus: 'incomplete', needsRevision: true } });
+      revisionReceipts.add(revisionKey(input));
+      return route.fulfill({ json: { ...reviewPayload(), requestAdherence: { followed: true, detail: '钥匙留在了老宅。' } } });
+    });
     let impactChecks = 0;
     await impactPage.route('**/api/revision-impact', async route => {
       assert.deepEqual(route.request().postDataJSON(), {
@@ -1154,7 +1204,7 @@ if (fs.existsSync(localLib)) {
     const impactPreview = impactPage.getByRole('region', { name: '整章修订预览' });
     await impactPreview.getByText(laterPassage, { exact: true }).waitFor();
     assert.equal(impactChecks, 1);
-    assert.equal(await impactPreview.getByRole('button', { name: '替换选中内容' }).isDisabled(), true);
+    assert.equal(await impactPreview.getByRole('button', { name: '采纳修订' }).isDisabled(), true);
     const laterPage = await Promise.all([
       impactPage.waitForEvent('popup'),
       impactPreview.getByRole('link', { name: '打开第 2 章（新标签页）' }).click(),
@@ -1163,10 +1213,44 @@ if (fs.existsSync(localLib)) {
     assert.equal(new URL(laterPage.url()).searchParams.get('chapter'), '2');
     await laterPage.close();
     assert.equal(await impactPreview.isVisible(), true);
-    await impactPreview.getByRole('button', { name: '取消' }).click();
-    await impactPreview.waitFor({ state: 'hidden' });
+    assert.equal(await impactPreview.getByRole('button', { name: '放入草稿继续编辑' }).count(), 0);
+    const adoptOldChapter = impactPreview.getByRole('button', { name: '采纳修订' });
+    const retryOldChapterReview = impactPreview.getByRole('button', { name: '重试质检' });
+    await retryOldChapterReview.click();
+    await impactPreview.getByText('评审已确认本次修改要求已落实。').waitFor();
+    await impactPage.evaluate(() => { window.failReviewedSave = 'REVIEW_REQUIRED'; });
+    await adoptOldChapter.click();
+    await retryOldChapterReview.waitFor();
+    assert.equal(await adoptOldChapter.isDisabled(), true);
     await impactPage.locator('article').getByText(setup).waitFor();
+    await retryOldChapterReview.click();
+    await impactPreview.getByText('评审已确认本次修改要求已落实。').waitFor();
+    await adoptOldChapter.click();
+    await impactPreview.waitFor({ state: 'hidden' });
+    await impactPage.locator('article').getByText(revisedSetup).waitFor();
+    assert.equal(impactReviews, 3);
     await impactPage.close();
+
+    const staleCandidatePage = await browser.newPage();
+    staleCandidatePage.on('pageerror', error => errors.push(error.stack || error.message));
+    await staleCandidatePage.addInitScript(content => localStorage.setItem('novel-draft:00000000-0000-4000-8000-000000000001', JSON.stringify({
+      id: '00000000-0000-4000-8000-000000000036', sequence: 3, content, prompt: '', deviceId: 'stale-candidate', cloudRevision: 0, localDirty: true,
+    })), originalRevisionDraft);
+    await staleCandidatePage.route('**/api/refine', route => route.fulfill({ json: { content: rejectedDraft } }));
+    await staleCandidatePage.route('**/api/evaluate', route => route.fulfill({ json: { reviewStatus: 'incomplete', needsRevision: true } }));
+    await staleCandidatePage.goto(fixtureUrl);
+    await staleCandidatePage.locator('#revision-instruction').fill(instruction);
+    await staleCandidatePage.getByRole('button', { name: '修订整章' }).click();
+    const stalePreview = staleCandidatePage.getByRole('region', { name: '整章修订预览' });
+    await stalePreview.getByRole('button', { name: '编辑修订稿' }).click();
+    const candidateEditor = stalePreview.getByRole('textbox', { name: '编辑修订稿' });
+    await candidateEditor.fill(revisedDraft);
+    await staleCandidatePage.getByRole('button', { name: '直接编辑草稿' }).click();
+    await staleCandidatePage.locator('#draft-editor').fill('原草稿现在已经被另一轮编辑修改。');
+    await stalePreview.getByRole('button', { name: '应用并重新质检' }).click();
+    await staleCandidatePage.getByRole('alert').filter({ hasText: /原文/ }).waitFor();
+    assert.equal(await candidateEditor.inputValue(), revisedDraft);
+    await staleCandidatePage.close();
 
     reviewPreferencesVersion = 0;
     reviewPreferences = '';
@@ -1423,16 +1507,18 @@ if (fs.existsSync(localLib)) {
       id: '00000000-0000-4000-8000-000000000033', sequence: 3, prompt: '', content, deviceId: 'soft-test', cloudRevision: 0, localDirty: true,
     })), '经过核查确认，账本所载两笔款项实际为同一项付款。');
     await softPage.route('**/api/refine', route => route.fulfill({ body: '\n\n' + JSON.stringify({ content: natural }), contentType: 'application/json' }));
-    await softPage.route('**/api/evaluate', route => route.fulfill({ json: { ...reviewPayload(), reviewPreferencesVersion: 0,
-      revisionGoal: { status: 'met', evidence: natural, detail: '把核查结论改成了更自然的第一人称叙述。' }, revisionAdoptionReady: true,
-    } }));
+    await softPage.route('**/api/evaluate', async route => {
+      await delay(350);
+      return route.fulfill({ json: { ...reviewPayload(), reviewPreferencesVersion: 0,
+        revisionGoal: { status: 'met', evidence: natural, detail: '把核查结论改成了更自然的第一人称叙述。' }, revisionAdoptionReady: true,
+      } });
+    });
     await softPage.goto(fixtureUrl);
     await softPage.locator('#revision-instruction').fill('让语气更自然一点');
     await softPage.getByRole('button', { name: '修订整章' }).click();
     const polishPreview = softPage.getByRole('region', { name: '整章修订预览' });
-    const adoptPolish = polishPreview.getByRole('button', { name: '替换选中内容' });
+    const adoptPolish = polishPreview.getByRole('button', { name: '采纳修订' });
     assert.equal(await adoptPolish.isEnabled(), false);
-    await polishPreview.getByRole('button', { name: '评审修订稿' }).click();
     await polishPreview.getByText('把核查结论改成了更自然的第一人称叙述。').waitFor();
     await adoptPolish.click();
     await softPage.locator('article').getByText(natural).waitFor();
