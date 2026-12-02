@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import type { WritingReference } from './generation-writing-context'
 
 export const promptSnapshotUnavailable = 'PROMPT_SNAPSHOT_UNAVAILABLE'
 export const promptSnapshotMissing = 'PROMPT_SNAPSHOT_MISSING'
@@ -28,6 +29,7 @@ export type PromptSummary = {
   stage_offset?: number | null
   history_incomplete: boolean
   system_version: string
+  references?: WritingReference[]
 }
 
 export type ChapterPromptHistory = {

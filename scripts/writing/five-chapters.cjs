@@ -75,7 +75,7 @@ function fixtureTransport() {
       assert(evidence, 'Expected fixture prose in reviewer input')
       output = {
         literaryScores: { prose: 85, continuity: 86, plotProgress: 84 },
-        feedback: '已核对本次正文。',
+        feedback: '已核对本次正文。', unlistedRequirements: [],
         paragraphComments: [], paragraphScores: [],
         plotEvidence: { quote: evidence, resolvedPromises: body.includes(payoff) ? [{ id: promise.id, quote: payoff }] : [] },
         requirementFindings: checklist.map(({ id, quote }) => {
@@ -272,8 +272,23 @@ async function main() {
     assert.deepEqual(rebuilt.facts.filter(item => item.key === 'archive-seal').map(item => item.value), [green])
     await page.reload()
 
-    evidence.steps.push('read changed fact for third chapter')
+    evidence.steps.push('select and display the changed fact for chapter three')
+    await button(page, '生成提示词').click()
+    let prompts = page.getByRole('dialog', { name: '生成提示词' })
+    await prompts.getByText('为下次生成补选设定（已选 0 项）', { exact: true }).click()
+    await prompts.getByRole('searchbox', { name: '查找物件、角色或事实' }).fill('绿蜡')
+    const selectedFact = prompts.getByRole('checkbox', { name: /archive-seal.*绿蜡/ })
+    await selectedFact.check()
+    await prompts.getByText('为下次生成补选设定（已选 1 项）', { exact: true }).waitFor()
+    await prompts.getByRole('button', { name: '关闭' }).click()
     await write(3, recognized, reference)
+    await button(page, '生成提示词').click()
+    prompts = page.getByRole('dialog', { name: '生成提示词' })
+    const usedFacts = prompts.locator('section').filter({ has: page.getByRole('heading', { name: '本轮引用的关键设定' }) })
+    await usedFacts.getByText(green, { exact: true }).waitFor()
+    assert.match(await usedFacts.innerText(), /第\s*1\s*章/)
+    evidence.references = await usedFacts.innerText()
+    await prompts.getByRole('button', { name: '关闭' }).click()
     await save(3, recognized)
     await memory(3, 1)
 

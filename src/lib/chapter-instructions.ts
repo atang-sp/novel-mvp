@@ -24,7 +24,8 @@ export function requestsChapterRemainder(text: string): boolean {
 }
 
 export function requestsChapterPlanChange(text: string): boolean {
-  return /(?:改为|改為|改成|转入|轉入|转向|轉向|切换到|切換到|改走|instead|switch to|shift to|turn the plot|方向転換|に切り替|に変更)/i.test(text)
+  return /(?:改向|改为|改為|改成|转入|轉入|转向|轉向|切换到|切換到|改走|instead|switch to|shift to|turn the plot|方向転換|に切り替|に変更)/i.test(text) ||
+    /(?:留在|待在|待在原地|維持在|停留在|stay (?:at|in|with)|remain (?:at|in)).{0,36}(?:只写|只寫|只做|专写|專寫|only (?:write|cover|focus))|(?:别|別|不要|不必|不再|不得|禁止)(?:再|继续|繼續)?(?:去|前往|转往|轉往|转到|轉到|调查|調查|离开|離開)|\b(?:do not|don't|never) (?:go|leave|investigate|move)\b/i.test(text)
 }
 
 export type InstructionSource = {

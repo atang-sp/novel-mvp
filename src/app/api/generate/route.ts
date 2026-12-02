@@ -1,3 +1,4 @@
+import { applyRetiredPlanDirections, planAtBreakpoint } from '@/lib/scoped-chapter-plan'
 import { activeBreakpointDirections, formatWritingDirections, instructionStateSchema, requestsChapterPlanChange } from '@/lib/chapter-instructions'
 import { resolveChapterInstructions } from '@/lib/resolve-chapter-instructions'
 import { streamText } from 'ai'
@@ -16,6 +17,8 @@ import { SerialStateSchema, formatChapterPlanForWriting, isPresetChapterPlan } f
 import { advancedStoryInstruction, advancedWritingSystem, buildAdvancedWritingPrompt, isAdvancedStory } from '@/lib/prompts/advanced'
 import { checkChapterPlanLimit, ensureChapterPlan } from '@/lib/chapter-planning'
 import { writingMemory, writingOutline } from '@/lib/memory-context'
+import { factSelectionSchema } from '@/lib/generation-writing-context'
+import { formatWritingReferences, withoutReferencedFacts, writingContextForSnapshot, writingReferenceCatalog, writingReferencesForRequest } from '@/lib/writing-references'
 import { chapterContextWindow } from '@/lib/chapter-handoff'
 import { generationPromptReference, promptRequestIdsSchema, promptSnapshotUnavailable } from '@/lib/generation-prompt'
 import { finalizeGenerationPromptScope, recordGenerationPrompt } from '@/lib/record-generation-prompt'
@@ -31,6 +34,7 @@ const requestSchema = z.object({
   isDefaultInstruction: z.boolean().default(false),
   supplementalInstruction: z.string().trim().max(4000).optional(),
   promptRequestIds: promptRequestIdsSchema.optional(),
+  referenceIds: factSelectionSchema.optional(),
   instructionState: instructionStateSchema.optional(),
   legacyInstruction: z.string().max(4000).optional(),
   length: z.enum(['initial', 'standard', 'short']),
@@ -88,7 +92,7 @@ export async function POST(request: Request) {
   const [{ data: story, error: storyError }, { data: latestSegment, error: segmentsError }, { data: loreCards, error: loreError }] = await Promise.all([
     supabase.from('stories').select('id, premise, long_term_outline, settings, last_memory_sequence, review_preferences').eq('id', input.storyId).eq('user_id', user.id).single(),
     supabase.from('story_segments').select('sequence').eq('story_id', input.storyId).order('sequence', { ascending: false }).limit(1),
-    supabase.from('lore_cards').select('name, aliases, category, content, entity_state, pinned, archived').eq('story_id', input.storyId),
+    supabase.from('lore_cards').select('id, name, aliases, category, content, entity_state, pinned, archived').eq('story_id', input.storyId),
   ])
   if (storyError || !story) return new Response('小说不存在或无权访问。', { status: 404 })
   if (segmentsError || loreError) return new Response('读取小说上下文失败。', { status: 500 })
@@ -153,17 +157,25 @@ export async function POST(request: Request) {
   }
 
   const { promptRequestIds } = input
+  const existingPlan = initialState.data.chapterPlans.find(plan => plan.chapter === input.sequence)
+  let resumedReferences: string[] | undefined
+  let inheritedPlan: ReturnType<typeof planAtBreakpoint>
   let background: string
   let activeDirections = ''
   let planDirections = ''
+  let planSources: Parameters<typeof formatWritingDirections>[0] = []
+  let referenceDirections: { key: string; text: string }[] = []
   let effectiveOriginalGoal = ''
   try {
-    const { sources } = await resolveChapterInstructions(admin, {
+    const { sources, writingContexts } = await resolveChapterInstructions(admin, {
       storyId: input.storyId, chapterId: input.draftId, sequence: input.sequence, settings, premise: story.premise || '',
       prompt: input.legacyInstruction ?? (input.isDefaultInstruction || latestDirection ? '' : input.instruction), content: input.continuation || '',
       prompt_request_ids: promptRequestIds, instruction_state: instructionState,
       preferences: reviewPreferences,
     })
+    inheritedPlan = planAtBreakpoint(writingContexts, instructionState, existingLength, existingPlan)
+    if (!latestDirection) resumedReferences = writingContexts.find(context =>
+      context.requestId === instructionState?.unfinishedContinuation)?.manualReferenceIds
     background = sources.find(source => source.key === 'premise')?.text || ''
     const chapterGoal = sources.find(source => source.kind === 'chapter')
     effectiveOriginalGoal = chapterGoal?.text.trim() || ''
@@ -173,23 +185,34 @@ export async function POST(request: Request) {
       currentRequestId: input.requestId,
       originalChapterGoal: effectiveOriginalGoal,
     })
-    activeDirections = formatWritingDirections(activeSources, {
-      mode: hasProse ? 'continuation' : 'chapter',
-      includePremise: false,
-    })
-    const planSources = [...(chapterGoal ? [chapterGoal] : []), ...activeSources]
+    planSources = applyRetiredPlanDirections([...(chapterGoal ? [chapterGoal] : []), ...activeSources],
+      inheritedPlan?.planChanges?.retiredDirections)
+    referenceDirections = [...(latestDirection ? [{ key: input.requestId, text: latestDirection }] : []), ...planSources]
     planDirections = formatWritingDirections(planSources, { mode: hasProse ? 'continuation' : 'chapter' })
   } catch {
     await refundPlan(promptSnapshotUnavailable)
     return Response.json({ error: promptSnapshotUnavailable, retryable: true }, { status: 503 })
   }
   const authorInstruction = advancedStoryInstruction(settings, story.premise || '')
-  const existingPlan = initialState.data.chapterPlans.find(plan => plan.chapter === input.sequence)
-  const missingPlan = !existingPlan
+  const missingPlan = !existingPlan && !inheritedPlan
   const chapterLength = chapterLengths[input.length]
   const lengthRange = chapterLength.range
-  const refreshPlan = Boolean((input.refreshPlan ?? requestsChapterPlanChange(latestDirection)) || instructionState?.planRefreshPending ||
-    (!input.reservationId && (isPresetChapterPlan(existingPlan) || (hasExplicitInstruction && !hasProse && !input.previousRequestId))))
+  const redirect = Boolean(input.refreshPlan || requestsChapterPlanChange(latestDirection) || instructionState?.planRefreshPending)
+  const scopedRefresh = hasProse && redirect && Boolean(latestDirection)
+  const refreshPlan = Boolean(redirect ||
+    (!input.reservationId && (!inheritedPlan && isPresetChapterPlan(existingPlan) || (hasExplicitInstruction && !hasProse && !input.previousRequestId))))
+  let selectedContext: Awaited<ReturnType<typeof writingReferencesForRequest>>
+  try {
+    const catalog = writingReferenceCatalog(initialState.data, input.sequence, loreCards || [])
+    selectedContext = await writingReferencesForRequest(supabase, input.storyId, catalog,
+      referenceDirections, input.referenceIds?.length ? input.referenceIds : resumedReferences,
+      latestDirection ? input.requestId : instructionState?.unfinishedContinuation ?? 'chapter')
+  } catch {
+    await refundPlan('writing_context_unavailable')
+    return Response.json({ error: 'CONTINUITY_CONTEXT_PENDING', retryable: true }, { status: 503 })
+  }
+  const { references } = selectedContext
+  const referencePrompt = formatWritingReferences(references)
   let ensuredPlan: Awaited<ReturnType<typeof ensureChapterPlan>>
   try {
     if (authorInstruction === undefined && (missingPlan || refreshPlan)) {
@@ -205,7 +228,8 @@ export async function POST(request: Request) {
           admin, storyId: input.storyId, userId: user.id, sequence: input.sequence,
           directions: planDirections, latestDirection,
           existingProse: (refreshPlan || instructionState?.splitFromChapterId || missingPlan) ? input.continuation : undefined,
-          refresh: refreshPlan,
+          refresh: refreshPlan, scopedRefresh, continuationPlan: inheritedPlan?.plan, referencePrompt, references,
+          inheritedPlanChanges: inheritedPlan?.planChanges, directionSources: planSources,
           reviewPreferences,
           premise: background, outline: story.long_term_outline, settings,
           lengthRange, loreCards: loreCards || [], signal,
@@ -221,6 +245,10 @@ export async function POST(request: Request) {
     await refundPlan('chapter_plan_invalid')
     return Response.json({ error: 'CHAPTER_PLAN_UNAVAILABLE' }, { status: 503 })
   }
+  const currentSources = applyRetiredPlanDirections(planSources, ensuredPlan.planChanges?.retiredDirections)
+  effectiveOriginalGoal = currentSources.find(source => source.kind === 'chapter')?.text.trim() || ''
+  activeDirections = formatWritingDirections(currentSources.filter(source => source.kind !== 'chapter'),
+    { mode: hasProse ? 'continuation' : 'chapter' })
   const locale = (settings.language as string) || 'zh'
   const prompts = getPromptProvider(locale)
   const hasCustomGenre = Boolean(
@@ -241,15 +269,17 @@ export async function POST(request: Request) {
 
   const focusText = [latestDirection, activeDirections, effectiveOriginalGoal].filter(Boolean).join('\n')
   const sceneFocus = [latestDirection || effectiveOriginalGoal, activeDirections, input.continuation?.slice(-1500)].filter(Boolean).join('\n')
-  const memory = writingMemory(serialState.data, input.sequence, sceneFocus, authorInstruction !== undefined)
+  const memory = writingMemory(withoutReferencedFacts(serialState.data, references), input.sequence, sceneFocus, authorInstruction !== undefined)
   const lastChapter = memory.handoff ? JSON.stringify(memory.handoff) : ''
   const priorText = [
+    referencePrompt,
     JSON.stringify(memory),
     !hasProse && lastChapter ? localizedHandoffReminder(locale).trim() : '',
   ].filter(Boolean).join('\n')
   const existingProseText = hasProse ? chapterContextWindow(input.continuation, { locale, focusText }) : ''
 
-  const currentPlan = serialState.data.chapterPlans.find(plan => plan.chapter === input.sequence)
+  const continuationPlan = ensuredPlan.continuationPlan ?? inheritedPlan?.plan
+  const currentPlan = continuationPlan ?? serialState.data.chapterPlans.find(plan => plan.chapter === input.sequence)
   const planSearchText = currentPlan
     ? `${currentPlan.objective}\n${currentPlan.beats.join('\n')}\n${currentPlan.requiredPayoffs.join('\n')}`
     : ''
@@ -269,7 +299,7 @@ export async function POST(request: Request) {
   const variantInstruction = prompts.getVariantInstruction(input.variant)
   const outline = writingOutline(settings, story.long_term_outline)
   const chapterPlanText = authorInstruction === undefined
-    ? formatChapterPlanForWriting(serialState.data, input.sequence, { isWeakReference: hasExplicitInstruction })
+    ? formatChapterPlanForWriting(serialState.data, input.sequence, { isWeakReference: hasExplicitInstruction, continuationPlan })
     : ''
 
   const prompt = (
@@ -396,6 +426,8 @@ export async function POST(request: Request) {
       scopeStart: existingLength,
       isDefault: input.isDefaultInstruction,
       historyIncomplete: continuing && !input.previousRequestId,
+      writingContext: ensuredPlan.continuationPlan || references.length
+        ? { ...writingContextForSnapshot(selectedContext), continuationPlan: ensuredPlan.continuationPlan, planChanges: ensuredPlan.planChanges } : undefined,
       system, prompt,
     })
     if (!recorded) {

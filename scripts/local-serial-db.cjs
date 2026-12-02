@@ -48,6 +48,7 @@ const reviewMigration = '20261129000000_bind_chapter_instruction_reviews.sql'
 const splitMigration = '20261130000000_split_chapter_draft.sql'
 const refreshPlanMigration = '20261201000000_refresh_chapter_plan_and_settings.sql'
 const authorOutlineMigration = '20261202000000_author_outline_and_optional_default_arc.sql'
+const writingContextMigration = '20261203000000_generation_writing_context.sql'
 const finalMigrations = [reviewMigration, splitMigration, refreshPlanMigration, authorOutlineMigration]
 const root = path.resolve(__dirname, '..')
 
@@ -75,6 +76,10 @@ async function createLocalSerialDb(applicationRoot = root, { beforeReviewMigrati
     for (const name of migrations) await apply(name)
     await beforeReviewMigration?.(pg, apply)
     for (const name of finalMigrations) await apply(name)
+    // The same acceptance runner can load a checkout predating this feature.
+    if (applicationRoot === root || fs.existsSync(path.join(applicationRoot, 'supabase/migrations', writingContextMigration))) {
+      await apply(writingContextMigration)
+    }
     return pg
   } catch (error) {
     await pg.close()
@@ -82,4 +87,4 @@ async function createLocalSerialDb(applicationRoot = root, { beforeReviewMigrati
   }
 }
 
-module.exports = { createLocalSerialDb, migrationCount: migrations.length + finalMigrations.length, reviewMigration }
+module.exports = { createLocalSerialDb, migrationCount: migrations.length + finalMigrations.length + 1, reviewMigration }

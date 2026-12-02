@@ -1,15 +1,18 @@
 import { z } from 'zod'
 import type { Requirement } from './author-requirements'
 
+const reuse = /沿用|照旧|照舊|保留原|延续原|延續原|\breuse\b/i
+const style = /语气|語氣|语调|語調|口吻|风格|風格|节奏|節奏|格式|叙述人称|敘述人稱|tone|rhythm|style/i
 const contextReference = /既定|已(?:经|經)?(?:确立|確立)|(?:原先|原有|原本|原来|原來|早先|此前|先前|先ほど|以前の|既存の)|(?:化名|代号|代號)所指|(?:谁|誰)持有|取回|交还|交還|\b(?:established|already known|previously|originally|original (?:state|owner|color|colour|number|contents)|prior (?:state|owner|facts?)|get (?:it |\w+ )?back)\b/i
 
 const aliasReference = /化名|别名|別名|假名|代号|代號|别称|別稱|\b(?:alias|pseudonym|codename|nickname)\b/i
 const targetAction = /交代|(?:明确|明確)|(?:辨认|辨認|认出|認出)|取回|交还|交還|(?:打开|打開)|\b(?:identify|retrieve|return|open|recognize)\b/i
 
 export function requiredFactChecks({ check, quote }: Requirement) {
-  if (check || !contextReference.test(quote)) return 0
+  const refersToFact = (text: string) => contextReference.test(text) || reuse.test(text) && !style.test(text)
+  if (check || !refersToFact(quote)) return 0
   return quote.split(/(?:[，,]\s*)?(?:并且?|以及|同时|\band\b)/i)
-    .filter(clause => contextReference.test(clause) || /谁的|誰的|\bwhose\b/i.test(clause)).length
+    .filter(clause => refersToFact(clause) || /谁的|誰的|\bwhose\b/i.test(clause)).length
 }
 
 export const ESTABLISHED_FACT_REVIEW_PROMPT = `普通保存逐项核查带 factCount 的要求并覆盖指定的属性数量；其他依赖既定事实的要求也照此核查。先找前文设定，再找适用范围内回答它的句子，逐个对象和属性比对。仅填了人物、颜色或编号，不能判为 met。前文的值不能代替范围内的回答。
@@ -29,7 +32,7 @@ const comparison = z.object({
   explanationQuote: z.preprocess(value => value === '' ? undefined : value, quote.optional()),
 })
 export type FactCheck = z.infer<typeof comparison>
-export type FactReviewSources = Partial<Record<Exclude<z.infer<typeof source>, 'earlierText'>, readonly string[]>>
+export type FactReviewSources = Partial<Record<Exclude<z.infer<typeof source>, 'earlierText'>, readonly string[]>> & { selected?: boolean; unavailable?: boolean; aliases?: string[][] }
 
 const normalize = (text: string) => text.normalize('NFKC').trim().toLowerCase()
 const letters = (text: string) => text.match(/[\p{L}\p{N}]/gu)?.length ?? 0
@@ -41,41 +44,74 @@ function grounded(excerpt: FactCheck['after']) {
     !equal(excerpt.subjectQuote, excerpt.stateQuote) && letters(excerpt.quote) >= 3
 }
 
+const marksRequested = /纹路|紋路|刻纹|刻紋|刻痕|斜纹|斜紋|markings?/i
+
+function directionalMarks(text: string) {
+  const match = text.match(/([一二两兩三四五六七八九十\d]+)道([斜横橫竖豎直])(?:纹|紋|线|線|痕)/u)
+  if (!match) return undefined
+  const count = ({ 一: '1', 二: '2', 两: '2', 兩: '2', 三: '3', 四: '4', 五: '5', 六: '6', 七: '7', 八: '8', 九: '9', 十: '10' } as Record<string, string>)[match[1]] ?? match[1]
+  const direction = match[2].replace('橫', '横').replace('豎', '竖')
+  return { text: match[0], value: count + direction }
+}
+
 export function verifyFactChecks(
   reported: unknown, requirement: Requirement, content: string, checkedText: string[], sources: FactReviewSources,
 ) {
   const requiredCount = requiredFactChecks(requirement)
+  if (sources.unavailable) return { checks: [], complete: false }
   if (reported === undefined || Array.isArray(reported) && reported.length === 0) {
     return requiredCount ? { checks: [], complete: false } : undefined
   }
   const parsed = z.array(comparison).max(16).safeParse(reported)
   if (!parsed.success) return { checks: [], complete: false }
-  const checks = parsed.data.filter(({ before, after, relation, explanationQuote }) => {
+  const comparisons = parsed.data.map(check => {
+    if (!sources.selected) return check
+    // The model can mislabel an exact excerpt. Its source is assigned from
+    // the verified target records, never from the proposed label.
+    const archive = sources.serialFacts?.some(text => text.includes(check.before.quote))
+    const lore = sources.lore?.some(text => text.includes(check.before.quote))
+    if (archive === lore || (!archive && !lore)) return check
+    return { ...check, before: { ...check.before, source: archive ? 'serialFacts' as const : 'lore' as const } }
+  })
+  const checks = comparisons.flatMap(check => {
+    const { before, after, relation, explanationQuote } = check
     const range = requirement.source.range
     const earlierEnd = range === 'chapter' ? content.lastIndexOf(after.quote)
       : range ? content.lastIndexOf(after.quote, range.end - after.quote.length) : -1
     const sourceText = before.source === 'earlierText'
       ? [content.slice(0, Math.max(earlierEnd, 0))]
       : sources[before.source] ?? []
+    if (sources.selected && before.source !== 'serialFacts' && before.source !== 'lore') return []
     if (!grounded(before) || !grounded(after) ||
-      !sourceText.some(text => text.includes(before.quote)) || !checkedText.some(text => text.includes(after.quote))) return false
+      !sourceText.some(text => text.includes(before.quote)) || !checkedText.some(text => text.includes(after.quote))) return []
     const explained = !!explanationQuote && letters(explanationQuote) >= 4 && !equal(explanationQuote, after.stateQuote) &&
       (explanationQuote.includes(after.subjectQuote) || explanationQuote.includes(before.stateQuote)) &&
       checkedText.some(text => text.includes(explanationQuote))
     const sameSubject = equal(before.subjectQuote, after.subjectQuote)
-    if (relation === 'different-entity') return !sameSubject
+    if (relation === 'different-entity') return !sameSubject ? [check] : []
     if (relation === 'preserved' && aliasReference.test(requirement.quote) && aliasReference.test(before.quote) &&
-      equal(before.subjectQuote, after.stateQuote) && equal(before.stateQuote, after.subjectQuote)) return true
-    const linked = sameSubject || (explained && explanationQuote.includes(before.subjectQuote) && explanationQuote.includes(after.subjectQuote))
-    if (!linked) return false
-    if (relation === 'preserved') return equal(before.stateQuote, after.stateQuote)
-    if (relation === 'contradicted') return !equal(before.stateQuote, after.stateQuote)
-    // Compatibility keeps the established state. The access method alone
-    // cannot justify a different state attributed to the very same object.
-    if (relation === 'compatible') return explained &&
-      (equal(before.stateQuote, after.stateQuote) || explanationQuote.includes(before.stateQuote))
-    return explained && !equal(before.stateQuote, after.stateQuote) &&
-      (explanationQuote.includes(before.stateQuote) || explanationQuote.includes(after.stateQuote))
+      equal(before.subjectQuote, after.stateQuote) && equal(before.stateQuote, after.subjectQuote)) return [check]
+    const knownAlias = sources.aliases?.some(names => names.some(name => equal(name, before.subjectQuote)) &&
+      names.some(name => equal(name, after.subjectQuote)))
+    const linked = sameSubject || knownAlias || (explained && explanationQuote.includes(before.subjectQuote) && explanationQuote.includes(after.subjectQuote))
+    if (!linked) return []
+    if (sources.selected && marksRequested.test(requirement.quote) && relation !== 'changed' &&
+      sourceText.some(text => text.includes(before.quote) && directionalMarks(text))) {
+      const prior = directionalMarks(before.quote)
+      const next = directionalMarks(after.quote)
+      if (!prior || !next) return []
+      return [{ ...check, relation: prior.value === next.value ? 'preserved' as const : 'contradicted' as const,
+        before: { ...before, stateQuote: prior.text }, after: { ...after, stateQuote: next.text } }]
+    }
+    switch (relation) {
+      case 'preserved': return equal(before.stateQuote, after.stateQuote) ? [check] : []
+      case 'contradicted': return !equal(before.stateQuote, after.stateQuote) ? [check] : []
+      // The access method alone cannot establish a different state for the same object.
+      case 'compatible': return explained && (equal(before.stateQuote, after.stateQuote) ||
+        explanationQuote.includes(before.stateQuote)) ? [check] : []
+      case 'changed': return explained && !equal(before.stateQuote, after.stateQuote) &&
+        (explanationQuote.includes(before.stateQuote) || explanationQuote.includes(after.stateQuote)) ? [check] : []
+    }
   })
   const targetChecks = checks.filter(check => check.relation !== 'different-entity')
   const distinctFacts = new Set(targetChecks.map(({ before }) => JSON.stringify([normalize(before.subjectQuote), normalize(before.stateQuote)].sort())))

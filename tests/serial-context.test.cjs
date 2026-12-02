@@ -43,7 +43,7 @@ test('staged opening and resumed stage keep the author direction and exact gener
   process.env.OPENCODE_GO_API_KEY ||= 'serial-context-fixture'
   const sandbox = createSandbox({ premise: '一篇以水文仪器为线索的纪实故事。', settings: { opening: '围绕滩涂写开篇。' } })
   const run = createHarness((_url, init, row) => modelResponse(JSON.parse(init.body), row.step === 'plan'
-    ? JSON.stringify({ objective: '找到滩涂的旧水文仪器', beats: ['检查水文记录', '找到坏掉的仪器'] })
+    ? JSON.stringify({ objective: '找到滩涂的旧水文仪器', beats: ['检查水文记录', '找到坏掉的仪器'], replacedBeats: [], replacedPayoffs: [] })
     : '验收生成的开篇正文。'))
   for (const stage of [1, 2]) {
     const calls = []
@@ -96,7 +96,7 @@ test('each turn sends its own direction with the still-active chapter context an
   const nextDirection = '改向。本轮把档袋交给周芹，只写东门现场。'
   const generated = '林岚把椅子挪到桌边。'
   const run = createHarness((_url, init, row) => modelResponse(JSON.parse(init.body), row.step === 'plan'
-    ? JSON.stringify({ objective: '按本轮指令推进东门交接', beats: ['描写人物动作', '核对物品归属'] })
+    ? JSON.stringify({ objective: '按本轮指令推进东门交接', beats: ['描写人物动作', '核对物品归属'], replacedBeats: ['从东门动身', '找出西门失火的原因'], replacedPayoffs: [] })
     : generated))
   const firstCalls = []
   const first = await run('generate', sandbox, {

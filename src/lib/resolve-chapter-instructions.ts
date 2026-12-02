@@ -2,6 +2,8 @@ import { chapterDirection, relocateInstructionState, storyInstructionSources, ty
 import { legacyPromptInstruction, type PromptSnapshotMode } from '@/lib/generation-prompt'
 import type { getSupabaseAdmin } from '@/lib/supabase-admin'
 
+import { generationWritingContextSchema } from './generation-writing-context'
+
 export type ChapterInstructionInput = {
   prompt: string
   prompt_request_ids?: string[]
@@ -17,6 +19,7 @@ type Snapshot = {
   is_default: boolean
   history_incomplete: boolean
   scope_start: number | null
+  writing_context?: unknown
 }
 
 const legacySupplement = /\n\n\[续写补充指令\] /
@@ -38,7 +41,7 @@ export async function resolveChapterInstructions(client: ReturnType<typeof getSu
     const byId = new Map<string, Snapshot>()
     for (let index = 0; index < ids.length; index += 50) {
       const { data, error } = await client.from('generation_prompt_snapshots')
-        .select('request_id, mode, author_instruction, chapter_instruction, supplemental_instruction, is_default, history_incomplete, scope_start')
+        .select('request_id, mode, author_instruction, chapter_instruction, supplemental_instruction, is_default, history_incomplete, scope_start, writing_context')
         .eq('story_id', input.storyId).eq('draft_id', input.chapterId).eq('sequence', input.sequence).in('request_id', ids.slice(index, index + 50))
       if (error || !data) throw new Error('PROMPT_HISTORY_UNAVAILABLE')
       for (const snapshot of data as Snapshot[]) byId.set(snapshot.request_id, snapshot)
@@ -91,7 +94,11 @@ export async function resolveChapterInstructions(client: ReturnType<typeof getSu
   for (const revision of input.instruction_state?.revisions ?? []) {
     add(chapterDirection(revision.id, 'revision', revision.text, revision.range === 'chapter' ? 'chapter' : scoped(revision.range)))
   }
-  return { sources, historyIncomplete: !first || prompts.some(snapshot => snapshot.history_incomplete) || sources.some(source => source.range === null) }
+  const writingContexts = prompts.flatMap(snapshot => {
+    const parsed = generationWritingContextSchema.safeParse(snapshot.writing_context)
+    return parsed.success ? [{ requestId: snapshot.request_id, ...parsed.data }] : []
+  })
+  return { sources, writingContexts, historyIncomplete: !first || prompts.some(snapshot => snapshot.history_incomplete) || sources.some(source => source.range === null) }
 }
 
 export function instructionStateForReview(state: InstructionState | null | undefined, content: string) {

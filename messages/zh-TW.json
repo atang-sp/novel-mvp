@@ -357,6 +357,13 @@
     "loadError": "公開章節讀取失敗，請稍後再試。"
   },
   "ChapterPrompts": {
+    "usedReferences": "本輪引用的關鍵設定",
+    "pickReferences": "為下次生成補選設定（已選 {count} 項）",
+    "searchReferences": "尋找物件、角色或事實",
+    "noReferences": "找不到設定",
+    "loreSource": "設定卡",
+    "referenceUnverified": "來源待核實",
+    "removeReference": "移除 {name}",
     "chapter": "章節",
     "title": "生成提示詞",
     "close": "關閉",

@@ -357,6 +357,13 @@
     "loadError": "公開チャプターの読み込みに失敗しました。しばらくしてからもう一度お試しください。"
   },
   "ChapterPrompts": {
+    "usedReferences": "この生成で参照した設定",
+    "pickReferences": "次の生成に設定を追加（{count} 件選択）",
+    "searchReferences": "物品、人物、事実を検索",
+    "noReferences": "該当する設定がありません",
+    "loreSource": "設定カード",
+    "referenceUnverified": "出典の確認が必要",
+    "removeReference": "{name} を削除",
     "chapter": "章",
     "title": "生成プロンプト",
     "close": "閉じる",

@@ -371,12 +371,12 @@ export function defaultSerialState(
 export function formatChapterPlanForWriting(
   state: SerialState,
   chapter: number,
-  options?: { isWeakReference?: boolean },
+  options?: { isWeakReference?: boolean; continuationPlan?: SerialState['chapterPlans'][number] },
 ): string {
-  const plan = state.chapterPlans.find(item => item.chapter === chapter)
+  const plan = options?.continuationPlan ?? state.chapterPlans.find(item => item.chapter === chapter)
   if (!plan) return ''
 
-  const heading = options?.isWeakReference
+  const heading = options?.continuationPlan ? '[本次续写调整后的计划（已写出的节拍无需重写）]' : options?.isWeakReference
     ? '[参考节奏计划（弱参考——作者已给出明确指令）]'
     : `[第${chapter}章节奏计划]`
   return [

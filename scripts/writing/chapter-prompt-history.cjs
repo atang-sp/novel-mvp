@@ -71,7 +71,7 @@ async function main() {
       }
       if (step === 'plan') {
         const objective = /(?:^|\n)请为第1章/.test(prompt) ? openingPlan : eighthPlan
-        return modelResponse(body, JSON.stringify({ objective, beats: planBeats, requiredPayoffs: [] }))
+        return modelResponse(body, JSON.stringify({ objective, beats: planBeats, requiredPayoffs: [], replacedBeats: [], replacedPayoffs: [] }))
       }
       if (step === 'extract') return modelResponse(body, JSON.stringify({
         sources: JSON.parse(prompt).map(({ version }) => ({ version, requirements: [] })),
@@ -83,7 +83,7 @@ async function main() {
         return modelResponse(body, JSON.stringify({
           literaryScores: { prose: 87, continuity: 88, plotProgress: 86 }, feedback: '已核对正文。',
           paragraphComments: [], paragraphScores: [], plotEvidence: { quote, resolvedPromises: [] },
-          requirementFindings: [],
+          requirementFindings: [], unlistedRequirements: [],
           ...(prompt.includes('计划节拍：') && { planEvidence: {
             objectiveQuote: quote, beats: planBeats.map(beat => ({ beat, quote })), requiredPayoffs: [],
           } }),
