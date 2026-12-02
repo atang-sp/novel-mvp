@@ -47,26 +47,30 @@ test('incomplete review and cancellation cannot replace the best draft',async()=
   assert.equal(f.best(),initial)
   f.options.checkActive=()=>{throw new Error('cancelled')}
   await assert.rejects(refineUntilStable(initial,f.options),/cancelled/)
-  assert.equal(f.calls(),3)
+  assert.equal(f.calls(),1)
 })
-test('isolated review failures are skipped instead of aborting the session',async()=>{
+test('isolated review failures retry the existing candidate before generating another',async()=>{
   let calls=0,best=initial
   const results=[null,review(82),review(90),review(100,true)]
+  const reviewed=[]
   const result=await refineUntilStable(initial,{checkActive:()=>{},
     revise:async current=>{calls++;assert.equal(current,best);return 'revision '+calls},
-    evaluate:async()=>results[calls-1]||null,
+    evaluate:async content=>{reviewed.push(content);return results[reviewed.length-1]},
     onBest:current=>{best=current}})
-  assert.equal(calls,4)
-  assert.equal(best.content,'revision 4')
+  assert.equal(result.rounds,3)
+  assert.equal(calls,3)
+  assert.deepEqual(reviewed,['revision 1','revision 1','revision 2','revision 3'])
+  assert.equal(best.content,'revision 3')
   assert.equal(best.review.needsRevision,false)
 })
 test('transient errors thrown by evaluate are tolerated',async()=>{
-  let calls=0,best=initial
+  let calls=0, evaluations=0, best=initial
   const result=await refineUntilStable(initial,{checkActive:()=>{},
     revise:async()=>{calls++;return 'revision '+calls},
-    evaluate:async()=>{if(calls===1)throw new Error('REVIEW_INCOMPLETE');return review(100,true)},
+    evaluate:async content=>{assert.equal(content,'revision 1');if(++evaluations===1)throw new Error('REVIEW_INCOMPLETE');return review(100,true)},
     onBest:current=>{best=current}})
-  assert.equal(calls,2)
+  assert.equal(calls,1)
+  assert.equal(result.transientFailures,1)
   assert.equal(best.review.needsRevision,false)
 })
 test('revise transient failures keep the loop alive until improvement',async()=>{
@@ -86,4 +90,16 @@ test('exhausting the transient budget aborts with the precise error',async()=>{
     evaluate:async()=>review(scores[evalCalls++]),
     onBest:current=>{best=current}}),/SERVER_BUSY/)
   assert.equal(calls,10)
+})
+test('temporary judge failures do not count as rejected prose',async()=>{
+  let edits=0, evaluations=0
+  const results=[review(2),review(2),null,review(100,true)]
+  const result=await refineUntilStable(initial,{checkActive:()=>{},
+    revise:async()=> 'revision '+ ++edits,
+    evaluate:async()=>results[evaluations++],
+    onBest:()=>{}})
+  assert.equal(result.best.content,'revision 3')
+  assert.equal(result.best.review.needsRevision,false)
+  assert.equal(edits,3)
+  assert.equal(evaluations,4)
 })

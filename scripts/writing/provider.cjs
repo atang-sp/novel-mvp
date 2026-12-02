@@ -5,6 +5,7 @@ const { hash } = require('./calibration.cjs')
 function modelStep(body, route) {
   const system = body.messages.find(message => message.role === 'system')?.content ?? ''
   if (system.includes('连载小说的剧情策划')) return 'plan'
+  if (route === 'evaluate' && system.includes('[定向事实补证 / Targeted fact evidence]')) return 'fact-supplement'
   if (route === 'evaluate' && !body.stream) return 'extract'
   return { evaluate: 'review', revisionImpact: 'impact', memory: 'memory', refine: 'refine', generate: 'write', stage: 'stage' }[route]
 }

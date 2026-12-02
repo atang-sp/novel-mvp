@@ -22,6 +22,7 @@ test('evaluation and refine budgets are checked per endpoint and fail closed on 
   const accepted = await allowed.acquireAiRequestGuard('user-1', 'evaluate')
   assert.equal(accepted.ok, true)
   assert.deepEqual(allowed.calls.slice(0, 2).map(call => call.args.p_scope), ['evaluate:minute', 'evaluate:day'])
+  assert.equal(allowed.calls.find(call => call.name === 'acquire_ai_request_lease').args.p_ttl_seconds, 240)
   await accepted.release()
   assert.ok(allowed.calls.some(call => call.name === 'release_ai_request_lease'))
 

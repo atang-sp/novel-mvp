@@ -108,31 +108,31 @@ export async function refineUntilStable(initial: RefinementCandidate, options: {
   let rounds = 0
   let transientFailures = 0
   let reviewFailStreak = 0
+  let content: string | undefined
   while (best.review.needsRevision !== false && stalled < 3) {
     options.checkActive()
-    rounds++
-    let content: string
-    try { content = await options.revise(best, rounds) }
-    catch (error) {
-      if (error instanceof Error && error.message === 'NO_CHANGE') { stalled++; continue }
-      if (error instanceof Error && TRANSIENT_ERRORS.has(error.message) && transientFailures < MAX_TRANSIENT_FAILURES) {
-        console.warn('[refine.transient]', { stage: 'revise', round: rounds, error: error.message, transientFailures: transientFailures + 1 })
-        transientFailures++
-        stalled++
-        continue
+    if (content === undefined) {
+      rounds++
+      try { content = await options.revise(best, rounds) }
+      catch (error) {
+        if (error instanceof Error && error.message === 'NO_CHANGE') { stalled++; continue }
+        if (error instanceof Error && TRANSIENT_ERRORS.has(error.message) && transientFailures < MAX_TRANSIENT_FAILURES) {
+          console.warn('[refine.transient]', { stage: 'revise', round: rounds, error: error.message, transientFailures: transientFailures + 1 })
+          transientFailures++
+          stalled++
+          continue
+        }
+        throw error
       }
-      throw error
+      options.checkActive()
     }
-    options.checkActive()
-    // Evaluation runs an AI judge too; a timeout or provider hiccup there must not
-    // abort the session. Skip the comparison for this round and keep the best.
+    // A temporary judge failure leaves the same candidate pending for retry.
     let review: EvalResult | null = null
     try { review = await options.evaluate(content) }
     catch (error) {
       if (error instanceof Error && TRANSIENT_ERRORS.has(error.message) && transientFailures < MAX_TRANSIENT_FAILURES) {
         console.warn('[refine.transient]', { stage: 'evaluate', round: rounds, error: error.message, transientFailures: transientFailures + 1 })
         transientFailures++
-        stalled++
         reviewFailStreak++
         if (reviewFailStreak >= 3) throw new Error('REVIEW_INCOMPLETE')
         continue
@@ -143,7 +143,6 @@ export async function refineUntilStable(initial: RefinementCandidate, options: {
       if (review?.retryable !== false && transientFailures < MAX_TRANSIENT_FAILURES) {
         console.warn('[refine.transient]', { stage: 'evaluate', round: rounds, error: review?.errorCode || 'REVIEW_INCOMPLETE', transientFailures: transientFailures + 1 })
         transientFailures++
-        stalled++
         reviewFailStreak++
         if (reviewFailStreak >= 3) throw new Error('REVIEW_INCOMPLETE')
         continue
@@ -152,13 +151,15 @@ export async function refineUntilStable(initial: RefinementCandidate, options: {
     }
     reviewFailStreak = 0
     options.checkActive()
+    const candidate = { content, review }
+    content = undefined
     if (isBetterRevision(best.review, review, options.minimumScore)) {
-      best = { content, review }
+      best = candidate
       stalled = 0
       options.onBest(best)
     } else {
       stalled++
-      options.onRejected?.(best, { content, review })
+      options.onRejected?.(best, candidate)
     }
   }
   return { best, rounds, stalled, transientFailures }

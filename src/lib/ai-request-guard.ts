@@ -29,7 +29,7 @@ export async function acquireAiRequestGuard(userId: string, endpoint: AiEndpoint
       p_lease_id: leaseId,
       p_user_id: userId,
       p_endpoint: endpoint,
-      p_ttl_seconds: 180,
+      p_ttl_seconds: endpoint === 'evaluate' ? 240 : 180,
     })
     if (error || typeof data !== 'boolean') {
       console.error('[ai.guard.concurrency]', error?.message || 'invalid RPC response')

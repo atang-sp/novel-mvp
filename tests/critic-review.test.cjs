@@ -36,7 +36,7 @@ async function evaluate(modelResult, content = chapter, locale = 'zh', options =
     return query
   }
   const route = loadTS('src/app/api/evaluate/route.ts', {
-    ai: { Output: require('ai').Output, generateText: mockExtraction(), streamText: params => {
+    ai: { ...require('ai'), generateText: mockExtraction(), streamText: params => {
       options.capture?.(params)
       if (options.error && options.abortBeforeError) {
         // Simulate a mid-generation abort: the model stream dies when the
@@ -366,7 +366,7 @@ function contextualReview({ replacement = false, issueReceipt = true, blocking =
     rpc: async (name, args) => { assert.equal(name, 'issue_story_review_receipt'); receipt = args; return { data: issueReceipt, error: null } },
   }
   const { POST } = loadTS('src/app/api/evaluate/route.ts', {
-    ai: { Output: require('ai').Output, generateText: mockExtraction(extracted), streamText: input => {
+    ai: { ...require('ai'), generateText: mockExtraction(extracted), streamText: input => {
       prompt = input.prompt
       system = input.system
       const listed = /\[逐条核查清单\]\n([^\n]*)/.exec(prompt)

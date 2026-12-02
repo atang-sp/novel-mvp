@@ -63,7 +63,8 @@ function fixtureRun(sample, options = {}) {
           requiredPayoffs: plan.requiredPayoffs.map(payoff => ({ payoff, quote: wasBad ? '' : sample.good })),
         } } : {}),
       }
-    } else throw new Error(`Unexpected model step ${step}`)
+    } else if (step === 'fact-supplement') result = { findings: [] }
+    else throw new Error(`Unexpected model step ${step}`)
     return modelResponse(body, typeof result === 'string' ? result : JSON.stringify(result))
   })
 }

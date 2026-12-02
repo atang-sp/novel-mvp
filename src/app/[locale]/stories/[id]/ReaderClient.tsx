@@ -109,32 +109,23 @@ const incompleteReview = (message: string): EvalResult => ({ base_score: 100, ev
 
 type ChapterReviewResponse = { result: EvalResult } | { error: string; reviewPreferencesVersion?: number }
 
-async function requestChapterReview(body: string, isCurrent: () => boolean, signal?: AbortSignal): Promise<ChapterReviewResponse | null> {
-  let retried = false
-  for (;;) {
-    const timeout = AbortSignal.timeout(250000)
-    try {
-      const response = await fetch('/api/evaluate', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
-        body,
-      })
-      if (!response.ok) {
-        const data = await response.json().catch(() => null) as { error?: string; reviewPreferencesVersion?: number } | null
-        return { error: data?.error || String(response.status), reviewPreferencesVersion: data?.reviewPreferencesVersion }
-      }
-      const result = await response.json() as EvalResult
-      const serverAlreadyRetried = ['REVIEW_TIMEOUT', 'REVIEW_THROTTLED', 'REVIEW_INVALID_JSON', 'REVIEW_INVALID_EVIDENCE'].includes(result.errorCode || '')
-      if (result.reviewStatus === 'incomplete' && result.retryable === true && !serverAlreadyRetried && !retried && isCurrent()) {
-        retried = true
-        continue
-      }
-      return { result }
-    } catch {
-      if (signal?.aborted) return null
-      return { error: timeout.aborted ? 'REVIEW_TIMEOUT' : 'REVIEW_CONNECTION_FAILED' }
+async function requestChapterReview(body: string, signal?: AbortSignal): Promise<ChapterReviewResponse | null> {
+  const timeout = AbortSignal.timeout(250000)
+  try {
+    const response = await fetch('/api/evaluate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
+      body,
+    })
+    if (!response.ok) {
+      const data = await response.json().catch(() => null) as { error?: string; reviewPreferencesVersion?: number } | null
+      return { error: data?.error || String(response.status), reviewPreferencesVersion: data?.reviewPreferencesVersion }
     }
+    return { result: await response.json() as EvalResult }
+  } catch {
+    if (signal?.aborted) return null
+    return { error: timeout.aborted ? 'REVIEW_TIMEOUT' : 'REVIEW_CONNECTION_FAILED' }
   }
 }
 
@@ -1063,7 +1054,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
           const isCurrent = () => queued.requestId === evaluationRequestId.current && !signal?.aborted && (!followsLiveDraft || (
             draftVersion.current === currentSource.version && liveDraft.current?.id === sourceId))
           if (!isCurrent()) return null
-          return requestChapterReview(body, isCurrent, signal)
+          return requestChapterReview(body, signal)
         }).finally(() => {
           if (queue.pending.get(body) === queued) queue.pending.delete(body)
         }),
@@ -1978,7 +1969,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         revisionSuggestion: { paragraph: target.number, quote, issue: tCritic('paragraphEdit'),
           suggestion: candidate.instruction.slice(0, 2000) || tCritic('restoreBest'),
           revisionInstruction: candidate.instruction || undefined },
-      }), () => epoch === evaluationRequestId.current && paragraphTargetIsCurrent(target), signal)
+      }), signal)
       checkActive()
       if (!response) { setSuggestionStatus(''); return }
       if ('error' in response) throw new Error(response.error)
@@ -2056,6 +2047,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       const candidate = { target, content: patched.content, before, replacement, instruction, revisionId: instruction ? crypto.randomUUID() : undefined, comment,
         beforeScore: review.before.score, score: review.after!.score, detail: review.comparison,
         introducedBlocking: review.introducedBlocking, instructionMissed: review.instructionMet === false, assessment: review.after,
+        requirementFindings: review.after?.requirementFindings,
         patch: { ruleId: 'model-paragraph-revision', start: located.start, end: located.end, expected: located.old, replacement: located.replacement },
       }
       openParagraphEditor(number, comment)
@@ -2429,7 +2421,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
           revisionOriginal: selection.source, ...draftInstructionContext(draft, updated),
         }),
         revisionScope: 'chapter',
-      }), isCurrent, controller.signal)
+      }), controller.signal)
       if (!response || !isCurrent()) return
       if ('error' in response) {
         syncReviewPreferencesVersion(response.reviewPreferencesVersion)
@@ -2762,7 +2754,9 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
             onClick={() => {
               setIsCriticOpen(prev => !prev)
               if (!isCriticOpen && !currentEvalResult && visibleText.trim() && !isEvaluating && !refinementController.current) {
-                void runEvaluation(visibleText, selectedChapter)
+                const purpose = !selectedChapter && draft && !chapterHeadings.length &&
+                  visibleText.length <= MAX_CHAPTER_LENGTH && (!memoryUpdate || memoryUpdate.status === 'complete') ? 'save' : 'critique'
+                void runEvaluation(visibleText, selectedChapter, undefined, undefined, purpose)
               }
             }}
             className={`h-8 gap-1.5 text-xs ${
@@ -2869,7 +2863,8 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       {isSplitting && <p role="status" className="text-sm">{t('reviewingSplit')}</p>}
       {busy && !isSplitting && <ProgressStatus compact label={statusLabel} activeText={!!draftText && !isSaving}
         hint={isSaving ? t('savingCurrent') : draftText ? t('streamingHint') : t('connectingHint')} />}
-      {selectedChapter?.review_status === 'skipped' && <p role="status" className="py-2 text-sm text-amber-700 dark:text-amber-300">{t('savedWithoutReview')}</p>}
+      {(selectedChapter?.review_status === 'skipped' || selectedChapter?.review_status === 'unverified') &&
+        <p role="status" className="py-2 text-sm text-amber-700 dark:text-amber-300">{t('savedWithoutReview')}</p>}
       {requirementChecklist && <RequirementChecklistDialog key={requirementChecklist.checklist.version} {...requirementChecklist} onFinish={supplement => {
         setRequirementChecklist(null)
         if (!supplement || !visibleSourceId) return

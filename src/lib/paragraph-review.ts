@@ -1,5 +1,6 @@
 import { averageLiteraryScores, checkedLiteraryScores, CRITIC_RUBRIC, CRITIC_RUBRIC_VERSION, REVIEW_BASIS_GUIDANCE, verifiedLiteraryEvidence, verifiedReviewBasis, type LiteraryScores, type ReviewBasis, type ReviewSources } from './eval-judge'
 import { normalizeProseNewlines, proseParagraphSpans } from './prose-paragraphs'
+import type { RequirementFinding } from './author-requirements'
 import { refineParagraphSpan } from './refine-patch'
 
 type ParagraphIssue = { code: 'SETTING_CONFLICT' | 'REQUIREMENT_MISSED'; quote: string; detail: string; basis: ReviewBasis }
@@ -10,6 +11,7 @@ export type ParagraphAssessment = {
   feedback: string
   scorePending?: boolean
   blocking: ParagraphIssue[]
+  requirementFindings?: RequirementFinding[]
 }
 
 export type ParagraphReview = {
