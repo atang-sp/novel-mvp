@@ -1,9 +1,12 @@
 import { PromptProvider } from './types'
 import { formatLoreEntityState } from '../lore-activation'
 import { sameChapterContinuationTask } from '../chapter-boundary'
-
-const DEFAULT_GENRE_PREFERENCE_EN = `[Default Genre Reference (Overridable by author premise, tags, preferences, or chapter directions)]
-When the author has not specified another genre, lean toward grounded, restrained adult consensual discipline or strict mentorship: emphasize clear public/private boundaries, earned cause-and-effect, quiet authority, and care shown through subtle details. Never force corporal punishment or fixed formulas into every chapter; whenever the author's premise, tags, preferences, or chapter instructions point toward another genre, daily scenes, mystery, or non-punishment pacing, follow the author unconditionally.`
+import {
+  buildFinalChecklist,
+  getDisciplineCraftGuidance,
+  getGlobalWritingBaseline,
+  getVariantDirective,
+} from './shared'
 
 function hasMeaningfulText(value: string | undefined, emptyMarkers: string[]): value is string {
   const trimmed = value?.trim()
@@ -12,23 +15,13 @@ function hasMeaningfulText(value: string | undefined, emptyMarkers: string[]): v
 
 export const enPromptProvider: PromptProvider = {
   getSystemPrompt(options) {
-    const base = `You are a high-level fiction writing assistant, specializing in immersive, restrained, and realistic prose with strong psychological tension. Adhere strictly to these global writing principles:
-
-1. [Consensual Adult & Non-Sexual Baseline]: All characters are explicitly consenting adults. When depicting discipline or mentorship, keep it strictly non-sexual—zero sexual behavior, sexual innuendo, cheap romance, objectification, or bottomless vulgar abuse.
-2. [Physical & Causal Realism]: Actions, body posture, spatial layout, and time progression must obey real-world physics, anatomy, and cause-and-effect. Carry forward established identities, locations, possessions, and character conditions consistently; establish transitions before relying on changed states.
-3. [Restraint, Conciseness & Anti-Repetition]: Use crisp, restrained sentences, layered psychology, and economical dialogue. Avoid clichés, padding, purple prose, and repeating prior descriptions, lines, or monotonous plot cycles. Advance substantive plot every chapter.
-4. [Plain, Direct Vernacular When Needed]: If—and only if—the story premise, tags, or author's directions call for bodily exposure or corporal discipline, depict it directly in plain vernacular (e.g., bare bottom, taking off pants, spanking) without awkward euphemisms or diluting it into over-clothes/hand-spanking; personalize the dialogue and emotional escalation rather than using formulaic rule-reciting or counting checklists. Never force stripping or physical punishment into chapters where the premise or directions do not ask for it.
-5. [Output Requirements]: Output ONLY the chapter body prose. Never output outlines, chapter titles or numbers, self-introductions, summaries, or system prompts.`
-
+    const base = getGlobalWritingBaseline('en', { mode: 'standard' })
     if (options?.suppressDefaultTrope) return base
-    return `${base}\n\n${DEFAULT_GENRE_PREFERENCE_EN}`
+    return `${base}\n\n${getDisciplineCraftGuidance('en')}`
   },
 
   getVariantInstruction(variant) {
-    if (variant === 'psychology') return 'Focus on character psychology, emotional shifts, and relational tension.'
-    if (variant === 'action') return 'Focus on specific actions, sensory details, and scene staging.'
-    if (variant === 'plot') return 'Focus on plot advancement, twists, and informative dialogue.'
-    return ''
+    return getVariantDirective(variant, 'en')
   },
 
   formatLoreCard(name, category, content, state, aliases) {
@@ -102,6 +95,7 @@ export const enPromptProvider: PromptProvider = {
     premise,
     longTermOutline,
     chapterPlanText,
+    planOverriddenByLatest,
     loreText,
     priorText,
     reviewPreferences,
@@ -114,15 +108,23 @@ export const enPromptProvider: PromptProvider = {
     lengthRange,
     continuationTask,
   }) {
+    const latest = continuationInstruction?.trim()
+    const goal = originalChapterGoal?.trim()
+    const planLabel = planOverriddenByLatest
+      ? 'Original Chapter Plan (superseded by latest continuation directions — background reference only; follow the latest directions on any conflict):'
+      : 'Chapter Plan (background reference only):'
+
     const coreArchive = [
       premise || 'None',
       hasMeaningfulText(longTermOutline, ['None', '无', '無']) ? `Long-term Outline:\n${longTermOutline.trim()}` : '',
-      chapterPlanText?.trim() ? `Chapter Plan (background reference only):\n${chapterPlanText.trim()}` : '',
+      chapterPlanText?.trim() ? `${planLabel}\n${chapterPlanText.trim()}` : '',
     ].filter(Boolean).join('\n\n')
 
-    const latestDirective = continuationInstruction?.trim()
-      ? `${continuationInstruction.trim()}\nFollow the latest directions while preserving established facts and respecting any active constraints and exclusions.`
-      : 'Continue naturally from the end of the supplied prose, advancing the chapter without repeating any existing text.'
+    const latestDirective = latest
+      ? `${latest}\nFollow the latest directions while preserving established facts and respecting any active constraints and exclusions.`
+      : goal
+        ? `Continue fulfilling this chapter's goal (advance naturally from the breakpoint without repeating completed parts, preserving established facts and active constraints):\n${goal}`
+        : 'Continue naturally from the end of the supplied prose, advancing the chapter without repeating any existing text.'
 
     const outputTask = continuationTask?.trim() || sameChapterContinuationTask(sequence, 'en')
     const constraints = [
@@ -131,6 +133,20 @@ export const enPromptProvider: PromptProvider = {
       outputTask,
     ].filter(Boolean).join('\n')
 
+    const goalSection = goal
+      ? latest
+        ? `[Original Chapter Goal (Background Reference Only; overridden by latest continuation directions if conflicting)]\n${goal}`
+        : `[Active Chapter Goal to Continue Fulfilling (Do Not Repeat Completed Parts; latest continuation directions prevail on conflict)]\n${goal}`
+      : ''
+
+    const finalChecklist = buildFinalChecklist('en', {
+      latestDirective: latest,
+      chapterGoal: goal,
+      activeDirections,
+      variantInstruction,
+      isContinuation: true,
+    })
+
     const sections = [
       `[Core Directions for This Continuation — HIGHEST PRIORITY]\n${latestDirective}`,
       `[Worldview & Core Dossier]\n${coreArchive}`,
@@ -138,9 +154,10 @@ export const enPromptProvider: PromptProvider = {
       priorText.trim() && `[Story Progress and Established Facts]\n${priorText.trim()}`,
       reviewPreferences?.trim() ? `[Story Creative & Review Preferences]\n${reviewPreferences.trim()}` : '',
       `[Prose Already Written in This Chapter (Continuation Base)]\n${existingProse}\n\nContinue seamlessly from the end of this breakpoint without repeating existing text.`,
-      originalChapterGoal?.trim() ? `[Original Chapter Goal (Background Reference Only; overridden by latest continuation directions if conflicting)]\n${originalChapterGoal.trim()}` : '',
+      goalSection,
       activeDirections?.trim() ? `[Currently Active Chapter-Wide Constraints]\n${activeDirections.trim()}` : '',
       `[Continuation Length & Output Constraints]\n${constraints}`,
+      finalChecklist,
     ].filter(Boolean)
 
     return sections.join('\n\n')
@@ -161,13 +178,33 @@ export const enPromptProvider: PromptProvider = {
     supplementalInstruction,
     lengthRange,
     hasExplicitPunishmentIntent,
+    negatesPunishment,
+    hasChapterOverride,
     chapterPlanText,
   }) {
     let stageInstruction = ''
     const isShort = storyLength === 'short'
-    const allowImmediateDiscipline = Boolean(hasExplicitPunishmentIntent)
+    const allowImmediateDiscipline = Boolean(hasExplicitPunishmentIntent) && !negatesPunishment
+    const nonPunishment = Boolean(negatesPunishment)
+    const redirected = nonPunishment || (hasChapterOverride !== undefined
+      ? hasChapterOverride
+      : Boolean(supplementalInstruction?.trim() || activeDirections?.trim()))
 
-    if (isShort) {
+    if (nonPunishment) {
+      if (stage === 1) {
+        stageInstruction = `[Stage 1: Grounded Opening & Non-Punishment Buildup]
+Establish the setting and character dynamics faithfully per the author's premise, notes, and chapter instructions, advancing everyday interaction, dialogue, or plot setup naturally. Do NOT force corporal punishment or disrobing.
+[PACING] Wrap up this stage naturally within the word budget with a complete paragraph — never cut off mid-dialogue or mid-action.`
+      } else if (stage === 2) {
+        stageInstruction = `[Stage 2: Character Interaction & Plot Movement]
+Advance dialogue, investigation, relationship shifts, or calm transition per the author's directions. Punishment is excluded for this scope — never insert physical discipline or exposure.
+[PACING] Wrap up this stage naturally within the word budget with a complete paragraph — never cut off mid-dialogue or mid-action.`
+      } else {
+        stageInstruction = `[Stage 3: Non-Punishment Continuation & Chapter Resolution]
+Strictly follow the author's premise, notes, and active directions (including deferring or canceling punishment) to conclude Chapter 1 through dialogue, care, emotional resolution, or suspense — never revert to a hardcoded punishment or climax template.
+[PACING] Wrap up this stage naturally within the word budget with a complete paragraph — never cut off mid-action or mid-dialogue.`
+      }
+    } else if (isShort) {
       if (stage === 1) {
         stageInstruction = `[Stage 1: Setup & Tension]
 Streamline the opening, jump straight into the core conflict, and establish authority, hidden guilt, or brewing suspense.
@@ -178,9 +215,13 @@ ${allowImmediateDiscipline ? 'The author\'s tags, premise, or instructions call 
 Bring the conflict into the open through confrontation, resistance, and escalating psychological pressure.
 ${allowImmediateDiscipline ? 'Follow the context and author directions naturally into confrontation or discipline.' : 'Default pacing: prioritize confrontation and psychological pressure unless the author\'s directions call for immediate physical action.'}
 [PACING] Wrap up this stage naturally within the word budget with a complete paragraph — never cut off mid-dialogue or mid-action.`
+      } else if (redirected) {
+        stageInstruction = `[Stage 3: Follow Redirected Direction & Chapter Resolution]
+Follow the author's latest supplemental/redirected directions and active chapter-wide constraints unconditionally; never fall back to a superseded escalation template. If the active direction still involves discipline or disrobing, write directly in plain vernacular ("pulling down pants," "bare bottom," "spanked on the bare bottom") with full physical/psychological realism and individualized dialogue—no euphemisms, no summarizing away, and no formulaic counting/rule-reciting checklists. If redirected toward dialogue, reassurance, or non-punishment closure, conclude strictly as directed.
+[PACING] Wrap up this stage naturally within the word budget with a complete paragraph — never cut off mid-action or mid-dialogue.`
       } else {
         stageInstruction = `[Stage 3: Climax & Resolution]
-Release the built-up tension and bring the chapter's core conflict to resolution. If the story premise and instructions involve discipline or disrobing, write directly in plain vernacular with detailed physical/psychological realism and individualized dialogue (no formulaic counting or rule-reciting checklists). If the author asks for a non-punishment resolution, follow the author unconditionally.
+Release the built-up tension and bring the chapter's core conflict to resolution. If the story premise and instructions involve discipline or disrobing, write directly in plain vernacular ("pulling down pants," "bare bottom," "spanked on the bare bottom") with full physical/psychological realism and individualized dialogue—no euphemisms ("buttocks," "removing garments"), no summarizing away, and no formulaic counting or rule-reciting checklists. If the author asks for a non-punishment resolution, follow the author unconditionally.
 [PACING] Wrap up this stage naturally within the word budget with a complete paragraph — never cut off mid-action or mid-dialogue.`
       }
     } else {
@@ -198,19 +239,30 @@ Pacing note: ${longChapterGuidance}
 Develop interactions, power dynamics, or rule friction between the main characters and move the situation forward.
 Pacing note: ${longChapterGuidance}
 [PACING] Wrap up this stage naturally within the word budget with a complete paragraph — never cut off mid-dialogue or mid-action.`
+      } else if (redirected) {
+        stageInstruction = `[Stage 3: Follow Redirected Direction & Conclude Chapter 1]
+Follow the author's latest continuation/redirect directions and active constraints cleanly to conclude Chapter 1, without reverting to a hardcoded escalation or punishment template if redirected away. When discipline or exposure applies, depict it in plain vernacular ("pulling down pants," "bare bottom") without euphemisms or summarizing away.
+[PACING] Wrap up this stage naturally within the word budget with a complete paragraph — never cut off mid-dialogue or mid-scene.`
       } else {
         stageInstruction = `[Stage 3: Chapter Resolution & Hook]
-Deliver a meaningful step forward or climax for Chapter 1, establishing key stakes or rules and ending with strong momentum.
+Deliver a meaningful step forward or climax for Chapter 1, establishing key stakes or rules and ending with strong momentum. When discipline or exposure applies, depict it directly in plain vernacular ("pulling down pants," "bare bottom," "spanked on the bare bottom") without euphemisms, summarizing away, or formulaic counting.
 Pacing note: ${longChapterGuidance}
 [PACING] Wrap up this stage naturally within the word budget with a complete paragraph — never cut off mid-dialogue or mid-scene.`
       }
     }
 
+    const finalChecklist = buildFinalChecklist('en', {
+      latestDirective: supplementalInstruction,
+      chapterGoal: instruction,
+      activeDirections,
+      isContinuation: Boolean(context?.trim() || partialBlock?.trim()),
+    })
+
     const sections = [
       supplementalInstruction?.trim()
         ? `[Core Directions for This Continuation / Stage — HIGHEST PRIORITY]\n${supplementalInstruction.trim()}\nThese directions override prior stage defaults and pacing guidance whenever they conflict.`
         : '',
-      `[Author Request]\n${instruction}`,
+      instruction?.trim() ? `[Author Request]\n${instruction.trim()}` : '',
       loreText ? `[Story Worldview & Continuity Lore]\n${loreText}` : '',
       outline,
       chapterPlanText?.trim() ? `[Chapter Plan]\n${chapterPlanText.trim()}` : '',
@@ -222,6 +274,7 @@ Pacing note: ${longChapterGuidance}
       lengthRange ? `Target new prose for this stage (unless the author specifies another length): ${lengthRange} characters.` : '',
       partialBlock?.trim(),
       activeDirections,
+      finalChecklist,
       'Strictly preserve the POV, character identities, and established continuity from the lorebook. Output only the body prose without chapter titles or numbers.',
     ].filter(Boolean)
 

@@ -20,12 +20,26 @@ export const instructionStateSchema = z.object({
 
 export type InstructionState = z.infer<typeof instructionStateSchema>
 export function requestsChapterRemainder(text: string): boolean {
-  return /(?:直到|直至|持续到|持續到|一直到)(?:本|这|這)?章(?:结束|結束|末|尾)|(?:本|这|這)章(?:余下|餘下|剩余|剩餘)|(?:through|until|to) (?:the )?end of (?:this|the) chapter|(?:rest|remainder) of (?:this|the) chapter|(?:この章の終わり|章末)まで/i.test(text)
+  return /(?:直到|直至|持续到|持續到|一直到)(?:本|这|這|首)?章(?:结束|結束|末|尾)|(?:本|这|這|首)章(?:余下|餘下|剩余|剩餘|后续|後續|接下来|接下來)|(?:剩余|剩餘|后续|後續)(?:几个|幾個)?(?:阶段|階段)(?:都|一律|全部)?|(?:through|until|to|for) (?:the )?(?:rest|remainder|end) of (?:this|the) (?:chapter|stages?)|(?:remaining|rest of the) (?:chapter|stages?)|(?:この章の(?:終わり|残り|最後まで)|章末まで|残りのステージ)/i.test(text)
 }
 
 export function requestsChapterPlanChange(text: string): boolean {
-  return /(?:改向|改为|改為|改成|转入|轉入|转向|轉向|切换到|切換到|改走|instead|switch to|shift to|turn the plot|方向転換|に切り替|に変更)/i.test(text) ||
-    /(?:留在|待在|待在原地|維持在|停留在|stay (?:at|in|with)|remain (?:at|in)).{0,36}(?:只写|只寫|只做|专写|專寫|only (?:write|cover|focus))|(?:别|別|不要|不必|不再|不得|禁止)(?:再|继续|繼續)?(?:去|前往|转往|轉往|转到|轉到|调查|調查|离开|離開)|\b(?:do not|don't|never) (?:go|leave|investigate|move)\b/i.test(text)
+  if (!text.trim()) return false
+  return /(?:改向|改为|改為|改成|改写|改寫|换为|換為|换成|換成|转入|轉入|转向|轉向|转而|轉而|转折|轉折|切换到|切換到|改走|颠覆|顛覆|推翻|重新安排|重新规划|重新規劃|instead|switch to|shift to|pivot to|change (?:the )?(?:plan|plot|direction)|override|方向転換|に切り替|に変更|路線変更)/i.test(text) ||
+    /(?:意外|临时|臨時|半路|中途|插曲|打断|打斷|闯入|闖入|敲门|敲門|来访|來訪|突如其来|突如其來|突发|突發|出事|出了变故|出了變故|interrupt(?:s|ed|ing)?|burst(?:s|ed|ing)? in|unexpected(?:ly)?|割り込|中断|乱入)/i.test(text) ||
+    /(?:跳过|跳過|略过|略過|省去|取消|免去|免除|作罢|作罷|叫停|打住|停手|拦住|攔住|阻止|推迟|推遲|延后|延後|暂缓|暫緩|暂不|暫不|先不|不打了|不罚了|不罰了|不用打了|不用罚了|别打了|別打了|别去|別去|不要再|不必再|不再去|提前(?:结束|結束|收束|收尾|完结|完結)|直接(?:结束|結束|收束|转入|轉入|进入|進入)|(?:余下|餘下|后续|後續|接下来|接下來)(?:几个|幾個)?(?:阶段|階段|部分)?(?:都|全部|一律)(?:只写|只寫|改|换|換|按|走|写|寫)|skip(?:ping)?|cancel(?:ing|led)?|defer(?:ring)?|postpone|call off|wrap up early|end (?:the chapter |things )?early|中止|スキップ|取りやめ|先送り|切り上げ)/i.test(text) ||
+    /(?:留在|待在|待在原地|維持在|停留在|换到|換到|转移到|轉移到|转到|轉到|去往|前往|离开|離開|不去|不回|别回|別回|不要回|不写|不寫|别写|別寫|只写|只寫|专写|專寫|不再|不得|禁止).{0,24}(?:书房|書房|房间|房間|客厅|客廳|门外|門外|现场|現場|惩罚|懲罰|训诫|訓誡|体罚|體罰|剧情|情節|角色|人物|主角|出场|出場|屋|室|楼|樓|厅|廳|店|街|码头|碼頭|站|院|山|港|船|车|車|家|这里|這裏|原地)|stay (?:at|in|with)|remain (?:at|in)|switch location|\b(?:do not|don't|never) (?:go|return|leave|investigate|move|punish|spank|write|include)\b|(?:別の場所|移動|登場させない|書かない)/i.test(text)
+}
+
+/**
+ * Determine if a resume supplement during Stage 2/3 represents a chapter-scope
+ * change rather than a single-turn micro tweak like "本段...".
+ */
+export function isChapterScopeStageRedirect(text: string): boolean {
+  if (!text.trim()) return false
+  if (requestsChapterRemainder(text)) return true
+  if (!requestsChapterPlanChange(text)) return false
+  return !/(?:\b(?:this (?:segment|turn|stage)|for now)\b|本[段轮輪阶段階段]|这[一]?[段轮輪阶段階段]|這[一]?[段輪階段]|当前阶段|當前階段)/i.test(text)
 }
 
 export type InstructionSource = {
@@ -164,6 +178,59 @@ const directionLabels: Record<InstructionSource['kind'], string> = {
   preferences: '作品偏好',
 }
 
+const localizedDirectionMeta: Record<'zh' | 'zh-TW' | 'en' | 'ja', {
+  headerDefault: string
+  headerCont: string
+  chapterContLabel: string
+  labels: Record<InstructionSource['kind'], string>
+}> = {
+  zh: {
+    headerDefault: '[作者有效创作指令]',
+    headerCont: '[作者有效创作指令（同一范围内有冲突时，以更新的续写指令为准）]',
+    chapterContLabel: '本章原定目标',
+    labels: directionLabels,
+  },
+  'zh-TW': {
+    headerDefault: '[作者有效創作指令]',
+    headerCont: '[作者有效創作指令（同一範圍內有衝突時，以更新的續寫指令為準）]',
+    chapterContLabel: '本章原定目標',
+    labels: {
+      premise: '故事背景',
+      opening: '開場要求',
+      chapter: '本章創作要求',
+      continuation: '續寫指令',
+      revision: '修訂要求',
+      preferences: '作品偏好',
+    },
+  },
+  en: {
+    headerDefault: '[Active Author Writing Directions]',
+    headerCont: '[Active Author Writing Directions (newer continuation instructions override conflicting ones in the same scope)]',
+    chapterContLabel: 'Original Chapter Goal',
+    labels: {
+      premise: 'Story Premise',
+      opening: 'Opening Requirement',
+      chapter: 'Chapter Direction',
+      continuation: 'Continuation Direction',
+      revision: 'Revision Direction',
+      preferences: 'Story Preferences',
+    },
+  },
+  ja: {
+    headerDefault: '【有効な執筆指示】',
+    headerCont: '【有効な執筆指示（同一範囲で競合する場合は最新の書き継ぎ指示を優先）】',
+    chapterContLabel: '本章の元の目標',
+    labels: {
+      premise: '物語の前提',
+      opening: '導入の要件',
+      chapter: '本章の執筆要件',
+      continuation: '書き継ぎ指示',
+      revision: '改稿要件',
+      preferences: '作品の方針',
+    },
+  },
+}
+
 /**
  * Format active author directions for prose generation/planning without raw JSON
  * or UTF-16 character offsets.
@@ -174,6 +241,7 @@ export function formatWritingDirections(
     mode?: 'chapter' | 'continuation' | 'refine' | 'passage'
     includePremise?: boolean
     excludeKinds?: InstructionSource['kind'][]
+    locale?: string
   },
 ): string {
   const excluded = new Set(options?.excludeKinds ?? [])
@@ -184,13 +252,13 @@ export function formatWritingDirections(
     return true
   })
   if (!filtered.length) return ''
-  const header = options?.mode === 'continuation'
-    ? '[作者有效创作指令（同一范围内有冲突时，以更新的续写指令为准）]'
-    : '[作者有效创作指令]'
+  const loc = options?.locale === 'zh-TW' || options?.locale === 'en' || options?.locale === 'ja' ? options.locale : 'zh'
+  const meta = localizedDirectionMeta[loc]
+  const header = options?.mode === 'continuation' ? meta.headerCont : meta.headerDefault
   const lines = filtered.map(source => {
     const label = source.kind === 'chapter' && options?.mode === 'continuation'
-      ? '本章原定目标'
-      : directionLabels[source.kind]
+      ? meta.chapterContLabel
+      : meta.labels[source.kind]
     return `- 【${label}】${source.text.trim()}`
   })
   return `${header}\n${lines.join('\n')}`

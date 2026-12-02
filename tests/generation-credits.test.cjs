@@ -186,13 +186,14 @@ test('advanced chapter continuation carries both the author brief and the curren
   })
   assert.equal((await item.route.POST(item.request)).status, 200)
   const { system, prompt } = item.calls.find(call => call.name === 'providerInput').args
-  assert.match(system, /Follow the author's directions/)
-  assert.ok(prompt.includes(`[Author's story brief]\n${brief}`))
-  assert.ok(prompt.includes(`[Author's directions for this chapter]\n${chapterDirections}`))
-  assert.ok(prompt.includes(`[Prose already written in this chapter]\n${prose}`))
+  assert.match(system, /以作者的全部设定、文风、人称、格式与篇幅要求为最高准则/)
+  assert.doesNotMatch(system, /Follow the author's directions|keep depictions of harm non-instructional/)
+  assert.ok(prompt.includes(`[作者全书设定与创作简报]\n${brief}`))
+  assert.ok(prompt.includes(`【当前仍需继续完成的本章推进目标——最高优先级（请从断点衔接推进，不重复已写完部分）】\n${chapterDirections}`))
+  assert.ok(prompt.includes(`[本章已生成正文（作为续写基底）]\n${prose}`))
   assert.match(system, /严格遵循作者本次续写要求（包括场景切换、时间推进或剧情转向）.*不要输出任何章节标题或“第X章”字样/)
   assert.doesNotMatch(system, /even if the author requests a different scene, time, or direction/)
-  assert.match(prompt, /\[Writing task\]\n严格遵循作者本次续写要求/)
+  assert.match(prompt, /\[本次写作任务\]\n严格遵循作者本次续写要求/)
   assert.doesNotMatch(prompt, /完成目标|旧版设定/)
   assert.ok(!item.calls.includes('ensureChapterPlan'))
   assert.doesNotMatch(prompt, /"pov"|"protagonist"|建立主要冲突与明确的短期目标/)
@@ -206,7 +207,7 @@ test('advanced generation can rely entirely on the author brief with an empty ch
   assert.equal((await advanced.route.POST(advanced.request)).status, 200)
   const { prompt } = advanced.calls.find(call => call.name === 'providerInput').args
   assert.match(prompt, /写一段没有事件发生的晨景/)
-  assert.doesNotMatch(prompt, /Author's directions for this chapter/)
+  assert.doesNotMatch(prompt, /作者本章要求/)
   assert.ok(!advanced.calls.includes('ensureChapterPlan'))
 })
 

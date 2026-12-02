@@ -36,6 +36,7 @@ export const SerialStateSchema = z.object({
   lastReviewedChapter: z.number().int().nonnegative(),
   memorySkippedChapters: z.array(z.number().int().positive()).optional(),
   themeDirectives: z.array(themeDirective).max(8).default([]),
+  povConfirmed: z.boolean().optional(),
 })
 export type SerialState = z.infer<typeof SerialStateSchema>
 export type Evidence = z.infer<typeof evidence>
@@ -186,7 +187,7 @@ export function applySerialDelta(previous: SerialState, delta: SerialDelta): Ser
 
 export function serialExtractionPrompt(previous: SerialState, chapter: number, content: string, advanced = false): string {
   const context = advanced ? advancedSerialPromptState(previous, chapter) : serialPromptState(previous, chapter)
-  return `仅输出 JSON，不要 Markdown。提取本章新增/兑现的事实，旧条目由程序保留无需重复。角色无变化时不输出；只记录对后续剧情有持续影响的人物，忽略一次性路人；事实优先记录对后续有影响的变化，保留承诺和连续性所需的事件；value/description 尽量在80字符内；quote 选能证明变化的最短完整原句（最多300字符），不复制整段；同一事件不跨数组重复记录。把可能影响下一章的章末状态（关键物件的位置、持有人，或人物与场景状态）记录为 facts。若同一状态在本章内有多次变化，优先记录最后有正文证据的状态。
+  return `仅输出 JSON，不要 Markdown。提取本章新增/兑现的事实，旧条目由程序保留无需重复。角色无变化时不输出；只记录对后续剧情有持续影响的人物，忽略一次性路人；事实优先记录对后续有影响的变化，保留承诺和连续性所需的事件；value/description 尽量在80字符内；quote 选能证明变化的最短完整原句（最多300字符），不复制整段；同一事件不跨数组重复记录。把可能影响下一章开场承接的章末最后状态（包括角色所处空间位置与环境条件、身体姿态、衣物穿脱或暴露状态、关键物件的位置与持有人、尚未收尾的即时对话或动作悬停点，以及角色最新伤情/痛感与情绪心境）准确记录在 characters 的 physicalState/mentalState 或 facts 中。若同一状态在本章内有多次变化，优先记录最后有正文证据的状态。
 字段：characters[≤6] {id,name,aliases:[],role,physicalState?,mentalState?,evidence:{chapter,quote}}；facts[≤8]/timeline[≤6]/unresolved[≤6] {key,value,evidence}；promises[≤6] {id,dueChapter(正整数),description,evidence,resolvedBy?}；resolvedThreads {key,resolvedBy}${advanced ? '。不预测或规划后续情节。' : '；localArcResolvedBy: evidence|null；futurePlans[] {chapter,objective,beats,requiredPayoffs}。'}
 规则：evidence.chapter=${chapter}，quote 原样摘录本章正文。key/id 稳定。旧 facts/timeline 的 key 不得改写 value，新事件用新 key。旧承诺兑现时原样复制 id/dueChapter/description/evidence 仅加 resolvedBy，不得改 dueChapter。未来事不标完成。无法定期限的放 unresolved 不捏造 dueChapter。已完成即时行动提取为 facts 不新增过期承诺。resolvedThreads 的 key 只能原样来自[既有全书档案]中的 unresolved 数组，不能缩写或自造；该数组为空时必须[]。同一事项不可同时写入 unresolved 和 resolvedThreads。本章新出现又解决的只进 facts。
 [既有全书档案]\n${JSON.stringify(context)}\n[第${chapter}章正文]\n${content}`
@@ -350,15 +351,70 @@ export function advancedSerialPromptState(state: SerialState, chapter: number, m
   }
 }
 
+function narrative(text: string): string {
+  return text.replace(/“[^”]*”|‘[^’]*’|「[^」]*」|\"[^\"]*\"|(?<!\w)'[^'\n]{2,}'(?!\w)/g, '')
+}
+
+export function detectExplicitPov(text: string): 'first' | 'third' | undefined {
+  if (!text.trim()) return undefined
+  const matches = [...text.matchAll(/(?:第一人[称稱]|一人称|\bfirst[- ]person\b|[“「"']?我[”」"']?视角|[「『]?私[」』]?視点)|(第三人[称稱]|三人称|\bthird[- ]person\b)/gi)]
+  if (matches.length === 0) return undefined
+  const last = matches[matches.length - 1]
+  return last[1] ? 'third' : 'first'
+}
+
+function countNarrationPov(text: string, protagonist?: string) {
+  const prose = narrative(text)
+  const zhFirst = (prose.match(/(?:我(?:的|们|們|想|看|听|聽|知|说|說|站|走|手|心|把|抬|低|又|没|沒|不|在|是|被|能|要|只|还|還|忽|终|終|感|身|闭|閉|睁|睜|转|轉|坐|起|记|記|自己|们)|(?<![自忘敌敵你他她])我(?=[，,。；;：:\s\n]))/g) || []).length
+  const jaFirst = (prose.match(/(?:私|僕|俺)(?=は|が|の|を|に|も|と|で|へ|[、。])/g) || []).length
+  const enFirst = (prose.match(/\b(?:I|me|my|mine|we|us|our|ours)\b/gi) || []).length
+  const protagonistMatches = protagonist && protagonist !== '主角' && protagonist !== '未指定'
+    ? (prose.match(new RegExp(escapeRegExp(protagonist), 'g')) || []).length
+    : 0
+  const zhThird = (prose.match(/[她他](?:的|想|看|听|聽|知|说|說|站|走|手|心|把|抬|低|又|没|沒|不|在|是|被|能|要|只|还|還|忽|终|終|感|身|闭|閉|睁|睜|转|轉|坐|起|记|記|点头|點頭|转身|轉身|开口|開口|没有|沒有)/g) || []).length
+  const jaThird = (prose.match(/(?:彼|彼女)(?=は|が|の|を|に|も|と|で|へ|[、。])/g) || []).length
+  const enThird = (prose.match(/\b(?:he|she|him|his|her|they|them|their)\b/gi) || []).length
+  return {
+    prose,
+    first: zhFirst + jaFirst + enFirst,
+    third: protagonistMatches + zhThird + jaThird + enThird,
+  }
+}
+
+/** Detect an unambiguous narrative perspective from prose narration outside quotes. */
+export function detectNarrativePov(text: string, allowShortOpening = false): 'first' | 'third' | undefined {
+  if (!text.trim()) return undefined
+  const { prose, first, third } = countNarrationPov(text)
+  const broadZhFirst = (prose.match(/(?<![自忘敵敌你])我(?![国國军軍方们們])/g) || []).length
+  const broadZhThird = (prose.match(/(?:彼女|彼女が|[她]|(?<!其)他(?![人日乡国國年时時方边邊]))(?=[\u4e00-\u9fa5，,。；;])/g) || []).length
+  const effectiveFirst = Math.max(first, broadZhFirst)
+  const effectiveThird = Math.max(third, broadZhThird)
+  if (allowShortOpening) {
+    if (effectiveFirst >= 1 && effectiveThird === 0) return 'first'
+    if (effectiveThird >= 2 && effectiveFirst === 0) return 'third'
+  }
+  if (effectiveFirst >= 2 && (effectiveThird < 6 || effectiveFirst * 5 >= effectiveThird)) return 'first'
+  if (effectiveThird >= 4 && effectiveFirst === 0) return 'third'
+  if (effectiveThird >= 8 && effectiveFirst <= 1) return 'third'
+  return undefined
+}
+
 export function defaultSerialState(
   opening: string,
   premise: string,
   advanced = false,
   options?: { includeDefaultPlans?: boolean },
 ): SerialState {
-  if (advanced) return serialStateWithPlans('third', '主角', '未指定', [])
-  const narration = opening.replace(/“[^”]*”|‘[^’]*’|「[^」]*」|"[^"]*"|(?<!\w)'[^'\n]{2,}'(?!\w)/g, '')
-  const pov = /我|\b(?:I|me|my|mine|we|us|our|ours)\b/i.test(narration) ? 'first' : 'third'
+  if (advanced) {
+    const combined = `${opening}\n${premise}`
+    const inferredPov = detectExplicitPov(combined) ?? (opening.trim() ? detectNarrativePov(opening, true) : undefined)
+    const protagonist = /(?:主角|主人公|姓名)[：:]\s*([^\s，,。；;\n]{2,16})/.exec(premise)?.[1] || '主角'
+    const state = serialStateWithPlans(inferredPov ?? 'third', protagonist, '未指定', [])
+    if (inferredPov) state.povConfirmed = true
+    return state
+  }
+  const narration = narrative(opening)
+  const pov = /我|\b(?:I|me|my|mine|we|us|our|ours)\b|(?:私|僕|俺)(?=は|が|の|を)/i.test(narration) ? 'first' : 'third'
   const protagonist = /(?:主角|主人公|姓名)[：:]\s*([\u4e00-\u9fa5]{2,4})/.exec(premise)?.[1] || '主角'
   const state = options?.includeDefaultPlans
     ? initialSerialState(pov, protagonist, defaultArcGoal, defaultChapterPlans)
@@ -371,19 +427,51 @@ export function defaultSerialState(
 export function formatChapterPlanForWriting(
   state: SerialState,
   chapter: number,
-  options?: { isWeakReference?: boolean; continuationPlan?: SerialState['chapterPlans'][number] },
+  options?: {
+    isWeakReference?: boolean
+    overriddenByLatest?: boolean
+    continuationPlan?: SerialState['chapterPlans'][number]
+    locale?: string
+  },
 ): string {
   const plan = options?.continuationPlan ?? state.chapterPlans.find(item => item.chapter === chapter)
   if (!plan) return ''
 
-  const heading = options?.continuationPlan ? '[本次续写调整后的计划（已写出的节拍无需重写）]' : options?.isWeakReference
-    ? '[参考节奏计划（弱参考——作者已给出明确指令）]'
-    : `[第${chapter}章节奏计划]`
+  const locale = options?.locale === 'zh-TW' || options?.locale === 'en' || options?.locale === 'ja' ? options.locale : 'zh'
+  const heading = (() => {
+    if (locale === 'zh-TW') {
+      if (options?.continuationPlan) return '[本次續寫調整後的計劃（已寫出的節拍無需重寫）]'
+      if (options?.overriddenByLatest) return '[原章節奏計劃（弱參考——作者已給出明確指令；已被最新續寫指示覆蓋，衝突處一律以最新續寫指示為準）]'
+      if (options?.isWeakReference) return '[參考節奏計劃（弱參考——作者已給出明確指令）]'
+      return `[第${chapter}章節奏計劃]`
+    }
+    if (locale === 'en') {
+      if (options?.continuationPlan) return '[Adjusted continuation plan (do not rewrite already-covered beats)]'
+      if (options?.overriddenByLatest) return '[Original chapter pacing plan (weak reference only — overridden by latest continuation instruction; latest instruction always wins)]'
+      if (options?.isWeakReference) return '[Reference pacing plan (weak reference — author gave explicit directions)]'
+      return `[Chapter ${chapter} Pacing Plan]`
+    }
+    if (locale === 'ja') {
+      if (options?.continuationPlan) return '【今回の書き継ぎ用調整済み計画（既述のビートは書き直し不要）】'
+      if (options?.overriddenByLatest) return '【元の章構成計画（弱参照——最新の書き継ぎ指示で上書き済み。競合時は最新指示を最優先）】'
+      if (options?.isWeakReference) return '【参考構成計画（弱参照——作者の明確な指示を優先）】'
+      return `【第${chapter}章 展開計画】`
+    }
+    if (options?.continuationPlan) return '[本次续写调整后的计划（已写出的节拍无需重写）]'
+    if (options?.overriddenByLatest) return '[原章节奏计划（弱参考——作者已给出明确指令；已被最新续写指示覆盖，冲突处一律以最新续写指示为准）]'
+    if (options?.isWeakReference) return '[参考节奏计划（弱参考——作者已给出明确指令）]'
+    return `[第${chapter}章节奏计划]`
+  })()
+
+  const goalLabel = locale === 'zh-TW' ? '章節目標：' : locale === 'en' ? 'Chapter objective: ' : locale === 'ja' ? '章目標：' : '章节目标：'
+  const beatsLabel = locale === 'zh-TW' ? '關鍵節拍：' : locale === 'en' ? 'Key beats:' : locale === 'ja' ? '主要ビート：' : '关键节拍：'
+  const payoffLabel = locale === 'zh-TW' ? '計劃回收點：' : locale === 'en' ? 'Planned payoffs:' : locale === 'ja' ? '回収予定：' : '计划回收点：'
+
   return [
     heading,
-    `章节目标：${plan.objective}`,
-    `关键节拍：\n${plan.beats.map((beat, index) => `${index + 1}. ${beat}`).join('\n')}`,
-    plan.requiredPayoffs.length ? `计划回收点：\n${plan.requiredPayoffs.map(payoff => `- ${payoff}`).join('\n')}` : '',
+    `${goalLabel}${plan.objective}`,
+    `${beatsLabel}\n${plan.beats.map((beat, index) => `${index + 1}. ${beat}`).join('\n')}`,
+    plan.requiredPayoffs.length ? `${payoffLabel}\n${plan.requiredPayoffs.map(payoff => `- ${payoff}`).join('\n')}` : '',
   ].filter(Boolean).join('\n')
 }
 
@@ -483,17 +571,9 @@ export function mergeSerialState(previous: SerialState, proposed: SerialState, c
   return { state: next, issues }
 }
 
-function narrative(text: string): string {
-  return text.replace(/“[^”]*”|‘[^’]*’|「[^」]*」|\"[^\"]*\"|(?<!\w)'[^'\n]{2,}'(?!\w)/g, '')
-}
-
 export function inspectChapter(content: string, previous: SerialState, chapter: number, priorContents: string[] = [], advanced = false): ContinuityIssue[] {
   const issues: ContinuityIssue[] = []
-  const prose = narrative(content)
-  const chineseFirst = (prose.match(/我(?:的|们|想|看|听|知|说|站|走|手|心|把|抬|低|又|没|不|在|是|被|能|要|只|还|忽|终|感|身|闭|睁|转|坐|起|记)/g) || []).length
-  const chineseThird = (prose.match(new RegExp(`${escapeRegExp(previous.protagonist)}|她(?:的|想|看|听|知|说|站|走|手|心|把|抬|低|又|没|不|在|是|被|能|要|只|还|忽|终|感|身|闭|睁|转|坐|起|记)`, 'g')) || []).length
-  const first = chineseFirst + (prose.match(/\b(?:I|me|my|mine|we|us|our|ours)\b/gi) || []).length
-  const third = chineseThird + (prose.match(/\b(?:he|she|they)\b/gi) || []).length
+  const { prose, first, third } = countNarrationPov(content, previous.protagonist)
   // Pronoun counts can flag a perspective change, but cannot establish that it violates an author requirement.
   if (!advanced && previous.pov === 'first' && third >= 8 && third > first * 2) issues.push({ code: 'POV_SWITCH', detail: `第${chapter}章可能改用了第三人称`, blocking: false })
   if (!advanced && previous.pov === 'third' && first >= 8 && first > third * 2) issues.push({ code: 'POV_SWITCH', detail: `第${chapter}章可能改用了第一人称`, blocking: false })

@@ -221,12 +221,13 @@ test('legacy advanced draft recovery uses the full brief and completes the chapt
     assert.equal(response.status, 200)
     await response.text()
     const { system, prompt } = calls.find(call => call.name === 'streamText').args
-    assert.match(system, /Follow the author's directions/)
-    assert.match(system, /Simplified Chinese/)
-    assert.ok(prompt.startsWith(`[Author's story brief]\n${brief}\n\n`))
-    assert.match(prompt, /Complete the opening chapter/)
+    assert.match(system, /以作者的全部设定、文风、人称、格式与篇幅要求为最高准则/)
+    assert.match(system, /简体中文/)
+    assert.doesNotMatch(system, /SP \/ 训诫题材专项技法指引|Follow the author's directions|keep depictions of harm non-instructional/)
+    assert.ok(prompt.startsWith(`[作者全书设定与创作简报]\n${brief}\n\n`))
+    assert.match(prompt, /请严格按照作者设定与当前指示推进第一章/)
     assert.doesNotMatch(prompt, /"pov"|"protagonist"|建立主要冲突与明确的短期目标|stage [123]/)
-    if (context || partial) assert.ok(prompt.includes(`[Prose already written in this chapter]\n${context}${partial}`))
+    if (context || partial) assert.ok(prompt.includes(`[本章已生成正文（作为续写基底）]\n${context}${partial}`))
     assert.equal(calls.some(call => call.name === 'ensureChapterPlan'), false)
     const { p_snapshot: snapshot } = calls.find(call => call.name === 'record_generation_prompt_snapshot').args
     assert.equal(snapshot.author_instruction, brief)
@@ -245,8 +246,8 @@ test('advanced stories from the older form retain the character cards and openin
   })
   await (await route.POST(request())).text()
   const { prompt } = calls.find(call => call.name === 'streamText').args
-  assert.ok(prompt.startsWith(`[Author's story brief]\n${premise}\n\n`))
-  assert.match(prompt, /Complete the opening chapter/)
+  assert.ok(prompt.startsWith(`[作者全书设定与创作简报]\n${premise}\n\n`))
+  assert.match(prompt, /请严格按照作者设定与当前指示推进第一章/)
 })
 
 test('a hand-entered first chapter direction reaches all three stages and the new plan', async () => {

@@ -1,6 +1,6 @@
 import { applyRetiredPlanDirections, planAtBreakpoint } from '@/lib/scoped-chapter-plan'
 import { resolveChapterInstructions } from '@/lib/resolve-chapter-instructions'
-import { activeBreakpointDirections, formatWritingDirections, instructionStateSchema, requestsChapterPlanChange } from '@/lib/chapter-instructions'
+import { activeBreakpointDirections, finishContinuation, formatWritingDirections, instructionStateSchema, requestsChapterPlanChange } from '@/lib/chapter-instructions'
 import { streamText } from 'ai'
 import { z } from 'zod'
 import { createClient } from '@/utils/supabase/server'
@@ -10,7 +10,8 @@ import { DEFAULT_GENERATION_TEMPERATURE } from '@/lib/ai-config'
 import { getPromptProvider } from '@/lib/prompts'
 import { activeLorePrompt, formatPinnedLorePrefix } from '@/lib/lore-activation'
 import { SerialStateSchema, formatChapterPlanForWriting, isPresetChapterPlan } from '@/lib/serial-continuity'
-import { advancedStoryInstruction, advancedWritingSystem, buildAdvancedWritingPrompt } from '@/lib/prompts/advanced'
+import { advancedStoryInstruction, advancedWritingSystem, buildAdvancedWritingPrompt, localizedAdvancedTask } from '@/lib/prompts/advanced'
+import { analyzeDisciplineContext } from '@/lib/prompts/shared'
 import { sameChapterContinuationTask } from '@/lib/chapter-boundary'
 import { chapterContextWindow } from '@/lib/chapter-handoff'
 import { checkChapterPlanLimit, ensureChapterPlan } from '@/lib/chapter-planning'
@@ -19,7 +20,7 @@ import { generationPromptReference, promptRequestIdsSchema, promptSnapshotUnavai
 import { finalizeGenerationPromptScope, recordGenerationPrompt } from '@/lib/record-generation-prompt'
 import { MAX_CHAPTER_LENGTH, chapterLengthLimit, chapterTextWithinLimit } from '@/lib/chapter-limits'
 import { stageLengthTarget } from '@/lib/chapter-lengths'
-import { writingMemory, writingOutline } from '@/lib/memory-context'
+import { formatWritingMemory, resolveEstablishedPov, writingMemory, writingOutline } from '@/lib/memory-context'
 import { factSelectionSchema } from '@/lib/generation-writing-context'
 import { formatWritingReferences, withoutReferencedFacts, writingContextForSnapshot, writingReferenceCatalog, writingReferencesForRequest } from '@/lib/writing-references'
 
@@ -44,8 +45,6 @@ const schema = z.object({
   if (input.stage > 1 && !input.context.trim()) ctx.addIssue({ code: 'custom', message: 'Previous stage is required' })
   if (input.context.length + input.partial.length > MAX_CHAPTER_LENGTH) ctx.addIssue({ code: 'custom', message: 'Chapter is too long' })
 })
-
-const PUNISHMENT_INTENT_PATTERN = /训诫|管教|体罚|惩戒|惩罚|打屁股|光屁股|挨打|脱裤|露|晾晒|戒尺|藤条|木尺|訓誡|懲罰|體罰|脫褲|punish|spank|discipline|strip|bare|expose|お仕置き|罰|体罰|裸/i
 
 function localizedStageContinuationPriorityNote(locale: string): string {
   if (locale === 'en') {
@@ -92,11 +91,15 @@ export async function POST(request: Request) {
   }
   if (!serialState.success) return Response.json({ error: 'CHAPTER_PLAN_UNAVAILABLE', retryable: true }, { status: 503 })
 
+  const effectiveInstructionState = input.supplementalInstruction
+    ? finishContinuation(input.instructionState)
+    : input.instructionState
+
   let provider
   let admin
   try {
-    const continuingDirection = input.supplementalInstruction || input.instructionState?.unfinishedContinuation ||
-      input.instructionState?.continuationThroughEnd?.length
+    const continuingDirection = input.supplementalInstruction || effectiveInstructionState?.unfinishedContinuation ||
+      effectiveInstructionState?.continuationThroughEnd?.length
     provider = await getAiModel(continuingDirection ? { reasoning: 'low' } : undefined)
     admin = getSupabaseAdmin()
   }
@@ -135,13 +138,13 @@ export async function POST(request: Request) {
     const resolved = await resolveChapterInstructions(supabase, {
       storyId: input.storyId, chapterId: input.draftId, sequence: 1, settings, premise: story.premise || '',
       prompt: input.instruction || '', content: input.context + input.partial,
-      prompt_request_ids: input.promptRequestIds, instruction_state: input.instructionState,
+      prompt_request_ids: input.promptRequestIds, instruction_state: effectiveInstructionState,
       preferences: reviewPreferences,
     })
     sources = resolved.sources
     if (!input.supplementalInstruction) resumedReferences = resolved.writingContexts.find(context =>
-      context.requestId === input.instructionState?.unfinishedContinuation)?.manualReferenceIds
-    inheritedPlan = planAtBreakpoint(resolved.writingContexts, input.instructionState, existingLength, existingPlan)
+      context.requestId === effectiveInstructionState?.unfinishedContinuation)?.manualReferenceIds
+    inheritedPlan = planAtBreakpoint(resolved.writingContexts, effectiveInstructionState, existingLength, existingPlan)
   } catch {
     await refundPlan(promptSnapshotUnavailable)
     return Response.json({ error: promptSnapshotUnavailable, retryable: true }, { status: 503 })
@@ -168,7 +171,7 @@ export async function POST(request: Request) {
   ]
   const stageLength = input.length && stageLengthTarget(input.length, authorInstruction === undefined ? 4 - input.stage : 1, existingLength)
   const redirect = Boolean(input.refreshPlan || requestsChapterPlanChange(input.supplementalInstruction || '') ||
-    input.instructionState?.planRefreshPending)
+    effectiveInstructionState?.planRefreshPending)
   const scopedRefresh = hasExistingProse && redirect && Boolean(input.supplementalInstruction)
   const refreshPlan = Boolean(redirect || (!inheritedPlan && isPresetChapterPlan(existingPlan)) ||
     (chapterGoal && input.stage === 1 && !input.previousRequestId && !hasExistingProse))
@@ -178,7 +181,7 @@ export async function POST(request: Request) {
     const catalog = writingReferenceCatalog(serialState.data, 1, loreCards || [])
     selectedContext = await writingReferencesForRequest(supabase, input.storyId, catalog,
       referenceDirections, input.referenceIds?.length ? input.referenceIds : resumedReferences,
-      input.supplementalInstruction ? input.requestId : input.instructionState?.unfinishedContinuation ?? (chapterGoal ? 'chapter' : 'opening'))
+      input.supplementalInstruction ? input.requestId : effectiveInstructionState?.unfinishedContinuation ?? (chapterGoal ? 'chapter' : 'opening'))
   } catch {
     await refundPlan('writing_context_unavailable')
     return Response.json({ error: 'CONTINUITY_CONTEXT_PENDING', retryable: true }, { status: 503 })
@@ -225,30 +228,30 @@ export async function POST(request: Request) {
   const currentSources = applyRetiredPlanDirections(planSources, ensuredPlan.planChanges?.retiredDirections)
   const instruction = currentSources.find(source => source.kind === 'chapter' || source.kind === 'opening')?.text || ''
   const remainingDirections = currentSources.filter(source => source.kind !== 'chapter' && (source.kind !== 'opening' || chapterGoal))
-  const negatesPunishment = /(?:不要|不得|禁止|别|不写|不用)\s*(?:任何)?(?:惩罚|训诫|体罚|打屁股|光屁股|挨打|脱裤|露|晾晒|戒尺|藤条)/i.test(
-    [input.supplementalInstruction, instruction].filter(Boolean).join('\n'),
-  )
-  const hasExplicitPunishmentIntent = !negatesPunishment && (
-    tagIds.some(id => id === 'naked' || id === 'waiting' || id === 'expose') ||
-    elementIds.some(id => ['mirror', 'balcony', 'expose', 'bystander', 'public'].includes(id)) ||
-    PUNISHMENT_INTENT_PATTERN.test([background, input.supplementalInstruction, instruction, reviewPreferences].filter(Boolean).join('\n'))
-  )
-  const hasCustomGenre = Boolean(
-    reviewPreferences ||
-    tagIds.some(id => !['modern_corp'].includes(id)) ||
-    elementIds.length > 0 ||
-    chapterGoal ||
-    activeSources.length ||
-    input.supplementalInstruction,
-  )
+  const continuationSources = remainingDirections.filter(source => source.kind !== 'opening')
+  const remainingText = remainingDirections.map(source => source.text).join('\n')
+  const discipline = analyzeDisciplineContext({
+    creationMode: typeof settings.creationMode === 'string' ? settings.creationMode : undefined,
+    styleId: typeof settings.styleId === 'string' ? settings.styleId : undefined,
+    tagIds,
+    elementIds,
+    background,
+    notes: typeof settings.notes === 'string' ? settings.notes : undefined,
+    reviewPreferences,
+    chapterGoal: instruction,
+    activeDirections: remainingText,
+    latestDirection: input.supplementalInstruction,
+    authorInstruction,
+    sequence: 1,
+  })
   const baseSystem = authorInstruction === undefined
-    ? prompts.getSystemPrompt({ suppressDefaultTrope: hasCustomGenre })
-    : advancedWritingSystem(locale)
+    ? prompts.getSystemPrompt({ suppressDefaultTrope: discipline.suppressDisciplineGuidance })
+    : advancedWritingSystem(locale, { suppressDefaultTrope: discipline.suppressDisciplineGuidance })
   const continuationTask = hasExistingProse ? sameChapterContinuationTask(1, locale) : ''
   const system = [
     baseSystem,
     continuationTask,
-    input.supplementalInstruction || activeSources.length ? localizedStageContinuationPriorityNote(locale) : '',
+    input.supplementalInstruction || continuationSources.length ? localizedStageContinuationPriorityNote(locale) : '',
   ].filter(Boolean).join('\n')
 
   const continuationPlan = ensuredPlan.continuationPlan ?? inheritedPlan?.plan
@@ -283,15 +286,37 @@ export async function POST(request: Request) {
     ? chapterContextWindow(input.partial, { tailChars: 1800, prefixSummaryChars: 600, locale, focusText })
     : input.partial
 
+  const planOverriddenByLatest = Boolean(hasExistingProse && input.supplementalInstruction && !continuationPlan && plan1)
   const chapterPlanText = authorInstruction === undefined
-    ? formatChapterPlanForWriting(currentState.data, 1, { isWeakReference: Boolean(chapterGoal || input.supplementalInstruction || activeSources.length), continuationPlan })
+    ? formatChapterPlanForWriting(currentState.data, 1, {
+        isWeakReference: Boolean(chapterGoal || input.supplementalInstruction || continuationSources.length),
+        overriddenByLatest: planOverriddenByLatest,
+        continuationPlan,
+        locale,
+      })
     : ''
   const activeDirections = formatWritingDirections(remainingDirections, {
     mode: hasExistingProse ? 'continuation' : 'chapter',
     includePremise: false,
+    locale,
   })
-  const memory = [referencePrompt, JSON.stringify(writingMemory(withoutReferencedFacts(currentState.data, references), 1, sceneFocus, authorInstruction !== undefined))].filter(Boolean).join('\n')
-  const outline = writingOutline(settings, story.long_term_outline)
+  const rawMemory = writingMemory(withoutReferencedFacts(currentState.data, references), 1, sceneFocus, authorInstruction !== undefined)
+  const establishedPov = resolveEstablishedPov({
+    state: currentState.data,
+    advanced: authorInstruction !== undefined,
+    brief: authorInstruction,
+    directions: [input.supplementalInstruction ?? '', remainingText, instruction],
+    existingProse: rawExistingProse,
+  })
+  const formattedMemory = formatWritingMemory(rawMemory, locale, { establishedPov })
+  const memory = [referencePrompt, formattedMemory].filter(Boolean).join('\n\n')
+  const outline = writingOutline(settings, story.long_term_outline, locale)
+  const hasChapterOverride = Boolean(
+    effectiveInstructionState?.chapterGoalCleared ||
+    input.refreshPlan ||
+    continuationSources.length > 0 ||
+    Boolean(input.supplementalInstruction),
+  )
 
   const partialBlock = partialText
     ? locale === 'en'
@@ -306,6 +331,7 @@ export async function POST(request: Request) {
   const prompt = (
     authorInstruction !== undefined
       ? buildAdvancedWritingPrompt({
+          locale,
           authorInstruction,
           continuity: memory,
           outline,
@@ -315,11 +341,12 @@ export async function POST(request: Request) {
           chapterInstruction: chapterGoal?.text,
           activeDirections: activeDirections || undefined,
           continuationInstruction: input.supplementalInstruction || undefined,
-          task: [
-            'Complete the opening chapter according to the author’s directions.',
+          task: localizedAdvancedTask({
+            locale,
+            stageMode: true,
             continuationTask,
-            stageLength && `Aim for ${stageLength.range} additional characters unless the author specifies a different length.`,
-          ].filter(Boolean).join('\n'),
+            lengthRange: stageLength ? stageLength.range : undefined,
+          }),
         })
       : [
           prompts.buildMultiStagePrompt({
@@ -336,7 +363,9 @@ export async function POST(request: Request) {
             reviewPreferences,
             supplementalInstruction: input.supplementalInstruction,
             lengthRange: stageLength ? stageLength.range : undefined,
-            hasExplicitPunishmentIntent,
+            hasExplicitPunishmentIntent: discipline.hasExplicitPunishmentIntent,
+            negatesPunishment: discipline.negatesPunishment,
+            hasChapterOverride,
             storyLength: (settings.storyLength as 'long' | 'short') || 'long',
           }),
           continuationTask

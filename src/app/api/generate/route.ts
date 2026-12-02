@@ -1,5 +1,5 @@
 import { applyRetiredPlanDirections, planAtBreakpoint } from '@/lib/scoped-chapter-plan'
-import { activeBreakpointDirections, formatWritingDirections, instructionStateSchema, requestsChapterPlanChange } from '@/lib/chapter-instructions'
+import { activeBreakpointDirections, finishContinuation, formatWritingDirections, instructionStateSchema, requestsChapterPlanChange } from '@/lib/chapter-instructions'
 import { resolveChapterInstructions } from '@/lib/resolve-chapter-instructions'
 import { streamText } from 'ai'
 import { z } from 'zod'
@@ -14,9 +14,10 @@ import { MAX_CHAPTER_LENGTH, chapterLengthLimit, chapterTextWithinLimit } from '
 import { getPromptProvider } from '@/lib/prompts'
 import { activeLorePrompt, formatPinnedLorePrefix } from '@/lib/lore-activation'
 import { SerialStateSchema, formatChapterPlanForWriting, isPresetChapterPlan } from '@/lib/serial-continuity'
-import { advancedStoryInstruction, advancedWritingSystem, buildAdvancedWritingPrompt, isAdvancedStory } from '@/lib/prompts/advanced'
+import { advancedStoryInstruction, advancedWritingSystem, buildAdvancedWritingPrompt, isAdvancedStory, localizedAdvancedTask } from '@/lib/prompts/advanced'
+import { analyzeDisciplineContext } from '@/lib/prompts/shared'
 import { checkChapterPlanLimit, ensureChapterPlan } from '@/lib/chapter-planning'
-import { writingMemory, writingOutline } from '@/lib/memory-context'
+import { formatHandoffSearchText, formatWritingMemory, resolveEstablishedPov, writingMemory, writingOutline } from '@/lib/memory-context'
 import { factSelectionSchema } from '@/lib/generation-writing-context'
 import { formatWritingReferences, withoutReferencedFacts, writingContextForSnapshot, writingReferenceCatalog, writingReferencesForRequest } from '@/lib/writing-references'
 import { chapterContextWindow } from '@/lib/chapter-handoff'
@@ -105,15 +106,18 @@ export async function POST(request: Request) {
 
   const reviewPreferences = (story.review_preferences || '').trim()
   const hasProse = Boolean(input.continuation?.trim())
-  const instructionState = input.clearChapterGoal
+  const latestDirection = input.supplementalInstruction || ''
+  const baseInstructionState = input.clearChapterGoal
     ? { ...input.instructionState, chapterGoalCleared: true as const }
     : input.instructionState
-  const latestDirection = input.supplementalInstruction || ''
+  const instructionState = latestDirection
+    ? finishContinuation(baseInstructionState)
+    : baseInstructionState
   const hasExplicitInstruction = Boolean(latestDirection || instructionState?.continuationThroughEnd?.length ||
     instructionState?.unfinishedContinuation || (!input.isDefaultInstruction && input.instruction))
   const needsCarefulReasoning = Boolean(
     latestDirection || instructionState?.continuationThroughEnd?.length || instructionState?.unfinishedContinuation ||
-    (hasExplicitInstruction && /不要|不得|禁止|排除|只写|转向|改|except|never|must not/i.test(latestDirection || input.instruction)),
+    (hasExplicitInstruction && /不要|不得|禁止|排除|只写|转向|改|暂不|跳过|取消|免去|不写|except|never|must not|skip|cancel/i.test(latestDirection || input.instruction)),
   )
 
   let provider: Awaited<ReturnType<typeof getAiModel>>
@@ -245,21 +249,31 @@ export async function POST(request: Request) {
     await refundPlan('chapter_plan_invalid')
     return Response.json({ error: 'CHAPTER_PLAN_UNAVAILABLE' }, { status: 503 })
   }
+  const locale = (settings.language as string) || 'zh'
   const currentSources = applyRetiredPlanDirections(planSources, ensuredPlan.planChanges?.retiredDirections)
   effectiveOriginalGoal = currentSources.find(source => source.kind === 'chapter')?.text.trim() || ''
   activeDirections = formatWritingDirections(currentSources.filter(source => source.kind !== 'chapter'),
-    { mode: hasProse ? 'continuation' : 'chapter' })
-  const locale = (settings.language as string) || 'zh'
+    { mode: hasProse ? 'continuation' : 'chapter', locale })
   const prompts = getPromptProvider(locale)
-  const hasCustomGenre = Boolean(
-    reviewPreferences ||
-    (settings.tagIds as string[] | undefined)?.some(id => !['modern_corp'].includes(id)) ||
-    (settings.elementIds as string[] | undefined)?.length ||
-    latestDirection || activeDirections || effectiveOriginalGoal,
-  )
+  const tagIds = Array.isArray(settings.tagIds) ? settings.tagIds.filter((id): id is string => typeof id === 'string') : []
+  const elementIds = Array.isArray(settings.elementIds) ? settings.elementIds.filter((id): id is string => typeof id === 'string') : []
+  const discipline = analyzeDisciplineContext({
+    creationMode: typeof settings.creationMode === 'string' ? settings.creationMode : undefined,
+    styleId: typeof settings.styleId === 'string' ? settings.styleId : undefined,
+    tagIds,
+    elementIds,
+    background,
+    notes: typeof settings.notes === 'string' ? settings.notes : undefined,
+    reviewPreferences,
+    chapterGoal: effectiveOriginalGoal,
+    activeDirections,
+    latestDirection,
+    authorInstruction,
+    sequence: input.sequence,
+  })
   const baseSystem = authorInstruction === undefined
-    ? prompts.getSystemPrompt({ suppressDefaultTrope: hasCustomGenre })
-    : advancedWritingSystem(locale)
+    ? prompts.getSystemPrompt({ suppressDefaultTrope: discipline.suppressDisciplineGuidance })
+    : advancedWritingSystem(locale, { suppressDefaultTrope: discipline.suppressDisciplineGuidance })
   const continuationTask = hasProse ? sameChapterContinuationTask(input.sequence, locale) : ''
   const system = [
     baseSystem,
@@ -270,16 +284,25 @@ export async function POST(request: Request) {
   const focusText = [latestDirection, activeDirections, effectiveOriginalGoal].filter(Boolean).join('\n')
   const sceneFocus = [latestDirection || effectiveOriginalGoal, activeDirections, input.continuation?.slice(-1500)].filter(Boolean).join('\n')
   const memory = writingMemory(withoutReferencedFacts(serialState.data, references), input.sequence, sceneFocus, authorInstruction !== undefined)
-  const lastChapter = memory.handoff ? JSON.stringify(memory.handoff) : ''
+  const establishedPov = resolveEstablishedPov({
+    state: serialState.data,
+    advanced: authorInstruction !== undefined,
+    brief: authorInstruction,
+    directions: [latestDirection, activeDirections, effectiveOriginalGoal],
+    existingProse: input.continuation,
+  })
+  const formattedMemory = formatWritingMemory(memory, locale, { establishedPov })
+  const handoffSearchText = formatHandoffSearchText(memory)
   const priorText = [
     referencePrompt,
-    JSON.stringify(memory),
-    !hasProse && lastChapter ? localizedHandoffReminder(locale).trim() : '',
-  ].filter(Boolean).join('\n')
+    formattedMemory,
+    !hasProse && memory.handoff ? localizedHandoffReminder(locale).trim() : '',
+  ].filter(Boolean).join('\n\n')
   const existingProseText = hasProse ? chapterContextWindow(input.continuation, { locale, focusText }) : ''
 
   const continuationPlan = ensuredPlan.continuationPlan ?? inheritedPlan?.plan
   const currentPlan = continuationPlan ?? serialState.data.chapterPlans.find(plan => plan.chapter === input.sequence)
+  const planOverriddenByLatest = Boolean(hasProse && latestDirection && !continuationPlan && currentPlan)
   const planSearchText = currentPlan
     ? `${currentPlan.objective}\n${currentPlan.beats.join('\n')}\n${currentPlan.requiredPayoffs.join('\n')}`
     : ''
@@ -290,22 +313,28 @@ export async function POST(request: Request) {
     hasExplicitInstruction ? '' : planSearchText,
     sceneFocus,
     input.continuation,
-    lastChapter,
+    handoffSearchText,
   ].filter(Boolean).join('\n').toLowerCase()
   const loreText = activeLorePrompt(loreCards || [], searchText, card =>
     `${card.pinned && authorInstruction === undefined ? `${formatPinnedLorePrefix(card.category, card.name, locale)}\n` : ''}${prompts.formatLoreCard(card.name, card.category, card.content, card.entity_state, card.aliases)}`,
   undefined, sceneFocus)
 
   const variantInstruction = prompts.getVariantInstruction(input.variant)
-  const outline = writingOutline(settings, story.long_term_outline)
+  const outline = writingOutline(settings, story.long_term_outline, locale)
   const chapterPlanText = authorInstruction === undefined
-    ? formatChapterPlanForWriting(serialState.data, input.sequence, { isWeakReference: hasExplicitInstruction, continuationPlan })
+    ? formatChapterPlanForWriting(serialState.data, input.sequence, {
+        isWeakReference: hasExplicitInstruction,
+        overriddenByLatest: planOverriddenByLatest,
+        continuationPlan,
+        locale,
+      })
     : ''
 
   const prompt = (
     authorInstruction !== undefined
       ? buildAdvancedWritingPrompt({
-          authorInstruction: input.sequence === 1 ? authorInstruction : background,
+          locale,
+          authorInstruction: input.sequence === 1 ? authorInstruction : (background || authorInstruction),
           continuity: priorText,
           outline,
           lore: loreText,
@@ -315,9 +344,13 @@ export async function POST(request: Request) {
           activeDirections,
           continuationInstruction: latestDirection || undefined,
           variantInstruction,
-          task: hasProse
-            ? `${continuationTask}\nUse ${lengthRange} as the amount of new prose unless the author specifies a different length.`
-            : `Write only chapter ${input.sequence}. Use ${lengthRange} as a pacing target unless the author specifies a different length. End at a natural break with a complete paragraph.`,
+          task: localizedAdvancedTask({
+            locale,
+            sequence: input.sequence,
+            hasProse,
+            continuationTask,
+            lengthRange,
+          }),
         })
       : hasProse
         ? prompts.buildContinuationPrompt
@@ -325,6 +358,7 @@ export async function POST(request: Request) {
               premise: background,
               longTermOutline: outline,
               chapterPlanText,
+              planOverriddenByLatest,
               loreText,
               priorText,
               reviewPreferences,

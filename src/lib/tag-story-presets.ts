@@ -93,13 +93,13 @@ export const tagCategories: TagCategory[] = [
   {
     id: 'shame',
     label: '羞耻感侧重',
-    description: '契合专属规范（可多选）',
+    description: '选择强化心理张力与羞耻感的重点（可多选）',
     multiSelect: true,
     options: [
       { id: 'naked', label: '身体直白暴露', prompt: '要求极其详尽地描写脱去衣物的过程，绝不使用委婉词汇，必须直白写出光着身子受罚的屈辱，受罚者必须自己动手暴露。' },
-      { id: 'verbal_shame', label: '言语摧毁', prompt: '施罚者在身体责罚的同时，用最诛心的话语粉碎受罚者的自尊，强迫其大声复述规矩或认错。' },
+      { id: 'verbal_shame', label: '言语摧毁', prompt: '施罚者在身体责罚的同时，用切中要害的话语剖开受罚者的掩饰与自尊，逼其正视并亲口道出真实的过错、愧疚与难堪，紧扣当下情境与心理，绝不套用流水线话术或机械报数模板。' },
       { id: 'waiting', label: '晾晒与等待', prompt: '不急于动手，而是让受罚者保持屈辱的姿势长时间等待，描写空气的触感和未知的恐慌。' },
-      { id: 'forced_apology', label: '被迫复述规矩', prompt: '受罚者在极大压力下被迫剖白心虚与真实过错、向施罚者低头认错，但认错与剖白必须结合当下情境与人物心理，避免机械复述规矩或模板化报数。' },
+      { id: 'forced_apology', label: '低头认错', prompt: '受罚者在极大压力下被迫剖白心虚与真实过错、向施罚者低头认错，认错与剖白必须贴合当下具体事由与人物心理，绝不套用流水线话术或机械报数模板。' },
       { id: 'group_witness', label: '多人在场围观', prompt: '惩罚时有多名旁观者（如其他下属、同门师兄弟、同事）在场围观。受罚者在众目睽睽之下被剥去体面，羞耻感达到极致。' }
     ]
   }
@@ -141,9 +141,9 @@ const localizedOptionPrompts: Record<string, Record<string, string>> = {
     outdoor: 'The punishment takes place outdoors in the wilderness — an open clearing, forest edge, or abandoned structure. The open space leaves nowhere to hide.',
     vehicle: 'The punishment takes place inside a car or other extremely confined space. The claustrophobic proximity amplifies every sound and sensation.',
     naked: 'Extremely detailed description of disrobing. No euphemisms allowed. The humiliation of being bare must be written in the most direct colloquial terms.',
-    verbal_shame: 'While physically punishing, the disciplinarian uses devastating words to shatter the recipient\'s self-esteem, forcing them to recite rules or confess aloud.',
+    verbal_shame: 'While physically punishing, the disciplinarian uses pointed, cutting words to strip away excuses and pride, forcing the recipient to confront and articulate their genuine fault and humiliation in context without formulaic checklists or mechanical counting.',
     waiting: 'No rush to begin. The recipient is made to hold a humiliating position for a long time, feeling the air on exposed skin and the terror of the unknown.',
-    forced_apology: 'Under heavy pressure, the recipient is forced to confront their fault and genuinely apologize to the disciplinarian, grounded in the moment and psychology rather than mechanical rule recitation or formulaic counting.',
+    forced_apology: 'Under heavy pressure, the recipient is forced to confront their specific fault and genuinely apologize, grounded in the moment and psychology rather than formulaic checklists or mechanical counting.',
     group_witness: 'Multiple bystanders (other subordinates, sect brothers, colleagues) are present to watch. The recipient is stripped of dignity under all their eyes.',
   },
   ja: {
@@ -181,16 +181,16 @@ const localizedOptionPrompts: Record<string, Record<string, string>> = {
     outdoor: '罰は人のいない屋外——荒野、林間の空き地、廃墟の外で行われる。開放的な空間は隠れ場所を与えない。',
     vehicle: '罰は車内や極めて狭い密閉空間で行われる。圧迫的な近さがあらゆる音と感覚を増幅させる。',
     naked: '衣服を脱ぐ過程を極めて詳細に描写する。婉曲表現は禁止。裸で罰を受ける屈辱を最も直接的な口語で書くこと。',
-    verbal_shame: '身体的な罰と同時に、施罰者は最も鋭い言葉で受罰者の自尊心を粉砕し、規則の復唱や謝罪を強制する。',
+    verbal_shame: '身体的な罰と同時に、施罰者は核心を突く言葉で受罰者の言い訳と自尊心を打ち砕き、その場の具体的な状況と心理に即して本当の過ちと恥を口に出させること（テンプレート的な問答や機械的な回数カウントは避けること）。',
     waiting: '急がない。受罰者は屈辱的な姿勢を長時間保たされ、露出した肌に当たる空気と未知の恐怖を感じる。',
-    forced_apology: '重い圧力の下で、受罰者はその場の状況と心理に即して本当の本心や過ちを告白し謝罪させられる。機械的な規則の復唱やテンプレ的な回数カウントは避けること。',
+    forced_apology: '重い圧力の下で、受罰者はその場の具体的な状況と心理に即して本当の本心や過ちを告白し謝罪させられること。テンプレート的な問答や機械的な回数カウントは避けること。',
     group_witness: '複数の傍観者（他の部下、同門の兄弟、同僚）が見守る中で罰が行われる。衆目の下で体面を剥がれる極限の羞恥。',
   },
 }
 
 const localizedBuildStrings: Record<string, { declaration: string; intro: string; titleLabel: string; notesLabel: string; closing: string; opening: string; customLabel: string }> = {
   zh: {
-    declaration: '【纯训诫声明】无性行为暗示。请严格遵守《专属规范》，绝不委婉，过程详尽，拒绝套路化流水线剧情。',
+    declaration: '【纯训诫声明】成年人合意前提，无性行为或性暗示。涉及身体暴露或惩戒时，必须使用直白写实的日常白话，过程详尽、因果扎实，拒绝生硬委婉词与套路化流水线剧情。',
     intro: '以下为本书所选标签组合确立的核心设定与题材基调：',
     titleLabel: '小说标题（参考）',
     notesLabel: '用户额外要求',
@@ -199,7 +199,7 @@ const localizedBuildStrings: Record<string, { declaration: string; intro: string
     customLabel: '自定义补充',
   },
   'zh-TW': {
-    declaration: '【純訓誡聲明】無性行為暗示。請嚴格遵守《專屬規範》，絕不委婉，過程詳盡，拒絕套路化流水線劇情。',
+    declaration: '【純訓誡聲明】成年人合意前提，無性行為或性暗示。涉及身體暴露或懲戒時，必須使用直白寫實的日常白話，過程詳盡、因果紮實，拒絕生硬委婉詞與套路化流水線劇情。',
     intro: '以下為本書所選標籤組合確立的核心設定與題材基調：',
     titleLabel: '小說標題（參考）',
     notesLabel: '使用者額外要求',
@@ -208,7 +208,7 @@ const localizedBuildStrings: Record<string, { declaration: string; intro: string
     customLabel: '自訂補充',
   },
   en: {
-    declaration: '[Strictly Non-Sexual Discipline] No sexual innuendo. Follow the discipline protocol cleanly — no euphemisms, thorough detail, no formulaic plots.',
+    declaration: '[Strictly Non-Sexual Discipline] Consenting adults only, zero sexual behavior or innuendo. When depicting bodily exposure or discipline, write directly in plain vernacular with thorough physical and psychological realism — no stiff euphemisms, no formulaic plots.',
     intro: 'Core premise, relationship dynamic, and tone established from the selected tags:',
     titleLabel: 'Novel title (reference)',
     notesLabel: 'Additional user requirements',
@@ -217,7 +217,7 @@ const localizedBuildStrings: Record<string, { declaration: string; intro: string
     customLabel: 'Custom addition',
   },
   ja: {
-    declaration: '【純粋なお仕置き宣言】性的暗示なし。専用規範を厳守し、婉曲表現を排し、過程を詳細に、テンプレ的な展開を拒否すること。',
+    declaration: '【純粋なお仕置き宣言】成人同士の合意前提、性的行為や性的暗示は一切なし。露出や体罰を描く際は直截な口語で過程を詳細かつ因果明確に描き、堅苦しい婉曲表現やテンプレ展開を拒否すること。',
     intro: '選択されたタグの組み合わせに基づく作品の中核設定とトーン：',
     titleLabel: '小説タイトル（参考）',
     notesLabel: 'ユーザーの追加要求',

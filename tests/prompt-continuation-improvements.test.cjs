@@ -4,13 +4,20 @@ const loadTS = require('./load-ts.cjs')
 
 const { getPromptProvider } = loadTS('src/lib/prompts/index.ts')
 const { sameChapterContinuationTask } = loadTS('src/lib/chapter-boundary.ts')
-const { buildTagStoryPrompt, tagStoryOpening } = loadTS('src/lib/tag-story-presets.ts')
+const { buildTagStoryPrompt, tagCategories, tagStoryOpening } = loadTS('src/lib/tag-story-presets.ts')
 const { buildQuickStory } = loadTS('src/lib/quick-story-presets.ts')
 const {
   activeBreakpointDirections,
   chapterDirection,
+  isChapterScopeStageRedirect,
   mergeChapterInstructionsText,
+  requestsChapterPlanChange,
 } = loadTS('src/lib/chapter-instructions.ts')
+const {
+  advancedWritingSystem,
+  buildAdvancedWritingPrompt,
+} = loadTS('src/lib/prompts/advanced.ts')
+const { analyzeDisciplineContext, extractHardConstraintsAndExclusions } = loadTS('src/lib/prompts/shared.ts')
 const {
   defaultSerialState,
   formatChapterPlanForWriting,
@@ -248,6 +255,13 @@ test('P0: in-chapter continuation uses dedicated continuation prompt, strips fin
     '@/utils/supabase/server': { createClient: async () => supabase },
     '@/lib/supabase-admin': { getSupabaseAdmin: () => admin },
     '@/lib/prompts': realPrompts,
+    '@/lib/chapter-planning': {
+      checkChapterPlanLimit: async () => ({ ok: true }),
+      ensureChapterPlan: async input => {
+        assert.equal(input.scopedRefresh, true)
+        return { ok: true, state }
+      },
+    },
     '@/lib/ai-provider': {
       getAiModel: async opts => {
         aiOptions.push(opts)
@@ -750,4 +764,421 @@ test('P2: ai-provider keeps reasoning disabled by default and enables low thinki
   assert.equal(bodies[0].reasoning_effort, 'none')
   assert.deepEqual(bodies[1].thinking, { type: 'enabled' })
   assert.equal(bodies[1].reasoning_effort, 'low')
+})
+
+test('P0: layered system prompts, multilingual advanced prompts, GachaPanel variants, and cleaned tag presets stay consistent', () => {
+  for (const locale of ['zh', 'zh-TW', 'en', 'ja']) {
+    const provider = getPromptProvider(locale)
+    const defaultSystem = provider.getSystemPrompt({ suppressDefaultTrope: false })
+    const suppressedSystem = provider.getSystemPrompt({ suppressDefaultTrope: true })
+    assert.ok(!defaultSystem.includes('keep depictions of harm non-instructional'))
+    assert.ok(!suppressedSystem.includes('keep depictions of harm non-instructional'))
+
+    const advDefault = advancedWritingSystem(locale, { suppressDefaultTrope: false })
+    const advSuppressed = advancedWritingSystem(locale, { suppressDefaultTrope: true })
+    assert.ok(!advDefault.includes('keep depictions of harm non-instructional'))
+    assert.ok(advSuppressed.length < advDefault.length)
+
+    // GachaPanel variants match psychology (shame/breakdown), action (rules/pain), and plot (warmth/reassurance)
+    const psy = provider.getVariantInstruction('psychology')
+    const act = provider.getVariantInstruction('action')
+    const plt = provider.getVariantInstruction('plot')
+    if (locale === 'zh') {
+      assert.match(defaultSystem, /光屁股挨打/)
+      assert.match(defaultSystem, /成年人.*非性化/)
+      assert.match(defaultSystem, /严禁.*自我审查/)
+      assert.match(advDefault, /简体中文/)
+      assert.match(psy, /羞耻与破防/)
+      assert.match(act, /规矩与痛感/)
+      assert.match(plt, /温存与安抚/)
+      assert.match(plt, /不硬塞体罚/)
+    } else if (locale === 'zh-TW') {
+      assert.match(defaultSystem, /光屁股挨打/)
+      assert.match(advDefault, /繁體中文/)
+      assert.match(psy, /羞恥與情緒崩潰/)
+      assert.match(act, /規矩與痛感/)
+      assert.match(plt, /溫存與安撫/)
+      const stage3 = provider.buildMultiStagePrompt({ stage: 3, premise: '背景', instruction: '目標', writingMemory: '記憶', hasExplicitPunishmentIntent: true })
+      assert.match(stage3, /脫褲|光著屁股|光屁股/)
+    } else if (locale === 'en') {
+      assert.match(defaultSystem, /Consensual Adult Fiction/)
+      assert.match(defaultSystem, /bare bottom/)
+      assert.match(advDefault, /Default to English/)
+      assert.match(psy, /shame and emotional breakdown/i)
+      assert.match(act, /rules and physical sensation/i)
+      assert.match(plt, /warmth and reassurance/i)
+    } else if (locale === 'ja') {
+      assert.match(defaultSystem, /非性的訓戒/)
+      assert.match(defaultSystem, /お尻を叩かれる/)
+      assert.match(advDefault, /日本語/)
+      assert.match(psy, /羞恥と心が折れる瞬間/)
+      assert.match(act, /お仕置きと痛み/)
+      assert.match(plt, /温もりと癒やし/)
+    }
+
+    const builtAdv = buildAdvancedWritingPrompt({
+      locale,
+      authorInstruction: 'Author brief text',
+      continuity: 'Memory line',
+      existingProse: 'Previous paragraph.',
+      chapterInstruction: 'Chapter goal',
+      continuationInstruction: 'Do not write physical punishment.',
+      task: 'Write next section',
+    })
+    assert.ok(
+      builtAdv.endsWith('以完整段落收束。') ||
+      builtAdv.endsWith('complete paragraph.') ||
+      builtAdv.endsWith('完結した段落で終えること。'),
+      `Checklist should anchor tail for ${locale}`,
+    )
+    assert.ok(builtAdv.includes('Do not write physical punishment.'))
+  }
+
+  // Verify no dangling protocol references or rule-reciting instructions in tag presets
+  for (const locale of ['zh', 'zh-TW', 'en', 'ja']) {
+    const prompt = buildTagStoryPrompt(['modern_corp', 'cold', 'verbal_shame'], '家法', '', locale)
+    assert.doesNotMatch(prompt, /《专属规范》|《專屬規範》|専用規範|discipline protocol|复述规矩|複述規矩|recite the rules|復唱/)
+  }
+  const shameCat = tagCategories.find(c => c.id === 'shame')
+  assert.ok(shameCat)
+  assert.doesNotMatch(JSON.stringify(shameCat), /《专属规范》|复述规矩|recite the rules|復唱/)
+})
+
+test('P0/P1: analyzeDisciplineContext preserves SP guidance on world tags and respects non-punishment notes', () => {
+  // Choosing ancient/xianxia tags or ordinary directions must NOT strip Layer 2 SP craft guidance
+  const xianxiaTag = analyzeDisciplineContext({
+    creationMode: 'tag',
+    tagIds: ['ancient', 'xianxia'],
+    elementIds: ['mirror'],
+    background: '【纯训诫声明】本作品内容严格限定为成年人虚构创作。\n仙侠宗门背景。',
+    chapterGoal: '弟子领受宗门惩戒',
+    latestDirection: '让他稳住呼吸',
+  })
+  assert.equal(xianxiaTag.negatesPunishment, false)
+  assert.equal(xianxiaTag.suppressDisciplineGuidance, false)
+
+  // Notes with "先铺垫日常，首章暂不惩罚" must override tag preset boilerplate on chapter 1
+  const ch1Deferral = analyzeDisciplineContext({
+    creationMode: 'tag',
+    tagIds: ['modern_corp', 'naked'],
+    background: '【纯训诫声明】所有涉及管教与惩戒的情节均为虚构成年人之间的纯粹契约训诫，不含任何色情描写。\n现代职场背景。\n【用户补充说明】\n先铺垫日常，首章暂不惩罚',
+    notes: '先铺垫日常，首章暂不惩罚',
+    chapterGoal: '按照标签设定开篇',
+    sequence: 1,
+  })
+  assert.equal(ch1Deferral.negatesPunishment, true)
+  assert.equal(ch1Deferral.hasExplicitPunishmentIntent, false)
+  assert.equal(ch1Deferral.suppressDisciplineGuidance, true)
+
+  // Chapter 2 forgets first-chapter-only deferral when no chapter-2 negation is given
+  const ch2 = analyzeDisciplineContext({
+    creationMode: 'tag',
+    tagIds: ['modern_corp', 'naked'],
+    notes: '先铺垫日常，首章暂不惩罚',
+    sequence: 2,
+  })
+  assert.equal(ch2.negatesPunishment, false)
+  assert.equal(ch2.suppressDisciplineGuidance, false)
+
+  // Advanced mode: enables SP guidance only when SP intent exists and is not negated
+  const advPlain = analyzeDisciplineContext({ creationMode: 'advanced', authorInstruction: '写一对老友修灯塔的日常。' })
+  assert.equal(advPlain.suppressDisciplineGuidance, true)
+  const advSp = analyzeDisciplineContext({ creationMode: 'advanced', authorInstruction: '成年契约合意前提下的纯训诫长篇，重点写光屁股挨打与心理压迫。' })
+  assert.equal(advSp.hasExplicitPunishmentIntent, true)
+  assert.equal(advSp.suppressDisciplineGuidance, false)
+})
+
+test('P1: empty continuation keeps chapter goal active, anchors checklist at tail, and localized advanced en/zh-TW stay clean', () => {
+  for (const locale of ['zh', 'zh-TW', 'en', 'ja']) {
+    const provider = getPromptProvider(locale)
+    const emptyBoxCont = provider.buildContinuationPrompt({
+      premise: '背景',
+      longTermOutline: '',
+      loreText: '',
+      priorText: '',
+      existingProse: '上一段已完成。',
+      originalChapterGoal: '完成林晚的检讨并不要写第三方闯入',
+      continuationInstruction: '',
+      variantInstruction: '',
+      sequence: 2,
+      lengthRange: '500-800',
+    })
+    assert.doesNotMatch(emptyBoxCont, /仅作背景参考|僅作背景參考|for background reference only|背景参考としてのみ/)
+    assert.ok(emptyBoxCont.includes('完成林晚的检讨并不要写第三方闯入'))
+    const lastIdx = emptyBoxCont.lastIndexOf('完成林晚的检讨并不要写第三方闯入')
+    const proseIdx = emptyBoxCont.indexOf('上一段已完成。')
+    assert.ok(lastIdx > proseIdx, `Goal checklist should appear after prose for ${locale}`)
+  }
+
+  const advEmptyCont = buildAdvancedWritingPrompt({
+    locale: 'en',
+    authorInstruction: 'Maintain quiet tension.',
+    continuity: '',
+    existingProse: 'She waited by the window.',
+    chapterInstruction: 'Wait for the letter without speaking aloud.',
+    continuationInstruction: '',
+    task: 'Continue seamlessly.',
+  })
+  assert.ok(advEmptyCont.includes('[Active Chapter Goal to Continue Fulfilling'))
+  assert.ok(advEmptyCont.includes('[Final Checklist Before Writing]'))
+  assert.ok(advEmptyCont.lastIndexOf('Wait for the letter without speaking aloud.') > advEmptyCont.indexOf('She waited by the window.'))
+  assert.doesNotMatch(advEmptyCont, /【本次续写/)
+})
+
+test('P1: natural plot redirects expand plan change detection, stale unfinishedContinuation clears on new instruction, and stage respects notes + Stage 2->3 resume', async () => {
+  assert.equal(requestsChapterPlanChange('突然有人推门闯入打断了问话'), true)
+  assert.equal(requestsChapterPlanChange('这章先跳过惩罚，直接温和安抚'), true)
+  assert.equal(requestsChapterPlanChange('临时取消惩罚，改成在客厅聊日常'), true)
+  assert.equal(requestsChapterPlanChange('提前结束本章'), true)
+  assert.equal(requestsChapterPlanChange('换到阳台上说话，不回卧室了'), true)
+  assert.equal(requestsChapterPlanChange('保持冷静克制的文风，注意心理描写'), false)
+
+  assert.equal(isChapterScopeStageRedirect('本段转向：改为核对潮汐表。'), false)
+  assert.equal(isChapterScopeStageRedirect('改为温和谈判，取消体罚'), true)
+
+  // Stale unfinishedContinuation must NOT leak when user supplies a fresh supplementalInstruction in /api/generate
+  const genCaptured = []
+  const staleReqId = '00000000-0000-4000-8000-000000000091'
+  const genState = defaultSerialState('第三人称', '林晚')
+  genState.lastReviewedChapter = 1
+  genState.chapterPlans = [{ chapter: 2, objective: '原定惩罚', beats: ['进书房', '挨打'], requiredPayoffs: [] }]
+  const genRoute = loadTS('src/app/api/generate/route.ts', {
+    '@/utils/supabase/server': {
+      createClient: async () => ({
+        auth: { getUser: async () => ({ data: { user: { id: 'owner' } }, error: null }) },
+        from: table => table === 'stories'
+          ? { select: () => ({ eq: () => ({ eq: () => ({ single: async () => ({ data: { id: storyId, premise: '背景', long_term_outline: '', review_preferences: '', settings: { serialState: genState, language: 'zh', creationMode: 'tag', tagIds: ['modern_corp'] }, last_memory_sequence: 1 }, error: null }) }) }) }) }
+          : table === 'story_segments'
+            ? { select: () => ({ eq: () => ({ order: () => ({ limit: async () => ({ data: [{ sequence: 1 }], error: null }) }) }) }) }
+            : { select: () => ({ eq: async () => ({ data: [], error: null }) }) },
+        rpc: async () => ({ data: [{ request_status: 'reserved' }], error: null }),
+      }),
+    },
+    '@/lib/supabase-admin': {
+      getSupabaseAdmin: () => ({
+        rpc: async () => ({ data: 'claimed', error: null }),
+        from: table => table === 'generation_prompt_snapshots'
+          ? { select: () => ({ eq: () => ({ eq: () => ({ eq: () => ({ in: async () => ({ data: [
+              { request_id: staleReqId, mode: 'continuation', author_instruction: '原目标', chapter_instruction: '原目标', supplemental_instruction: '作废的旧暂停指令：回书房取戒尺', is_default: false, history_incomplete: false, scope_start: 0 },
+            ], error: null }) }) }) }) }) }
+          : { select: () => ({ eq: async () => ({ data: [], error: null }) }) },
+      }),
+    },
+    '@/lib/prompts': loadTS('src/lib/prompts/index.ts'),
+    '@/lib/chapter-planning': {
+      checkChapterPlanLimit: async () => ({ ok: true }),
+      ensureChapterPlan: async () => ({ ok: true, state: genState }),
+    },
+    '@/lib/ai-provider': { getAiModel: async () => ({ model: {}, provider: 'test', modelName: 'test-model' }) },
+    '@/lib/record-generation-prompt': { recordGenerationPrompt: async () => true, finalizeGenerationPromptScope: async () => true },
+    ai: {
+      ...require('ai'),
+      streamText: input => {
+        genCaptured.push(input)
+        return { fullStream: (async function* () { yield { type: 'finish', finishReason: 'stop', totalUsage: {} } })() }
+      },
+    },
+  })
+  const staleRes = await genRoute.POST(new Request('http://localhost/api/generate', {
+    method: 'POST',
+    body: JSON.stringify({
+      requestId: req3,
+      storyId,
+      draftId,
+      instruction: '全新转向：直接去客厅喝茶和解，跳过一切责罚',
+      supplementalInstruction: '全新转向：直接去客厅喝茶和解，跳过一切责罚',
+      promptRequestIds: [staleReqId],
+      instructionState: { unfinishedContinuation: staleReqId, ranges: { [staleReqId]: { start: 0, end: 15 } } },
+      length: 'standard',
+      sequence: 2,
+      continuation: '她推开房门站在客厅门口。',
+    }),
+  }))
+  assert.equal(staleRes.status, 200)
+  await staleRes.text()
+  assert.ok(!genCaptured[0].prompt.includes('作废的旧暂停指令'))
+  assert.ok(genCaptured[0].prompt.includes('原章节奏计划（弱参考——作者已给出明确指令；已被最新续写指示覆盖'))
+  assert.ok(!genCaptured[0].system.includes('SP / 训诫题材专项技法指引'))
+
+  // Stage route: tag mode + notes deferral + Stage 2->3 resume with throughEnd redirect
+  const stageCaptured = []
+  const sState = defaultSerialState('第三人称', '林晚')
+  const stageRoute = loadTS('src/app/api/generate/stage/route.ts', {
+    '@/lib/prompts': loadTS('src/lib/prompts/index.ts'),
+    '@/lib/chapter-planning': {
+      checkChapterPlanLimit: async () => ({ ok: true }),
+      ensureChapterPlan: async () => ({ ok: true, state: sState }),
+    },
+    '@/utils/supabase/server': {
+      createClient: async () => ({
+        auth: { getUser: async () => ({ data: { user: { id: 'owner' } }, error: null }) },
+        from: table => table === 'stories'
+          ? { select: () => ({ eq: () => ({ eq: () => ({ single: async () => ({ data: {
+              id: storyId,
+              premise: '【纯训诫声明】虚构成年人纯训诫。\n【用户补充说明】\n先铺垫日常，首章暂不惩罚',
+              review_preferences: '',
+              settings: {
+                creationMode: 'tag',
+                tagIds: ['modern_corp', 'naked'],
+                notes: '先铺垫日常，首章暂不惩罚',
+                serialState: sState,
+                language: 'zh',
+                storyLength: 'long',
+              },
+              last_memory_sequence: 0,
+            }, error: null }) }) }) }) }
+          : table === 'story_segments'
+            ? { select: () => ({ eq: () => ({ eq: () => ({ maybeSingle: async () => ({ data: null, error: null }) }) }) }) }
+            : table === 'generation_prompt_snapshots'
+              ? { select: () => ({ eq: () => ({ eq: () => ({ eq: () => ({ in: async () => ({ data: [
+                  { request_id: req1, mode: 'stage', author_instruction: '开篇见面', chapter_instruction: '开篇见面', supplemental_instruction: '', is_default: false, history_incomplete: false, scope_start: 0 },
+                  { request_id: req2, mode: 'stage_continuation', supplemental_instruction: '改为温和谈判，取消体罚', history_incomplete: false, scope_start: 8 },
+                ], error: null }) }) }) }) }) }
+              : { select: () => ({ eq: async () => ({ data: [], error: null }) }) },
+        rpc: async () => ({ data: [{ request_status: 'reserved' }], error: null }),
+      }),
+    },
+    '@/lib/supabase-admin': {
+      getSupabaseAdmin: () => ({
+        rpc: async () => ({ data: 'claimed', error: null }),
+        from: () => ({ select: () => ({ eq: async () => ({ data: [], error: null }) }) }),
+      }),
+    },
+    '@/lib/ai-provider': { getAiModel: async () => ({ model: {}, provider: 'test', modelName: 'test-model' }) },
+    '@/lib/record-generation-prompt': { recordGenerationPrompt: async () => true, finalizeGenerationPromptScope: async () => true },
+    ai: {
+      ...require('ai'),
+      streamText: input => {
+        stageCaptured.push(input)
+        return { fullStream: (async function* () { yield { type: 'text-delta', text: '平静谈判收尾。' }; yield { type: 'finish', finishReason: 'stop', totalUsage: {} } })() }
+      },
+    },
+  })
+  const st3 = await stageRoute.POST(new Request('http://localhost/api/generate/stage', {
+    method: 'POST',
+    body: JSON.stringify({
+      requestId: req3,
+      storyId,
+      draftId,
+      stage: 3,
+      context: '第一阶段正文。第二阶段温和谈判前半。',
+      instruction: '开篇见面',
+      promptRequestIds: [req1, req2],
+      instructionState: {
+        continuationThroughEnd: [req2],
+        ranges: { [req2]: { start: 8, end: 18 } },
+      },
+    }),
+  }))
+  assert.equal(st3.status, 200)
+  await st3.text()
+  assert.ok(!stageCaptured[0].system.includes('SP / 训诫题材专项技法指引'))
+  assert.ok(stageCaptured[0].prompt.includes('改为温和谈判，取消体罚'))
+  assert.ok(!stageCaptured[0].prompt.includes('强迫其在本阶段褪去下身衣物并露臀待罚'))
+  assert.ok(stageCaptured[0].prompt.includes('【阶段三核心要求：承接非惩罚方向并完成本章收束】'))
+  assert.ok(stageCaptured[0].prompt.includes('绝不退回硬编码的爆发或体罚模板'))
+})
+
+test('Review fixes: non-SP 打* phrases, quick non-discipline styles, ja bracket headers, and normal Stage 1 opening do not mis-fire', async () => {
+  // 1. Everyday phrases containing 打断/打开/打扰/打招呼 must NOT trigger punishment negation
+  const nonNeg = analyzeDisciplineContext({
+    creationMode: 'tag',
+    tagIds: ['modern_corp'],
+    latestDirection: '立刻脱裤子光屁股挨打，不要打开窗户，也别打断他的话。',
+  })
+  assert.equal(nonNeg.negatesPunishment, false)
+  assert.equal(nonNeg.hasExplicitPunishmentIntent, true)
+  assert.equal(nonNeg.suppressDisciplineGuidance, false)
+
+  const actualNeg = analyzeDisciplineContext({
+    creationMode: 'tag',
+    latestDirection: '今晚先别打了，明天再算总账。',
+  })
+  assert.equal(actualNeg.negatesPunishment, true)
+
+  // 2. Quick non-discipline style (dialogue/mystery/healing) suppresses SP guidance despite pairing template text
+  const quickDialogue = buildQuickStory('F/F', 'dialogue', [], 'zh')
+  assert.ok(quickDialogue)
+  const quickRes = analyzeDisciplineContext({
+    creationMode: 'quick',
+    styleId: 'dialogue',
+    elementIds: [],
+    background: quickDialogue.background,
+    chapterGoal: '两人在咖啡馆平静沟通。',
+  })
+  assert.equal(quickRes.suppressDisciplineGuidance, true)
+
+  // 3. Japanese advanced prompt does not double-wrap pre-headed 【...】 outline / active directions
+  const jaAdv = buildAdvancedWritingPrompt({
+    locale: 'ja',
+    authorInstruction: '静かな海辺の物語。',
+    continuity: '',
+    outline: '【既存の構成・章ごとの要約】\n第1章：修繕。',
+    activeDirections: '【有効な執筆指示】\n- 【書き継ぎ指示】灯台の明かりを保つこと。',
+    continuationInstruction: '決して罰則を入れない。',
+    task: '自然に続けること。',
+  })
+  assert.equal(jaAdv.includes('[直近のアウトライン]'), false)
+  assert.equal(jaAdv.includes('[現在も有効な章全体の制約]'), false)
+  assert.match(jaAdv, /【執筆前に必ず実行・確認すべき指示チェックリスト】/)
+  assert.deepEqual(extractHardConstraintsAndExclusions(['【書き継ぎ指示】決して罰則を入れない。']), ['決して罰則を入れない'])
+
+  // 4. Single-beat adverb 突然 alone does not trigger chapter plan change, while 余下阶段 triggers Stage 2+ redirect
+  assert.equal(requestsChapterPlanChange('突然窗外一声雷响，她手抖了一下，继续挨打。'), false)
+  assert.equal(isChapterScopeStageRedirect('余下阶段都写两人散步聊天'), true)
+
+  // 5. Stage 1 & 3 with chapterGoal + preset opening (no continuation override) keep normal non-override routing
+  const stageCaptured = []
+  const stState = defaultSerialState('第三人称', '林晚')
+  stState.chapterPlans = [{ chapter: 1, objective: '对峙与落责', beats: ['对峙', '惩戒'], requiredPayoffs: [] }]
+  const stageRoute = loadTS('src/app/api/generate/stage/route.ts', {
+    '@/lib/prompts': loadTS('src/lib/prompts/index.ts'),
+    '@/lib/chapter-planning': {
+      checkChapterPlanLimit: async () => ({ ok: true }),
+      ensureChapterPlan: async () => ({ ok: true, state: stState }),
+    },
+    '@/utils/supabase/server': {
+      createClient: async () => ({
+        auth: { getUser: async () => ({ data: { user: { id: 'owner' } }, error: null }) },
+        from: table => table === 'stories'
+          ? { select: () => ({ eq: () => ({ eq: () => ({ single: async () => ({ data: {
+              id: storyId,
+              premise: '【纯训诫声明】成年合意。\n[开场要求]\n深夜书房开篇。',
+              review_preferences: '',
+              settings: { creationMode: 'tag', tagIds: ['modern_corp'], opening: '深夜书房开篇。', serialState: stState, language: 'zh', storyLength: 'long' },
+              last_memory_sequence: 0,
+            }, error: null }) }) }) }) }
+          : table === 'story_segments'
+            ? { select: () => ({ eq: () => ({ eq: () => ({ maybeSingle: async () => ({ data: null, error: null }) }) }) }) }
+            : { select: () => ({ eq: async () => ({ data: [], error: null }) }) },
+        rpc: async () => ({ data: [{ request_status: 'reserved' }], error: null }),
+      }),
+    },
+    '@/lib/supabase-admin': { getSupabaseAdmin: () => ({ rpc: async () => ({ data: 'claimed', error: null }) }) },
+    '@/lib/ai-provider': { getAiModel: async () => ({ model: {}, provider: 'test', modelName: 'test-model' }) },
+    '@/lib/record-generation-prompt': { recordGenerationPrompt: async () => true, finalizeGenerationPromptScope: async () => true },
+    ai: {
+      ...require('ai'),
+      streamText: input => {
+        stageCaptured.push(input)
+        return { fullStream: (async function* () { yield { type: 'text-delta', text: '正文。' }; yield { type: 'finish', finishReason: 'stop', totalUsage: {} } })() }
+      },
+    },
+  })
+  const st1 = await stageRoute.POST(new Request('http://localhost/api/generate/stage', {
+    method: 'POST',
+    body: JSON.stringify({ requestId: req1, storyId, draftId, stage: 1, context: '', instruction: '按计划写出书房惩罚过程' }),
+  }))
+  assert.equal(st1.status, 200)
+  await st1.text()
+  assert.doesNotMatch(stageCaptured[0].system, /在同章续写中，作者最新的续写指令高于/)
+  assert.ok(stageCaptured[0].prompt.includes('深夜书房开篇。'))
+
+  const st3Normal = await stageRoute.POST(new Request('http://localhost/api/generate/stage', {
+    method: 'POST',
+    body: JSON.stringify({ requestId: req2, storyId, draftId, stage: 3, context: '第一阶段。\n\n第二阶段。', instruction: '按计划写出书房惩罚过程' }),
+  }))
+  assert.equal(st3Normal.status, 200)
+  await st3Normal.text()
+  assert.ok(stageCaptured[1].prompt.includes('【阶段三核心要求：首章收束与伏笔/爆发】'))
 })

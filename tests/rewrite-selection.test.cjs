@@ -56,14 +56,20 @@ test('custom revision forwards the requested change and preservation constraints
   assert.match(calls[0].prompt, /调整动机，保留最后一句/)
 })
 
-test('advanced selection rewrite uses the author brief and a custom instruction', async () => {
+test('advanced selection rewrite supports all modes, editorial vernacular baseline, and author brief', async () => {
   const { route, calls } = setup(true, true, {
-    premise: '写一部关于灯塔修复的小说。', settings: { creationMode: 'advanced' },
+    premise: '写一部关于灯塔修复的纯训诫成年小说。', settings: { creationMode: 'advanced' },
   })
-  assert.equal((await route.POST(request('pressure'))).status, 400)
-  assert.equal(calls.length, 0)
+  for (const mode of ['pressure', 'sensory', 'show']) {
+    const res = await route.POST(request(mode))
+    assert.equal(res.status, 200)
+  }
   assert.equal((await route.POST(request('custom', '调整叙述节奏'))).status, 200)
-  assert.match(calls[0].prompt, /写一部关于灯塔修复的小说/)
-  assert.match(calls[0].prompt, /调整叙述节奏/)
-  assert.doesNotMatch(calls[0].system, /严格保持成年人/)
+  assert.equal(calls.length, 4)
+  assert.match(calls[0].prompt, /写一部关于灯塔修复/)
+  assert.match(calls[0].prompt, /加重心理压迫感/)
+  assert.match(calls[1].prompt, /保持直白不改委婉/)
+  assert.match(calls[3].prompt, /调整叙述节奏/)
+  assert.match(calls[0].system, /成年人虚构.*严格尊重作者创作要求中的题材、文风与边界设定/)
+  assert.match(calls[0].system, /绝不将已有直白描写篡改为/)
 })

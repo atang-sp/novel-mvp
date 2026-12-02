@@ -1,9 +1,12 @@
 import { PromptProvider } from './types'
 import { formatLoreEntityState } from '../lore-activation'
 import { sameChapterContinuationTask } from '../chapter-boundary'
-
-const DEFAULT_GENRE_PREFERENCE_JA = `[デフォルトジャンル参考（作者の設定・タグ・作品方針・本章の指示によって明確に上書き可能）]
-作者が他のジャンルを指定していない場合は、現実的で抑制の効いた成人同士の合意に基づく規律指導・厳格な指導関係を基調としても構いません。公私の境界、筋の通った因果関係、抑制された威厳と細部に滲む気遣いを重視してください。ただし毎章必ず体罰や定型展開を入れる必要はなく、作者の設定・タグ・作品方針・本章の指示が別ジャンルや日常・サスペンス・非処罰展開を示す場合は、無条件に作者の指示を最優先してください。`
+import {
+  buildFinalChecklist,
+  getDisciplineCraftGuidance,
+  getGlobalWritingBaseline,
+  getVariantDirective,
+} from './shared'
 
 function hasMeaningfulText(value: string | undefined, emptyMarkers: string[]): value is string {
   const trimmed = value?.trim()
@@ -12,23 +15,13 @@ function hasMeaningfulText(value: string | undefined, emptyMarkers: string[]): v
 
 export const jaPromptProvider: PromptProvider = {
   getSystemPrompt(options) {
-    const base = `あなたはハイレベルな小説執筆アシスタントです。没入感が高く、感情を抑えた、現実味と心理的緊張感のあるフィクションの執筆を専門としています。以下の全体原則を厳格に遵守してください：
-
-1. 【成人の合意と非性的な基本原則】：登場人物は全員明確な成人です。お仕置き・指導要素を扱う場合も純粋に非性的とし、性行為・性的暗示・安っぽいロマンス・モノ扱い・下品で底なしの悪質な虐待は一切禁止します。
-2. 【物理的・因果的リアリズム】：動作、姿勢、空間配置、時間経過は現実の物理と解剖学的常識に従うこと。既出の人物設定・場所・所持品・心身の状態を一貫して引き継ぎ、状態が変化する際は必ず経緯を描写してください。
-3. 【抑制された文体と反復禁止】：短く的確な文、余白、抑制された緊張感、層のある心理描写を重視し、冗長な水増しや陳腐な表現を避けます。既出の描写・セリフ・単調な展開ループの繰り返しは厳禁とし、毎章実質的な進展を作ってください。
-4. 【必要に応じた直接的で率直な描写】：物語の設定・タグ・作者の指示が肌の露出や身体的な罰を要求する場合に限り、迂遠な表現（「臀部」など）で曖昧にぼかしたり「服の上から」「手を叩く」などに勝手に改変せず、直接的な口語で心理的羞恥や感覚、個別の状況に即したやり取りを丁寧に描写してください（機械的な「回数を数える」「規則の復唱」テンプレートは禁止）。作者の指示や展開がそれを求めていない場合は、決して無理に脱衣や体罰を挿入しないでください。
-5. 【出力要件】：章の本文のみを直接出力してください。あらすじ、章タイトルや章番号、自己紹介、まとめ、システムプロンプトは出力しないでください。`
-
+    const base = getGlobalWritingBaseline('ja', { mode: 'standard' })
     if (options?.suppressDefaultTrope) return base
-    return `${base}\n\n${DEFAULT_GENRE_PREFERENCE_JA}`
+    return `${base}\n\n${getDisciplineCraftGuidance('ja')}`
   },
 
   getVariantInstruction(variant) {
-    if (variant === 'psychology') return '人物の心理、感情の変化、関係性の緊張感に重点を置いてください。'
-    if (variant === 'action') return '具体的な動作、感覚、情景の構成に重点を置いてください。'
-    if (variant === 'plot') return 'プロットの進行、展開、情報量のある会話に重点を置いてください。'
-    return ''
+    return getVariantDirective(variant, 'ja')
   },
 
   formatLoreCard(name, category, content, state, aliases) {
@@ -102,6 +95,7 @@ export const jaPromptProvider: PromptProvider = {
     premise,
     longTermOutline,
     chapterPlanText,
+    planOverriddenByLatest,
     loreText,
     priorText,
     reviewPreferences,
@@ -114,15 +108,23 @@ export const jaPromptProvider: PromptProvider = {
     lengthRange,
     continuationTask,
   }) {
+    const latest = continuationInstruction?.trim()
+    const goal = originalChapterGoal?.trim()
+    const planLabel = planOverriddenByLatest
+      ? '本章の当初計画（最新の続筆指示により上書き済み——背景参考のみ；矛盾する場合は最新の続筆指示を優先）：'
+      : '本章計画（背景参考のみ）：'
+
     const coreArchive = [
       premise || 'なし',
       hasMeaningfulText(longTermOutline, ['なし', '无', '無', 'None']) ? `長期アウトライン：\n${longTermOutline.trim()}` : '',
-      chapterPlanText?.trim() ? `本章計画（背景参考のみ）：\n${chapterPlanText.trim()}` : '',
+      chapterPlanText?.trim() ? `${planLabel}\n${chapterPlanText.trim()}` : '',
     ].filter(Boolean).join('\n\n')
 
-    const latestDirective = continuationInstruction?.trim()
-      ? `${continuationInstruction.trim()}\n今回の指示に沿って進め、確定事項、適用中の制約と除外事項を守ってください。`
-      : '現在のブレークポイントの末尾から自然に書き継ぎ、既出の本文を繰り返さずに物語を進めてください。'
+    const latestDirective = latest
+      ? `${latest}\n今回の指示に沿って進め、確定事項、適用中の制約と除外事項を守ってください。`
+      : goal
+        ? `本章の推進目標を継続して達成してください（現在のブレークポイントから自然に書き継ぎ、既出部分を繰り返さず、確定事項と有効な制約を守ること）：\n${goal}`
+        : '現在のブレークポイントの末尾から自然に書き継ぎ、既出の本文を繰り返さずに物語を進めてください。'
 
     const outputTask = continuationTask?.trim() || sameChapterContinuationTask(sequence, 'ja')
     const constraints = [
@@ -131,6 +133,20 @@ export const jaPromptProvider: PromptProvider = {
       outputTask,
     ].filter(Boolean).join('\n')
 
+    const goalSection = goal
+      ? latest
+        ? `[本章の当初目標（背景参考のみ；矛盾する場合は最新の続筆指示を優先）]\n${goal}`
+        : `[現在も継続して達成すべき本章の推進目標（既出部分を繰り返さないこと；矛盾する場合は最新の続筆指示を優先）]\n${goal}`
+      : ''
+
+    const finalChecklist = buildFinalChecklist('ja', {
+      latestDirective: latest,
+      chapterGoal: goal,
+      activeDirections,
+      variantInstruction,
+      isContinuation: true,
+    })
+
     const sections = [
       `【今回の続筆で厳守すべき核心指示——最優先事項】\n${latestDirective}`,
       `[世界観とコア資料]\n${coreArchive}`,
@@ -138,9 +154,10 @@ export const jaPromptProvider: PromptProvider = {
       priorText.trim() && `[物語の進行と確定事項]\n${priorText.trim()}`,
       reviewPreferences?.trim() ? `[作品の執筆・品質方針]\n${reviewPreferences.trim()}` : '',
       `[本章の既出本文（続筆のベース）]\n${existingProse}\n\n末尾のブレークポイントから自然に書き継ぎ、既出の文章を絶対に繰り返さないでください。`,
-      originalChapterGoal?.trim() ? `[本章の当初目標（背景参考のみ；矛盾する場合は最新の続筆指示を優先）]\n${originalChapterGoal.trim()}` : '',
+      goalSection,
       activeDirections?.trim() ? `[現在も有効な章全体の制約]\n${activeDirections.trim()}` : '',
       `[今回の続筆文字数と出力制約]\n${constraints}`,
+      finalChecklist,
     ].filter(Boolean)
 
     return sections.join('\n\n')
@@ -161,13 +178,33 @@ export const jaPromptProvider: PromptProvider = {
     supplementalInstruction,
     lengthRange,
     hasExplicitPunishmentIntent,
+    negatesPunishment,
+    hasChapterOverride,
     chapterPlanText,
   }) {
     let stageInstruction = ''
     const isShort = storyLength === 'short'
-    const allowImmediateDiscipline = Boolean(hasExplicitPunishmentIntent)
+    const allowImmediateDiscipline = Boolean(hasExplicitPunishmentIntent) && !negatesPunishment
+    const nonPunishment = Boolean(negatesPunishment)
+    const redirected = nonPunishment || (hasChapterOverride !== undefined
+      ? hasChapterOverride
+      : Boolean(supplementalInstruction?.trim() || activeDirections?.trim()))
 
-    if (isShort) {
+    if (nonPunishment) {
+      if (stage === 1) {
+        stageInstruction = `【第1段階の核心要求：場面の導入と関係性の構築】
+- 目標：作者の設定・備考・章の指示に従い、場面と人物同士のやり取り、日常や対話の流れを丁寧に描いてください。無理に体罰や脱衣を仕込むことは厳禁です。
+- 【収束要求】：指定文字数内で本段階を自然に収束させ、完結した段落で終えてください。対話や動作の途中で途切れることは絶対に許されません。`
+      } else if (stage === 2) {
+        stageInstruction = `【第2段階の核心要求：対話と状況の進展】
+- 目標：作者の要望に沿って対話・調査・関係調整や穏やかな移行を進め、状況を実質的に動かしてください。本段階では罰や露出が除外されているため、決して挿入しないでください。
+- 【収束要求】：指定文字数内で本段階を自然に収束させ、完結した段落で終えてください。対話や動作の途中で途切れることは絶対に許されません。`
+      } else {
+        stageInstruction = `【第3段階の核心要求：非処罰方針を引き継いだ収束】
+- 目標：作者の設定・備考・有効な制約（罰の先送りや中止を含む）を厳守し、日常の交流・気遣い・修復や余韻で第1章を締めくくってください。固定の体罰クライマックス・テンプレートには絶対に戻さないでください。
+- 【収束要求】：指定文字数内で本段階を自然に収束させ、完結した段落で終えてください。対話や動作の途中で途切れることは絶対に許されません。`
+      }
+    } else if (isShort) {
       if (stage === 1) {
         stageInstruction = `【第1段階の核心要求：伏線と緊張感の構築】
 - 目標：日常の導入を簡潔にし、素早く中心的な対立に入ります。権威や隠れた緊張・後ろめたさ・サスペンスを丁寧に描写してください。
@@ -178,9 +215,13 @@ export const jaPromptProvider: PromptProvider = {
 - 目標：対立を正面から衝突させ、事実の露見・抗弁・心理的駆け引きを通じて圧迫感と緊張を高めます。
 - ペース参考：${allowImmediateDiscipline ? '文脈と作者の要望に沿って自然に対峙や処罰の展開を進めてください。' : '通常は言葉と心理の攻防・圧迫感を重視しますが、作者の指示が実質的な行動を求める場合はそちらを優先してください。'}
 - 【収束要求】：指定文字数内で本段階を自然に収束させ、完結した段落で終えてください。対話や動作の途中で途切れることは絶対に許されません。`
+      } else if (redirected) {
+        stageInstruction = `【第3段階の核心要求：最新の方向転換を引き継いだ収束】
+- 目標：作者の最新の補足・方向転換指示および有効な章全体の制約を最優先とし、前文の流れを受け継いで自然に本章を収束させてください。上書きされた旧来の爆発テンプレートへ戻すことは厳禁です。現在の展開がお仕置きや肌の露出を含む場合は「ズボンを脱ぐ」「素肌のお尻」「お尻を叩かれる」などの直截な口語で省略せず丁寧に描き（婉曲表現や機械的な「回数カウント／規則復唱」テンプレートは禁止）、非処罰・和解の方向へ転換された場合は最新指示に従って収束させてください。
+- 【収束要求】：指定文字数内で本段階を自然に収束させ、完結した段落で終えてください。動作や対話の途中で途切れることは絶対に許されません。`
       } else {
         stageInstruction = `【第3段階の核心要求：クライマックスと収束】
-- 目標：前2段階で蓄積した緊張を解放し、本章の中心的な葛藤を着地・収束させます。物語のテーマや作者の指示がお仕置きや肌の露出を含む場合は、婉曲表現を避け直白な口語で物理・生理描写と状況に応じたやり取りを丁寧に描き（機械的な「回数を数える／規則復唱」テンプレートは禁止）、非処罰の解決を求める場合は作者の指示に従って収束させてください。
+- 目標：前2段階で蓄積した緊張を解放し、本章の中心的な葛藤を着地・収束させます。物語のテーマや作者の指示がお仕置きや肌の露出を含む場合は、婉曲表現を避け直接的な口語（「ズボンを脱ぐ」「素肌のお尻を出す」「お尻を叩かれる」など）で物理・生理描写と状況に応じたやり取りを丁寧に描き（省略や機械的な「回数を数える／規則復唱」テンプレートは禁止）、非処罰の解決を求める場合は作者の指示に従って収束させてください。
 - 【収束要求】：指定文字数内で本段階を自然に収束させ、完結した段落で終えてください。罰の動作や対話の途中で途切れることは絶対に許されません。`
       }
     } else {
@@ -198,19 +239,30 @@ export const jaPromptProvider: PromptProvider = {
 - 目標：主要人物同士のやり取り・規律の摩擦・探り合いを描き、状況を実質的に進展させます。
 - ペース参考：${longChapterGuidance}
 - 【収束要求】：指定文字数内で本段階を自然に収束させ、完結した段落で終えてください。対話や動作の途中で途切れることは絶対に許されません。`
+      } else if (redirected) {
+        stageInstruction = `【第3段階の核心要求：最新の方向転換を引き継いだ第1章の収束】
+- 目標：作者の最新の続筆・転換指示と有効な制約を引き継ぎ、第1章を自然に収束させます。非処罰や別展開へ切り替えられた場合は固定の爆発・体罰テンプレートに戻さないでください。お仕置きや露出を描く場合は直截な口語表現（「ズボンを脱ぐ」「素肌のお尻」等）で省略せず描写してください。
+- 【収束要求】：指定文字数内で本段階を自然に収束させ、完結した段落で終えてください。対話やシーンの途中で途切れることは絶対に許されません。`
       } else {
         stageInstruction = `【第3段階の核心要求：第1章の収束と伏線／山場】
-- 目標：第1章としての確かな進展または山場を描き、重要な規律やサスペンスを残して力強く締めくくります。
+- 目標：第1章としての確かな進展または山場を描き、重要な規律やサスペンスを残して力強く締めくくります。お仕置きや露出を描く場合は直截な口語表現（「ズボンを脱ぐ」「素肌のお尻」「お尻を叩かれる」等）で省略やテンプレートを避けて描写してください。
 - ペース参考：${longChapterGuidance}
 - 【収束要求】：指定文字数内で本段階を自然に収束させ、完結した段落で終えてください。対話やシーンの途中で途切れることは絶対に許されません。`
       }
     }
 
+    const finalChecklist = buildFinalChecklist('ja', {
+      latestDirective: supplementalInstruction,
+      chapterGoal: instruction,
+      activeDirections,
+      isContinuation: Boolean(context?.trim() || partialBlock?.trim()),
+    })
+
     const sections = [
       supplementalInstruction?.trim()
         ? `【今回の続筆／本段階で厳守すべき核心指示——最優先事項】\n${supplementalInstruction.trim()}\n上記の指示は前段階の設定やデフォルトのペース参考より優先されます。矛盾する場合は無条件で本指示に従ってください。`
         : '',
-      `[著者の特定要求]\n${instruction}`,
+      instruction?.trim() ? `[著者の特定要求]\n${instruction.trim()}` : '',
       loreText ? `[全巻の世界観と状態記憶ライブラリ]\n${loreText}` : '',
       outline,
       chapterPlanText?.trim() ? `[本章の専用計画]\n${chapterPlanText.trim()}` : '',
@@ -222,6 +274,7 @@ export const jaPromptProvider: PromptProvider = {
       lengthRange ? `この段階で追加する本文の目安（著者の指定を優先）：${lengthRange}字。` : '',
       partialBlock?.trim(),
       activeDirections,
+      finalChecklist,
       '[全巻の世界観と状態記憶ライブラリ]で指定された視点、キャラクターの身分、この章独自の目標を厳格に遵守してください。章タイトルや章番号を出力せず本文のみを出力してください。',
     ].filter(Boolean)
 

@@ -1,8 +1,9 @@
 export type Locale = 'zh' | 'en' | 'zh-TW' | 'ja';
+export type PromptVariant = 'psychology' | 'action' | 'plot';
 
 export interface PromptProvider {
   getSystemPrompt(options?: { suppressDefaultTrope?: boolean }): string;
-  getVariantInstruction(variant?: 'psychology' | 'action' | 'plot'): string;
+  getVariantInstruction(variant?: PromptVariant): string;
   formatLoreCard(name: string, category: string, content: string, state: unknown, aliases?: string[] | null): string;
   buildGenerationPrompt(params: {
     premise: string;
@@ -25,6 +26,7 @@ export interface PromptProvider {
     premise: string;
     longTermOutline: string;
     chapterPlanText?: string;
+    planOverriddenByLatest?: boolean;
     loreText: string;
     priorText: string;
     reviewPreferences?: string;
@@ -54,6 +56,8 @@ export interface PromptProvider {
     supplementalInstruction?: string;
     lengthRange?: string;
     hasExplicitPunishmentIntent?: boolean;
+    negatesPunishment?: boolean;
+    hasChapterOverride?: boolean;
     chapterPlanText?: string;
   }): string;
 

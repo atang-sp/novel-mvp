@@ -41,7 +41,7 @@ import { applyDraftPatches, refineParagraphSpan, resolveRefinePatch, type DraftP
 import { paragraphReplacement, shouldApplyParagraphRevision, type ParagraphAssessment, type ParagraphReview } from '@/lib/paragraph-review'
 import { newCriticHistory, paragraphVersionsFor, parseCriticHistory, recordChapterReview, recordParagraphVersion, type CriticHistory } from '@/lib/critic-history'
 import { applyCloudSave, canFastForwardDraft, cloudAsDraft, reconcileStoredDraft, sameDraftContent, samePromptRequests, type DraftVersion } from '@/lib/draft-sync'
-import { finishContinuation, instructionStateSchema, recordContinuationOutput, relocateInstructionState, requestsChapterRemainder, sameInstructionState, stageProgress, type InstructionRange, type InstructionState } from '@/lib/chapter-instructions'
+import { finishContinuation, instructionStateSchema, isChapterScopeStageRedirect, recordContinuationOutput, relocateInstructionState, requestsChapterRemainder, sameInstructionState, stageProgress, type InstructionRange, type InstructionState } from '@/lib/chapter-instructions'
 import { legacyPromptInstruction, promptRequestIdsSchema, promptSnapshotUnavailable, type ChapterPromptHistory } from '@/lib/generation-prompt'
 import { notifyCredits, watchBatchCredits } from '@/lib/credits-client'
 import { useLocale, useTranslations } from 'next-intl'
@@ -1372,12 +1372,18 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
       id: crypto.randomUUID(), sequence: latestSequence + 1, prompt: basePrompt, content: '',
       prompt_request_ids: [], cloudRevision: 0, deviceId: deviceId.current || crypto.randomUUID(), localDirty: true,
     }
-    if (newChapterGoal && requestDraft.instruction_state?.chapterGoalCleared) {
-      requestDraft.instruction_state = { ...requestDraft.instruction_state, chapterGoalCleared: undefined }
-      requestDraft.localDirty = true
+    let nextInstructionState = requestDraft.instruction_state
+    if (supplementalInstruction && nextInstructionState?.unfinishedContinuation) {
+      nextInstructionState = finishContinuation(nextInstructionState)
+    }
+    if (newChapterGoal && nextInstructionState?.chapterGoalCleared) {
+      nextInstructionState = { ...nextInstructionState, chapterGoalCleared: undefined }
     }
     if (overrideGoal && continuing) {
-      requestDraft.instruction_state = { ...requestDraft.instruction_state, chapterGoalCleared: true, planRefreshPending: true }
+      nextInstructionState = { ...nextInstructionState, chapterGoalCleared: true, planRefreshPending: true }
+    }
+    if (nextInstructionState !== requestDraft.instruction_state) {
+      requestDraft.instruction_state = nextInstructionState
       requestDraft.localDirty = true
     }
     installDraft(requestDraft)
@@ -1478,14 +1484,17 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
     const resumedSupplement = isResumed && !replacingEmptyGoal ? initialInput : ''
     const startStage = marker?.number ?? 1
     const initialRequestCount = resume?.prompt_request_ids.length ?? 0
+    const baseResumeState = resumedSupplement && resume?.instruction_state?.unfinishedContinuation
+      ? finishContinuation(resume.instruction_state)
+      : resume?.instruction_state
     let workingDraft: Draft = resume ? {
       ...resume, prompt: replacingEmptyGoal ? initialInput : legacyPromptInstruction(resume.prompt) ?? '',
       instruction_state: {
-        ...resume.instruction_state, stage: marker,
+        ...baseResumeState, stage: marker,
         ...(replacingEmptyGoal ? { chapterGoalCleared: undefined }
           : overrideGoal ? { chapterGoalCleared: true, planRefreshPending: true } : {}),
       },
-      localDirty: resume.localDirty || overrideGoal || replacingEmptyGoal,
+      localDirty: resume.localDirty || overrideGoal || replacingEmptyGoal || Boolean(resumedSupplement && resume.instruction_state?.unfinishedContinuation),
     } : {
       id: crypto.randomUUID(), sequence: 1, prompt: initialInput, content: '', prompt_request_ids: [],
       instruction_state: { stage: { number: 1, offset: 0 } },
@@ -1563,7 +1572,7 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
               const nextContent = appendChapterProse(stageBase, accepted, workingDraft.sequence)
               const instructionState = recordContinuationOutput(stageInstructionState,
                 { start: nextContent.length - accepted.length, end: nextContent.length },
-                stageSupplement || nextWritingReferences.length ? { id: requestId, throughEnd: Boolean(stageSupplement) && (overrideGoal || (continueThroughEnd ?? requestsChapterRemainder(stageSupplement))) } : undefined)
+                stageSupplement || nextWritingReferences.length ? { id: requestId, throughEnd: Boolean(stageSupplement) && (overrideGoal || (continueThroughEnd ?? (startStage >= 2 ? isChapterScopeStageRedirect(stageSupplement) : requestsChapterRemainder(stageSupplement)))) } : undefined)
               workingDraft = {
                 ...workingDraft, content: nextContent,
                 instruction_state: instructionState, prompt_request_ids: requests, localDirty: true,
@@ -3216,7 +3225,7 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
             )}
           </div>
           {!selectedChapter && draft && !busy && <Button type="button" variant="outline" size="sm" className="mt-4" onClick={() => setEditingDraft(value => !value)}>{editingDraft ? t('finishEditing') : t('editDraft')}</Button>}
-          {!advanced && editSelection && !rewritePreview && !busy && <div role="toolbar" aria-label={t('selectionToolbar')}
+          {editSelection && !rewritePreview && !busy && <div role="toolbar" aria-label={t('selectionToolbar')}
             onMouseDown={event => event.preventDefault()}
             className="fixed z-40 flex max-w-[calc(100vw-16px)] items-center gap-1 rounded-xl border border-amber-200 bg-white p-1.5 shadow-xl"
             style={{ left: editSelection.x, top: editSelection.y, transform: 'translateX(-50%)' }}>
@@ -3545,7 +3554,7 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
               />
               {(writingContinuation || draftStage) && instruction.trim() && (
                 <label className="flex items-center gap-2 text-xs">
-                  <input type="checkbox" checked={continueThroughEnd ?? requestsChapterRemainder(instruction)} disabled={busy}
+                  <input type="checkbox" checked={continueThroughEnd ?? (draftStage && draftStage.number >= 2 ? isChapterScopeStageRedirect(instruction) : requestsChapterRemainder(instruction))} disabled={busy}
                     onChange={event => setContinueThroughEnd(event.target.checked)} />
                   {t('continuationThroughEnd')}
                 </label>
