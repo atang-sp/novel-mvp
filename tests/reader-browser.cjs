@@ -76,7 +76,7 @@ if (fs.existsSync(localLib)) {
       }
       export async function submitFeedback(){return {success:true}}
       export async function toggleStoryPublic(story,input){const isPublic=typeof input==='boolean'?input:input.isPublic;localStorage.setItem('public',String(isPublic));return {success:true,isPublic}}
-      export async function getChapterVersions(){return []}
+      export async function getChapterVersions(){return JSON.parse(localStorage.getItem('chapterVersions') || '[]')}
       export async function getStoryShareStatus(){const isPublic=localStorage.getItem('public')==='true';return {isPublic,reason:isPublic?'':'章节记忆更新或连续性复核尚未完成。'}}
     ` }));
   } }] });
@@ -142,7 +142,20 @@ if (fs.existsSync(localLib)) {
   };
   const server = http.createServer(async (req, res) => {
     if (req.url === '/bundle.js') { res.setHeader('Content-Type', 'text/javascript'); res.end(bundle.outputFiles[0].text); return; }
-    if (req.url === '/styles.css') { res.setHeader('Content-Type', 'text/css'); const css = path.join(root, '.next/static/css/app/layout.css'); res.end(fs.existsSync(css) ? fs.readFileSync(css) : ''); return; }
+    if (req.url === '/styles.css') {
+      res.setHeader('Content-Type', 'text/css');
+      const legacyCss = path.join(root, '.next/static/css/app/layout.css');
+      const cssDir = path.join(root, '.next/static/css');
+      if (fs.existsSync(legacyCss)) {
+        res.end(fs.readFileSync(legacyCss));
+      } else if (fs.existsSync(cssDir)) {
+        const files = fs.readdirSync(cssDir).filter(name => name.endsWith('.css')).sort();
+        res.end(files.map(name => fs.readFileSync(path.join(cssDir, name), 'utf8')).join('\n'));
+      } else {
+        res.end('');
+      }
+      return;
+    }
     if (req.url === '/api/gacha/start') {
       let body = ''; for await (const chunk of req) body += chunk;
       const { batchId, requests } = JSON.parse(body);
@@ -298,7 +311,7 @@ if (fs.existsSync(localLib)) {
       }
       return;
     }
-    res.setHeader('Content-Type', 'text/html'); res.end('<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/styles.css"><body class="bg-stone-50"><main class="max-w-3xl mx-auto px-4 py-8"><div id="root"></div></main><script src="/bundle.js"></script></body></html>');
+    res.setHeader('Content-Type', 'text/html'); res.end('<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/styles.css"><body class="bg-stone-50"><main class="max-w-6xl mx-auto px-3 sm:px-4 pt-4 relative"><div id="root"></div></main><script src="/bundle.js"></script></body></html>');
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   let browser;
@@ -472,6 +485,7 @@ if (fs.existsSync(localLib)) {
     await page.getByRole('button', { name: '分享', exact: true }).click();
     await page.getByText('章节记忆更新或连续性复核尚未完成。').waitFor();
     assert.equal(await page.getByText('专属分享链接').count(), 0);
+    await page.getByRole('button', { name: '关闭分享' }).click();
 
     await page.getByRole('button', { name: '创作第 13 章' }).click();
     await page.getByRole('button', { name: '直接编辑草稿' }).waitFor();
@@ -1561,6 +1575,117 @@ if (fs.existsSync(localLib)) {
     await adoptPolish.click();
     await softPage.locator('article').getByText(natural).waitFor();
     await softPage.close();
+
+    const mobileContext = await browser.newContext({ viewport: { width: 320, height: 720 } });
+    const mobilePage = await mobileContext.newPage();
+    mobilePage.on('pageerror', error => errors.push(error.stack || error.message));
+    let mobileGenCalls = 0;
+    await mobilePage.route('**/api/generate', async route => {
+      mobileGenCalls += 1;
+      const delta = mobileGenCalls === 1
+        ? '移动端首段测试正文。\\n\\n第二段推动冲突继续发展。'
+        : '第三段雨水敲打着窗棂，两人终于亮明底牌。';
+      return route.fulfill({
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream', 'x-vercel-ai-ui-message-stream': 'v1' },
+        body: [
+          `data: {"type":"text-start","id":"m${mobileGenCalls}"}\n\n`,
+          `data: {"type":"text-delta","id":"m${mobileGenCalls}","delta":"${delta}"}\n\n`,
+          `data: {"type":"text-end","id":"m${mobileGenCalls}"}\n\n`,
+          'data: {"type":"finish","finishReason":"stop"}\n\n',
+          'data: [DONE]\n\n',
+        ].join(''),
+      });
+    });
+    let mobileEvalCalls = 0;
+    await mobilePage.route('**/api/evaluate', async route => {
+      mobileEvalCalls += 1;
+      if (mobileEvalCalls === 1) {
+        return route.fulfill({ json: { ...reviewPayload(92, '通过'), saveReviewReady: true, reviewPreferencesVersion: 0 } });
+      }
+      return route.fulfill({
+        json: {
+          ...reviewPayload(70, '需要补充人物动机'),
+          needsRevision: true,
+          reviewPreferencesVersion: 0,
+          evaluations: [{ rule: '动机铺垫', violated: true, detail: '缺乏动机交代', deduction: 30 }],
+          paragraphComments: [{ paragraph: 1, quote: '移动端首段测试正文。', issue: '开场略急', suggestion: '补充主角停顿原因', severity: 'major' }],
+          requestAdherence: { followed: false, detail: '尚缺停顿原因。' },
+        },
+      });
+    });
+    await mobilePage.goto(fixtureUrl);
+    await mobilePage.getByText('已保存 2 章').waitFor();
+    assert.equal(await mobilePage.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
+    assert.equal(await mobilePage.locator('button.fixed[aria-label="我的设定"]').isVisible(), false);
+    assert.equal(await mobilePage.locator('#story-settings-btn').isVisible(), true);
+    const primarySlot = mobilePage.locator('[data-studio-primary-action]');
+    assert.equal(await primarySlot.getAttribute('data-studio-primary-action'), 'startChapter');
+    assert.equal(await primarySlot.locator('button').count(), 1);
+    const instrBox320 = await mobilePage.locator('#chapter-instruction').boundingBox();
+    const primaryBox320 = await primarySlot.locator('button').boundingBox();
+    assert.ok(instrBox320 && primaryBox320);
+    assert.ok(instrBox320.width >= 230, `expected full-row instruction width >= 230 at 320px, got ${instrBox320.width}`);
+    assert.ok(primaryBox320.y >= instrBox320.y + instrBox320.height - 1, 'primary action must stack below instruction input');
+
+    await primarySlot.locator('button').click();
+    await mobilePage.getByText('移动端首段测试正文。').waitFor();
+    await mobilePage.locator('[data-studio-primary-action="completeChapter"]').waitFor();
+    assert.equal(await primarySlot.locator('button').count(), 1);
+    assert.equal(await mobilePage.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
+
+    await mobilePage.locator('#chapter-instruction').fill('接着写下雨夜摊牌');
+    await mobilePage.locator('[data-studio-primary-action="continueChapter"]').waitFor();
+    assert.equal(await primarySlot.locator('button').count(), 1);
+    await mobilePage.locator('#chapter-instruction').fill('');
+    await mobilePage.locator('[data-studio-primary-action="completeChapter"]').waitFor();
+
+    await mobilePage.locator('#chapter-instruction').fill('接着写下雨夜摊牌');
+    await primarySlot.locator('button').click();
+    await mobilePage.getByText('第三段雨水敲打着窗棂').waitFor();
+    await mobilePage.locator('[data-studio-primary-action="reviewChapter"]').waitFor();
+    assert.equal(await primarySlot.locator('button').count(), 1);
+    assert.match(await primarySlot.locator('button').innerText(), /处理质检意见/);
+    assert.equal(await mobilePage.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
+
+    await primarySlot.locator('button').click();
+    await mobilePage.locator('#critic-panel').waitFor({ state: 'visible' });
+    const criticBox320 = await mobilePage.locator('#critic-panel').boundingBox();
+    assert.ok(criticBox320 && criticBox320.x >= -1 && criticBox320.x + criticBox320.width <= 321);
+    assert.equal(await mobilePage.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
+    await mobilePage.locator('#critic-close-btn').click();
+
+    await mobilePage.setViewportSize({ width: 390, height: 844 });
+    assert.equal(await mobilePage.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
+    const instrBox390 = await mobilePage.locator('#chapter-instruction').boundingBox();
+    const primaryBox390 = await primarySlot.locator('button').boundingBox();
+    assert.ok(instrBox390 && primaryBox390);
+    assert.ok(instrBox390.width >= 300, `expected full-row instruction width >= 300 at 390px, got ${instrBox390.width}`);
+    assert.ok(primaryBox390.y >= instrBox390.y + instrBox390.height - 1);
+    await mobileContext.close();
+
+    const versionContext = await browser.newContext();
+    const versionPage = await versionContext.newPage();
+    versionPage.on('pageerror', error => errors.push(error.stack || error.message));
+    await versionPage.addInitScript(() => localStorage.setItem('chapterVersions', JSON.stringify([
+      { id: 'ver-old-1', content: '这是旧版本正文，包含被删掉的旧线索。', created_at: '2026-12-01T10:00:00.000Z' },
+    ])));
+    await versionPage.goto(fixtureUrl);
+    await versionPage.getByText('已保存 2 章').waitFor();
+    await versionPage.getByRole('button', { name: '查看历史版本' }).click();
+    await versionPage.getByRole('button', { name: '对比差异' }).waitFor();
+    assert.equal(await versionPage.getByRole('region', { name: '整章修订预览' }).count(), 0);
+    await versionPage.getByRole('button', { name: '对比差异' }).click();
+    await versionPage.getByRole('button', { name: '收起差异' }).waitFor();
+    await versionPage.getByText(/\d+ 处修改/).waitFor();
+    await versionPage.getByText('包含被删掉的旧线索').waitFor();
+    assert.equal(await versionPage.getByRole('region', { name: '整章修订预览' }).count(), 0);
+    await versionPage.getByRole('button', { name: '收起差异' }).click();
+    await versionPage.getByRole('button', { name: '对比差异' }).waitFor();
+    await versionPage.getByRole('button', { name: '将此版本作为修订稿' }).click();
+    await versionPage.getByRole('region', { name: '整章修订预览' }).waitFor();
+    await versionContext.close();
+
     assert.deepEqual(errors, []);
     console.log('PASS: reader flow, stale review isolation, review preferences, edits during review, local patches and undo, save preflight, Markdown/echo preservation, and draft/saved suggestion adoption. Fixture AI and persistence.');
   } finally { if (browser) await browser.close(); server.closeAllConnections(); server.close(); }

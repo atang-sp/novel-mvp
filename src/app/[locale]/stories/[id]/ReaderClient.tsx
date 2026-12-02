@@ -46,6 +46,8 @@ import { legacyPromptInstruction, promptRequestIdsSchema, promptSnapshotUnavaila
 import { notifyCredits, watchBatchCredits } from '@/lib/credits-client'
 import { useLocale, useTranslations } from 'next-intl'
 import { fetchChapterBatch, fetchChapterDirectory } from '@/lib/chapter-client'
+import type { ConflictDraftInfo } from '@/lib/draft-conflict'
+import { selectPrimaryStudioAction } from '@/lib/reader-studio'
 
 interface Segment {
   id: string
@@ -212,7 +214,8 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const rewritePreviewRef = useRef<HTMLElement | null>(null)
   const returnToRevisionInstruction = useRef(false)
   const [versions, setVersions] = useState<{ id: string; content: string; created_at: string }[] | null>(null)
-  useEffect(() => { setVersions(null) }, [selectedId])
+  const [comparingVersionId, setComparingVersionId] = useState<string | null>(null)
+  useEffect(() => { setVersions(null); setComparingVersionId(null) }, [selectedId])
   const [rewriteBusy, setRewriteBusy] = useState(false)
   const [rewriteError, setRewriteError] = useState('')
   const [rewriteStatus, setRewriteStatus] = useState('')
@@ -248,7 +251,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const [fetchingSuggestions, setFetchingSuggestions] = useState(false)
   // Draft conflict dialog state
   const [conflictDialog, setConflictDialog] = useState<{
-    local: { content: string; sequence: number; deviceId: string; updatedAt?: string }
+    local: ConflictDraftInfo
     server: CloudDraft
     pendingLocal: Draft
   } | null>(null)
@@ -511,6 +514,16 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     return () => window.removeEventListener('storage', onStorage)
   }, [initialReviewPreferencesVersion, reviewPreferencesEventKey, syncReviewPreferencesVersion])
 
+const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
+  id: item.id,
+  sequence: item.sequence,
+  prompt: item.prompt,
+  content: item.content,
+  prompt_request_ids: item.prompt_request_ids,
+  instruction_state: item.instruction_state,
+  deviceId: item.deviceId,
+})
+
   const installDraft = useCallback((next: Draft) => {
     const current = liveDraft.current
     if (current?.id === next.id && current.cloudRevision > next.cloudRevision) {
@@ -648,7 +661,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
           : reconcileStoredDraft(normalizedLocal, cloud)
         if (cloud && restoredDraft.conflict) {
           setConflictDialog({
-            local: { content: normalizedLocal.content, sequence: normalizedLocal.sequence, deviceId: normalizedLocal.deviceId },
+            local: conflictLocalInfo(normalizedLocal),
             server: cloud,
             pendingLocal: { ...normalizedLocal, cloudRevision: cloud.revision },
           })
@@ -706,7 +719,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
             installDraft({ ...latest, cloudRevision: server.revision, localDirty: true })
           } else {
             setConflictDialog({
-              local: { content: latest.content, sequence: latest.sequence, deviceId: latest.deviceId },
+              local: conflictLocalInfo(latest),
               server,
               pendingLocal: { ...latest, cloudRevision: server.revision },
             })
@@ -1649,7 +1662,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       } else if (result.conflict && result.serverDraft) {
         // CAS failed again — refresh dialog with latest server state
         setConflictDialog({
-          local: { content: draftToSave.content, sequence: draftToSave.sequence, deviceId: draftToSave.deviceId },
+          local: conflictLocalInfo(draftToSave),
           server: result.serverDraft as CloudDraft,
           pendingLocal: { ...draftToSave, cloudRevision: result.serverDraft.revision },
         })
@@ -1683,7 +1696,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
           setDraft(null); updateLiveDraft(null); setNotice('')
           try { localStorage.removeItem(storageKey) } catch { /* Keep saved chapter. */ }
         } else {
-          setConflictDialog({ local: { content: current.content, sequence: current.sequence, deviceId: current.deviceId }, server: cloud,
+          setConflictDialog({ local: conflictLocalInfo(current), server: cloud,
             pendingLocal: { ...current, cloudRevision: cloud.revision } })
         }
         return
@@ -1698,7 +1711,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         setDraft(previous => previous?.id === current.id ? { ...previous, cloudRevision: result.revision, syncChoiceRequired: false, localDirty: false } : previous)
         setNotice('')
       } else if (result.conflict && result.serverDraft) {
-        setConflictDialog({ local: { content: current.content, sequence: current.sequence, deviceId: current.deviceId }, server: result.serverDraft,
+        setConflictDialog({ local: conflictLocalInfo(current), server: result.serverDraft,
           pendingLocal: { ...current, cloudRevision: result.serverDraft.revision } })
       } else setNotice(t('autoSaveFailed'))
     } catch { setNotice(t('autoSaveFailed')) }
@@ -2667,14 +2680,22 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     else dialog?.close()
   }, [skipMemoryOpen, canSkipMemory])
 
+  const openCriticPanel = () => {
+    setIsCriticOpen(true)
+    if (window.innerWidth < 1024) {
+      window.requestAnimationFrame(() => document.getElementById('critic-panel')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }))
+    }
+  }
+
   return (
     <>
     <button type="button" onClick={() => setIsSettingsOpen(true)}
-      className="fixed bottom-4 left-4 z-40 flex items-center gap-1.5 rounded-full border border-amber-300 bg-white/95 px-3 py-2 text-xs font-semibold text-amber-900 shadow-lg backdrop-blur hover:bg-amber-50"
+      className="hidden sm:flex fixed bottom-4 left-4 z-40 items-center gap-1.5 rounded-full border border-amber-300 bg-white/95 px-3 py-2 text-xs font-semibold text-amber-900 shadow-lg backdrop-blur hover:bg-amber-50"
       aria-label={t('mySettings')}>
       <BookOpen className="h-3.5 w-3.5" />{t('mySettings')}
     </button>
-    <div className="space-y-5 pb-48 sm:pb-32">
+    <div className={isCriticOpen ? 'grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,48rem)_21rem] xl:grid-cols-[minmax(0,48rem)_24rem] lg:items-start lg:justify-center lg:gap-6' : ''}>
+    <div className={isCriticOpen ? 'mx-auto w-full max-w-3xl space-y-5 pb-6 lg:pb-24' : 'mx-auto w-full max-w-3xl space-y-5 pb-16 sm:pb-24'}>
       <div className="flex flex-wrap items-center justify-between gap-3 text-sm text-stone-500">
         <div className="flex items-center gap-2">
           <span className="flex items-center gap-1.5"><BookOpen aria-hidden="true" className="h-4 w-4" /> {t('savedCount', { count: chapterCount.toLocaleString(locale) })}</span>
@@ -2752,8 +2773,9 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
             variant="outline"
             size="sm"
             onClick={() => {
-              setIsCriticOpen(prev => !prev)
-              if (!isCriticOpen && !currentEvalResult && visibleText.trim() && !isEvaluating && !refinementController.current) {
+              if (isCriticOpen) { setIsCriticOpen(false); return }
+              openCriticPanel()
+              if (!currentEvalResult && visibleText.trim() && !isEvaluating && !refinementController.current) {
                 const purpose = !selectedChapter && draft && !chapterHeadings.length &&
                   visibleText.length <= MAX_CHAPTER_LENGTH && (!memoryUpdate || memoryUpdate.status === 'complete') ? 'save' : 'critique'
                 void runEvaluation(visibleText, selectedChapter, undefined, undefined, purpose)
@@ -2843,7 +2865,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
           <label htmlFor="chapter-select" className="shrink-0 text-sm font-medium">{t('chapterDirectory')}</label>
           <select id="chapter-select" value={selectedChapter?.id || ''} disabled={busy}
             onChange={event => { const chapter = segments.find(segment => segment.id === event.target.value); if (chapter) selectChapter(chapter); else { evaluationRequestId.current += 1; setIsEvaluating(false); setSelectedId(null) } }}
-            className="min-w-28 flex-1 rounded-lg border border-stone-200 bg-stone-50 p-2 text-sm disabled:opacity-60">
+            className="min-w-0 w-full rounded-lg border border-stone-200 bg-stone-50 p-2 text-sm disabled:opacity-60 sm:w-auto sm:flex-1">
             {segments.map(segment => <option key={segment.id} value={segment.id}>{t('chapterOption', { sequence: segment.sequence.toLocaleString(locale) })} {segment.title ? `- ${segment.title}` : ''}</option>)}
             {draft && <option value="">{t('draftOption', { sequence: draft.sequence.toLocaleString(locale), status: busy ? t('generating') : t('draft') })}</option>}
           </select>
@@ -2976,101 +2998,6 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
           </div>
         </section>
       )}
-
-      {(selectedChapter || draft) && !rewritePreview && <section className="space-y-2 rounded-xl border p-4">
-        <label htmlFor="revision-instruction" className="text-sm font-medium">{t('revisionInstruction')}</label>
-        <Textarea id="revision-instruction" maxLength={4000} value={revisionInstruction} onChange={event => setRevisionInstruction(event.target.value)} placeholder={t('revisionPlaceholder')} />
-        <p className="text-xs text-stone-500">{revisionInstruction.length}/4000</p>
-        <div className="flex flex-wrap gap-2">
-          {parkedRevision && parkedRevision.source === visibleText && <Button type="button" variant="outline" disabled={busy || rewriteBusy} onClick={() => {
-            setRevisionInstruction(parkedRevision.instruction)
-            void reviewRewrite({ ...revisionCandidate(parkedRevision), parkedId: parkedRevision.id,
-              previous: parkedRevision.previous, selection: wholeChapterSelection(), wholeChapter: true })
-          }}>{t('revisionResume')}</Button>}
-          <Button type="button" disabled={busy || rewriteBusy || !revisionInstruction.trim()} onClick={() => void startSelectionRewrite('custom', true)}>{t('reviseChapter')}</Button>
-          <Button type="button" variant="outline" disabled={busy || rewriteBusy || !editSelection?.span || !revisionInstruction.trim()} onClick={() => void startSelectionRewrite('custom')}>{t('reviseSelection')}</Button>
-        </div>
-        {parkedRevision && visibleText && parkedRevision.source !== visibleText && <details className="space-y-2 text-sm">
-          <summary className="cursor-pointer">{t('revisionParkStale')}</summary>
-          <Textarea readOnly aria-label={t('revisionEditCandidate')} value={parkedRevision.replacement} rows={5} />
-        </details>}
-      </section>}
-      {selectedChapter && !rewritePreview && <section className="space-y-2">
-        <Button type="button" variant="outline" disabled={rewriteBusy} onClick={() => {
-          setRewriteBusy(true)
-          void getChapterVersions(storyId, selectedChapter.id).then(setVersions).catch(() => setRewriteError(t('versionLoadFailed'))).finally(() => setRewriteBusy(false))
-        }}>{t('viewVersions')}</Button>
-        {versions && <div><h3>{t('versionHistory')}</h3>{versions.map(version => <div key={version.id} className="my-2 rounded border p-2">
-          <p>{new Date(version.created_at).toLocaleString(locale)}</p>
-          <Button type="button" variant="outline" onClick={() => {
-            void reviewRewrite({ selection: wholeChapterSelection(), replacement: version.content, instruction: '', wholeChapter: true, restoreVersionId: version.id })
-            setVersions(null)
-          }}>{t('useVersion')}</Button>
-        </div>)}</div>}
-      </section>}
-      {rewriteStatus && <p role="status" className="text-sm text-emerald-700">{rewriteStatus}</p>}
-      {rewriteError && <p role="alert" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">{rewriteError}</p>}
-      {rewritePreview && <section ref={rewritePreviewRef} tabIndex={-1} aria-label={t(rewritePreview.wholeChapter ? 'chapterRevisionPreview' : 'rewritePreview')} className="space-y-3 rounded-xl border border-amber-200 bg-amber-50 p-4">
-        <h3 className="text-sm font-semibold text-amber-950">{t(rewritePreview.wholeChapter ? 'chapterRevisionPreview' : 'rewritePreview')}</h3>
-        {rewritePreview.wholeChapter ? <>
-          <ChapterRevisionDiff before={rewritePreview.selection.text} after={rewritePreview.replacement} />
-          {rewritePreview.historicalScore !== undefined &&
-            <p className="text-sm">{tCritic('bestScore', { score: rewritePreview.historicalScore })} · {tCritic('historicalScore')}</p>}
-          <ChapterRevisionReview content={rewritePreview.replacement} instruction={rewritePreview.instruction}
-            review={rewritePreview.review} status={rewritePreview.reviewStatus ?? 'failed'} canApply={canApplyRewrite}
-            busy={rewriteBusy || busy} editable={!rewritePreview.restoreVersionId}
-            error={rewritePreview.reviewError} onRetry={() => void reviewRewrite(rewritePreview)}
-            onRepair={repair => void repairRevisionCandidate(rewritePreview, repair)}
-            onEdit={(text, paragraph) => {
-              const span = paragraph === undefined ? null : refineParagraphSpan(rewritePreview.replacement, paragraph)
-              if (paragraph !== undefined && !span) return false
-              return replaceRevisionCandidate(rewritePreview, span ? replaceSourceSpan(rewritePreview.replacement, span, text) : text.trim())
-            }}
-            onClarify={decision => {
-              const instruction = [rewritePreview.instruction, t('revisionClarification', { decision: decision.trim() })].filter(Boolean).join('\n')
-              const applied = replaceRevisionCandidate(rewritePreview, rewritePreview.replacement, instruction)
-              if (applied) setRevisionInstruction(instruction)
-              return applied
-            }}
-            onRetryMemory={memoryUpdate?.status === 'failed' ? () => void retryMemory() : undefined}
-          />
-        </> : <div className="max-h-[50vh] overflow-y-auto rounded-lg bg-white p-3">
-          <InlineDiff before={rewritePreview.selection.text} after={rewritePreview.replacement} theme="paper" />
-        </div>}
-        {selectedChapter && selectedChapter.id === rewritePreview.selection.segmentId && selectedChapter.sequence < latestSequence &&
-          rewritePreview.selection.span && <RevisionImpact
-            storyId={storyId}
-            segmentId={selectedChapter.id}
-            expectedContent={rewritePreview.selection.source}
-            text={replaceSourceSpan(rewritePreview.selection.source, rewritePreview.selection.span, rewritePreview.replacement)}
-          />}
-        <div className="flex flex-wrap gap-2">
-          <Button type="button" disabled={busy || rewriteBusy || !canApplyRewrite} onClick={() => void applySelectionRewrite()}>
-            {rewriteBusy ? t('replacing') : t(rewritePreview.wholeChapter ? 'revisionAdopt' : 'adoptSelection')}
-          </Button>
-          {rewritePreview.wholeChapter && !rewritePreview.selection.segmentId && !canApplyRewrite && <Button type="button" variant="outline"
-            disabled={busy || rewriteBusy} onClick={() => void applySelectionRewrite(true)}>{t('revisionUseInDraft')}</Button>}
-          {rewritePreview.wholeChapter && <Button type="button" variant="outline" disabled={busy || rewriteBusy}
-            onClick={() => parkRewrite(rewritePreview)}>{t('revisionPark')}</Button>}
-          {rewritePreview.wholeChapter && rewritePreview.previous && <Button type="button" variant="outline" disabled={busy || rewriteBusy}
-            onClick={() => {
-              const previous = rewritePreview.previous!
-              setRevisionInstruction(previous.instruction)
-              void reviewRewrite({ ...rewritePreview, ...revisionCandidate(previous), previous: revisionCandidate(rewritePreview) })
-            }}>{t('revisionPreviousCandidate')}</Button>}
-          {!rewritePreview.restoreVersionId && <Button type="button" variant="outline" disabled={busy || rewriteBusy} onClick={() => {
-            returnToRevisionInstruction.current = true
-            if (rewritePreview.wholeChapter) {
-              setRevisionInstruction(rewritePreview.instruction)
-              parkRewrite(rewritePreview, true)
-            } else {
-              setEditSelection(rewritePreview.selection)
-              closeRewrite()
-            }
-          }}>{t(rewritePreview.wholeChapter ? 'continueRevision' : 'adjustSelectionInstructions')}</Button>}
-          <Button type="button" variant="outline" disabled={busy || rewriteBusy} onClick={closeRewrite}>{t('cancel')}</Button>
-        </div>
-      </section>}
 
       {(selectedChapter || draft) && (
         <article
@@ -3313,94 +3240,69 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         </article>
       )}
 
-      <CriticPanel
-        evalReport={currentEvalResult}
-        isEvaluating={isEvaluating}
-        isRefining={isRefining}
-        onStopRefine={() => refinementController.current?.abort()}
-        stopRefineLabel={t('refineStop')}
-        canRefine={!!draft && !selectedChapter}
-        refineMessage={refineMessage}
-        refineFailed={refineFailed}
-        isOpen={isCriticOpen}
-        onClose={() => setIsCriticOpen(false)}
-        onRefine={() => void handleRefine()}
-        onReEvaluate={() => {
-          setRefineMessage('')
-          setRefineFailed(false)
-          const purpose = selectedChapter || !currentEvalResult || currentEvalResult.errorCode === 'CHAPTER_PLAN_MISSING' ? 'critique' : 'save'
-          void runEvaluation(visibleText, selectedChapter, undefined, undefined, purpose)
-        }}
-        onEditRequirements={currentEvalResult?.requirementSources && visibleSourceId ? () => {
-          const checklist = currentEvalResult.requirementSources!
-          const previous = requirementSupplements.current.get(visibleSourceId)
-          setRequirementChecklist({ checklist, previous: previous?.version === checklist.version ? previous : undefined })
-        } : undefined}
-        onEditDraft={draft && !selectedChapter && !busy && !conflictDialog ? openDraftEditor : undefined}
-        onOpenRevision={(selectedChapter || draft) && !rewritePreview && !busy && !conflictDialog ? quote => {
-          setIsCriticOpen(false)
-          if (quote) setRevisionInstruction(current => {
-            const addition = current.trim() ? `${current.trim()}
-${quote}` : quote
-            return current.includes(quote) || addition.length > 4000 ? current : addition
-          })
-          document.getElementById('revision-instruction')?.focus()
-        } : undefined}
-        onOpenContinuation={draft && !selectedChapter && !busy && memoryReady ? () => {
-          setIsCriticOpen(false)
-          document.getElementById('chapter-instruction')?.focus()
-        } : undefined}
-        onRetryMemory={memoryUpdate?.status === 'failed' ? () => {
-          setIsCriticOpen(false)
-          void retryMemory()
-        } : undefined}
-        onWakeMemory={memoryStuck ? () => {
-          setIsCriticOpen(false)
-          void wakeMemory()
-        } : undefined}
-        onLocateRequirement={draft && !selectedChapter ? locateRequirement : undefined}
-        onAcceptAndSave={draft && !selectedChapter ? () => void handleAcceptAndSave() : undefined}
-        onDirectSave={draft && !selectedChapter ? () => void handleDirectSave() : undefined}
-        isSaving={isSaving}
-        theme={theme}
-        bestScore={chapterBest?.score}
-        onPreviewBest={canPreviewBestChapter ? previewBestChapter : undefined}
-        chapterComparison={activeChapterCandidate && !isRefining ? { before: activeChapterCandidate.source.content, after: activeChapterCandidate.content,
-          beforeScore: activeChapterCandidate.beforeScore, score: activeChapterCandidate.score, historical: !activeChapterCandidate.review } : undefined}
-        onAdoptChapter={applyChapterCandidate}
-        onDismissChapter={() => setChapterCandidate(null)}
-        onEditParagraph={(number, comment) => {
-          openParagraphEditor(number, comment)
-          setIsCriticOpen(false)
-          document.getElementById(`novel-paragraph-${number}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
-        }}
-        onJumpToQuote={(paragraph, quote) => {
-          setShowInlineComments(true)
-          const paragraphElement = document.getElementById(`novel-paragraph-${paragraph}`)
-          if (paragraphElement) {
-            paragraphElement.scrollIntoView({ behavior: 'smooth', block: 'center' })
-            paragraphElement.classList.add('bg-amber-200/60', 'dark:bg-amber-800/60')
-            window.setTimeout(() => paragraphElement.classList.remove('bg-amber-200/60', 'dark:bg-amber-800/60'), 2500)
-            return
-          }
-          const renderedParagraphs = [...(proseRef.current?.querySelectorAll('p') || [])]
-          const numbered = renderedParagraphs[paragraph - 1]
-          const sourceParagraph = reviewParagraphs(visibleText)[paragraph - 1]
-          const target = numbered?.textContent?.includes(quote) ? numbered :
-            renderedParagraphs.find(element => element.textContent?.includes(sourceParagraph || quote)) ||
-            renderedParagraphs.find(element => element.textContent?.includes(quote)) ||
-            [...(proseRef.current?.querySelectorAll('li, blockquote') || [])].find(element => element.textContent?.includes(quote))
-          if (target) {
-            target.scrollIntoView({ behavior: 'smooth', block: 'center' })
-            target.classList.add('bg-amber-200/50', 'rounded')
-            window.setTimeout(() => target.classList.remove('bg-amber-200/50', 'rounded'), 2500)
-          } else if (editingDraft) {
-            const textarea = proseRef.current?.querySelector('textarea')
-            const start = textarea?.value.indexOf(quote) ?? -1
-            if (textarea && start >= 0) { textarea.focus(); textarea.setSelectionRange(start, start + quote.length) }
-          }
-        }}
-      />
+      {rewriteStatus && <p role="status" className="text-sm text-emerald-700">{rewriteStatus}</p>}
+      {rewriteError && <p role="alert" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">{rewriteError}</p>}
+      {rewritePreview && <section ref={rewritePreviewRef} tabIndex={-1} aria-label={t(rewritePreview.wholeChapter ? 'chapterRevisionPreview' : 'rewritePreview')} className="space-y-3 rounded-xl border border-amber-200 bg-amber-50 p-4">
+        <h3 className="text-sm font-semibold text-amber-950">{t(rewritePreview.wholeChapter ? 'chapterRevisionPreview' : 'rewritePreview')}</h3>
+        {rewritePreview.wholeChapter ? <>
+          <ChapterRevisionDiff before={rewritePreview.selection.text} after={rewritePreview.replacement} />
+          {rewritePreview.historicalScore !== undefined &&
+            <p className="text-sm">{tCritic('bestScore', { score: rewritePreview.historicalScore })} · {tCritic('historicalScore')}</p>}
+          <ChapterRevisionReview content={rewritePreview.replacement} instruction={rewritePreview.instruction}
+            review={rewritePreview.review} status={rewritePreview.reviewStatus ?? 'failed'} canApply={canApplyRewrite}
+            busy={rewriteBusy || busy} editable={!rewritePreview.restoreVersionId}
+            error={rewritePreview.reviewError} onRetry={() => void reviewRewrite(rewritePreview)}
+            onRepair={repair => void repairRevisionCandidate(rewritePreview, repair)}
+            onEdit={(text, paragraph) => {
+              const span = paragraph === undefined ? null : refineParagraphSpan(rewritePreview.replacement, paragraph)
+              if (paragraph !== undefined && !span) return false
+              return replaceRevisionCandidate(rewritePreview, span ? replaceSourceSpan(rewritePreview.replacement, span, text) : text.trim())
+            }}
+            onClarify={decision => {
+              const instruction = [rewritePreview.instruction, t('revisionClarification', { decision: decision.trim() })].filter(Boolean).join('\n')
+              const applied = replaceRevisionCandidate(rewritePreview, rewritePreview.replacement, instruction)
+              if (applied) setRevisionInstruction(instruction)
+              return applied
+            }}
+            onRetryMemory={memoryUpdate?.status === 'failed' ? () => void retryMemory() : undefined}
+          />
+        </> : <div className="max-h-[50vh] overflow-y-auto rounded-lg bg-white p-3">
+          <InlineDiff before={rewritePreview.selection.text} after={rewritePreview.replacement} theme="paper" />
+        </div>}
+        {selectedChapter && selectedChapter.id === rewritePreview.selection.segmentId && selectedChapter.sequence < latestSequence &&
+          rewritePreview.selection.span && <RevisionImpact
+            storyId={storyId}
+            segmentId={selectedChapter.id}
+            expectedContent={rewritePreview.selection.source}
+            text={replaceSourceSpan(rewritePreview.selection.source, rewritePreview.selection.span, rewritePreview.replacement)}
+          />}
+        <div className="flex flex-wrap gap-2">
+          <Button type="button" disabled={busy || rewriteBusy || !canApplyRewrite} onClick={() => void applySelectionRewrite()}>
+            {rewriteBusy ? t('replacing') : t(rewritePreview.wholeChapter ? 'revisionAdopt' : 'adoptSelection')}
+          </Button>
+          {rewritePreview.wholeChapter && !rewritePreview.selection.segmentId && !canApplyRewrite && <Button type="button" variant="outline"
+            disabled={busy || rewriteBusy} onClick={() => void applySelectionRewrite(true)}>{t('revisionUseInDraft')}</Button>}
+          {rewritePreview.wholeChapter && <Button type="button" variant="outline" disabled={busy || rewriteBusy}
+            onClick={() => parkRewrite(rewritePreview)}>{t('revisionPark')}</Button>}
+          {rewritePreview.wholeChapter && rewritePreview.previous && <Button type="button" variant="outline" disabled={busy || rewriteBusy}
+            onClick={() => {
+              const previous = rewritePreview.previous!
+              setRevisionInstruction(previous.instruction)
+              void reviewRewrite({ ...rewritePreview, ...revisionCandidate(previous), previous: revisionCandidate(rewritePreview) })
+            }}>{t('revisionPreviousCandidate')}</Button>}
+          {!rewritePreview.restoreVersionId && <Button type="button" variant="outline" disabled={busy || rewriteBusy} onClick={() => {
+            returnToRevisionInstruction.current = true
+            if (rewritePreview.wholeChapter) {
+              setRevisionInstruction(rewritePreview.instruction)
+              parkRewrite(rewritePreview, true)
+            } else {
+              setEditSelection(rewritePreview.selection)
+              closeRewrite()
+            }
+          }}>{t(rewritePreview.wholeChapter ? 'continueRevision' : 'adjustSelectionInstructions')}</Button>}
+          <Button type="button" variant="outline" disabled={busy || rewriteBusy} onClick={closeRewrite}>{t('cancel')}</Button>
+        </div>
+      </section>}
 
       {selectedChapter && <nav aria-label={t('chapterNavigation')} className="flex items-center justify-between">
         <Button variant="outline" disabled={busy || directoryBusy || selectedChapter.sequence <= 1} onClick={() => void moveChapter('previous', selectedChapter.sequence)}><ChevronLeft aria-hidden="true" className="h-4 w-4" />{t('previous')}</Button>
@@ -3460,13 +3362,28 @@ ${quote}` : quote
               ...(draft.instruction_state?.revisions ?? []).filter(rev => rev.range === 'chapter').map(rev => rev.text),
             ] : []
             const constraintCount = Number(Boolean(activeOriginalGoal)) + activeLocalDirections.length + Number(Boolean(activeChapterPlan))
+            const hasStagedProgress = Boolean(draft && stageProgress(draft.prompt, draft.instruction_state))
+            const primaryStudioAction = selectPrimaryStudioAction({
+              isGenerating,
+              hasDraft: Boolean(draft),
+              hasDraftProse,
+              hasSaveError: Boolean(saveError),
+              syncChoiceRequired: Boolean(draft?.syncChoiceRequired),
+              isStaged: hasStagedProgress && !advanced,
+              hasContinuationInput: Boolean(instruction.trim()),
+              needsRevision: Boolean(currentEvalResult?.needsRevision),
+              reviewComplete: currentEvalResult?.reviewStatus === 'complete',
+              saveReviewReady: Boolean(currentEvalResult?.saveReviewReady),
+            })
+            const primaryDisabled = busy || !draftReady || !!chapterHeadings.length || (!saveError && !memoryReady)
+            const runWritingAction = () => draft ? (saveError ? void retryDraftSave() : hasStagedProgress ? void handleMultiStage(draft) : void handleGenerate(true)) : !chapterCount && !advanced ? void handleMultiStage() : void handleGenerate()
             return (
           <div className="space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <label htmlFor="chapter-instruction" className={`text-xs font-medium ${theme === 'night' ? 'text-stone-400' : 'text-stone-500'}`}>
+            <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+              <label htmlFor="chapter-instruction" className={`min-w-0 text-xs font-medium ${theme === 'night' ? 'text-stone-400' : 'text-stone-500'}`}>
                 {t(draftStage ? 'stageContinuationDirections' : writingContinuation ? 'continuationDirections' : draft ? 'currentChapter' : 'nextDirection')}
               </label>
-              <div className="flex items-center gap-3">
+              <div className="flex flex-wrap items-center gap-2 sm:gap-3">
                 <button
                   type="button"
                   onClick={() => setIsLorebookOpen(true)}
@@ -3477,7 +3394,8 @@ ${quote}` : quote
                   <BookOpen className="h-3.5 w-3.5" />
                   {t('memorySettings')}
                 </button>
-                <label className={`flex items-center gap-2 text-xs ${theme === 'night' ? 'text-stone-400' : 'text-stone-500'}`}>{t(writingContinuation ? 'generationLength' : 'length')}
+                <label className={`flex min-w-0 max-w-full items-center gap-1.5 text-xs ${theme === 'night' ? 'text-stone-400' : 'text-stone-500'}`}>
+                  <span className="shrink-0">{t(writingContinuation ? 'generationLength' : 'length')}</span>
                   <select
                     aria-label={t(writingContinuation ? 'generationLength' : 'lengthAria')}
                     value={length}
@@ -3486,7 +3404,7 @@ ${quote}` : quote
                       lengthManuallySelected.current = true
                       setLength(event.target.value as ChapterLength)
                     }}
-                    className={`rounded-lg border px-2 py-1 text-xs ${
+                    className={`min-w-0 max-w-full rounded-lg border px-2 py-1 text-xs ${
                       theme === 'night'
                         ? 'border-stone-700 bg-stone-900 text-stone-200'
                         : 'border-stone-200 bg-stone-50 text-stone-700'
@@ -3619,7 +3537,7 @@ ${quote}` : quote
                 rows={2}
                 placeholder={fetchingSuggestions ? t('suggestingPlaceholder') : draftStage ? t('stageInstructionPlaceholder') : writingContinuation ? t('continuationPlaceholder') : t('instructionPlaceholder')}
                 disabled={busy || !!chapterHeadings.length}
-                className={`min-w-0 flex-1 resize-none text-sm ${
+                className={`w-full min-w-0 resize-none text-sm ${
                   theme === 'night'
                     ? 'bg-stone-900 border-stone-700 text-stone-200 placeholder:text-stone-500 focus:bg-stone-950'
                     : 'bg-stone-50 border-stone-200 text-stone-900 focus:bg-white'
@@ -3632,79 +3550,145 @@ ${quote}` : quote
                   {t('continuationThroughEnd')}
                 </label>
               )}
-              {isGenerating ? <Button variant="outline" onClick={() => { paused.current = true; generationAbort.current?.abort() }} className="mb-0.5 h-10"><Square aria-hidden="true" className="h-3 w-3" />{t('stop')}</Button>
-                : (
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Button
-                      onClick={() => draft ? (saveError ? void retryDraftSave() : stageProgress(draft.prompt, draft.instruction_state) ? void handleMultiStage(draft) : void handleGenerate(true)) : !chapterCount && !advanced ? void handleMultiStage() : void handleGenerate()}
-                      disabled={busy || !draftReady || !!chapterHeadings.length || (!saveError && !memoryReady)}
-                      className={`mb-0.5 h-10 text-white shadow-xs ${
-                        theme === 'night' ? 'bg-amber-600 hover:bg-amber-500' : 'bg-stone-900 hover:bg-stone-800'
-                      }`}
-                    >
-                      {isSaving && <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" />}
-                      {writingActionLabel}
-                    </Button>
-                    {draft && hasDraftProse && !saveError && (
-                      <>
+              {isGenerating ? (
+                <div data-studio-primary-action="stop">
+                  <Button variant="outline" onClick={() => { paused.current = true; generationAbort.current?.abort() }} className="h-10 w-full sm:w-auto">
+                    <Square aria-hidden="true" className="h-3 w-3" />{t('stop')}
+                  </Button>
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  <div data-studio-primary-action={primaryStudioAction}>
+                    {primaryStudioAction === 'completeChapter' && draft ? (
+                      <Button
+                        title={t('criticSave')}
+                        onClick={() => void handleAcceptAndSave()}
+                        disabled={isEvaluating || isRefining || busy || !memoryReady || !!chapterHeadings.length}
+                        className="h-10 w-full bg-emerald-700 text-white shadow-xs hover:bg-emerald-800 sm:w-auto"
+                      >
+                        {isEvaluating || isSaving ? (
+                          <>
+                            <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />
+                            {isEvaluating ? t('evaluating') : t('saveLoading')}
+                          </>
+                        ) : (
+                          t('completeNumberedChapter', { sequence: draft.sequence.toLocaleString(locale) })
+                        )}
+                      </Button>
+                    ) : primaryStudioAction === 'reviewChapter' ? (
+                      <Button
+                        onClick={openCriticPanel}
+                        className="h-10 w-full bg-rose-600 text-white shadow-xs hover:bg-rose-700 sm:w-auto"
+                      >
+                        <Flame className="mr-1.5 h-4 w-4" />
+                        {t('openCriticReview')} {currentEvalResult ? `(${currentEvalResult.scorePending ? tCritic('scorePending') : currentEvalResult.final_score})` : ''}
+                      </Button>
+                    ) : (
+                      <Button
+                        onClick={() => draft?.syncChoiceRequired ? void resaveCloudDraft() : runWritingAction()}
+                        disabled={primaryDisabled}
+                        className={`h-10 w-full text-white shadow-xs sm:w-auto ${
+                          theme === 'night' ? 'bg-amber-600 hover:bg-amber-500' : 'bg-stone-900 hover:bg-stone-800'
+                        }`}
+                      >
+                        {isSaving && <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" />}
+                        {draft?.syncChoiceRequired ? t('retrySave') : saveError && retryNeedsReview ? t('reviewAndSave') : writingActionLabel}
+                      </Button>
+                    )}
+                  </div>
+                  {(draft && hasDraftProse && !saveError || !draft && !saveError || draft && saveError && retryNeedsReview) && (
+                    <div data-studio-secondary-actions className="flex flex-wrap items-center gap-2">
+                      {draft && hasDraftProse && !saveError && (
+                        <>
+                          {primaryStudioAction !== 'continueChapter' && primaryStudioAction !== 'resumeStage' && (
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={runWritingAction}
+                              disabled={primaryDisabled}
+                              className="h-8 text-xs"
+                            >
+                              {writingActionLabel}
+                            </Button>
+                          )}
+                          {primaryStudioAction !== 'reviewChapter' && (
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={openCriticPanel}
+                              className="h-8 border-rose-200 bg-rose-50/50 text-xs text-rose-700 hover:bg-rose-100/60"
+                            >
+                              <Flame className="mr-1 h-3.5 w-3.5 text-rose-500" />
+                              {t('critic')} {currentEvalResult ? `(${currentEvalResult.scorePending ? tCritic('scorePending') : currentEvalResult.final_score})` : ''}
+                            </Button>
+                          )}
+                          {primaryStudioAction !== 'completeChapter' && (
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              title={t('criticSave')}
+                              onClick={() => void handleAcceptAndSave()}
+                              disabled={isEvaluating || isRefining || busy || !memoryReady || !!chapterHeadings.length}
+                              className="h-8 border-emerald-300 text-xs text-emerald-800 hover:bg-emerald-50"
+                            >
+                              {isEvaluating || isSaving ? (
+                                <>
+                                  <Loader2 className="mr-1 h-3 w-3 animate-spin" />
+                                  {isEvaluating ? t('evaluating') : t('saveLoading')}
+                                </>
+                              ) : (
+                                t('completeNumberedChapter', { sequence: draft.sequence.toLocaleString(locale) })
+                              )}
+                            </Button>
+                          )}
+                          {draftCanSplit && paragraphSpans.length > 1 && !chapterHeadings.length && (
+                            <Button type="button" variant="outline" size="sm"
+                              aria-pressed={choosingSplit} disabled={busy || isRefining || isEvaluating}
+                              onClick={() => {
+                                setChoosingSplit(value => !value)
+                                if (!choosingSplit) document.getElementById('novel-paragraph-2')?.scrollIntoView({ block: 'center' })
+                              }}>{t(choosingSplit ? 'cancelSplitSelection' : 'chooseSplit')}</Button>
+                          )}
                           <Button
                             variant="outline"
                             size="sm"
-                            onClick={() => setIsCriticOpen(true)}
-                            className="flex-1 h-8 text-xs border-rose-200 bg-rose-50/50 hover:bg-rose-100/60 text-rose-700"
+                            onClick={() => void handleDirectSave()}
+                            disabled={busy || !memoryReady || !!chapterHeadings.length}
+                            className="h-8 border-stone-300 text-xs text-stone-600 hover:bg-stone-100"
                           >
-                            <Flame className="w-3.5 h-3.5 mr-1 text-rose-500" />
-                            {t('critic')} {currentEvalResult ? `(${currentEvalResult.scorePending ? tCritic('scorePending') : currentEvalResult.final_score})` : ''}
+                            <Save className="mr-1 h-3 w-3" />
+                            {isSaving ? t('saving') : t('directSave')}
                           </Button>
-                          <Button
-                            size="sm"
-                            title={t('criticSave')}
-                            onClick={() => void handleAcceptAndSave()}
-                            disabled={isEvaluating || isRefining || busy || !memoryReady || !!chapterHeadings.length}
-                            className="flex-1 h-8 text-xs bg-emerald-700 hover:bg-emerald-800 text-white"
-                          >
-                            {isEvaluating || isSaving ? (
-                              <>
-                                <Loader2 className="w-3 h-3 mr-1 animate-spin" />
-                                {isEvaluating ? t('evaluating') : t('saveLoading')}
-                              </>
-                            ) : (
-                              t('completeNumberedChapter', { sequence: draft.sequence.toLocaleString(locale) })
-                            )}
-                          </Button>
-                        {draftCanSplit && paragraphSpans.length > 1 && !chapterHeadings.length && <Button type="button" variant="outline" size="sm"
-                          aria-pressed={choosingSplit} disabled={busy || isRefining || isEvaluating}
-                          onClick={() => {
-                            setChoosingSplit(value => !value)
-                            if (!choosingSplit) document.getElementById('novel-paragraph-2')?.scrollIntoView({ block: 'center' })
-                          }}>{t(choosingSplit ? 'cancelSplitSelection' : 'chooseSplit')}</Button>}
+                        </>
+                      )}
+                      {draft && saveError && retryNeedsReview && (
                         <Button
                           variant="outline"
                           size="sm"
                           onClick={() => void handleDirectSave()}
                           disabled={busy || !memoryReady || !!chapterHeadings.length}
-                          className="h-8 text-xs border-stone-300 text-stone-600 hover:bg-stone-100"
+                          className="h-8 border-stone-300 text-xs text-stone-600 hover:bg-stone-100"
                         >
-                          <Save className="w-3 h-3 mr-1" />
+                          <Save className="mr-1 h-3 w-3" />
                           {isSaving ? t('saving') : t('directSave')}
                         </Button>
-                      </>
-                    )}
-                    {!draft && !saveError && (
-                      <div className="flex gap-2">
-                        <Button onClick={handleFetchSuggestions} variant="outline" size="sm" disabled={fetchingSuggestions || !draftReady} className="flex-1 h-8 text-xs border-blue-200 bg-blue-50/50 hover:bg-blue-100/50 text-blue-700 px-2">
-                          {fetchingSuggestions ? <Loader2 aria-hidden="true" className="h-3 w-3 mr-1 animate-spin" /> : <Sparkles aria-hidden="true" className="h-3 w-3 mr-1" />}
-                          {fetchingSuggestions ? t('suggesting') : t('plotDirection')}
-                        </Button>
-                        <Button onClick={handleGachaMode} variant="outline" size="sm" disabled={isSaving || gachaStarting || !draftReady} className="flex-1 h-8 text-xs border-amber-200 bg-amber-50/50 hover:bg-amber-100/50 text-amber-700 px-2">
-                          <Dices aria-hidden="true" className="h-3 w-3 mr-1" />
-                          {t('gachaCost')}
-                        </Button>
-                      </div>
-                    )}
-                  </div>
-                )
-              }
+                      )}
+                      {!draft && !saveError && (
+                        <>
+                          <Button onClick={handleFetchSuggestions} variant="outline" size="sm" disabled={fetchingSuggestions || !draftReady} className="h-8 border-blue-200 bg-blue-50/50 px-2 text-xs text-blue-700 hover:bg-blue-100/50">
+                            {fetchingSuggestions ? <Loader2 aria-hidden="true" className="mr-1 h-3 w-3 animate-spin" /> : <Sparkles aria-hidden="true" className="mr-1 h-3 w-3" />}
+                            {fetchingSuggestions ? t('suggesting') : t('plotDirection')}
+                          </Button>
+                          <Button onClick={handleGachaMode} variant="outline" size="sm" disabled={isSaving || gachaStarting || !draftReady} className="h-8 border-amber-200 bg-amber-50/50 px-2 text-xs text-amber-700 hover:bg-amber-100/50">
+                            <Dices aria-hidden="true" className="mr-1 h-3 w-3" />
+                            {t('gachaCost')}
+                          </Button>
+                        </>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
             {!hasDraftProse && <p className={`text-[11px] text-center ${theme === 'night' ? 'text-stone-500' : 'text-stone-400'}`}>
               {t('studioHint')}
@@ -3714,6 +3698,148 @@ ${quote}` : quote
           })()}
         </div>
       )}
+
+      {(selectedChapter || draft) && !rewritePreview && <section className="space-y-2 rounded-xl border p-4">
+        <label htmlFor="revision-instruction" className="text-sm font-medium">{t('revisionInstruction')}</label>
+        <Textarea id="revision-instruction" maxLength={4000} value={revisionInstruction} onChange={event => setRevisionInstruction(event.target.value)} placeholder={t('revisionPlaceholder')} />
+        <p className="text-xs text-stone-500">{revisionInstruction.length}/4000</p>
+        <div className="flex flex-wrap gap-2">
+          {parkedRevision && parkedRevision.source === visibleText && <Button type="button" variant="outline" disabled={busy || rewriteBusy} onClick={() => {
+            setRevisionInstruction(parkedRevision.instruction)
+            void reviewRewrite({ ...revisionCandidate(parkedRevision), parkedId: parkedRevision.id,
+              previous: parkedRevision.previous, selection: wholeChapterSelection(), wholeChapter: true })
+          }}>{t('revisionResume')}</Button>}
+          <Button type="button" disabled={busy || rewriteBusy || !revisionInstruction.trim()} onClick={() => void startSelectionRewrite('custom', true)}>{t('reviseChapter')}</Button>
+          <Button type="button" variant="outline" disabled={busy || rewriteBusy || !editSelection?.span || !revisionInstruction.trim()} onClick={() => void startSelectionRewrite('custom')}>{t('reviseSelection')}</Button>
+        </div>
+        {parkedRevision && visibleText && parkedRevision.source !== visibleText && <details className="space-y-2 text-sm">
+          <summary className="cursor-pointer">{t('revisionParkStale')}</summary>
+          <Textarea readOnly aria-label={t('revisionEditCandidate')} value={parkedRevision.replacement} rows={5} />
+        </details>}
+      </section>}
+      {selectedChapter && !rewritePreview && <section className="space-y-3">
+        <div className="flex flex-wrap gap-2">
+          <Button type="button" variant="outline" disabled={rewriteBusy} onClick={() => {
+            setRewriteBusy(true)
+            void getChapterVersions(storyId, selectedChapter.id).then(list => { setVersions(list); setComparingVersionId(null) }).catch(() => setRewriteError(t('versionLoadFailed'))).finally(() => setRewriteBusy(false))
+          }}>{t('viewVersions')}</Button>
+          {versions && <Button type="button" variant="ghost" size="sm" onClick={() => { setVersions(null); setComparingVersionId(null) }}>{t('closeVersions')}</Button>}
+        </div>
+        {versions && <div className="space-y-2">
+          <h3 className="text-sm font-semibold">{t('versionHistory')}</h3>
+          {versions.map(version => {
+            const comparing = comparingVersionId === version.id
+            return <div key={version.id} className="space-y-2 rounded-lg border p-3 text-sm">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p>{new Date(version.created_at).toLocaleString(locale)} · {t('versionChars', { count: version.content.length.toLocaleString(locale) })}</p>
+                <div className="flex flex-wrap gap-2">
+                  <Button type="button" size="sm" variant="outline" onClick={() => setComparingVersionId(comparing ? null : version.id)}>
+                    {t(comparing ? 'hideVersionDiff' : 'compareVersion')}
+                  </Button>
+                  <Button type="button" size="sm" variant="outline" onClick={() => {
+                    void reviewRewrite({ selection: wholeChapterSelection(), replacement: version.content, instruction: '', wholeChapter: true, restoreVersionId: version.id })
+                    setVersions(null)
+                    setComparingVersionId(null)
+                  }}>{t('useVersion')}</Button>
+                </div>
+              </div>
+              {comparing && <div className="rounded-lg border border-stone-200 bg-stone-50/70 p-3">
+                <ChapterRevisionDiff before={selectedChapter.content} after={version.content} />
+              </div>}
+            </div>
+          })}
+        </div>}
+      </section>}
+    </div>
+    <CriticPanel
+      evalReport={currentEvalResult}
+      isEvaluating={isEvaluating}
+      isRefining={isRefining}
+      onStopRefine={() => refinementController.current?.abort()}
+      stopRefineLabel={t('refineStop')}
+      canRefine={!!draft && !selectedChapter}
+      refineMessage={refineMessage}
+      refineFailed={refineFailed}
+      isOpen={isCriticOpen}
+      onClose={() => setIsCriticOpen(false)}
+      onRefine={() => void handleRefine()}
+      onReEvaluate={() => {
+        setRefineMessage('')
+        setRefineFailed(false)
+        const purpose = selectedChapter || !currentEvalResult || currentEvalResult.errorCode === 'CHAPTER_PLAN_MISSING' ? 'critique' : 'save'
+        void runEvaluation(visibleText, selectedChapter, undefined, undefined, purpose)
+      }}
+      onEditRequirements={currentEvalResult?.requirementSources && visibleSourceId ? () => {
+        const checklist = currentEvalResult.requirementSources!
+        const previous = requirementSupplements.current.get(visibleSourceId)
+        setRequirementChecklist({ checklist, previous: previous?.version === checklist.version ? previous : undefined })
+      } : undefined}
+      onEditDraft={draft && !selectedChapter && !busy && !conflictDialog ? openDraftEditor : undefined}
+      onOpenRevision={(selectedChapter || draft) && !rewritePreview && !busy && !conflictDialog ? quote => {
+        setIsCriticOpen(false)
+        if (quote) setRevisionInstruction(current => {
+          const addition = current.trim() ? `${current.trim()}
+${quote}` : quote
+          return current.includes(quote) || addition.length > 4000 ? current : addition
+        })
+        document.getElementById('revision-instruction')?.focus()
+      } : undefined}
+      onOpenContinuation={draft && !selectedChapter && !busy && memoryReady ? () => {
+        setIsCriticOpen(false)
+        document.getElementById('chapter-instruction')?.focus()
+      } : undefined}
+      onRetryMemory={memoryUpdate?.status === 'failed' ? () => {
+        setIsCriticOpen(false)
+        void retryMemory()
+      } : undefined}
+      onWakeMemory={memoryStuck ? () => {
+        setIsCriticOpen(false)
+        void wakeMemory()
+      } : undefined}
+      onLocateRequirement={draft && !selectedChapter ? locateRequirement : undefined}
+      onAcceptAndSave={draft && !selectedChapter ? () => void handleAcceptAndSave() : undefined}
+      onDirectSave={draft && !selectedChapter ? () => void handleDirectSave() : undefined}
+      isSaving={isSaving}
+      theme={theme}
+      bestScore={chapterBest?.score}
+      onPreviewBest={canPreviewBestChapter ? previewBestChapter : undefined}
+      chapterComparison={activeChapterCandidate && !isRefining ? { before: activeChapterCandidate.source.content, after: activeChapterCandidate.content,
+        beforeScore: activeChapterCandidate.beforeScore, score: activeChapterCandidate.score, historical: !activeChapterCandidate.review } : undefined}
+      onAdoptChapter={applyChapterCandidate}
+      onDismissChapter={() => setChapterCandidate(null)}
+      onEditParagraph={(number, comment) => {
+        openParagraphEditor(number, comment)
+        setIsCriticOpen(false)
+        document.getElementById(`novel-paragraph-${number}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      }}
+      onJumpToQuote={(paragraph, quote) => {
+        setShowInlineComments(true)
+        const paragraphElement = document.getElementById(`novel-paragraph-${paragraph}`)
+        if (paragraphElement) {
+          paragraphElement.scrollIntoView({ behavior: 'smooth', block: 'center' })
+          paragraphElement.classList.add('bg-amber-200/60', 'dark:bg-amber-800/60')
+          window.setTimeout(() => paragraphElement.classList.remove('bg-amber-200/60', 'dark:bg-amber-800/60'), 2500)
+          return
+        }
+        const renderedParagraphs = [...(proseRef.current?.querySelectorAll('p') || [])]
+        const numbered = renderedParagraphs[paragraph - 1]
+        const sourceParagraph = reviewParagraphs(visibleText)[paragraph - 1]
+        const target = numbered?.textContent?.includes(quote) ? numbered :
+          renderedParagraphs.find(element => element.textContent?.includes(sourceParagraph || quote)) ||
+          renderedParagraphs.find(element => element.textContent?.includes(quote)) ||
+          [...(proseRef.current?.querySelectorAll('li, blockquote') || [])].find(element => element.textContent?.includes(quote))
+        if (target) {
+          target.scrollIntoView({ behavior: 'smooth', block: 'center' })
+          target.classList.add('bg-amber-200/50', 'rounded')
+          window.setTimeout(() => target.classList.remove('bg-amber-200/50', 'rounded'), 2500)
+        } else if (editingDraft) {
+          const textarea = proseRef.current?.querySelector('textarea')
+          const start = textarea?.value.indexOf(quote) ?? -1
+          if (textarea && start >= 0) { textarea.focus(); textarea.setSelectionRange(start, start + quote.length) }
+        }
+      }}
+    />
+    </div>
 
       <dialog ref={skipMemoryDialog} onClose={() => setSkipMemoryOpen(false)} aria-labelledby="skip-memory-title" aria-describedby="skip-memory-description"
         className="w-full max-w-md rounded-xl bg-white p-6 text-stone-900 shadow-xl backdrop:bg-stone-900/50">
@@ -3819,7 +3945,6 @@ ${quote}` : quote
           </div>
         </div>
       )}
-    </div>
 
     {/* Draft version conflict dialog — shown instead of window.confirm */}
     {conflictDialog && !isGenerating && (
