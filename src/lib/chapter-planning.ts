@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { getAiModel } from '@/lib/ai-provider'
 import { GeneratedChapterPlanSchema, SerialStateSchema, parseJsonObject, type SerialState } from '@/lib/serial-continuity'
 import type { getSupabaseAdmin } from '@/lib/supabase-admin'
-import { writingMemory, writingOutline } from '@/lib/memory-context'
+import { formatHandoffSearchText, formatWritingMemory, writingMemory, writingOutline } from '@/lib/memory-context'
 import { activeLorePrompt, type ActivatableLoreCard } from '@/lib/lore-activation'
 import { continuationPlanSchema, retiredPlanDirectionsSchema, type GenerationWritingContext, type WritingReference } from './generation-writing-context'
 import { withoutReferencedFacts } from './writing-references'
@@ -74,12 +74,14 @@ export async function ensureChapterPlan(input: PlanInput): Promise<PlanResult> {
     const directions = input.directions?.trim()
     const latestDirection = input.latestDirection?.trim()
     const prose = input.existingProse
-    const outline = writingOutline(input.settings, input.outline)
+    const locale = typeof input.settings.language === 'string' ? input.settings.language : 'zh'
+    const outline = writingOutline(input.settings, input.outline, locale)
     const focus = [latestDirection || directions, prose?.slice(-1500)].filter(Boolean).join('\n')
     const memory = writingMemory(withoutReferencedFacts(current, input.references ?? []), input.sequence, focus)
-    const prompts = getPromptProvider(typeof input.settings.language === 'string' ? input.settings.language : 'zh')
+    const memoryText = formatWritingMemory(memory, locale)
+    const prompts = getPromptProvider(locale)
     const lore = activeLorePrompt(input.loreCards || [],
-      [focus, input.premise, prose, memory.handoff && JSON.stringify(memory.handoff)].filter(Boolean).join('\n'),
+      [focus, input.premise, prose, formatHandoffSearchText(memory)].filter(Boolean).join('\n'),
       card => prompts.formatLoreCard(card.name, card.category, card.content, card.entity_state, card.aliases), 4000, focus)
     const priorPlan = scopedPrior ?? (input.refresh ? current.chapterPlans.find(plan => plan.chapter === input.sequence) : undefined)
     const prompt = [
@@ -99,7 +101,7 @@ ${JSON.stringify(input.directionSources)}
       preferences && `[作品创作与质检偏好]\n${preferences}`,
       outline,
       lore !== '无' && `[相关设定卡]\n${lore}`,
-      `[剧情进度与既定事实]\n${JSON.stringify(memory)}`,
+      memoryText && `[剧情进度与既定事实]\n${memoryText}`,
       prose && `[本章已有草稿]\n${prose.length <= 8000 ? prose : `${prose.slice(0, 4000)}\n…\n${prose.slice(-4000)}`}\n从断点规划剩余篇幅，承接本章已发生的事。`,
     ].filter(Boolean).join('\n\n').toWellFormed()
     const result = await generateText({

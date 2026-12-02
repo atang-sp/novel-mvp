@@ -133,3 +133,35 @@ test('applying a patch preserves literal dollar text and validates source offset
   assert.throws(() => applyRefinePatch(source, { ...fix, start: undefined }), /TARGET_NOT_UNIQUE/)
   assert.throws(() => applyRefinePatch('aaaa', { old: 'aaa', replacement: 'b' }), /TARGET_NOT_UNIQUE/)
 })
+
+test('refine injects consensual adult non-sexual and direct vernacular preservation rules across passage and chapter scopes', async () => {
+  const originalText = '林晚被迫脱裤子，光着屁股站在木尺前不敢抬头。\n\n她盯着地砖，呼吸发颤。'
+  const passageFixture = setup([{ old: '她盯着地砖，呼吸发颤。', replacement: '她死死咬住下唇，指尖凉得发麻。' }])
+  assert.equal((await passageFixture.post({ originalText, paragraph: 2 })).status, 200)
+  assert.match(passageFixture.calls[0].system, /成年人虚构.*光屁股挨打.*绝不将已有直白描写篡改为/)
+
+  let chapterCall
+  const route = loadTS('src/app/api/refine/route.ts', {
+    '@/utils/supabase/server': {
+      createClient: async () => ({
+        auth: { getUser: async () => ({ data: { user: { id: 'owner' } } }) },
+        from: () => ({ select: () => ({ eq: async () => ({ data: [], error: null }) }) }),
+      }),
+    },
+    '@/lib/ai-provider': { getAiModel: async () => ({ model: {}, provider: 'fixture', modelName: 'fixture' }) },
+    '@/lib/ai-request-guard': { acquireAiRequestGuard: async () => ({ ok: true, release: async () => {} }) },
+    '@/lib/ai-throttle': {
+      throttledGenerateText: async input => {
+        chapterCall = input
+        return { text: '完整修订后的一章足够长正文，她依旧脱了裤子光着屁股站在木尺前忍耐着冷意，直到听见木尺落下的响动。', finishReason: 'stop' }
+      },
+      AiThrottleTimeoutError: class extends Error {},
+    },
+  })
+  const res = await route.POST(new Request('http://localhost/api/refine', {
+    method: 'POST',
+    body: JSON.stringify({ scope: 'chapter', originalText, feedback: '把第二段心理再收紧一些。' }),
+  }))
+  assert.equal(res.status, 200)
+  assert.match(chapterCall.system, /成年人虚构.*绝不将已有直白描写篡改为/)
+})

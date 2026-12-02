@@ -1,4 +1,6 @@
-import { hasRequiredLocalArc, type SerialState } from './serial-continuity'
+import { detectExplicitPov, detectNarrativePov, hasRequiredLocalArc, type SerialState } from './serial-continuity'
+import { normalizePromptLocale } from './prompts/shared'
+import type { Locale } from './prompts/types'
 
 type LoreCard = {
   name: string
@@ -35,11 +37,18 @@ export function authorOutline(settings: Record<string, unknown>, legacyOutline?:
   return legacyOutline?.trim() || ''
 }
 
-export function writingOutline(settings: Record<string, unknown>, outline?: string | null): string {
+export function writingOutline(settings: Record<string, unknown>, outline?: string | null, localeInput?: string): string {
+  const locale = normalizePromptLocale(localeInput)
+  const labels = {
+    zh: { legacy: '[既有大纲与章节记录]', author: '[作者长期大纲]', recaps: '[近期章节摘要]' },
+    'zh-TW': { legacy: '[既有大綱與章節記錄]', author: '[作者長期大綱]', recaps: '[近期章節摘要]' },
+    en: { legacy: '[Existing Outline & Chapter Recaps]', author: '[Author Long-Term Outline]', recaps: '[Recent Chapter Summaries]' },
+    ja: { legacy: '【既存の構成・章ごとの要約】', author: '【作者の長期プロット】', recaps: '【直近の章の要約】' },
+  }[locale]
   if (typeof settings.authorOutline !== 'string') {
     const legacy = authorOutline(settings, outline)
     const context = legacy.length <= 50000 ? legacy : `${legacy.slice(0, 46000)}\n…\n${recentOutline(legacy)}`
-    return context ? `[既有大纲与章节记录]\n${context}` : ''
+    return context ? `${labels.legacy}\n${context}` : ''
   }
   const author = settings.authorOutline.trim()
   const savedThrough = typeof settings.authorOutlineSavedThrough === 'number' ? settings.authorOutlineSavedThrough : 0
@@ -48,8 +57,8 @@ export function writingOutline(settings: Record<string, unknown>, outline?: stri
     return heading && Number(heading[1]) > savedThrough
   }).join('\n'))
   return [
-    author ? `[作者长期大纲]\n${author}` : '',
-    recaps ? `[近期章节摘要]\n${recaps}` : '',
+    author ? `${labels.author}\n${author}` : '',
+    recaps ? `${labels.recaps}\n${recaps}` : '',
   ].filter(Boolean).join('\n\n')
 }
 
@@ -126,7 +135,7 @@ export function writingMemory(state: SerialState, sequence: number, focusText: s
       localArc: !advanced && hasRequiredLocalArc(state) && !state.localArc.resolvedBy
         ? { goal: state.localArc.goal.slice(0, 500), dueChapter: state.localArc.dueChapter }
         : undefined,
-      characters: select(characters, item => [item.name, ...item.aliases, item.role].join(' '), 1200),
+      characters: select(characters, item => [item.name, ...item.aliases, item.role, item.physicalState, item.mentalState].filter(Boolean).join(' '), 1200),
       facts: select(facts, item => item.key + ' ' + item.value, 1800),
       timeline: select(timeline, item => item.key + ' ' + item.value, 600),
       openThreads: select(unresolved, item => item.key + ' ' + item.value, 700),
@@ -134,4 +143,239 @@ export function writingMemory(state: SerialState, sequence: number, focusText: s
       upcomingPromises: promises.filter(item => item.dueChapter > sequence).slice(0, 6),
     },
   }
+}
+
+export type WritingMemorySnapshot = ReturnType<typeof writingMemory>
+
+/** Resolve an established POV while respecting explicit turn-level overrides and avoiding unconfirmed defaults. */
+export function resolveEstablishedPov(params: {
+  state: SerialState
+  advanced?: boolean
+  brief?: string
+  directions?: string[]
+  existingProse?: string
+}): 'first' | 'third' | undefined {
+  const explicitInDirections = detectExplicitPov((params.directions ?? []).filter(Boolean).join('\n'))
+  if (explicitInDirections) return explicitInDirections
+  if (!params.advanced) return params.state.pov
+  if (params.state.povConfirmed) return params.state.pov
+  const explicitInBrief = detectExplicitPov(params.brief || '')
+  if (explicitInBrief) return explicitInBrief
+  if (params.existingProse?.trim()) {
+    const prosePov = detectNarrativePov(params.existingProse)
+    if (prosePov) return prosePov
+  }
+  return undefined
+}
+
+/** Collect clean search terms from handoff state without leaking JSON structure. */
+export function formatHandoffSearchText(memory: WritingMemorySnapshot): string {
+  const h = memory.handoff
+  if (!h) return ''
+  return [
+    ...h.characters.flatMap(c => [c.name, ...c.aliases, c.role, c.physicalState, c.mentalState]),
+    ...h.facts.flatMap(f => [f.key, f.value]),
+    ...h.timeline.flatMap(t => [t.key, t.value]),
+    ...h.openThreads.flatMap(u => [u.key, u.value]),
+  ].filter(Boolean).join('\n')
+}
+
+const MEMORY_LABELS: Record<Locale, {
+  identity: string
+  povFirst: string
+  povThird: string
+  protagonist: string
+  localArc: (chapter: number) => string
+  handoff: (chapter: number) => string
+  handoffCharFallback: (chapter: number) => string
+  characters: string
+  aliases: string
+  physical: string
+  mental: string
+  updatedAtChapter: (chapter: number) => string
+  timelinePrefix: string
+  unresolvedPrefix: string
+  promises: string
+  dueNow: (chapter: number) => string
+  dueLater: (chapter: number) => string
+  facts: string
+  unresolved: string
+  chapterSuffix: (chapter: number) => string
+}> = {
+  zh: {
+    identity: '[叙事与主线设定]',
+    povFirst: '叙述人称：第一人称（严禁跨章飘移为其他人称）',
+    povThird: '叙述人称：第三人称（严禁跨章飘移为其他人称）',
+    protagonist: '核心主角：',
+    localArc: c => `当前阶段主线（第${c}章前）：`,
+    handoff: c => `[上一章交接状态]（第${c}章末）`,
+    handoffCharFallback: c => `第${c}章末人物状态已更新（详见下方人物伤情与心理）`,
+    characters: '[在场/相关人物当前伤情与心理]',
+    aliases: '别名：',
+    physical: '身体/伤情：',
+    mental: '心理状态：',
+    updatedAtChapter: c => `第${c}章状态`,
+    timelinePrefix: '时间线：',
+    unresolvedPrefix: '章末悬置：',
+    promises: '[待兑现承诺]',
+    dueNow: c => `【本轮已到期｜第${c}章】`,
+    dueLater: c => `【后续待兑现｜第${c}章前】`,
+    facts: '[已确立关键事实]',
+    unresolved: '[未解线索]',
+    chapterSuffix: c => `（第${c}章）`,
+  },
+  'zh-TW': {
+    identity: '[敘事與主線設定]',
+    povFirst: '敘述人稱：第一人稱（嚴禁跨章飄移為其他人稱）',
+    povThird: '敘述人稱：第三人稱（嚴禁跨章飄移為其他人稱）',
+    protagonist: '核心主角：',
+    localArc: c => `當前階段主線（第${c}章前）：`,
+    handoff: c => `[上一章交接狀態]（第${c}章末）`,
+    handoffCharFallback: c => `第${c}章末人物狀態已更新（詳見下方人物傷情與心理）`,
+    characters: '[在場／相關人物當前傷情與心理]',
+    aliases: '別名：',
+    physical: '身體／傷情：',
+    mental: '心理狀態：',
+    updatedAtChapter: c => `第${c}章狀態`,
+    timelinePrefix: '時間線：',
+    unresolvedPrefix: '章末懸置：',
+    promises: '[待兌現承諾]',
+    dueNow: c => `【本輪已到期｜第${c}章】`,
+    dueLater: c => `【後續待兌現｜第${c}章前】`,
+    facts: '[已確立關鍵事實]',
+    unresolved: '[未解線索]',
+    chapterSuffix: c => `（第${c}章）`,
+  },
+  en: {
+    identity: '[Narrative & Arc Baseline]',
+    povFirst: 'Narrative POV: First person (maintain consistently across chapters)',
+    povThird: 'Narrative POV: Third person (maintain consistently across chapters)',
+    protagonist: 'Protagonist: ',
+    localArc: c => `Local story arc (due Ch ${c}): `,
+    handoff: c => `[Previous Chapter Handoff State] (End of Ch ${c})`,
+    handoffCharFallback: c => `End-of-chapter ${c} character states updated below.`,
+    characters: '[Present / Relevant Characters: Injuries & Psychology]',
+    aliases: 'Aliases: ',
+    physical: 'Physical/Injuries: ',
+    mental: 'Mental State: ',
+    updatedAtChapter: c => `Ch ${c}`,
+    timelinePrefix: 'Timeline: ',
+    unresolvedPrefix: 'Hanging thread: ',
+    promises: '[Pending Promises & Payoffs]',
+    dueNow: c => `[Due now (Ch ${c})] `,
+    dueLater: c => `[Upcoming (by Ch ${c})] `,
+    facts: '[Established Key Facts]',
+    unresolved: '[Open Threads]',
+    chapterSuffix: c => ` (Ch ${c})`,
+  },
+  ja: {
+    identity: '【語り口と物語の基軸】',
+    povFirst: '語り手の人称：一人称（章をまたいでも視点をぶれさせないこと）',
+    povThird: '語り手の人称：三人称（章をまたいでも視点をぶれさせないこと）',
+    protagonist: '主人公：',
+    localArc: c => `現在の章目標ライン（第${c}章まで）：`,
+    handoff: c => `【前章からの引き継ぎ状態】（第${c}章末）`,
+    handoffCharFallback: c => `第${c}章末の人物状態を下記に反映`,
+    characters: '【登場・関連人物の現在の負傷と心理】',
+    aliases: '別名：',
+    physical: '身体・負傷：',
+    mental: '心理状態：',
+    updatedAtChapter: c => `第${c}章時点`,
+    timelinePrefix: '時系列：',
+    unresolvedPrefix: '章末保留：',
+    promises: '【未回収の約束】',
+    dueNow: c => `【今回期限｜第${c}章】`,
+    dueLater: c => `【今後の期限｜第${c}章まで】`,
+    facts: '【確定済みの重要事実】',
+    unresolved: '【未解決の伏線】',
+    chapterSuffix: c => `（第${c}章）`,
+  },
+}
+
+/** Render structured serial memory as concise, localized, prompt-friendly prose blocks. */
+export function formatWritingMemory(
+  memory: WritingMemorySnapshot,
+  localeInput?: string,
+  options?: { establishedPov?: 'first' | 'third' },
+): string {
+  const locale = normalizePromptLocale(localeInput)
+  const L = MEMORY_LABELS[locale]
+  const sep = locale === 'en' ? ': ' : '：'
+  const pipe = locale === 'en' ? ' | ' : '｜'
+  const listJoin = locale === 'en' ? ', ' : '、'
+  const openParen = locale === 'en' ? ' (' : '（'
+  const closeParen = locale === 'en' ? ')' : '）'
+  const sections: string[] = []
+  const { handoff, archive } = memory
+
+  const pov = options?.establishedPov ?? archive.pov
+  const identityLines = [
+    pov ? (pov === 'first' ? L.povFirst : L.povThird) : '',
+    archive.protagonist ? `${L.protagonist}${archive.protagonist}` : '',
+    archive.localArc ? `${L.localArc(archive.localArc.dueChapter)}${archive.localArc.goal}` : '',
+  ].filter(Boolean)
+  if (identityLines.length > 0) {
+    sections.push(`${L.identity}\n${identityLines.map(line => `- ${line}`).join('\n')}`)
+  }
+
+  if (handoff) {
+    const handoffLines = [
+      ...handoff.facts.map(item => `- ${item.key}${sep}${item.value}`),
+      ...handoff.timeline.map(item => `- ${L.timelinePrefix}${item.key}${sep}${item.value}`),
+      ...handoff.openThreads.map(item => `- ${L.unresolvedPrefix}${item.key}${sep}${item.value}`),
+    ]
+    if (handoffLines.length === 0 && handoff.characters.length > 0) {
+      handoffLines.push(`- ${L.handoffCharFallback(handoff.chapter)}`)
+    }
+    if (handoffLines.length > 0) {
+      sections.push(`${L.handoff(handoff.chapter)}\n${handoffLines.join('\n')}`)
+    }
+  }
+
+  const allCharacters = [
+    ...(handoff?.characters ?? []),
+    ...archive.characters,
+  ]
+  const seenNames = new Set<string>()
+  const characterLines: string[] = []
+  for (const c of allCharacters) {
+    const key = `${c.name}#${c.chapter}`
+    if (seenNames.has(key)) continue
+    seenNames.add(key)
+    const parts = [
+      c.name,
+      c.aliases.length ? `${openParen}${L.aliases}${c.aliases.join(listJoin)}${closeParen}` : '',
+      `${pipe}${c.role}`,
+      c.physicalState ? `${pipe}${L.physical}${c.physicalState}` : '',
+      c.mentalState ? `${pipe}${L.mental}${c.mentalState}` : '',
+      `${pipe}${L.updatedAtChapter(c.chapter)}`,
+    ].filter(Boolean)
+    characterLines.push(`- ${parts.join('')}`)
+  }
+  if (characterLines.length > 0) {
+    sections.push(`${L.characters}\n${characterLines.join('\n')}`)
+  }
+
+  const promiseLines = [
+    ...archive.duePromises.map(p => `- ${L.dueNow(p.dueChapter)}${p.description}`),
+    ...archive.upcomingPromises.map(p => `- ${L.dueLater(p.dueChapter)}${p.description}`),
+  ]
+  if (promiseLines.length > 0) {
+    sections.push(`${L.promises}\n${promiseLines.join('\n')}`)
+  }
+
+  const factLines = [
+    ...archive.facts.map(f => `- ${f.key}${sep}${f.value}${L.chapterSuffix(f.chapter)}`),
+    ...archive.timeline.map(t => `- ${L.timelinePrefix}${t.key}${sep}${t.value}${L.chapterSuffix(t.chapter)}`),
+  ]
+  if (factLines.length > 0) {
+    sections.push(`${L.facts}\n${factLines.join('\n')}`)
+  }
+
+  const unresolvedLines = archive.openThreads.map(u => `- ${u.key}${sep}${u.value}${L.chapterSuffix(u.chapter)}`)
+  if (unresolvedLines.length > 0) {
+    sections.push(`${L.unresolved}\n${unresolvedLines.join('\n')}`)
+  }
+
+  return sections.join('\n\n')
 }

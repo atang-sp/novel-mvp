@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { getSupabaseAdmin } from '@/lib/supabase-admin'
 import { getAiModel } from '@/lib/ai-provider'
 import { throttledGenerateText } from '@/lib/ai-throttle'
-import { applySerialDelta, auditSerialChapter, canonicalizeSerialDelta, defaultSerialState, discardUnsupportedDelta, extractThemeDirectives, inspectChapter, mergeSerialState, normalizeSerialDeltaShape, parseJsonObject, serialExtractionPrompt, SerialDeltaSchema, SerialStateSchema } from '@/lib/serial-continuity'
+import { applySerialDelta, auditSerialChapter, canonicalizeSerialDelta, defaultSerialState, detectNarrativePov, discardUnsupportedDelta, extractThemeDirectives, inspectChapter, mergeSerialState, normalizeSerialDeltaShape, parseJsonObject, serialExtractionPrompt, SerialDeltaSchema, SerialStateSchema } from '@/lib/serial-continuity'
 import { hasEarlierParagraph } from '@/lib/paragraph-summary'
 import { appendChapterOutline, memoryLoreContext, recentOutline, serialMemoryCards } from '@/lib/memory-context'
 import { ZodError } from 'zod'
@@ -177,7 +177,14 @@ async function processOneJob(admin: ReturnType<typeof getSupabaseAdmin>, job: an
       delta.futurePlans = []
       delta.localArcResolvedBy = null
     }
-    const merged = mergeSerialState(priorState, applySerialDelta(priorState, delta), segment.sequence, segment.content)
+    let workingPriorState = priorState
+    if (advanced && !workingPriorState.povConfirmed) {
+      const detectedPov = detectNarrativePov(segment.content)
+      if (detectedPov) {
+        workingPriorState = { ...workingPriorState, pov: detectedPov, povConfirmed: true }
+      }
+    }
+    const merged = mergeSerialState(workingPriorState, applySerialDelta(workingPriorState, delta), segment.sequence, segment.content)
     if (merged.issues.some(item => item.blocking)) throw new Error(`Memory conflict: ${JSON.stringify(merged.issues.filter(item => item.blocking))}`)
     const chapterIssues = auditSerialChapter(merged.state, segment.sequence, segment.content, priorContent, advanced)
     if (chapterIssues.some(item => item.blocking)) throw new Error(`Book audit blocked: ${JSON.stringify(chapterIssues.filter(item => item.blocking))}`)

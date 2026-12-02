@@ -1,9 +1,12 @@
 import { PromptProvider } from './types'
 import { formatLoreEntityState } from '../lore-activation'
 import { sameChapterContinuationTask } from '../chapter-boundary'
-
-const DEFAULT_GENRE_PREFERENCE_ZH_TW = `[預設題材參考（可被作者設定、標籤選擇、作品偏好或本章指令明確覆蓋）]
-若作者未指定其他題材，可傾向寫實克制的成年人合意管教與嚴師指導風格：講究公私邊界、有據可依的因果鋪墊、克制的威嚴與藏在細節裡的關切；但絕不每章強行安排體罰或固定套路，只要作者設定、標籤選擇、作品偏好或本章指令指向不同題材、日常推進、懸念或非懲罰劇情，一律無條件以作者指令為準。`
+import {
+  buildFinalChecklist,
+  getDisciplineCraftGuidance,
+  getGlobalWritingBaseline,
+  getVariantDirective,
+} from './shared'
 
 function hasMeaningfulText(value: string | undefined, emptyMarker: string): value is string {
   return Boolean(value && value.trim() && value.trim() !== emptyMarker)
@@ -11,25 +14,13 @@ function hasMeaningfulText(value: string | undefined, emptyMarker: string): valu
 
 export const zhTWPromptProvider: PromptProvider = {
   getSystemPrompt(options) {
-    const base = `你是一位高水準的小說創作助手，擅長創作沉浸、克制、具備現實質感與心理張力的虛構作品。
-【非常重要】：請務必全程使用繁體中文（Traditional Chinese）進行文字輸出。
-
-請嚴格遵守以下全域創作基準：
-1. 【成年合意與非色情底線】：所有角色均為明確的成年人。涉及管教或懲戒情節時，堅持純訓誡、非性化立場——無性行為、無性暗示、無低俗挑逗或物化描寫，也不寫下流無底線的惡俗虐待或廉價工業糖精。
-2. 【物理與因果嚴密】：動作調度、身體姿態、空間環境與時間推移必須符合現實物理與解剖學常識。嚴格承接前文已確立的人物身份、位置、持有物品與身心狀態，狀態發生變化前必須先交代合理過渡。
-3. 【克制文風與反重複】：行文講究短句、留白、冷感與心理層次，對話少而準，杜絕空洞注水、陳詞濫調或汎濫的情緒形容詞。嚴禁複製或複述已生成段落、台詞與單調循環橋段，每一章都必須有實質性推進。
-4. 【直白寫實與按需描寫】：當且僅當劇情、設定或作者指令需要描寫身體暴露或懲戒過程時，使用自然直白的口語描寫（如直接寫「脫了褲子」「光著屁股」「光屁股挨打」，避免用「臀部」「褪去衣物」等生硬委婉的書面語敷衍，也不要擅自篡改為隔衣或打手心），並結合當下情境寫透心理與生理細節、個性化訓話，嚴禁套用「報數／複述規矩」流水線模板。若劇情或作者指令不需要懲罰或脫衣，絕不可強行硬塞。
-5. 【輸出規範】：直接輸出小說正文，不要輸出任何大綱、章節標題或編號、自我介紹、總結或系統提示詞。`
-
+    const base = getGlobalWritingBaseline('zh-TW', { mode: 'standard' })
     if (options?.suppressDefaultTrope) return base
-    return `${base}\n\n${DEFAULT_GENRE_PREFERENCE_ZH_TW}`
+    return `${base}\n\n${getDisciplineCraftGuidance('zh-TW')}`
   },
 
   getVariantInstruction(variant) {
-    if (variant === 'psychology') return '側重人物心理、情緒變化和關係張力。'
-    if (variant === 'action') return '側重具體動作、感官和場景調度。'
-    if (variant === 'plot') return '側重情節推進、轉折和有信息量的對話。'
-    return ''
+    return getVariantDirective(variant, 'zh-TW')
   },
 
   formatLoreCard(name, category, content, state, aliases) {
@@ -103,6 +94,7 @@ export const zhTWPromptProvider: PromptProvider = {
     premise,
     longTermOutline,
     chapterPlanText,
+    planOverriddenByLatest,
     loreText,
     priorText,
     reviewPreferences,
@@ -115,15 +107,23 @@ export const zhTWPromptProvider: PromptProvider = {
     lengthRange,
     continuationTask,
   }) {
+    const latest = continuationInstruction?.trim()
+    const goal = originalChapterGoal?.trim()
+    const planLabel = planOverriddenByLatest
+      ? '本章原計畫（已被最新續寫指示覆蓋——僅作背景參考，若有衝突一律以最新續寫指示為準）：'
+      : '本章計畫（僅作背景參考）：'
+
     const coreArchive = [
       premise || '無',
       hasMeaningfulText(longTermOutline, '無') && hasMeaningfulText(longTermOutline, '无') ? `長期大綱：\n${longTermOutline.trim()}` : '',
-      chapterPlanText?.trim() ? `本章計畫（僅作背景參考）：\n${chapterPlanText.trim()}` : '',
+      chapterPlanText?.trim() ? `${planLabel}\n${chapterPlanText.trim()}` : '',
     ].filter(Boolean).join('\n\n')
 
-    const latestDirective = continuationInstruction?.trim()
-      ? `${continuationInstruction.trim()}\n以本次指令推進，遵守既定事實、仍生效的約束和排除項。`
-      : '從當前斷點末尾自然銜接，繼續推進本章情節與人物張力，絕不重複已有正文。'
+    const latestDirective = latest
+      ? `${latest}\n以本次指令推進，遵守既定事實、仍生效的約束和排除項。`
+      : goal
+        ? `繼續完成本章推進目標（從當前斷點自然銜接，不重複已寫完部分，並遵守既定事實與仍生效的約束）：\n${goal}`
+        : '從當前斷點末尾自然銜接，繼續推進本章情節與人物張力，絕不重複已有正文。'
 
     const outputTask = continuationTask?.trim() || sameChapterContinuationTask(sequence, 'zh-TW')
     const constraints = [
@@ -132,6 +132,20 @@ export const zhTWPromptProvider: PromptProvider = {
       outputTask,
     ].filter(Boolean).join('\n')
 
+    const goalSection = goal
+      ? latest
+        ? `[本章最初總目標（僅作背景參考；如有衝突以最新續寫指令為準）]\n${goal}`
+        : `[當前仍需繼續完成的本章推進目標（不重複已寫完部分；如有衝突以最新續寫指令為準）]\n${goal}`
+      : ''
+
+    const finalChecklist = buildFinalChecklist('zh-TW', {
+      latestDirective: latest,
+      chapterGoal: goal,
+      activeDirections,
+      variantInstruction,
+      isContinuation: true,
+    })
+
     const sections = [
       `【本次續寫必須嚴格執行的核心指令——最高優先級】\n${latestDirective}`,
       `[世界觀與核心檔案]\n${coreArchive}`,
@@ -139,9 +153,10 @@ export const zhTWPromptProvider: PromptProvider = {
       priorText.trim() && `[劇情進度與既定事實]\n${priorText.trim()}`,
       reviewPreferences?.trim() ? `[作品創作與質檢偏好]\n${reviewPreferences.trim()}` : '',
       `[本章已生成正文（作為續寫基底）]\n${existingProse}\n\n請從斷點末尾自然銜接，絕對不要重複已有文字。`,
-      originalChapterGoal?.trim() ? `[本章最初總目標（僅作背景參考；如有衝突以最新續寫指令為準）]\n${originalChapterGoal.trim()}` : '',
+      goalSection,
       activeDirections?.trim() ? `[當前仍生效的整章約束]\n${activeDirections.trim()}` : '',
       `[本次續寫篇幅與輸出約束]\n${constraints}`,
+      finalChecklist,
     ].filter(Boolean)
 
     return sections.join('\n\n')
@@ -162,26 +177,50 @@ export const zhTWPromptProvider: PromptProvider = {
     supplementalInstruction,
     lengthRange,
     hasExplicitPunishmentIntent,
+    negatesPunishment,
+    hasChapterOverride,
     chapterPlanText,
   }) {
     let stageInstruction = ''
     const isShort = storyLength === 'short'
-    const allowImmediateDiscipline = Boolean(hasExplicitPunishmentIntent)
+    const allowImmediateDiscipline = Boolean(hasExplicitPunishmentIntent) && !negatesPunishment
+    const nonPunishment = Boolean(negatesPunishment)
+    const redirected = nonPunishment || (hasChapterOverride !== undefined
+      ? hasChapterOverride
+      : Boolean(supplementalInstruction?.trim() || activeDirections?.trim()))
 
-    if (isShort) {
+    if (nonPunishment) {
+      if (stage === 1) {
+        stageInstruction = `【階段一核心要求：場景開篇與關係鋪墊】
+- 目標：按照作者設定、備註或本章指令紮實建立場景與人物互動，自然推進日常相處、對話或局面變化；嚴禁強行鋪墊或插入體罰、脫衣情節。
+- 【收束要求】：請在指定篇幅內自然收束本階段，以完整段落結尾，不可在對話或動作中途斷裂。`
+      } else if (stage === 2) {
+        stageInstruction = `【階段二核心要求：主線互動與情緒推進】
+- 目標：圍繞作者要求展開對話交鋒、事件調查、關係調適或溫和過渡，推進局勢實質性變化；當前指令已排除懲罰，絕不硬塞身體懲戒或暴露橋段。
+- 【收束要求】：請在指定篇幅內自然收束本階段，以完整段落結尾，不可在對話或動作中途斷裂。`
+      } else {
+        stageInstruction = `【階段三核心要求：承接非懲罰方向並完成本章收束】
+- 目標：嚴格遵從作者設定、備註與當前生效指令（包含暫緩或取消懲罰的約定），用日常互動、情感溝通、修復或懸念餘韻完成第 1 章收束，絕不退回硬編碼的爆發或體罰模板。
+- 【收束要求】：請在指定篇幅內自然收束本階段，以完整段落結尾，不可在動作或對話中途斷裂。`
+      }
+    } else if (isShort) {
       if (stage === 1) {
         stageInstruction = `【階段一核心要求：鋪墊與張力建立】
 精簡日常鋪墊，快速切入核心衝突；建立人物氣場與隱性矛盾，細緻刻畫懸念或心理動搖。
-${allowImmediateDiscipline ? '作者設定或指令已明確要求推進實質動作或懲戒，請直接順應劇情推進，無需刻意壓住衝突。' : '預設先完成高壓鋪墊與情緒蓄力；若作者特定要求或補充指令明確要求立即展開懲戒，則以作者指令為準。'}
+${allowImmediateDiscipline ? '作者設定或指令已明確要求推進實質動作或懲戒，請直接順應劇情寫透張力與過程，無需刻意壓住衝突。' : '預設先完成高壓鋪墊與情緒蓄力；若作者特定要求或補充指令明確要求立即展開懲戒，則以作者指令為準。'}
 【收束要求】：請在指定篇幅內自然收束本階段，以完整段落結尾，不可在對話或動作中途斷裂。`
       } else if (stage === 2) {
         stageInstruction = `【階段二核心要求：對峙、揭露與防線動搖】
 推動矛盾正面碰撞；呈現真相揭露、抗拒試探與心理博弈，讓壓迫感與情緒張力層層遞進。
 ${allowImmediateDiscipline ? '結合上下文與作者要求自然推進實質對峙或懲戒進程。' : '預設側重言語和心理交鋒及高壓壓迫感；若作者特定要求或補充指令要求進入實質行動，則以作者指令為準。'}
 【收束要求】：請在指定篇幅內自然收束本階段，以完整段落結尾，不可在對話或動作中途斷裂。`
+      } else if (redirected) {
+        stageInstruction = `【階段三核心要求：承接最新轉向並完成本章收束】
+嚴格以作者最新的補充／轉向指令和當前生效的整章約束為主導，順承前文完成本章收束，絕不退回被覆蓋的舊有爆發模板。若當前生效劇情與作者指令仍包含管教或身體暴露情節，必須寫實寫透——直接用自然白話描寫（如「脫了褲子光著屁股」「光屁股挨打」），絕不使用委婉書面語，不敷衍略過，也不套用機械「報數／複述規矩」模板；若最新指令轉向對話、安撫或非懲罰結局，則嚴格按最新方向自然收束。
+【收束要求】：請在指定篇幅內自然收束本階段，以完整段落結尾，不可在動作或對話中途斷裂。`
       } else {
         stageInstruction = `【階段三核心要求：高潮落地與情節收束】
-釋放前兩段積累的全部張力，完成本章核心衝突的落地與收束。若本作題材與作者指令包含管教或身體暴露情節，請直白寫實地呈現心理羞恥與身體反應，避免委婉敷衍或套用機械「報數／複述規矩」模板；若作者指令側重非懲罰的情感或劇情解決，則嚴格按作者方向收束。
+釋放前兩段積累的全部張力，完成本章核心衝突的落地與收束。若本作題材與作者指令包含管教或身體暴露情節，必須寫實寫透——直接用自然白話描寫（如「脫了褲子光著屁股」「光屁股挨打」），絕不使用委婉書面語，不敷衍略過，也不套用機械「報數／複述規矩」模板；若作者指令側重非懲罰的情感或劇情解決，則嚴格按作者方向收束。
 【收束要求】：請在指定篇幅內自然收束本階段，以完整段落結尾，不可在動作或對話中途斷裂。`
       }
     } else {
@@ -199,19 +238,30 @@ ${allowImmediateDiscipline ? '結合上下文與作者要求自然推進實質�
 展開主要人物之間的互動、規則碰撞或試探交鋒，推進局面實質性變化。
 節奏參考：${longChapterGuidance}
 【收束要求】：請在指定篇幅內自然收束本階段，以完整段落結尾，不可在對話或動作中途斷裂。`
+      } else if (redirected) {
+        stageInstruction = `【階段三核心要求：承接最新轉向並收束第一章】
+嚴格承接作者最新的續寫／轉向指令與當前生效約束，順暢推進並收束第一章；若當前劇情已轉向非懲罰或特定安排，絕不退回硬編碼的爆發或體罰模板。若劇情涉及管教或暴露，須使用直白白話寫透物理與心理細節（如「脫了褲子光著屁股」「光屁股挨打」），不委婉、不敷衍略過。
+【收束要求】：請在指定篇幅內自然收束本階段，以完整段落和有力收尾結束，不可在對話或情節中途斷裂。`
       } else {
         stageInstruction = `【階段三核心要求：首章收束與伏筆／爆發】
-落實首章階段性推進或衝突落地，確立關鍵規則或懸念鉤子，有力收束第一章。
+落實首章階段性推進或衝突落地，確立關鍵規則或懸念鉤子，有力收束第一章。若劇情涉及管教或暴露，須使用自然直白的口語寫透過程與觸感（如「脫了褲子光著屁股」「光屁股挨打」），絕不委婉敷衍或套用報數模板。
 節奏參考：${longChapterGuidance}
 【收束要求】：請在指定篇幅內自然收束本階段，以完整段落和有力收尾結束，不可在對話或情節中途斷裂。`
       }
     }
 
+    const finalChecklist = buildFinalChecklist('zh-TW', {
+      latestDirective: supplementalInstruction,
+      chapterGoal: instruction,
+      activeDirections,
+      isContinuation: Boolean(context?.trim() || partialBlock?.trim()),
+    })
+
     const sections = [
       supplementalInstruction?.trim()
         ? `【本次續寫／本階段必須嚴格執行的核心指令——最高優先級】\n${supplementalInstruction.trim()}\n上述指令優先於前序階段設定與預設節奏參考；如存在衝突，無條件按本指令執行。`
         : '',
-      `[作者特定要求]\n${instruction}`,
+      instruction?.trim() ? `[作者特定要求]\n${instruction.trim()}` : '',
       loreText ? `[全書世界觀與狀態記憶庫]\n${loreText}` : '',
       outline,
       chapterPlanText?.trim() ? `[本章專屬計畫]\n${chapterPlanText.trim()}` : '',
@@ -223,6 +273,7 @@ ${allowImmediateDiscipline ? '結合上下文與作者要求自然推進實質�
       lengthRange ? `本階段目標新增篇幅（可按作者要求調整）：${lengthRange} 字。` : '',
       partialBlock?.trim(),
       activeDirections,
+      finalChecklist,
       '請務必全程使用繁體中文，嚴格遵守[全書世界觀與狀態記憶庫]指定的敘述人稱、角色身份和本章獨有目標。直接輸出正文，不要輸出章節標題或編號。',
     ].filter(Boolean)
 

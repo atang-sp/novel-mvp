@@ -1,8 +1,8 @@
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const loadTS = require('./load-ts.cjs')
-const { appendChapterOutline, memoryLoreContext, recentOutline, serialMemoryCards } = loadTS('src/lib/memory-context.ts')
-const { defaultSerialState, initialSerialState, serialPromptState, serialExtractionPrompt } = loadTS('src/lib/serial-continuity.ts')
+const { appendChapterOutline, formatWritingMemory, memoryLoreContext, recentOutline, resolveEstablishedPov, serialMemoryCards, writingMemory, writingOutline } = loadTS('src/lib/memory-context.ts')
+const { defaultSerialState, detectNarrativePov, initialSerialState, serialPromptState, serialExtractionPrompt } = loadTS('src/lib/serial-continuity.ts')
 
 test('long outlines keep every saved chapter while model input uses a bounded recent view', () => {
   const previous = `第1章：${'旧事实。'.repeat(1100)}\n第2章：签收记录`
@@ -80,4 +80,84 @@ test('incremental card writes include changed states and alias evidence but omit
   assert.equal(cards[0].entity_state.aliasEvidence.小沈.chapter, 2)
   assert.equal(serialMemoryCards(next).length, 1, 'other callers can still request all cards')
   assert.equal(previous.characters[0].physicalState, undefined)
+})
+
+test('P1: readable localized memory renders handoff/character/promise sections without JSON keys or evidence quotes', () => {
+  const state = defaultSerialState('我坐在门边。', '主角：林晚')
+  state.characters.push({
+    id: 'lin',
+    name: '林晚',
+    aliases: ['小晚'],
+    role: '下属',
+    physicalState: '跪在瓷砖地上，长裤褪到膝弯',
+    mentalState: '紧绷发抖，强忍羞耻',
+    evidence: { chapter: 1, quote: 'evidenceMarker-never-leak-1' },
+    stateEvidence: { chapter: 2, quote: 'evidenceMarker-never-leak-2' },
+  })
+  state.facts.push(
+    { key: '章末空间位置', value: '两人仍在反锁的书房西侧靠墙处', evidence: { chapter: 2, quote: 'evidenceMarker-never-leak-3' } },
+    { key: '旧钥匙位置', value: '黄铜钥匙锁在抽屉底层', evidence: { chapter: 1, quote: 'evidenceMarker-never-leak-4' } },
+  )
+  state.promises.push({
+    id: 'p1',
+    dueChapter: 3,
+    description: '周五前当面说明违约缘由',
+    evidence: { chapter: 1, quote: 'evidenceMarker-never-leak-5' },
+  })
+  state.unresolved.push(
+    { key: '门外脚步声', value: '门外有人停步尚未离开', evidence: { chapter: 2, quote: 'evidenceMarker-never-leak-6' } },
+    { key: '匿名举报信来源', value: '寄信人笔迹仍未查明', evidence: { chapter: 1, quote: 'evidenceMarker-never-leak-7' } },
+  )
+
+  const memory = writingMemory(state, 3, '林晚 书房 钥匙')
+  const renderedZh = formatWritingMemory(memory, 'zh')
+  assert.match(renderedZh, /\[叙事与主线设定\]/)
+  assert.match(renderedZh, /\[上一章交接状态\]/)
+  assert.match(renderedZh, /\[在场\/相关人物当前伤情与心理\]/)
+  assert.match(renderedZh, /\[待兑现承诺\]/)
+  assert.match(renderedZh, /\[已确立关键事实\]/)
+  assert.match(renderedZh, /\[未解线索\]/)
+  assert.ok(renderedZh.includes('跪在瓷砖地上，长裤褪到膝弯'))
+  assert.ok(renderedZh.includes('两人仍在反锁的书房西侧靠墙处'))
+  assert.ok(renderedZh.includes('周五前当面说明违约缘由'))
+  assert.doesNotMatch(renderedZh, /evidenceMarker-never-leak|"pov"|"protagonist"|"physicalState"/)
+
+  const renderedEn = formatWritingMemory(memory, 'en', { establishedPov: 'first' })
+  assert.match(renderedEn, /\[Previous Chapter Handoff State\]/)
+  assert.match(renderedEn, /\[Present \/ Relevant Characters: Injuries & Psychology\]/)
+  assert.ok(renderedEn.includes(' (Aliases: 小晚) | 下属 | Physical/Injuries:'))
+  assert.doesNotMatch(renderedEn, /evidenceMarker-never-leak|：|｜|（/)
+
+  const outlineEn = writingOutline({ authorOutline: 'Lighthouse arc.' }, '第1章：修好铜灯。', 'en')
+  assert.match(outlineEn, /^\[Author Long-Term Outline\]/)
+})
+
+test('P1: serialExtractionPrompt asks for chapter-end handoff states and advanced mode preserves confirmed POV', () => {
+  const base = defaultSerialState('', '写一个克制的现代故事。', true)
+  const extractPrompt = serialExtractionPrompt(base, 1, '他把戒尺放在桌面左侧。', true)
+  assert.match(extractPrompt, /空间位置|身体姿态|衣物穿脱或暴露状态|动作悬停点/)
+
+  const unconfirmed = defaultSerialState('', '写一个现代双人故事。', true)
+  assert.equal(unconfirmed.povConfirmed, undefined)
+  assert.equal(resolveEstablishedPov({ state: unconfirmed, advanced: true, brief: '现代背景。' }), undefined)
+
+  const confirmedFromOpening = defaultSerialState('我攥紧门把，站在走廊尽头不敢喘气。', '现代背景。', true)
+  assert.equal(confirmedFromOpening.pov, 'first')
+  assert.equal(confirmedFromOpening.povConfirmed, true)
+  assert.equal(resolveEstablishedPov({ state: confirmedFromOpening, advanced: true, brief: '现代背景。' }), 'first')
+
+  const confirmedWithOtherWord = defaultSerialState('这里没有其他人，我站在门边，握紧了手中的钥匙。', '现代背景。', true)
+  assert.equal(confirmedWithOtherWord.pov, 'first')
+  assert.equal(confirmedWithOtherWord.povConfirmed, true)
+
+  const thirdDetected = detectNarrativePov('她低头看着鞋尖，没有回嘴。他把门扣死后转身走近书桌。林晚退了半步，她只觉得脊背发凉。他冷冷看着她，没有多说一句话。')
+  assert.equal(thirdDetected, 'third')
+
+  const renderedAdv = formatWritingMemory(
+    writingMemory(confirmedFromOpening, 2, '门把', true),
+    'zh',
+    { establishedPov: 'first' },
+  )
+  assert.match(renderedAdv, /第一人称/)
+  assert.doesNotMatch(renderedAdv, /"pov"|"protagonist"/)
 })
