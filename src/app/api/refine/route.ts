@@ -1,5 +1,5 @@
 import { promptRequestIdsSchema } from '@/lib/generation-prompt'
-import { instructionStateSchema, mergeChapterInstructionsText } from '@/lib/chapter-instructions'
+import { instructionStateSchema, mergeChapterInstructionsText, relocateInstructionState } from '@/lib/chapter-instructions'
 import { resolveChapterInstructions } from '@/lib/resolve-chapter-instructions'
 import { advancedStoryInstruction } from '@/lib/prompts/advanced'
 import { refineParagraphSpan, resolveRefinePatch, refineChangeLength } from '@/lib/refine-patch'
@@ -21,6 +21,7 @@ export const runtime = 'nodejs'
 
 const requestSchema = z.object({
   originalText: z.string().min(1).max(50000),
+  revisionBase: z.string().min(1).max(50000).optional(),
   feedback: z.string().min(1).max(100000),
   scope: z.enum(['passage', 'chapter']).default('passage'),
   storyId: z.string().uuid().optional(),
@@ -39,6 +40,8 @@ const requestSchema = z.object({
   paragraph: z.number().int().positive().optional(),
 }).refine(data => data.originalText.length >= (data.scope === 'chapter' && data.revisionInstruction ? 10 : 20) ||
   (data.scope === 'passage' && data.paragraph !== undefined))
+  .refine(data => data.revisionBase === undefined || (data.scope === 'passage' &&
+    !!data.replacementSegmentId && !!data.storyId && !!data.sequence && !!data.paragraph))
 const replacementSchema = z.object({ old: z.string().min(1), replacement: z.string().min(1) })
 
 function streamChapterRefinement(run: (signal: AbortSignal) => Promise<Response>, requestSignal: AbortSignal) {
@@ -107,6 +110,7 @@ async function refine(
   try { ai = await getAiModel(input.revisionInstruction ? { reasoning: 'low' } : undefined) }
   catch { return Response.json({ error: 'AI_UNAVAILABLE' }, { status: 503 }) }
   const { originalText, feedback, issueCode, evidence, paragraph } = input
+  const expectedSavedText = input.revisionBase ?? originalText
   const target = paragraph === undefined ? null : refineParagraphSpan(originalText, paragraph)
   if (paragraph !== undefined && !target) return Response.json({ error: 'INVALID_REQUEST' }, { status: 400 })
   try {
@@ -127,10 +131,10 @@ async function refine(
         const { data: segment } = await supabase.from('story_segments').select('content, prompt_used, prompt_request_ids, instruction_state')
           .eq('id', input.replacementSegmentId).eq('story_id', input.storyId).eq('sequence', input.sequence).maybeSingle()
         if (!segment) return Response.json({ error: 'SEGMENT_NOT_FOUND' }, { status: 404 })
-        if (segment.content !== undefined && segment.content !== originalText) return Response.json({ error: 'SOURCE_CHANGED' }, { status: 409 })
+        if (segment.content !== undefined && segment.content !== expectedSavedText) return Response.json({ error: 'SOURCE_CHANGED' }, { status: 409 })
         prompt = segment.prompt_used || ''
         requestIds = segment.prompt_request_ids
-        instructionState = segment.instruction_state
+        instructionState = relocateInstructionState(segment.instruction_state, expectedSavedText, originalText)
       }
       const { sources } = await resolveChapterInstructions(supabase, {
         storyId: input.storyId, chapterId: input.replacementSegmentId ?? input.draftId, sequence: input.sequence,
@@ -224,7 +228,7 @@ async function refine(
       if (story.error || segment.error || prior?.error || (sequence > 1 && !prior?.data?.content?.trim())) {
         return Response.json({ error: 'REFINE_CONTEXT_PENDING' }, { status: 503 })
       }
-      if (!story.data || segment.data?.content !== originalText) return Response.json({ error: 'SOURCE_CHANGED' }, { status: 409 })
+      if (!story.data || segment.data?.content !== expectedSavedText) return Response.json({ error: 'SOURCE_CHANGED' }, { status: 409 })
       premise = background ?? story.data.premise
       reviewPreferences = (story.data.review_preferences || '').trim() || reviewPreferences
       handoff = chapterHandoffPrompt(chapterEnding(prior?.data?.content))

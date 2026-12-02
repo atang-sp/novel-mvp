@@ -254,13 +254,15 @@ async function main() {
     evidence.steps.push('revise older chapter and rebuild later memory')
     await page.locator('#chapter-select').selectOption(firstSaved.id)
     await page.locator('#revision-instruction').fill(revision)
+    const fromRevision = evidence.trace.length
     await button(page, '修订整章').click()
     const preview = page.getByRole('region', { name: '整章修订预览' })
-    const fromRevision = evidence.trace.length
-    await preview.getByRole('button', { name: '评审修订稿' }).click()
+    await preview.waitFor()
+    const legacyReview = preview.getByRole('button', { name: '评审修订稿' })
+    if (await legacyReview.isVisible()) await legacyReview.click()
     const reviewedRevision = await reviewed(fromRevision, row => row.input.replacementSegmentId === firstSaved.id && row.input.text === revised)
     assert.equal(reviewedRevision.result.needsRevision, false)
-    await preview.getByRole('button', { name: '替换选中内容' }).click()
+    await preview.getByRole('button', { name: /^(采纳修订|替换选中内容)$/ }).click()
     const replaced = await until(async () => evidence.writes.find(row => row.action === 'tryReplaceSavedSegment'), 'Old chapter did not save')
     assert.equal(replaced.result.ok, true)
     assert.equal(replaced.result.segment.content, revised)

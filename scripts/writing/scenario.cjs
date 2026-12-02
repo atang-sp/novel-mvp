@@ -299,16 +299,17 @@ async function runScenario({ origin, storyId, fresh, trace, evidence, readStored
 
   evidence.step = 'explicit-revision'
   await page.locator('#revision-instruction').fill(revision)
+  const reviewFrom = trace.length
   await button(page, '修订整章').click()
   const preview = page.getByRole('region', { name: '整章修订预览' })
   await preview.waitFor({ timeout: browserTimeout })
-  const reviewFrom = trace.length
-  await button(page, '评审修订稿').click()
+  const legacyReview = preview.getByRole('button', { name: '评审修订稿' })
+  if (await legacyReview.isVisible()) await legacyReview.click()
   const reviewed = await confirmReview(page, trace, reviewFrom, row => row.input.revisionScope === 'chapter')
   assert.equal(reviewed.result.reviewStatus, 'complete')
   assert.equal(reviewed.result.requestAdherence?.followed, true)
   assert.equal(reviewed.input.text, correct, 'Explicit repair must only change the last sentence')
-  await button(page, '替换选中内容').click()
+  await preview.getByRole('button', { name: /^(采纳修订|替换选中内容)$/ }).click()
   await cloud(draft => draft.content.trim() === correct && draft.instruction_state.revisions?.length)
   evidence.revised = reviewed
 
