@@ -34,7 +34,7 @@ create table public.generation_diagnostics (
   user_id uuid not null references auth.users(id) on delete cascade,
   event text not null check (event in (
     'server_received', 'preflight_rejected', 'first_prose', 'model_end', 'settlement',
-    'browser_finished', 'browser_disconnected', 'browser_stopped', 'browser_left'
+    'browser_finished', 'browser_error', 'browser_disconnected', 'browser_stopped', 'browser_left'
   )),
   observed_at timestamptz not null,
   recorded_at timestamptz not null default now(),
@@ -42,7 +42,7 @@ create table public.generation_diagnostics (
   code text check (code ~ '^[A-Za-z0-9_:-]{1,64}$'),
   outcome text check (outcome ~ '^[A-Za-z0-9_:-]{1,64}$'),
   elapsed_ms integer check (elapsed_ms >= 0),
-  primary key (request_id, story_id, user_id, event)
+  primary key (request_id, event)
 );
 create index generation_diagnostics_retention on public.generation_diagnostics(recorded_at);
 alter table public.generation_diagnostics enable row level security;
@@ -55,6 +55,14 @@ create function public.record_generation_diagnostic(
 ) returns boolean language plpgsql security definer set search_path = '' as $$
 begin
   if not exists (select 1 from public.stories s where s.id = p_story_id and s.user_id = p_user_id) then
+    return false;
+  end if;
+  -- Serialize the first association and all its events by request UUID.
+  perform pg_advisory_xact_lock(hashtextextended(p_request_id::text, 0));
+  if exists (select 1 from public.generation_requests r where r.id = p_request_id
+      and (r.story_id is distinct from p_story_id or r.user_id is distinct from p_user_id))
+    or exists (select 1 from public.generation_diagnostics d where d.request_id = p_request_id
+      and (d.story_id <> p_story_id or d.user_id <> p_user_id)) then
     return false;
   end if;
   if left(p_event, 8) = 'browser_' then

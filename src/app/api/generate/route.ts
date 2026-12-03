@@ -24,8 +24,7 @@ import { chapterContextWindow } from '@/lib/chapter-handoff'
 import { generationPromptReference, promptRequestIdsSchema, promptSnapshotUnavailable } from '@/lib/generation-prompt'
 import { finalizeGenerationPromptScope, recordGenerationPrompt } from '@/lib/record-generation-prompt'
 import { sameChapterContinuationTask } from '@/lib/chapter-boundary'
-
-import { generationDiagnostics, generationRejection, reservationRejection } from '@/lib/generation-diagnostics'
+import { generationDiagnostics, reservationRejection, unassociatedGenerationRejection } from '@/lib/generation-diagnostics'
 
 const requestIdentity = z.object({ requestId: z.string().uuid(), storyId: z.string().uuid() })
 
@@ -86,12 +85,15 @@ export async function POST(request: Request) {
   const deadline = AbortSignal.timeout((maxDuration - 10) * 1000)
   const signal = AbortSignal.any([request.signal, deadline])
   const supabase = await createClient()
+  const { data: { user }, error: authError } = await supabase.auth.getUser()
+  if (authError || !user) {
+    const requestId = z.string().uuid().safeParse(request.headers.get('X-Generation-Request-Id')).data
+    return unassociatedGenerationRejection(requestId, 'UNAUTHORIZED', 401)
+  }
   const raw = await request.json().catch(() => null)
   const identity = requestIdentity.safeParse(raw)
   const requestId = z.string().uuid().safeParse(raw?.requestId).data
-  const { data: { user }, error: authError } = await supabase.auth.getUser()
-  if (authError || !user) return generationRejection(requestId, 'UNAUTHORIZED', 401)
-  if (!identity.success) return generationRejection(requestId, 'INVALID_REQUEST', 400)
+  if (!identity.success) return unassociatedGenerationRejection(requestId, 'INVALID_REQUEST', 400)
   const parsed = requestSchema.safeParse(raw)
   const { storyId } = identity.data
   const [{ data: story, error: storyError }, { data: latestSegment, error: segmentsError }, { data: loreCards, error: loreError }] = await Promise.all([
@@ -99,8 +101,8 @@ export async function POST(request: Request) {
     supabase.from('story_segments').select('sequence').eq('story_id', storyId).order('sequence', { ascending: false }).limit(1),
     supabase.from('lore_cards').select('id, name, aliases, category, content, entity_state, pinned, archived').eq('story_id', storyId),
   ])
-  if (storyError && storyError.code !== 'PGRST116') return generationRejection(requestId, 'CONTINUITY_CONTEXT_UNAVAILABLE', 503)
-  if (!story) return generationRejection(requestId, 'STORY_NOT_FOUND', 404)
+  if (storyError && storyError.code !== 'PGRST116') return unassociatedGenerationRejection(requestId, 'CONTINUITY_CONTEXT_UNAVAILABLE', 503)
+  if (!story) return unassociatedGenerationRejection(requestId, 'STORY_NOT_FOUND', 404)
   const diagnostics = generationDiagnostics({ ...identity.data, userId: user.id }, parsed.success && parsed.data.variant ? 'candidate' : parsed.success && (parsed.data.continuation?.trim() || parsed.data.previousRequestId) ? 'continuation' : 'chapter', startedAt)
   const { reject } = diagnostics
   if (!parsed.success) return reject('INVALID_REQUEST', 400)
@@ -240,9 +242,11 @@ export async function POST(request: Request) {
         })
   } catch { ensuredPlan = { ok: false, error: 'CHAPTER_PLAN_UNAVAILABLE' } }
   if (!ensuredPlan.ok) {
-    await refundPlan(ensuredPlan.error)
-    const status = ensuredPlan.error === 'CONTINUITY_CONTEXT_PENDING' ? 409 : 503
-    return reject(ensuredPlan.error, status, { retryable: status === 503 })
+    const code = request.signal.aborted ? 'GENERATION_CONNECTION_INTERRUPTED' : deadline.aborted ? 'GENERATION_TIMEOUT' : ensuredPlan.error
+    const status = code === 'CONTINUITY_CONTEXT_PENDING' ? 409
+      : code === 'GENERATION_TIMEOUT' || code === 'GENERATION_CONNECTION_INTERRUPTED' ? 408 : 503
+    await refundPlan(code)
+    return reject(code, status, { retryable: status >= 500 || status === 408 })
   }
   const serialState = SerialStateSchema.safeParse(ensuredPlan.state)
   if (!serialState.success) {

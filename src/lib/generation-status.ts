@@ -1,4 +1,4 @@
-export const browserGenerationEvents = ['browser_finished', 'browser_disconnected', 'browser_stopped', 'browser_left'] as const
+export const browserGenerationEvents = ['browser_finished', 'browser_error', 'browser_disconnected', 'browser_stopped', 'browser_left'] as const
 export type BrowserGenerationEvent = typeof browserGenerationEvents[number]
 
 export type StoryGenerationStatus = {

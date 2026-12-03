@@ -11,6 +11,7 @@ const inter = Inter({ subsets: ["latin"], variable: "--font-sans" });
 
 import Navbar from "@/components/Navbar";
 import Footer from "@/components/Footer";
+import GenerationEventSync from "@/components/GenerationEventSync";
 
 export async function generateMetadata({ params }: { params: Promise<{ locale: string }> }): Promise<Metadata> {
   const { locale } = await params;
@@ -40,6 +41,7 @@ export default async function RootLayout({
     <html lang={locale} className={cn("font-sans antialiased", inter.variable)}>
       <body className="min-h-screen flex flex-col bg-[#faf9f6] text-stone-900 selection:bg-amber-200 selection:text-amber-950">
         <NextIntlClientProvider messages={messages}>
+          <GenerationEventSync />
           <Navbar />
           <main className="flex-1">
             {children}

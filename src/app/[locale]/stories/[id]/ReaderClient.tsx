@@ -1445,7 +1445,7 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
     } catch (error) {
       const failure = error instanceof ChapterGenerationError ? error : null
       generation.fail(requestId, failure?.code ?? 'GENERATION_CONNECTION_INTERRUPTED', !failure?.status,
-        !failure?.status || failure.status === 200 ? 'browser_disconnected' : undefined)
+        failure?.receivedError ? 'browser_error' : !failure?.status || failure.status === 200 ? 'browser_disconnected' : undefined)
     } finally {
       if (liveDraft.current?.prompt_request_ids.includes(requestId)) {
         setInstruction(current => current === instruction ? '' : current)
@@ -1535,7 +1535,7 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
           setContinuationTextByRequestId(current => ({ ...current, [requestId]: stageSupplement }))
         }
         const response = await fetch('/api/generate/stage', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: controller.signal,
+          method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Generation-Request-Id': requestId }, signal: controller.signal,
           body: JSON.stringify({ requestId, storyId, draftId: workingDraft.id, stage,
             previousRequestId: workingDraft.prompt_request_ids[0],
             referenceIds: nextWritingReferences.map(item => item.id),
@@ -1577,7 +1577,7 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
             }
             if (accepted.length < stageOutput.length) throw new ChapterGenerationError(chapterLengthLimit, 200)
           } else if (event.type === 'finish') finished = true
-          else if (event.type === 'error') throw new ChapterGenerationError(event.code ?? event.message ?? 'GENERATION_INCOMPLETE', 200)
+          else if (event.type === 'error') throw new ChapterGenerationError(event.code ?? event.message ?? 'GENERATION_INCOMPLETE', 200, true)
         }
         try {
           while (!finished) {
@@ -1637,7 +1637,7 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
       if (currentRequestId) {
         const failure = cause instanceof ChapterGenerationError ? cause : null
         generation.fail(currentRequestId, failure?.code ?? 'GENERATION_CONNECTION_INTERRUPTED', !failure?.status,
-          !failure?.status || failure.status === 200 ? 'browser_disconnected' : undefined)
+          failure?.receivedError ? 'browser_error' : !failure?.status || failure.status === 200 ? 'browser_disconnected' : undefined)
       } else if (!paused.current) {
         setNotice(cause instanceof Error ? cause.message : t('generationInterrupted'))
       }

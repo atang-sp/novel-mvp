@@ -57,7 +57,7 @@ export default function GenerationNotice({ status, retryStatus, hasProse }: {
           {notice?.refunded && <p>{t('refunded')}</p>}
         </div>
         <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-          {phase === 'unavailable' && <button type="button" onClick={retryStatus} className={actionClass}>{t('recheck')}</button>}
+          {(phase === 'unavailable' || phase === 'ready' && code === 'GENERATION_STATUS_UNAVAILABLE') && <button type="button" onClick={retryStatus} className={actionClass}>{t('recheck')}</button>}
           {helpHref && <a href={helpHref} className={actionClass}>{t(signIn ? 'signIn' : code === 'INSUFFICIENT_CREDITS' ? 'openAccount' : 'openTerms')}</a>}
           {phase === 'ready' && code === 'CHAPTER_ALREADY_SAVED' && <button type="button" onClick={() => window.location.reload()} className={actionClass}>{t('refreshStory')}</button>}
           {requestId && <>

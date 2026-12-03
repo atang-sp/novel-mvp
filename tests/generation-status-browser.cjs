@@ -34,6 +34,9 @@ async function exercise(browser, bundle, css, mode, beforeProse) {
   const proceeds = Promise.withResolvers()
   const providerStarted = Promise.withResolvers()
   const rejected = Promise.withResolvers()
+  const firstEmptyStatus = Promise.withResolvers()
+  const delayReservation = mode === 'continuation' && beforeProse
+  const attemptChecks = []
   const captures = []
   const submissions = []
   const reports = []
@@ -84,6 +87,11 @@ async function exercise(browser, bundle, css, mode, beforeProse) {
         const first = generation && submissions.length === 1
         const options = { captures, url: url.href, headers: req.headers }
         const response = await run(route, sandbox, input, options)
+        if (route === 'generationStatus' && url.searchParams.has('requestId')) {
+          const status = await response.clone().json()
+          attemptChecks.push({ ms: performance.now(), active: Boolean(status.active) })
+          if (delayReservation && !submissions.length && !status.active && !status.attempt) firstEmptyStatus.resolve()
+        }
         if (route === 'generationEvent') reports.push(input.event)
         if (generation && response.status === 409) rejected.resolve(await response.clone().json())
         if (first && !beforeProse) cutPartial = () => res.destroy()
@@ -111,7 +119,7 @@ async function exercise(browser, bundle, css, mode, beforeProse) {
       if (url.pathname.startsWith('/api/')) return json({})
       const props = { storyId, title: '生成状态验收', premise: sandbox.story.premise,
         initialSegments: sandbox.segments, initialChapterCount: sandbox.segments.length,
-        initialLatestSequence: staged ? 0 : 1, initialCloudDraft: null, advanced: !staged }
+        initialLatestSequence: staged ? 0 : 1, initialCloudDraft: cloudDraft, advanced: !staged }
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
       res.end(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><link rel="stylesheet" href="/styles.css"><div id="root"></div><script id="reader-state" type="application/json">${JSON.stringify(props)}</script><script src="/bundle.js"></script>`)
     } catch (error) {
@@ -134,6 +142,7 @@ async function exercise(browser, bundle, css, mode, beforeProse) {
     await once(server, 'listening')
     const origin = `http://127.0.0.1:${server.address().port}`
     context = await browser.newContext({ viewport: { width: 390, height: 844 } })
+    await context.grantPermissions(['clipboard-read', 'clipboard-write'])
     if (mode !== 'next') {
       const content = staged ? `${prior}\n\n${original}` : original
       const instruction_state = staged ? { stage: { number: 2, offset: prior.length + 2 } } : {}
@@ -152,16 +161,21 @@ async function exercise(browser, bundle, css, mode, beforeProse) {
     if (beforeProse) {
       await page.route('**/api/generate**', async route => {
         const req = route.request()
+        if (delayReservation) {
+          await route.abort('internetdisconnected')
+          await firstEmptyStatus.promise
+        }
         detachedRequest = fetch(req.url(), {
           method: 'POST', headers: { 'Content-Type': 'application/json' }, body: req.postData(),
         }).then(response => response.text())
-        await route.abort('internetdisconnected')
+        if (!delayReservation) await route.abort('internetdisconnected')
       }, { times: 1 })
     }
     const compete = mode === 'next' && beforeProse
     let second
     if (compete) {
       other = await browser.newContext({ viewport: { width: 390, height: 844 } })
+      await other.grantPermissions(['clipboard-read', 'clipboard-write'])
       second = await other.newPage()
       await second.goto(origin)
       await second.getByRole('button', { name: '创作第 2 章' }).waitFor()
@@ -182,6 +196,8 @@ async function exercise(browser, bundle, css, mode, beforeProse) {
       assert.equal(error, 'GENERATION_IN_PROGRESS')
       assert.notEqual(requestId, firstId)
       await phase(second).getByText(requestId).waitFor()
+      await phase(second).getByRole('button', { name: '复制排查编号' }).click()
+      assert.equal(await second.evaluate(() => navigator.clipboard.readText()), requestId)
       const diagnostic = await readDiagnostics(requestId)
       assert.equal(diagnostic.unavailable, false)
       assert.equal(diagnostic.ledger, null)
@@ -202,6 +218,17 @@ async function exercise(browser, bundle, css, mode, beforeProse) {
       await page.evaluate(() => window.dispatchEvent(new Event('online')))
     }
     await page.locator('[data-generation-notice=active]').waitFor()
+    if (delayReservation) {
+      const [first, second] = attemptChecks
+      assert.equal(first.active, false)
+      assert.equal(second.active, true)
+      assert.ok(second.ms - first.ms >= 2900)
+      await page.evaluate(() => window.dispatchEvent(new Event('online')))
+    }
+    if (compete) {
+      await phase(page).getByRole('button', { name: '复制排查编号' }).click()
+      assert.equal(await page.evaluate(() => navigator.clipboard.readText()), firstId)
+    }
     await page.evaluate(() => window.scrollTo(0, 0))
     const box = await phase(page).boundingBox()
     assert.ok(box.x >= 0 && box.y >= 0 && box.x + box.width <= 390 && box.y + box.height <= 844)
@@ -236,10 +263,15 @@ async function exercise(browser, bundle, css, mode, beforeProse) {
     assert.ok(events.find(row => row.event === 'first_prose').elapsed_ms >= 0)
     assert.equal(events.some(row => row.event === 'browser_finished'), false)
     if (beforeProse) assert.equal(await page.locator('article').getByText(partial, { exact: false }).count(), 0)
+    const review = page.waitForResponse(response => response.url().endsWith('/api/evaluate') && response.ok()).catch(error => error)
     await page.locator('#writing-actions').getByRole('button').click()
     await page.getByText(continuation, { exact: false }).first().waitFor()
+    assert.ok(!(await review instanceof Error))
+    assert.equal(reviews, 1)
     await page.waitForFunction(key => sessionStorage.getItem(key) === null, attemptKey)
     assert.ok(submissions.length > count)
+    const completed = await readDiagnostics(submissions.at(-1))
+    assert.ok(completed.events.some(row => row.event === 'browser_finished'))
     console.log(`PASS: ${mode}, disconnect ${beforeProse ? 'before the response' : 'after prose'}, reload, settlement and manual continuation`)
   } finally {
     proceeds.resolve()

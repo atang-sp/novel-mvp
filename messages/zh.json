@@ -1513,6 +1513,7 @@
     "model_end": "模型结束",
     "settlement": "额度结算",
     "browser_finished": "浏览器收到完成事件",
+    "browser_error": "浏览器收到流式错误",
     "browser_disconnected": "浏览器提前断流",
     "browser_stopped": "作者点击停止",
     "browser_left": "浏览器离开页面"

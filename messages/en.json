@@ -1513,6 +1513,7 @@
     "model_end": "Model ended",
     "settlement": "Credit settlement",
     "browser_finished": "Browser received completion",
+    "browser_error": "Browser received a stream error",
     "browser_disconnected": "Browser stream ended early",
     "browser_stopped": "Author clicked Stop",
     "browser_left": "Browser left the page"

@@ -1513,6 +1513,7 @@
     "model_end": "モデル処理終了",
     "settlement": "クレジット精算",
     "browser_finished": "ブラウザーが完了イベントを受信",
+    "browser_error": "ブラウザーがストリームエラーを受信",
     "browser_disconnected": "ブラウザーの受信が途中で終了",
     "browser_stopped": "著者が停止を選択",
     "browser_left": "ブラウザーがページから移動"

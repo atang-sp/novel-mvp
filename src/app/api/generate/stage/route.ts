@@ -23,8 +23,7 @@ import { stageLengthTarget } from '@/lib/chapter-lengths'
 import { formatWritingMemory, resolveEstablishedPov, writingMemory, writingOutline } from '@/lib/memory-context'
 import { factSelectionSchema } from '@/lib/generation-writing-context'
 import { formatWritingReferences, withoutReferencedFacts, writingContextForSnapshot, writingReferenceCatalog, writingReferencesForRequest } from '@/lib/writing-references'
-
-import { generationDiagnostics, generationRejection, reservationRejection } from '@/lib/generation-diagnostics'
+import { generationDiagnostics, reservationRejection, unassociatedGenerationRejection } from '@/lib/generation-diagnostics'
 
 const requestIdentity = z.object({ requestId: z.string().uuid(), storyId: z.string().uuid() })
 
@@ -68,18 +67,21 @@ export async function POST(request: Request) {
   const deadline = AbortSignal.timeout(110000)
   const signal = AbortSignal.any([deadline, request.signal])
   const supabase = await createClient()
+  const { data: { user }, error: authError } = await supabase.auth.getUser()
+  if (authError || !user) {
+    const requestId = z.string().uuid().safeParse(request.headers.get('X-Generation-Request-Id')).data
+    return unassociatedGenerationRejection(requestId, 'UNAUTHORIZED', 401)
+  }
   const raw = await request.json().catch(() => null)
   const identity = requestIdentity.safeParse(raw)
   const requestId = z.string().uuid().safeParse(raw?.requestId).data
-  const { data: { user }, error: authError } = await supabase.auth.getUser()
-  if (authError || !user) return generationRejection(requestId, 'UNAUTHORIZED', 401)
-  if (!identity.success) return generationRejection(requestId, 'INVALID_REQUEST', 400)
+  if (!identity.success) return unassociatedGenerationRejection(requestId, 'INVALID_REQUEST', 400)
   const parsed = schema.safeParse(raw)
   const { storyId } = identity.data
   const { data: story, error: storyError } = await supabase.from('stories')
     .select('id, premise, settings, last_memory_sequence, review_preferences, long_term_outline').eq('id', storyId).eq('user_id', user.id).single()
-  if (storyError && storyError.code !== 'PGRST116') return generationRejection(requestId, 'CONTINUITY_CONTEXT_UNAVAILABLE', 503)
-  if (!story) return generationRejection(requestId, 'STORY_NOT_FOUND', 404)
+  if (storyError && storyError.code !== 'PGRST116') return unassociatedGenerationRejection(requestId, 'CONTINUITY_CONTEXT_UNAVAILABLE', 503)
+  if (!story) return unassociatedGenerationRejection(requestId, 'STORY_NOT_FOUND', 404)
   const diagnostics = generationDiagnostics({ ...identity.data, userId: user.id }, parsed.success ? `stage:${parsed.data.stage}` : 'stage', startedAt)
   const { reject } = diagnostics
   if (!parsed.success) return reject('INVALID_REQUEST', 400)
@@ -213,9 +215,11 @@ export async function POST(request: Request) {
         })
   } catch { ensuredPlan = { ok: false, error: 'CHAPTER_PLAN_UNAVAILABLE' } }
   if (!ensuredPlan.ok) {
-    await refundPlan(ensuredPlan.error)
-    const status = ensuredPlan.error === 'CONTINUITY_CONTEXT_PENDING' ? 409 : 503
-    return reject(ensuredPlan.error, status, { retryable: status === 503 })
+    const code = request.signal.aborted ? 'GENERATION_CONNECTION_INTERRUPTED' : deadline.aborted ? 'GENERATION_TIMEOUT' : ensuredPlan.error
+    const status = code === 'CONTINUITY_CONTEXT_PENDING' ? 409
+      : code === 'GENERATION_TIMEOUT' || code === 'GENERATION_CONNECTION_INTERRUPTED' ? 408 : 503
+    await refundPlan(code)
+    return reject(code, status, { retryable: status >= 500 || status === 408 })
   }
   const currentState = SerialStateSchema.safeParse(ensuredPlan.state)
   if (!currentState.success) {

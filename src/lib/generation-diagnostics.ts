@@ -33,8 +33,13 @@ export async function recordGenerationDiagnostic(scope: DiagnosticsScope, event:
   }
 }
 
-export function generationRejection(requestId: string | undefined, code: string, status: number, extra?: object) {
-  return Response.json({ error: code, requestId, ...extra }, { status })
+function generationRejection(requestId: string | undefined, code: string, status: number, extra?: object) {
+  return Response.json({ error: code, requestId: requestId ?? null, ...extra }, { status })
+}
+
+export function unassociatedGenerationRejection(requestId: string | undefined, code: string, status: number) {
+  console.info('[generation.preflight.unassociated]', { requestId, code, httpStatus: status })
+  return generationRejection(requestId, code, status)
 }
 
 export function reservationRejection(message: string): [string, number] {
@@ -43,15 +48,18 @@ export function reservationRejection(message: string): [string, number] {
   if (normalized.includes('insufficient')) return ['INSUFFICIENT_CREDITS', 402]
   if (normalized.includes('adult terms')) return ['TERMS_ACCEPTANCE_REQUIRED', 403]
   if (normalized.includes('wallet')) return ['ACCOUNT_NOT_INITIALIZED', 409]
-  return ['RESERVATION_FAILED', 400]
+  if (normalized.includes('invalid reservation') || normalized.includes('request id conflict')) return ['RESERVATION_FAILED', 400]
+  if (normalized.includes('authentication required')) return ['UNAUTHORIZED', 401]
+  if (normalized.includes('story not found')) return ['STORY_NOT_FOUND', 404]
+  return ['GENERATION_STATUS_UNAVAILABLE', 503]
 }
 
 export function generationDiagnostics(scope: DiagnosticsScope, mode: string, startedAt: number) {
   const pending: Promise<unknown>[] = []
-  const record = (event: string, metadata: EventMetadata = {}) => {
-    pending.push(recordGenerationDiagnostic(scope, event, new Date().toISOString(), metadata))
+  const record = (event: string, metadata: EventMetadata = {}, observedAt = Date.now()) => {
+    pending.push(recordGenerationDiagnostic(scope, event, new Date(observedAt).toISOString(), metadata))
   }
-  record('server_received', { outcome: mode })
+  record('server_received', { outcome: mode }, startedAt)
   const flush = async () => { await Promise.all(pending) }
   return {
     firstProse: () => record('first_prose', { elapsedMs: Math.max(0, Date.now() - startedAt) }),
