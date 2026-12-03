@@ -177,7 +177,7 @@ async function runScenario({ origin, storyId, fresh, trace, evidence, readStored
         return draft?.prompt_request_ids?.length >= afterCount
       }, { storyId, afterCount }, { timeout: browserTimeout })
     } else await page.locator('article .prose').getByText(marker, { exact: false }).first().waitFor({ timeout: browserTimeout })
-    const stop = button(page, '停止')
+    const stop = button(page, /^(停止|取消生成)$/)
     if (marker || await stop.isVisible()) {
       await stop.click({ timeout: 5000 })
     } else {

@@ -18,9 +18,21 @@ function makeRoute(parts, authenticated = true, loreCards = [], serialState = de
         }),
       }),
     }),
-    rpc: async (name, args) => { calls.push({ name, args }); return name === 'reserve_generation' ? { data: [{ request_status: options.requestStatus || 'reserved' }], error: options.reserveError || null } : { data: null, error: null } },
   }
-  const admin = { rpc: async (name, args) => { calls.push({ name, args }); return { data: name === 'mark_generation_running' ? 'claimed' : 'settled', error: name === 'record_generation_prompt_snapshot' ? options.snapshotError : null } } }
+  const admin = { rpc: (name, args) => {
+    calls.push({ name, args })
+    const data = {
+      reserve_cancellable_generation: options.requestStatus ?? 'claimed',
+      read_generation_cancellation: null,
+    confirm_generation_prose: { confirmed: true },
+      settle_cancellable_generation: { ledgerStatus: 'succeeded', cancelRequestedAt: null },
+    }
+    const result = Promise.resolve({
+      data: Object.hasOwn(data, name) ? data[name] : true,
+      error: name === 'reserve_cancellable_generation' ? options.reserveError : name === 'record_generation_prompt_snapshot' ? options.snapshotError : null,
+    })
+    return Object.assign(result, { abortSignal: () => result })
+  } }
   const route = loadTS('src/app/api/generate/stage/route.ts', {
     '@/utils/supabase/server': { createClient: async () => userClient },
     '@/lib/supabase-admin': { getSupabaseAdmin: () => admin },
@@ -61,7 +73,7 @@ test('unavailable continuity state returns a retryable service error before rese
   const { route, calls } = makeRoute([], true, [], null)
   const response = await route.POST(request())
   assert.equal(response.status, 503)
-  assert.equal(calls.some(call => call.name === 'reserve_generation'), false)
+  assert.equal(calls.some(call => call.name === 'reserve_cancellable_generation'), false)
 })
 
 test('a missing current chapter plan is created only after credit reservation and request claim', async () => {
@@ -71,10 +83,9 @@ test('a missing current chapter plan is created only after credit reservation an
   const response = await route.POST(request())
   assert.equal(response.status, 200)
   const planIndex = calls.findIndex(call => call.name === 'ensureChapterPlan')
-  const reserveIndex = calls.findIndex(call => call.name === 'reserve_generation')
-  const claimIndex = calls.findIndex(call => call.name === 'mark_generation_running')
-  assert.ok(reserveIndex >= 0 && claimIndex > reserveIndex && planIndex > claimIndex)
-  assert.equal(calls.filter(call => call.name === 'reserve_generation').length, 1)
+  const reserveIndex = calls.findIndex(call => call.name === 'reserve_cancellable_generation')
+  assert.ok(reserveIndex >= 0 && planIndex > reserveIndex)
+  assert.equal(calls.filter(call => call.name === 'reserve_cancellable_generation').length, 1)
 })
 
 test('stage generation cannot create a plan with zero credits or a repeated request ID', async () => {
@@ -94,7 +105,8 @@ test('stage plan failure refunds zero output after claim', async () => {
   const failed = makeRoute([], true, [], missing, { planOk: false })
   assert.equal((await failed.route.POST(request())).status, 503)
   assert.equal(failed.calls.some(call => call.name === 'streamText'), false)
-  assert.equal(failed.calls.find(call => call.name === 'settle_generation').args.p_had_output, false)
+  assert.equal(failed.calls.filter(call => call.name === 'settle_cancellable_generation').length, 1)
+  assert.equal(failed.calls.some(call => call.name === 'confirm_generation_prose'), false)
 })
 
 test('each stage streams text and signals success only after a normal finish', async () => {
@@ -102,9 +114,10 @@ test('each stage streams text and signals success only after a normal finish', a
   const response = await route.POST(request(2, '前序正文'))
   const events = (await response.text()).trim().split('\n').map(JSON.parse)
   assert.deepEqual(events, [{ type: 'delta', text: '第一段' }, { type: 'finish' }])
-  assert.equal(calls.filter(call => call.name === 'reserve_generation').length, 1)
-  assert.equal(calls.filter(call => call.name === 'mark_generation_output').length, 1)
-  assert.equal(calls.find(call => call.name === 'settle_generation').args.p_had_output, true)
+  assert.equal(calls.filter(call => call.name === 'reserve_cancellable_generation').length, 1)
+  assert.equal(calls.filter(call => call.name === 'confirm_generation_prose').length, 1)
+  assert.equal(calls.filter(call => call.name === 'settle_cancellable_generation').length, 1)
+  assert.equal(calls.some(call => call.name === 'confirm_generation_prose'), true)
 })
 
 test('truncated stage retains text without a success event', async () => {
@@ -114,7 +127,8 @@ test('truncated stage retains text without a success event', async () => {
   assert.equal(events[0].text, '已有正文')
   assert.equal(events.at(-1).type, 'error')
   assert.ok(!events.some(event => event.type === 'finish'))
-  assert.equal(calls.find(call => call.name === 'settle_generation').args.p_had_output, true)
+  assert.equal(calls.filter(call => call.name === 'settle_cancellable_generation').length, 1)
+  assert.equal(calls.some(call => call.name === 'confirm_generation_prose'), true)
 })
 
 test('a stage continuation retries a temporary provider rejection within the same reservation', async () => {
@@ -135,8 +149,9 @@ test('a stage continuation retries a temporary provider rejection within the sam
   const response = await route.POST(request(2, '前一阶段的正文。', { partial: '第二阶段已写好的部分。' }))
   assert.deepEqual((await response.text()).trim().split('\n').map(JSON.parse).at(-1), { type: 'finish' })
   assert.equal(attempts, 2)
-  assert.equal(calls.filter(call => call.name === 'reserve_generation').length, 1)
-  assert.deepEqual(calls.filter(call => call.name === 'settle_generation').map(call => call.args.p_had_output), [true])
+  assert.equal(calls.filter(call => call.name === 'reserve_cancellable_generation').length, 1)
+  assert.equal(calls.filter(call => call.name === 'settle_cancellable_generation').length, 1)
+  assert.equal(calls.some(call => call.name === 'confirm_generation_prose'), true)
 })
 
 test('a stage continuation respects the combined chapter capacity without breaking a character', async () => {
@@ -148,15 +163,17 @@ test('a stage continuation respects the combined chapter capacity without breaki
     { type: 'delta', text: '字' },
     { type: 'error', code: 'CHAPTER_LENGTH_LIMIT', message: 'CHAPTER_LENGTH_LIMIT' },
   ])
-  assert.deepEqual(calls.filter(call => call.name === 'settle_generation').map(call => call.args.p_had_output), [true])
+  assert.equal(calls.filter(call => call.name === 'settle_cancellable_generation').length, 1)
+  assert.equal(calls.some(call => call.name === 'confirm_generation_prose'), true)
 })
 
 test('whitespace-only output cannot complete a stage', async () => {
   const { route, calls } = makeRoute([{ type: 'text-delta', text: '  \n' }, { type: 'finish', finishReason: 'stop' }])
   const response = await route.POST(request())
   const events = (await response.text()).trim().split('\n').map(JSON.parse)
-  assert.equal(calls.some(call => call.name === 'mark_generation_output'), false)
-  assert.equal(calls.find(call => call.name === 'settle_generation').args.p_had_output, false)
+  assert.equal(calls.some(call => call.name === 'confirm_generation_prose'), false)
+  assert.equal(calls.filter(call => call.name === 'settle_cancellable_generation').length, 1)
+  assert.equal(calls.some(call => call.name === 'confirm_generation_prose'), false)
   assert.equal(events.at(-1).type, 'error')
   assert.ok(!events.some(event => event.type === 'finish'))
 })
@@ -202,7 +219,8 @@ test('stage snapshot failure refunds without invoking the model', async () => {
   assert.equal(response.status, 503)
   assert.deepEqual(await response.json(), { error: 'PROMPT_SNAPSHOT_UNAVAILABLE', requestId, retryable: true })
   assert.equal(calls.some(call => call.name === 'streamText'), false)
-  assert.equal(calls.find(call => call.name === 'settle_generation').args.p_had_output, false)
+  assert.equal(calls.filter(call => call.name === 'settle_cancellable_generation').length, 1)
+  assert.equal(calls.some(call => call.name === 'confirm_generation_prose'), false)
 })
 
 test('legacy advanced draft recovery uses the full brief and completes the chapter in one request', async () => {

@@ -349,6 +349,13 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const paused = useRef(false)
   const [generationStatus, generation] = useGenerationStatus(storyId)
   const generationBlocked = generationStatus.phase !== 'ready'
+  const tGeneration = useTranslations('GenerationStatus')
+  const cancellingGeneration = generationStatus.active?.cancelRequested ||
+    generationStatus.cancellation?.phase === 'sending' || generationStatus.cancellation?.phase === 'requested'
+  const cancelGeneration = () => {
+    paused.current = true
+    void generation.cancel()
+  }
   const autoStarted = useRef(false)
   const restored = useRef(false)
   const cloudSyncInFlight = useRef<Promise<boolean> | null>(null)
@@ -1385,10 +1392,6 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
     if (overrideGoal && continuing) {
       nextInstructionState = { ...nextInstructionState, chapterGoalCleared: true, planRefreshPending: true }
     }
-    if (nextInstructionState !== requestDraft.instruction_state) {
-      requestDraft.instruction_state = nextInstructionState
-      requestDraft.localDirty = true
-    }
     installDraft(requestDraft)
     const requestId = crypto.randomUUID()
     if (supplementalInstruction) {
@@ -1406,7 +1409,7 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
         supplementalInstruction: supplementalInstruction || undefined,
         referenceIds: nextWritingReferences.map(item => item.id),
         refreshPlan: overrideGoal || undefined,
-        legacyInstruction: basePrompt, promptRequestIds: requestDraft.prompt_request_ids, instructionState: requestDraft.instruction_state,
+        legacyInstruction: basePrompt, promptRequestIds: requestDraft.prompt_request_ids, instructionState: nextInstructionState,
         length, sequence: requestDraft.sequence, continuation: resume ? requestDraft.content : undefined,
       }, controller.signal, text => {
         if (!text.trim() || liveDraft.current?.id !== requestDraft.id) return
@@ -1414,7 +1417,7 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
         const accepted = chapterTextWithinLimit(text, MAX_CHAPTER_LENGTH - start)
         if (accepted.trim()) {
           const content = appendChapterProse(requestDraft.content, accepted, requestDraft.sequence)
-          const instructionState = recordContinuationOutput(requestDraft.instruction_state,
+          const instructionState = recordContinuationOutput(nextInstructionState,
             { start: content.length - accepted.length, end: content.length },
             supplementalInstruction || nextWritingReferences.length ? { id: requestId, throughEnd: Boolean(supplementalInstruction) && (overrideGoal || (continueThroughEnd ?? requestsChapterRemainder(supplementalInstruction))) } : undefined)
           installDraft({ ...requestDraft, content, instruction_state: instructionState, prompt_request_ids: appendedRequests, localDirty: true })
@@ -1426,11 +1429,12 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
         }
       })
       let rawDraft = liveDraft.current
-      if (finished && !paused.current && rawDraft?.prompt_request_ids.includes(requestId) && generation.finish(requestId)) {
+      if (finished && rawDraft?.prompt_request_ids.includes(requestId) && generation.finish(requestId)) {
         if (rawDraft.instruction_state?.unfinishedContinuation) {
           rawDraft = { ...rawDraft, instruction_state: finishContinuation(rawDraft.instruction_state), localDirty: true }
           installDraft(rawDraft)
         }
+        if (paused.current) return
         const echo = continuationEchoPatch(rawDraft.content, requestDraft.content.length, requestDraft.content)
         if (echo) {
           const updated = commitDraftPatch(getDraftSource()!, echo)
@@ -1441,7 +1445,7 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
         }
         return
       }
-      if (!paused.current) generation.fail(requestId, 'GENERATION_CONNECTION_INTERRUPTED', false, 'browser_disconnected')
+      generation.fail(requestId, 'GENERATION_CONNECTION_INTERRUPTED', false, 'browser_disconnected')
     } catch (error) {
       const failure = error instanceof ChapterGenerationError ? error : null
       generation.fail(requestId, failure?.code ?? 'GENERATION_CONNECTION_INTERRUPTED', !failure?.status,
@@ -1480,17 +1484,10 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
     const resumedSupplement = isResumed && !replacingEmptyGoal ? initialInput : ''
     const startStage = marker?.number ?? 1
     const initialRequestCount = resume?.prompt_request_ids.length ?? 0
-    const baseResumeState = resumedSupplement && resume?.instruction_state?.unfinishedContinuation
-      ? finishContinuation(resume.instruction_state)
-      : resume?.instruction_state
     let workingDraft: Draft = resume ? {
       ...resume, prompt: replacingEmptyGoal ? initialInput : legacyPromptInstruction(resume.prompt) ?? '',
-      instruction_state: {
-        ...baseResumeState, stage: marker,
-        ...(replacingEmptyGoal ? { chapterGoalCleared: undefined }
-          : overrideGoal ? { chapterGoalCleared: true, planRefreshPending: true } : {}),
-      },
-      localDirty: resume.localDirty || overrideGoal || replacingEmptyGoal || Boolean(resumedSupplement && resume.instruction_state?.unfinishedContinuation),
+      instruction_state: { ...resume.instruction_state, stage: marker },
+      localDirty: resume.localDirty || replacingEmptyGoal,
     } : {
       id: crypto.randomUUID(), sequence: 1, prompt: initialInput, content: '', prompt_request_ids: [],
       instruction_state: { stage: { number: 1, offset: 0 } },
@@ -1526,8 +1523,16 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
         const stagePartial = workingDraft.content.slice(offset)
         const stageBase = workingDraft.content
         const preStreamLength = stageBase.length
-        const stageInstructionState = workingDraft.instruction_state
         const stageSupplement = isResumed && stage === startStage ? resumedSupplement : ''
+        let stageInstructionState = stageSupplement && workingDraft.instruction_state?.unfinishedContinuation
+          ? finishContinuation(workingDraft.instruction_state)
+          : workingDraft.instruction_state
+        if (stage === startStage && (replacingEmptyGoal || overrideGoal)) {
+          stageInstructionState = {
+            ...stageInstructionState,
+            ...(replacingEmptyGoal ? { chapterGoalCleared: undefined } : { chapterGoalCleared: true, planRefreshPending: true }),
+          }
+        }
         const requestId = crypto.randomUUID()
         currentRequestId = requestId
         generation.begin(requestId, controller)
@@ -1542,7 +1547,7 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
             instruction: workingDraft.prompt, length,
             ...(overrideGoal && stage === startStage ? { refreshPlan: true } : {}),
             ...(stageSupplement ? { supplementalInstruction: stageSupplement } : {}),
-            promptRequestIds: workingDraft.prompt_request_ids, instructionState: workingDraft.instruction_state, context: workingDraft.content.slice(0, offset), partial: stagePartial }),
+            promptRequestIds: workingDraft.prompt_request_ids, instructionState: stageInstructionState, context: workingDraft.content.slice(0, offset), partial: stagePartial }),
         })
         await requireGenerationResponse(response)
         notifyCredits('reserved')
@@ -1599,7 +1604,6 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
           void reader.cancel().catch(() => {})
           reader.releaseLock()
         }
-        if (paused.current) return
         if (!finished) throw new ChapterGenerationError('GENERATION_CONNECTION_INTERRUPTED', 200)
         if (!stageOutput.trim() || !workingDraft.prompt_request_ids.includes(requestId)) throw new ChapterGenerationError('GENERATION_NO_PROSE', 200)
         if (!generation.finish(requestId)) return
@@ -1621,14 +1625,17 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
           workingDraft = { ...workingDraft, content: workingDraft.content + '\n\n', instruction_state: { ...workingDraft.instruction_state, stage: { number: (stage + 1) as 2 | 3, offset: workingDraft.content.length + 2 } }, localDirty: true }
           offset = workingDraft.content.length
           installDraft(workingDraft)
-          if (nextChapterHeadings(workingDraft.content, workingDraft.sequence).length) return
+          if (paused.current || nextChapterHeadings(workingDraft.content, workingDraft.sequence).length) {
+            rememberEchoUndo()
+            return
+          }
         }
       }
       workingDraft = { ...workingDraft, instruction_state: { ...workingDraft.instruction_state, stage: undefined } }
       installDraft(workingDraft)
       rememberEchoUndo()
       setInstruction(current => current.trim() === initialInput ? '' : current)
-      if (!nextChapterHeadings(workingDraft.content, workingDraft.sequence).length) {
+      if (!paused.current && !nextChapterHeadings(workingDraft.content, workingDraft.sequence).length) {
         void runEvaluation(workingDraft.content, undefined, workingDraft, undefined, 'save')
       }
     } catch (cause) {
@@ -3579,8 +3586,9 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
               )}
               {isGenerating ? (
                 <div id="writing-actions" data-studio-primary-action="stop">
-                  <Button variant="outline" onClick={() => { paused.current = true; generation.stop() }} className="h-10 w-full sm:w-auto">
-                    <Square aria-hidden="true" className="h-3 w-3" />{t('stop')}
+                  <Button variant="outline" onClick={cancelGeneration} disabled={cancellingGeneration} className="h-10 w-full sm:w-auto">
+                    <Square aria-hidden="true" className="h-3 w-3" />
+                    {tGeneration(cancellingGeneration ? 'cancelling' : generationStatus.cancellation?.phase === 'uncertain' ? 'retryCancel' : 'cancel')}
                   </Button>
                 </div>
               ) : (
@@ -3717,8 +3725,6 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
                 </div>
               )}
             </div>
-            <GenerationNotice status={generationStatus} retryStatus={generation.check}
-              hasProse={Boolean(draft?.prompt_request_ids.includes(generationStatus.notice?.requestId ?? ''))} />
             {!hasDraftProse && <p className={`text-[11px] text-center ${theme === 'night' ? 'text-stone-500' : 'text-stone-400'}`}>
               {t('studioHint')}
             </p>}
@@ -3727,6 +3733,9 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
           })()}
         </div>
       )}
+
+      <GenerationNotice status={generationStatus} retryStatus={generation.check} cancel={cancelGeneration} isGenerating={isGenerating}
+        hasProse={Boolean(draft?.prompt_request_ids.includes(generationStatus.notice?.requestId ?? ''))} />
 
       {(selectedChapter || draft) && !rewritePreview && <section className="space-y-2 rounded-xl border p-4">
         <label htmlFor="revision-instruction" className="text-sm font-medium">{t('revisionInstruction')}</label>

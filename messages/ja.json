@@ -1451,6 +1451,14 @@
     "cancel": "キャンセル"
   },
   "GenerationStatus": {
+    "cancel": "生成をキャンセル",
+    "cancelling": "キャンセル中",
+    "cancelled": "生成をキャンセルしました。",
+    "alreadySettled": "このリクエストは精算済みです。",
+    "cancelUncertain": "キャンセルされたかどうかを確認できません。",
+    "retryCancel": "キャンセルを再試行",
+    "cancelRateLimited": "キャンセル要求が多すぎます。しばらくしてからお試しください。",
+    "cancelUnsupported": "このリクエストはキャンセルに対応していません。",
     "title": "生成状況",
     "active": "前回の生成はバックグラウンドで処理中です。終了後に執筆を再開できます。",
     "available": "バックグラウンドで処理中の生成はありません。手動で執筆を再開できます。",
@@ -1487,6 +1495,8 @@
     "copyFailed": "ID を選択して手動でコピーできます。"
   },
   "GenerationDiagnostics": {
+    "cancel_received": "サーバーがキャンセルを受信",
+    "cancel_observed": "実行インスタンスがキャンセルを検知",
     "title": "生成診断",
     "back": "管理画面に戻る",
     "requestId": "完全な調査 ID",
@@ -1505,7 +1515,7 @@
     "event": "イベント",
     "http": "HTTP ステータス",
     "outcome": "結果",
-    "elapsed": "本文の受信開始まで（ミリ秒）",
+    "elapsed": "経過時間（ミリ秒）",
     "noEvents": "診断イベントがありません。",
     "server_received": "サーバーがリクエストを受信",
     "preflight_rejected": "事前チェックで拒否",

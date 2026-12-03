@@ -29,11 +29,21 @@ async function wakeWorkerForNextJob(admin: ReturnType<typeof getSupabaseAdmin>) 
 
 async function reconcileCredits(admin: ReturnType<typeof getSupabaseAdmin>) {
   try {
-    const [{ data: pendingRefunds }, { data: staleReservations }, { data: staleRunning }] = await Promise.all([
-      admin.from('generation_requests').select('id').eq('status', 'refund_pending').limit(20),
-      admin.from('generation_requests').select('id, user_id, batch_id').eq('status', 'reserved').lt('reserved_at', new Date(Date.now() - 10 * 60 * 1000).toISOString()).limit(20),
-      admin.from('generation_requests').select('id, output_started').eq('status', 'running').lt('started_at', new Date(Date.now() - 10 * 60 * 1000).toISOString()).limit(20),
+    const [{ data: pendingRefunds }, { data: staleReservations }, { data: staleRunning }, cancellations] = await Promise.all([
+      admin.from('generation_requests').select('id').eq('status', 'refund_pending').is('cancel_requested_at', null).limit(20),
+      admin.from('generation_requests').select('id, user_id, batch_id').eq('status', 'reserved').is('cancel_requested_at', null).lt('reserved_at', new Date(Date.now() - 10 * 60 * 1000).toISOString()).limit(20),
+      admin.from('generation_requests').select('id, output_started').eq('status', 'running').is('cancel_requested_at', null).lt('started_at', new Date(Date.now() - 10 * 60 * 1000).toISOString()).limit(20),
+      admin.rpc('due_generation_cancellations').abortSignal(AbortSignal.timeout(WORKER_RPC_TIMEOUT_MS)),
     ])
+    if (cancellations.error) console.error('[credits.cancellation-list.failed]', cancellations.error.code)
+    for (const request of cancellations.data || []) {
+      const { data, error } = await admin.rpc('settle_generation', {
+        p_request_id: request.id, p_had_output: false, p_error_code: 'cancellation_compensation',
+      }).abortSignal(AbortSignal.timeout(WORKER_RPC_TIMEOUT_MS))
+      if (error || data === 'refund_pending' || data === 'running') {
+        console.error('[credits.cancellation-reconciliation.failed]', { requestId: request.id, code: error?.code ?? data })
+      }
+    }
     for (const refund of staleReservations || []) {
       const { data, error } = await admin.rpc('refund_reserved_generation', { p_request_id: refund.id, p_user_id: refund.user_id, p_batch_id: refund.batch_id, p_error_code: 'stale_reservation_reconciled' })
       if (error || data === 'refund_pending') console.error('[credits.reservation-reconciliation.failed]', { requestId: refund.id, error: error?.message || 'refund_pending' })

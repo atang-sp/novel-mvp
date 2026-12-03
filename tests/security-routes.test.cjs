@@ -91,7 +91,8 @@ test('generation accepts structured instructions and never accepts a full client
   assert.match(route, /instruction:\s*z\.string\(\).*max\(4000\)/)
   assert.match(route, /continuation:\s*z\.string\(\)\.max\(MAX_CHAPTER_LENGTH\)/)
   assert.doesNotMatch(route, /body\.prompt|input\.prompt/)
-  assert.match(route, /reserve_generation/)
-  assert.match(route, /diagnostics\.settle/);
-  assert.match(read('src/lib/generation-diagnostics.ts'), /settle_generation/)
+  assert.match(route, /admin\.rpc\('reserve_cancellable_generation'/)
+  assert.match(route, /run\.settle/)
+  assert.match(read('src/lib/chapter-generation-run.ts'), /diagnostics\.settleCancellable/)
+  assert.match(read('src/lib/generation-diagnostics.ts'), /rpc\('settle_cancellable_generation'/)
 })

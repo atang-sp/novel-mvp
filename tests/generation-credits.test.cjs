@@ -6,7 +6,7 @@ const { defaultSerialState } = loadTS('src/lib/serial-continuity.ts')
 const storyId = '00000000-0000-4000-8000-000000000001'
 const requestId = '00000000-0000-4000-8000-000000000002'
 
-function fixture({ sequence = 1, reservationError = null, reservationStatus = 'reserved', claim = 'claimed', planOk = true, settlement = 'refunded', chunks = null, input = {}, snapshotError = null, settings = {}, premise = '设定', model, signal, settleDelay } = {}) {
+function fixture({ sequence = 1, reservationError = null, reservationStatus = 'claimed', claim = 'claimed', planOk = true, settlement = 'refunded', chunks = null, input = {}, snapshotError = null, settings = {}, premise = '设定', model, signal, settleDelay } = {}) {
   const calls = []
   const state = defaultSerialState('我在这里', '设定')
   state.chapterPlans = state.chapterPlans.filter(plan => plan.chapter !== 1)
@@ -17,12 +17,21 @@ function fixture({ sequence = 1, reservationError = null, reservationStatus = 'r
       : table === 'story_segments'
         ? { select: () => ({ eq: () => ({ order: () => ({ limit: async () => ({ data: [], error: null }) }) }) }) }
         : { select: () => ({ eq: async () => ({ data: [], error: null }) }) },
-    rpc: async name => { calls.push(name); return name === 'consume_reserved_generation' ? { data: 'reserved', error: null } : name === 'reserve_generation' ? { data: [{ request_status: reservationStatus }], error: reservationError } : { data: null, error: null } },
+    rpc: async name => { calls.push(name); return name === 'consume_reserved_generation' ? { data: 'reserved', error: null } : { data: null, error: null } },
   }
-  const admin = { rpc: async (name, args) => {
+  const admin = { rpc: (name, args) => {
     calls.push({ name, args })
-    if (name === 'settle_generation') await settleDelay?.()
-    return { data: name === 'mark_generation_running' ? claim : name === 'settle_generation' ? settlement : true, error: name === 'record_generation_prompt_snapshot' ? snapshotError : null }
+    const result = (async () => {
+      if (name === 'reserve_cancellable_generation') return { data: reservationStatus, error: reservationError }
+      if (name === 'confirm_generation_prose') return { data: { confirmed: true }, error: null }
+      if (name === 'read_generation_cancellation') return { data: null, error: null }
+      if (name === 'settle_cancellable_generation') {
+        await settleDelay?.()
+        return { data: { ledgerStatus: settlement, cancelRequestedAt: null }, error: null }
+      }
+      return { data: name === 'mark_generation_running' ? claim : name === 'settle_generation' ? settlement : true, error: name === 'record_generation_prompt_snapshot' ? snapshotError : null }
+    })()
+    return Object.assign(result, { abortSignal: () => result })
   } }
   const route = loadTS('src/app/api/generate/route.ts', {
     '@/utils/supabase/server': { createClient: async () => client },
@@ -68,9 +77,10 @@ test('a transient provider rejection before prose does not fail a continuation o
   assert.match(body, /她重新打开日记。/)
   assert.match(body, /"finishReason":"stop"/)
   assert.equal(attempts, 2)
-  assert.equal(item.calls.filter(call => call === 'reserve_generation').length, 1)
+  assert.equal(item.calls.filter(call => call.name === 'reserve_cancellable_generation').length, 1)
   assert.equal(item.calls.filter(call => call.name === 'record_generation_prompt_snapshot').length, 1)
-  assert.deepEqual(item.calls.filter(call => call.name === 'settle_generation').map(call => call.args.p_had_output), [true])
+  assert.equal(item.calls.filter(call => call.name === 'settle_cancellable_generation').length, 1)
+  assert.equal(item.calls.filter(call => call.name === 'confirm_generation_prose').length, 1)
 })
 
 test('expired credentials and provider errors after prose do not replay the model', async () => {
@@ -90,7 +100,8 @@ test('expired credentials and provider errors after prose do not replay the mode
     assert.equal(body.includes(prose), hadOutput)
     assert.match(body, /"type":"error"/)
     assert.doesNotMatch(body, /"type":"finish"|upstream details/)
-    assert.deepEqual(item.calls.filter(call => call.name === 'settle_generation').map(call => call.args.p_had_output), [hadOutput])
+    assert.equal(item.calls.filter(call => call.name === 'settle_cancellable_generation').length, 1)
+    assert.equal(item.calls.some(call => call.name === 'confirm_generation_prose'), hadOutput)
   }
 })
 
@@ -103,16 +114,17 @@ test('continuation stops at the chapter capacity and a full draft cannot reserve
   assert.match(body, /"delta":"新🌱字"/)
   assert.match(body, /CHAPTER_LENGTH_LIMIT/)
   assert.doesNotMatch(body, /更多内容|"type":"finish"/)
-  assert.deepEqual(item.calls.filter(call => call.name === 'settle_generation').map(call => call.args.p_had_output), [true])
+  assert.equal(item.calls.filter(call => call.name === 'settle_cancellable_generation').length, 1)
+  assert.equal(item.calls.filter(call => call.name === 'confirm_generation_prose').length, 1)
 
   const full = fixture({ model, input: { continuation: continuation + '新🌱字' } })
   const response = await full.route.POST(full.request)
   assert.equal(response.status, 409)
   assert.equal((await response.json()).error, 'CHAPTER_LENGTH_LIMIT')
-  assert.ok(!full.calls.includes('reserve_generation'))
+  assert.ok(!full.calls.some(call => call.name === 'reserve_cancellable_generation'))
   const oversized = fixture({ model, input: { continuation: '旧'.repeat(50001) } })
   assert.equal((await oversized.route.POST(oversized.request)).status, 400)
-  assert.ok(!oversized.calls.includes('reserve_generation'))
+  assert.ok(!oversized.calls.some(call => call.name === 'reserve_cancellable_generation'))
 })
 
 test('the chapter cap never sends a lone high surrogate to the draft', async () => {
@@ -122,12 +134,13 @@ test('the chapter cap never sends a lone high surrogate to the draft', async () 
   const body = await (await item.route.POST(item.request)).text()
   assert.match(body, /CHAPTER_LENGTH_LIMIT/)
   assert.doesNotMatch(body, /"type":"text-delta"/)
-  assert.deepEqual(item.calls.filter(call => call.name === 'settle_generation').map(call => call.args.p_had_output), [false])
+  assert.equal(item.calls.filter(call => call.name === 'settle_cancellable_generation').length, 1)
+  assert.equal(item.calls.some(call => call.name === 'confirm_generation_prose'), false)
 })
 
 test('slow continuation can complete beyond the previous 55-second model timeout', async t => {
   // Advance the provider clock past 55 seconds without a wall-clock wait.
-  t.mock.method(AbortSignal, 'timeout', ms => ms <= 60000
+  t.mock.method(AbortSignal, 'timeout', ms => ms === 55000
     ? AbortSignal.abort(new DOMException('Provider still writing', 'TimeoutError'))
     : new AbortController().signal)
   const model = providerFixture(async (_url, { signal }) => {
@@ -172,7 +185,8 @@ test('an aborted continuation settles its partial output before closing the resp
     settlement.resolve()
     await completion
   }
-  assert.deepEqual(item.calls.filter(call => call.name === 'settle_generation').map(call => call.args.p_had_output), [true])
+  assert.equal(item.calls.filter(call => call.name === 'settle_cancellable_generation').length, 1)
+  assert.equal(item.calls.filter(call => call.name === 'confirm_generation_prose').length, 1)
 })
 
 test('advanced chapter continuation carries both the author brief and the current chapter directions', async () => {
@@ -217,7 +231,7 @@ test('zero credits and invalid chapter order never generate a free plan', async 
   assert.equal(noCredits.calls.includes('ensureChapterPlan'), false)
   const invalid = fixture({ sequence: 2 })
   assert.equal((await invalid.route.POST(invalid.request)).status, 409)
-  assert.equal(invalid.calls.includes('reserve_generation'), false)
+  assert.equal(invalid.calls.some(call => call.name === 'reserve_cancellable_generation'), false)
 })
 
 test('whitespace-only chapter output is marked as refundable', async () => {
@@ -225,8 +239,8 @@ test('whitespace-only chapter output is marked as refundable', async () => {
   const response = await item.route.POST(item.request)
   assert.equal(response.status, 200)
   assert.match(await response.text(), /GENERATION_NO_PROSE/)
-  assert.equal(item.calls.some(call => call.name === 'mark_generation_output'), false)
-  assert.equal(item.calls.find(call => call.name === 'settle_generation').args.p_had_output, false)
+  assert.equal(item.calls.some(call => call.name === 'confirm_generation_prose'), false)
+  assert.equal(item.calls.filter(call => call.name === 'settle_cancellable_generation').length, 1)
 })
 
 test('a repeated request ID cannot claim another plan execution', async () => {
@@ -242,7 +256,7 @@ test('a competing chapter request returns a traceable 409 before claiming or sta
   assert.equal(response.status, 409)
   assert.deepEqual(await response.json(), { requestId, error: 'GENERATION_IN_PROGRESS' })
   assert.equal(item.calls.includes('streamText'), false)
-  assert.equal(item.calls.some(call => call.name === 'mark_generation_running' || call.name === 'settle_generation'), false)
+  assert.equal(item.calls.some(call => call.name === 'mark_generation_running' || call.name === 'settle_cancellable_generation'), false)
   const events = item.calls.filter(call => call.name === 'record_generation_diagnostic')
   assert.deepEqual(events.map(call => [call.args.p_request_id, call.args.p_event, call.args.p_http_status, call.args.p_code]), [
     [requestId, 'server_received', null, null], [requestId, 'preflight_rejected', 409, 'GENERATION_IN_PROGRESS'],
@@ -253,12 +267,11 @@ test('plan failure after claim settles zero output and leaves provider untouched
   const failed = fixture({ planOk: false, settlement: 'refund_pending' })
   assert.equal((await failed.route.POST(failed.request)).status, 503)
   assert.equal(failed.calls.includes('streamText'), false)
-  const reserve = failed.calls.indexOf('reserve_generation')
-  const claim = failed.calls.findIndex(item => item.name === 'mark_generation_running')
+  const claim = failed.calls.findIndex(item => item.name === 'reserve_cancellable_generation')
   const plan = failed.calls.indexOf('ensureChapterPlan')
-  assert.ok(reserve >= 0 && claim > reserve && plan > claim)
-  const settle = failed.calls.find(item => item.name === 'settle_generation')
-  assert.equal(settle.args.p_had_output, false)
+  assert.ok(claim >= 0 && plan > claim)
+  const settle = failed.calls.find(item => item.name === 'settle_cancellable_generation')
+  assert.equal(failed.calls.some(call => call.name === 'confirm_generation_prose'), false)
   assert.equal(settle.args.p_error_code, 'CHAPTER_PLAN_UNAVAILABLE')
 })
 
@@ -268,10 +281,10 @@ test('the existing worker retries a pending refund without running a memory job'
   try {
     const calls = []
     const admin = {
-      from: () => ({ select: () => { let status = ''; const query = { eq: (key, value) => { if (key === 'status') status = value; return query }, lt: () => query, limit: async () => ({ data: status === 'refund_pending' ? [{ id: requestId }] : [] }) }; return query } }),
+      from: () => ({ select: () => { let status = ''; const query = { eq: (key, value) => { if (key === 'status') status = value; return query }, is: () => query, lt: () => query, limit: async () => ({ data: status === 'refund_pending' ? [{ id: requestId }] : [] }) }; return query } }),
       rpc: (name, args) => {
         calls.push({ name, args })
-        const response = Promise.resolve({ data: name === 'claim_memory_job' ? [] : 'refunded', error: null })
+        const response = Promise.resolve({ data: ['claim_memory_job', 'due_generation_cancellations'].includes(name) ? [] : 'refunded', error: null })
         return Object.assign(response, { abortSignal: () => response })
       },
     }
@@ -333,8 +346,9 @@ test('snapshot write failure refunds the request before streaming, including ind
     assert.equal(response.status, 503)
     assert.deepEqual(await response.json(), { error: 'PROMPT_SNAPSHOT_UNAVAILABLE', requestId, retryable: true })
     assert.equal(item.calls.includes('streamText'), false)
-    const { args } = item.calls.find(call => call.name === 'settle_generation')
-    assert.equal(args.p_had_output, false)
+    const { args } = item.calls.find(call => call.name === (input.variant ? 'settle_generation' : 'settle_cancellable_generation'))
+    if (input.variant) assert.equal(args.p_had_output, false)
+    assert.equal(item.calls.some(call => call.name === 'confirm_generation_prose'), false)
     assert.equal(args.p_error_code, 'PROMPT_SNAPSHOT_UNAVAILABLE')
   }
 })
