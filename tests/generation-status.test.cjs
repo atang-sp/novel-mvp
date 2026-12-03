@@ -57,8 +57,8 @@ test('only the owner can report allowlisted events tied to the story and request
       },
     },
   })
-  const send = (event = 'browser_left', origin = 'http://localhost') => POST(new Request('http://localhost/generation-events', {
-    method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json' },
+  const send = (event = 'browser_left', origin = 'http://localhost', headers = {}) => POST(new Request('http://localhost/generation-events', {
+    method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json', ...headers },
     body: JSON.stringify({ requestId, event, observedAt: new Date().toISOString() }),
   }), params)
   assert.equal((await send('browser_left', 'http://other.test')).status, 403)
@@ -71,5 +71,8 @@ test('only the owner can report allowlisted events tied to the story and request
   assert.equal((await send()).status, 409)
   association = true
   assert.equal((await send()).status, 204)
-  assert.equal(writes, 2)
+  const proxyHeaders = { Host: 'preview.example.test', 'X-Forwarded-Proto': 'https' }
+  assert.equal((await send('browser_left', 'https://preview.example.test', proxyHeaders)).status, 204)
+  assert.equal((await send('browser_left', 'https://preview.example.test', { ...proxyHeaders, 'Sec-Fetch-Site': 'cross-site' })).status, 403)
+  assert.equal(writes, 3)
 })

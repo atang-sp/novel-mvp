@@ -14,7 +14,12 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
   const error = (code: string, status: number) => Response.json({ error: code }, { status })
   const origin = request.headers.get('Origin')
   const site = request.headers.get('Sec-Fetch-Site')
-  if ((origin && origin !== new URL(request.url).origin) || (site && site !== 'same-origin') ||
+  const url = new URL(request.url)
+  const host = request.headers.get('Host')
+  // Next can construct request.url with an internal hostname behind a proxy.
+  const protocol = request.headers.get('X-Forwarded-Proto') === 'https' ? 'https:' : url.protocol
+  const publicOrigin = host ? `${protocol}//${host}` : url.origin
+  if ((origin && origin !== url.origin && origin !== publicOrigin) || (site && site !== 'same-origin') ||
     !request.headers.get('Content-Type')?.startsWith('application/json')) return error('INVALID_ORIGIN', 403)
 
   const parsed = report.safeParse(await request.json().catch(() => null))
