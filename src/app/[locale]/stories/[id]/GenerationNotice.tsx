@@ -1,0 +1,78 @@
+'use client'
+
+import { useState } from 'react'
+import { useLocale, useTranslations } from 'next-intl'
+import type { GenerationStatusView } from '@/lib/use-generation-status'
+
+const messages: Record<string, string> = {
+  GENERATION_IN_PROGRESS: 'active',
+  GENERATION_AVAILABLE: 'available',
+  GENERATION_STATUS_UNAVAILABLE: 'unavailable',
+  CONTINUITY_CONTEXT_PENDING: 'contextPending',
+  CONTINUITY_CONTEXT_UNAVAILABLE: 'contextUnavailable',
+  CHAPTER_PLAN_UNAVAILABLE: 'contextUnavailable',
+  INSUFFICIENT_CREDITS: 'credits',
+  UNAUTHORIZED: 'loginExpired',
+  TERMS_ACCEPTANCE_REQUIRED: 'terms',
+  SERVER_BUSY: 'busy',
+  RATE_LIMITED: 'busy',
+  RATE_LIMIT_UNAVAILABLE: 'busy',
+  GENERATION_TIMEOUT: 'timeout',
+  GENERATION_CONNECTION_INTERRUPTED: 'disconnected',
+  GENERATION_INCOMPLETE: 'incomplete',
+  GENERATION_STOPPED: 'stopped',
+  GENERATION_SETTLED_AFTER_DISCONNECT: 'settled',
+  GENERATION_NO_PROSE: 'noProse',
+  GENERATION_OUTPUT_LIMIT: 'outputLimit',
+  CHAPTER_LENGTH_LIMIT: 'chapterLimit',
+  PROMPT_SNAPSHOT_UNAVAILABLE: 'promptUnavailable',
+  CHAPTER_ALREADY_SAVED: 'alreadySaved',
+  STORY_NOT_FOUND: 'storyUnavailable',
+}
+
+export default function GenerationNotice({ status, retryStatus, hasProse }: {
+  status: GenerationStatusView; retryStatus: () => void; hasProse: boolean
+}) {
+  const t = useTranslations('GenerationStatus')
+  const locale = useLocale()
+  const [copied, setCopied] = useState('')
+  const [copyFailed, setCopyFailed] = useState('')
+  const { phase, notice, loginExpired } = status
+  if (!notice && phase !== 'unavailable') return null
+
+  const code = notice?.code ?? ''
+  const requestId = notice?.requestId
+  const message = phase === 'active' ? 'active' : phase === 'checking' ? 'checking'
+    : phase === 'unavailable' ? 'unavailable' : messages[code] ?? 'failed'
+  const signIn = loginExpired || code === 'UNAUTHORIZED'
+  const helpHref = signIn ? `/${locale}/login` : code === 'INSUFFICIENT_CREDITS' || code === 'TERMS_ACCEPTANCE_REQUIRED' ? `/${locale}/account` : null
+  const actionClass = 'font-medium underline underline-offset-2'
+  return (
+    <div className="min-h-36 sm:min-h-0">
+      <section data-generation-notice={phase} aria-label={t('title')}
+        className="fixed inset-x-3 bottom-[max(0.75rem,env(safe-area-inset-bottom))] z-30 max-h-[45vh] overflow-y-auto rounded-lg border border-amber-300 bg-amber-50 px-3 py-2.5 text-sm text-amber-950 shadow-lg sm:static sm:shadow-none">
+        <div role="status" aria-live="polite">
+          <p>{t(message)}{phase === 'unavailable' && signIn ? ` ${t('loginExpired')}` : ''}</p>
+          {hasProse && notice?.hasProse && <p>{t('preserved')}</p>}
+          {notice?.refunded && <p>{t('refunded')}</p>}
+        </div>
+        <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+          {phase === 'unavailable' && <button type="button" onClick={retryStatus} className={actionClass}>{t('recheck')}</button>}
+          {helpHref && <a href={helpHref} className={actionClass}>{t(signIn ? 'signIn' : code === 'INSUFFICIENT_CREDITS' ? 'openAccount' : 'openTerms')}</a>}
+          {phase === 'ready' && code === 'CHAPTER_ALREADY_SAVED' && <button type="button" onClick={() => window.location.reload()} className={actionClass}>{t('refreshStory')}</button>}
+          {requestId && <>
+            <button type="button" className={actionClass} onClick={async () => {
+              try {
+                await navigator.clipboard.writeText(requestId)
+                setCopied(requestId)
+                setCopyFailed('')
+              } catch { setCopyFailed(requestId) }
+            }}>{copied === requestId ? t('copied') : t('copyId')}</button>
+            <code aria-label={t('requestId')} className="break-all text-[11px] select-all">{requestId}</code>
+            {copyFailed === requestId && <span role="status">{t('copyFailed')}</span>}
+          </>}
+        </div>
+      </section>
+    </div>
+  )
+}

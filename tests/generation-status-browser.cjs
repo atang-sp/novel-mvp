@@ -1,0 +1,268 @@
+const assert = require('node:assert/strict')
+const { createServer } = require('node:http')
+const { once } = require('node:events')
+const { chromium } = require('playwright')
+const postcss = require('postcss')
+const tailwindcss = require('tailwindcss')
+const { bundleReader } = require('../scripts/writing/browser-fixture.cjs')
+const { createWritingDb } = require('../scripts/writing/local-db.cjs')
+const { createHarness, createSandbox, draftId, storyId, owner } = require('../scripts/writing/sandbox.cjs')
+
+const prior = '上一节记录已交接。'
+const original = '草稿中原有的正文。'
+const partial = '浏览器收到的新正文。'
+const continuation = '人工接写后新增的正文。'
+const draftKey = `novel-draft:${storyId}`
+const attemptKey = `novel-generation-attempt:${storyId}`
+const draftButton = /^(重试本章|接着写本章|继续写第 \d+ 章|继续当前阶段)$/
+const plan = { chapter: 1, objective: '核对登记后交接', beats: ['检查回执'], requiredPayoffs: [] }
+
+async function exercise(browser, bundle, css, mode, beforeProse) {
+  const local = await createWritingDb()
+  const { readGenerationDiagnostics } = require('./load-ts.cjs')('src/lib/read-generation-diagnostics.ts', {
+    '@/lib/supabase-admin': { getSupabaseAdmin: () => local.admin },
+    '@/lib/admin-auth': { isAdminUser: user => user?.id === 'fixture-admin' },
+  })
+  const readDiagnostics = requestId => readGenerationDiagnostics({ id: 'fixture-admin' }, requestId)
+  const staged = mode === 'stage'
+  const sandbox = createSandbox({
+    premise: '港口的夜班记录需要交接。',
+    previous: !staged ? prior : undefined,
+    settings: staged ? {} : { creationMode: 'advanced' },
+    plan,
+  })
+  const proceeds = Promise.withResolvers()
+  const providerStarted = Promise.withResolvers()
+  const rejected = Promise.withResolvers()
+  const captures = []
+  const submissions = []
+  const reports = []
+  let reviews = 0
+  let statusFails = false
+  let failReports = false
+  let cutPartial
+  let cloudDraft = null
+  const phase = page => page.locator('[data-generation-notice]')
+  const run = createHarness(async (_url, init, row) => {
+    const { model } = JSON.parse(init.body)
+    assert.ok(row.step === 'write' || row.step === 'stage', row.step)
+    const first = row.requestId === submissions[0]
+    const body = new ReadableStream({
+      async start(controller) {
+        const send = choice => controller.enqueue(new TextEncoder().encode(
+          `data: ${JSON.stringify({ model, choices: [{ index: 0, ...choice }] })}\n\n`))
+        if (first) providerStarted.resolve()
+        if (first && beforeProse) await proceeds.promise
+        send({ delta: { content: first ? partial : continuation }, finish_reason: null })
+        if (first) await proceeds.promise
+        send({ delta: {}, finish_reason: 'stop' })
+        controller.enqueue(new TextEncoder().encode('data: [DONE]\n\n'))
+        controller.close()
+      },
+    })
+    return new Response(body, { headers: { 'Content-Type': 'text/event-stream' } })
+  })
+  const server = createServer(async (req, res) => {
+    const url = new URL(req.url, `http://${req.headers.host}`)
+    const json = (data, status = 200) => {
+      res.writeHead(status, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify(data))
+    }
+    try {
+      if (url.pathname === '/bundle.js') { res.writeHead(200, { 'Content-Type': 'text/javascript' }); res.end(bundle); return }
+      if (url.pathname === '/styles.css') { res.writeHead(200, { 'Content-Type': 'text/css' }); res.end(css); return }
+      let raw = ''
+      for await (const chunk of req) raw += chunk
+      const input = raw ? JSON.parse(raw) : null
+      if (url.pathname.endsWith('/generation-status') && statusFails) return json({ error: 'GENERATION_STATUS_UNAVAILABLE' }, 503)
+      if (url.pathname.endsWith('/generation-events') && failReports) return json({ error: 'DIAGNOSTICS_UNAVAILABLE' }, 503)
+      const route = url.pathname === '/api/generate' ? 'generate' : url.pathname === '/api/generate/stage' ? 'stage'
+        : url.pathname.endsWith('/generation-status') ? 'generationStatus' : url.pathname.endsWith('/generation-events') ? 'generationEvent' : null
+      if (route) {
+        const generation = route === 'generate' || route === 'stage'
+        if (generation) submissions.push(input.requestId)
+        const first = generation && submissions.length === 1
+        const options = { captures, url: url.href, headers: req.headers }
+        const response = await run(route, sandbox, input, options)
+        if (route === 'generationEvent') reports.push(input.event)
+        if (generation && response.status === 409) rejected.resolve(await response.clone().json())
+        if (first && !beforeProse) cutPartial = () => res.destroy()
+        if (!res.destroyed) res.writeHead(response.status, Object.fromEntries(response.headers))
+        for await (const chunk of response.body ?? []) {
+          if (!res.destroyed) res.write(chunk)
+        }
+        if (!res.destroyed) res.end()
+        return
+      }
+      if (url.pathname === '/api/evaluate') {
+        reviews++
+        return json({ reviewStatus: 'complete', final_score: 90, base_score: 100, evaluations: [], needsRevision: false, saveReviewReady: true })
+      }
+      if (url.pathname === '/api/memory') return json({ status: 'complete' })
+      if (url.pathname.endsWith('/chapter-plan')) return json({ plan })
+      if (url.pathname.endsWith('/draft') || url.pathname.endsWith('/getCloudDraft')) return json(cloudDraft)
+      if (url.pathname.endsWith('/saveDraftToCloud')) {
+        const value = input[1]
+        cloudDraft = { id: value.id, sequence: value.sequence, prompt: value.prompt, content: value.content,
+          prompt_request_ids: value.prompt_request_ids, instruction_state: value.instruction_state,
+          revision: (cloudDraft?.revision ?? 0) + 1, device_id: value.deviceId }
+        return json({ success: true, revision: cloudDraft.revision })
+      }
+      if (url.pathname.startsWith('/api/')) return json({})
+      const props = { storyId, title: '生成状态验收', premise: sandbox.story.premise,
+        initialSegments: sandbox.segments, initialChapterCount: sandbox.segments.length,
+        initialLatestSequence: staged ? 0 : 1, initialCloudDraft: null, advanced: !staged }
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+      res.end(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><link rel="stylesheet" href="/styles.css"><div id="root"></div><script id="reader-state" type="application/json">${JSON.stringify(props)}</script><script src="/bundle.js"></script>`)
+    } catch (error) {
+      console.error('Generation status fixture', error)
+      if (res.headersSent) res.destroy()
+      else json({ error: 'FIXTURE_FAILURE' }, 500)
+    }
+  })
+  let context, other
+  try {
+    await local.seed(sandbox.story)
+    sandbox.client = local.client
+    sandbox.admin = local.admin
+    if (!staged) {
+      await local.db.query('update public.stories set last_memory_sequence = 1 where id = $1', [storyId])
+      await local.db.query('insert into public.story_segments(id, story_id, sequence, content, model, prompt_used) values ($1,$2,1,$3,$4,$5)',
+        [sandbox.segments[0].id, storyId, prior, 'fixture', ''])
+    }
+    server.listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    const origin = `http://127.0.0.1:${server.address().port}`
+    context = await browser.newContext({ viewport: { width: 390, height: 844 } })
+    if (mode !== 'next') {
+      const content = staged ? `${prior}\n\n${original}` : original
+      const instruction_state = staged ? { stage: { number: 2, offset: prior.length + 2 } } : {}
+      await context.addInitScript(({ key, seed }) => {
+        if (!sessionStorage.getItem('seeded')) {
+          localStorage.setItem(key, JSON.stringify(seed))
+          sessionStorage.setItem('seeded', '1')
+        }
+      }, { key: draftKey, seed: { id: draftId, sequence: staged ? 1 : 2, prompt: '', content, instruction_state,
+        prompt_request_ids: [], localDirty: true, cloudRevision: 0, deviceId: 'fixture' } })
+    }
+    const page = await context.newPage()
+    const initial = mode === 'next' ? page.getByRole('button', { name: '创作第 2 章' }) : page.getByRole('button', { name: draftButton }).last()
+    await page.goto(origin)
+    let detachedRequest
+    if (beforeProse) {
+      await page.route('**/api/generate**', async route => {
+        const req = route.request()
+        detachedRequest = fetch(req.url(), {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: req.postData(),
+        }).then(response => response.text())
+        await route.abort('internetdisconnected')
+      }, { times: 1 })
+    }
+    const compete = mode === 'next' && beforeProse
+    let second
+    if (compete) {
+      other = await browser.newContext({ viewport: { width: 390, height: 844 } })
+      second = await other.newPage()
+      await second.goto(origin)
+      await second.getByRole('button', { name: '创作第 2 章' }).waitFor()
+      await second.waitForFunction(() => !document.querySelector('#writing-actions button')?.disabled)
+    }
+    await initial.click()
+    await providerStarted.promise
+    if (!beforeProse) {
+      await page.locator('article').getByText(partial, { exact: false }).waitFor()
+      failReports = mode === 'continuation'
+      statusFails = mode === 'continuation'
+      cutPartial()
+    }
+    const firstId = submissions[0]
+    if (second) {
+      await second.getByRole('button', { name: '创作第 2 章' }).click()
+      const { requestId, error } = await rejected.promise
+      assert.equal(error, 'GENERATION_IN_PROGRESS')
+      assert.notEqual(requestId, firstId)
+      await phase(second).getByText(requestId).waitFor()
+      const diagnostic = await readDiagnostics(requestId)
+      assert.equal(diagnostic.unavailable, false)
+      assert.equal(diagnostic.ledger, null)
+      assert.equal(diagnostic.credits, 0)
+      assert.equal(await readGenerationDiagnostics({ id: owner }, requestId), null)
+      const rejectedRows = diagnostic.events
+      assert.ok(rejectedRows.some(row => row.event === 'preflight_rejected' && row.code === 'GENERATION_IN_PROGRESS' && row.http_status === 409))
+      assert.equal((await local.db.query('select count(*)::integer as n from public.credit_transactions where request_id=$1', [requestId])).rows[0].n, 0)
+      assert.equal(captures.filter(row => row.requestId === requestId).length, 0)
+    }
+
+    if (statusFails) {
+      await phase(page).getByText('暂时无法确认上一笔状态。', { exact: true }).waitFor()
+      assert.equal(await page.locator('#writing-actions button').isDisabled(), true)
+      statusFails = false
+      failReports = false
+      await phase(page).getByRole('button', { name: '重新查询' }).click()
+      await page.evaluate(() => window.dispatchEvent(new Event('online')))
+    }
+    await page.locator('[data-generation-notice=active]').waitFor()
+    await page.evaluate(() => window.scrollTo(0, 0))
+    const box = await phase(page).boundingBox()
+    assert.ok(box.x >= 0 && box.y >= 0 && box.x + box.width <= 390 && box.y + box.height <= 844)
+    assert.equal(await phase(page).getByText('已收到的正文已保留。', { exact: true }).count(), beforeProse ? 0 : 1)
+    assert.match(await page.evaluate(key => sessionStorage.getItem(key), attemptKey), new RegExp(firstId))
+    assert.equal(await page.locator('#writing-actions button').isDisabled(), true)
+    assert.equal(reviews, 0)
+    const count = submissions.length
+    await page.reload()
+    await page.locator('[data-generation-notice=active]').waitFor()
+    await phase(page).getByText(firstId).waitFor()
+    if (!beforeProse) await page.locator('article').getByText(partial, { exact: false }).waitFor()
+    assert.equal(await page.locator('#writing-actions button').isDisabled(), true)
+    assert.equal(submissions.length, count)
+    assert.equal(reviews, 0)
+
+    proceeds.resolve()
+    await detachedRequest
+    await page.locator('[data-generation-notice=ready]').getByText(/后台已结算/).waitFor({ timeout: 8000 })
+    assert.equal(submissions.length, count)
+    assert.equal(reviews, 0)
+    const diagnostic = await readDiagnostics(firstId)
+    assert.equal(diagnostic.unavailable, false)
+    assert.equal(diagnostic.ledger.status, 'succeeded')
+    assert.equal(diagnostic.credits, -1)
+    const events = diagnostic.events
+    for (const name of ['server_received', 'first_prose', 'model_end', 'settlement', 'browser_disconnected']) {
+      assert.ok(events.some(row => row.event === name), JSON.stringify({ mode, beforeProse, name, events, reports }))
+    }
+    assert.equal(events.find(row => row.event === 'model_end').outcome, 'finish:stop')
+    assert.equal(events.find(row => row.event === 'settlement').outcome, 'succeeded')
+    assert.ok(events.find(row => row.event === 'first_prose').elapsed_ms >= 0)
+    assert.equal(events.some(row => row.event === 'browser_finished'), false)
+    if (beforeProse) assert.equal(await page.locator('article').getByText(partial, { exact: false }).count(), 0)
+    await page.locator('#writing-actions').getByRole('button').click()
+    await page.getByText(continuation, { exact: false }).first().waitFor()
+    await page.waitForFunction(key => sessionStorage.getItem(key) === null, attemptKey)
+    assert.ok(submissions.length > count)
+    console.log(`PASS: ${mode}, disconnect ${beforeProse ? 'before the response' : 'after prose'}, reload, settlement and manual continuation`)
+  } finally {
+    proceeds.resolve()
+    await other?.close()
+    await context?.close()
+    server.closeAllConnections()
+    await new Promise(resolve => server.close(resolve))
+    await local.db.close()
+  }
+}
+
+;(async () => {
+  process.env.OPENCODE_GO_API_KEY ||= 'fixture'
+  const [bundle, css] = await Promise.all([
+    bundleReader(),
+    postcss([tailwindcss()]).process('@tailwind utilities;', { from: undefined }).then(result => result.css),
+  ])
+  const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH })
+  try {
+    for (const mode of ['next', 'continuation', 'stage']) {
+      for (const beforeProse of [true, false]) await exercise(browser, bundle, css, mode, beforeProse)
+    }
+  } finally {
+    await browser.close()
+  }
+})().catch(error => { console.error(error); process.exitCode = 1 })

@@ -26,20 +26,20 @@ export function chapterStreamResponse(parts: AsyncIterable<StreamPart>) {
           } else if (part.type === 'error') {
             throw part.error || new Error('Provider stream failed')
           } else if (part.type === 'abort') {
-            throw new GenerationMessage('本次生成已停止或超时。已收到的正文会保留，可以接着写。')
+            throw new GenerationMessage('GENERATION_CONNECTION_INTERRUPTED')
           } else if (part.type === 'finish') {
             finishReason = part.finishReason
           }
         }
         if (started) writer.write({ type: 'text-end', id })
-        if (!hasText) throw new GenerationMessage('本次没有收到正文。可以重试本章，或切换为短章。')
-        if (finishReason === 'length') throw new GenerationMessage('本次输出已达到长度上限，正文已保留。点击“接着写本章”即可续上。')
-        if (finishReason !== 'stop') throw new GenerationMessage('生成未正常完成，已收到的正文会保留。可以接着写或重试。')
+        if (!hasText) throw new GenerationMessage('GENERATION_NO_PROSE')
+        if (finishReason === 'length') throw new GenerationMessage('GENERATION_OUTPUT_LIMIT')
+        if (finishReason !== 'stop') throw new GenerationMessage('GENERATION_INCOMPLETE')
         writer.write({ type: 'finish', finishReason: 'stop' })
       },
       onError: error => error instanceof GenerationMessage
         ? error.message
-        : '生成连接中断。已收到的正文会保留，请稍后重试或接着写。',
+        : 'GENERATION_CONNECTION_INTERRUPTED',
     }),
   })
 }

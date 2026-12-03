@@ -106,7 +106,7 @@ async function createWritingDb() {
     // Supabase grants its service role access to these application tables.
     await db.exec(`alter role service_role bypassrls;
       grant select on public.stories, public.story_segments, public.lore_cards, public.generation_requests,
-        public.memory_jobs to service_role;
+        public.memory_jobs, public.credit_transactions to service_role;
       grant update on public.memory_jobs to service_role;`)
     await db.query("insert into public.invitation_codes(code, initial_credits) values ('LOCALWRITINGFIXTURE00001', 200)")
     await db.query("insert into auth.users(id, raw_user_meta_data) values ($1, '{\"invite_code\":\"LOCALWRITINGFIXTURE00001\"}')", [owner])

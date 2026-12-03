@@ -95,6 +95,10 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
   let splitReviewBlocked = false
   const server = http.createServer(async (req, res) => {
     if (req.url === '/bundle.js') { res.setHeader('Content-Type', 'text/javascript'); res.end(bundle.outputFiles[0].text); return }
+    if (req.url.includes('/generation-status')) {
+      res.setHeader('Content-Type', 'application/json'); res.end('{"active":null,"attempt":null}'); return
+    }
+    if (req.url.endsWith('/generation-events')) { res.writeHead(204); res.end(); return }
     if (req.url === '/api/generate') {
       let body = ''; for await (const chunk of req) body += chunk
       const input = JSON.parse(body)
@@ -125,13 +129,13 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
         event({ type: 'finish' })
       }
       if (input.stage === 2) {
-        if (stageTwoAttempts === 1) { event({ type: 'delta', text: '对峙前半。' }); await new Promise(resolve => setTimeout(resolve, 250)); event({ type: 'error', message: '阶段连接中断' }) }
+        if (stageTwoAttempts === 1) { event({ type: 'delta', text: '对峙前半。' }); await new Promise(resolve => setTimeout(resolve, 250)); event({ type: 'error', code: 'GENERATION_CONNECTION_INTERRUPTED' }) }
         else if (input.partial.includes('分段回显旧稿')) { event({ type: 'delta', text: input.partial + '\n\n对峙后半。' }); event({ type: 'finish' }) }
         else { event({ type: 'delta', text: '对峙后半。' }); event({ type: 'finish' }) }
       }
       if (input.stage === 3) {
         if (input.context.includes('分段回显旧稿') && ++echoStageThreeAttempts === 1) {
-          event({ type: 'delta', text: '清算前半。' }); event({ type: 'error', message: '阶段连接中断' })
+          event({ type: 'delta', text: '清算前半。' }); event({ type: 'error', code: 'GENERATION_CONNECTION_INTERRUPTED' })
         } else {
           await new Promise(resolve => setTimeout(resolve, 3800)); event({ type: 'delta', text: '清算。' }); event({ type: 'finish' })
         }
@@ -167,7 +171,7 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
     await page.locator('select').filter({ has: page.locator('option[value=short]') }).selectOption('short')
     await page.getByRole('button', { name: '开始第一章（三阶段）', exact: true }).click()
     await page.getByText('已完成 1/3 阶段；当前为第 2 阶段。').waitFor({ timeout: 10000 })
-    await page.getByRole('alert').filter({ hasText: '阶段连接中断' }).waitFor({ timeout: 10000 })
+    await page.locator('[data-generation-notice=ready]').filter({ hasText: '生成连接中断' }).waitFor({ timeout: 10000 })
     assert.equal(requests.length, 2)
     assert.equal(requests[0].length, 'short')
     assert.equal(requests[1].context, '铺垫。\n\n')
@@ -184,7 +188,7 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
     await page.waitForFunction(() => (localStorage.getItem('novel-draft:00000000-0000-4000-8000-000000000001') || '').includes('sensory1改写后的动作。'))
     await page.reload()
     await page.getByRole('button', { name: '继续当前阶段' }).first().click()
-    await page.getByRole('alert').filter({ hasText: /暂时无法保存生成提示词/ }).waitFor()
+    await page.locator('[data-generation-notice=ready]').filter({ hasText: /暂时无法保存生成提示词/ }).waitFor()
     const draftBeforeRetry = await page.evaluate(() => JSON.parse(localStorage.getItem('novel-draft:00000000-0000-4000-8000-000000000001')))
     assert.equal(draftBeforeRetry.prompt, firstChapterInstruction)
     assert.equal(draftBeforeRetry.instruction_state.stage.number, 2)
@@ -311,7 +315,7 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
     const echoPage = await echoContext.newPage()
     await echoPage.goto(`http://127.0.0.1:${server.address().port}`)
     await echoPage.getByRole('button', { name: '继续当前阶段' }).first().click()
-    await echoPage.getByRole('alert').filter({ hasText: '阶段连接中断' }).waitFor()
+    await echoPage.locator('[data-generation-notice=ready]').filter({ hasText: '生成连接中断' }).waitFor()
     assert.equal(requests.at(-1).context, earlyStage + stagePartial + '\n\n对峙后半。\n\n')
     await echoPage.getByRole('button', { name: '撤销上次草稿修改' }).click()
     await echoPage.getByText('已撤销上次草稿修改。').waitFor()

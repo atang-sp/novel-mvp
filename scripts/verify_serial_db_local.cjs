@@ -66,6 +66,11 @@ async function beforeReviewMigration(pg, apply) {
     assert.equal(promptTap.some(line => line.startsWith('not ok ')), false, promptTap.join('\n'))
     assert.equal(promptTap.filter(line => line.startsWith('ok ')).length, 16)
     console.log('PGTAP generation prompt snapshots 16/16 passed')
+    const diagnosticResult = await pg.exec(fs.readFileSync(path.join(root, 'supabase/tests/generation-diagnostics.test.sql'), 'utf8'))
+    const diagnosticTap = diagnosticResult.flatMap(item => item.rows || []).map(row => Object.values(row).join(' '))
+    assert.equal(diagnosticTap.some(line => line.startsWith('not ok ')), false, diagnosticTap.join('\n'))
+    assert.equal(diagnosticTap.filter(line => line.startsWith('ok ')).length, 24)
+    console.log('PGTAP generation status and diagnostics 24/24 passed')
     const user = '00000000-0000-4000-8000-000000000001'
     const receiptSql = 'select public.issue_story_review_receipt($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10) as issued'
     const contentHash = text => crypto.createHash('sha256').update(text).digest('hex')
