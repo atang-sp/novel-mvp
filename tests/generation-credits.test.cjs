@@ -224,7 +224,7 @@ test('whitespace-only chapter output is marked as refundable', async () => {
   const item = fixture({ chunks: [' \n', '\t '] })
   const response = await item.route.POST(item.request)
   assert.equal(response.status, 200)
-  assert.match(await response.text(), /没有收到正文/)
+  assert.match(await response.text(), /GENERATION_NO_PROSE/)
   assert.equal(item.calls.some(call => call.name === 'mark_generation_output'), false)
   assert.equal(item.calls.find(call => call.name === 'settle_generation').args.p_had_output, false)
 })
@@ -234,6 +234,19 @@ test('a repeated request ID cannot claim another plan execution', async () => {
   assert.equal((await duplicate.route.POST(duplicate.request)).status, 409)
   assert.equal(duplicate.calls.includes('ensureChapterPlan'), false)
   assert.equal(duplicate.calls.some(item => item.name === 'mark_generation_running'), false)
+})
+
+test('a competing chapter request returns a traceable 409 before claiming or starting the model', async () => {
+  const item = fixture({ reservationError: { message: 'chapter generation already running' } })
+  const response = await item.route.POST(item.request)
+  assert.equal(response.status, 409)
+  assert.deepEqual(await response.json(), { requestId, error: 'GENERATION_IN_PROGRESS' })
+  assert.equal(item.calls.includes('streamText'), false)
+  assert.equal(item.calls.some(call => call.name === 'mark_generation_running' || call.name === 'settle_generation'), false)
+  const events = item.calls.filter(call => call.name === 'record_generation_diagnostic')
+  assert.deepEqual(events.map(call => [call.args.p_request_id, call.args.p_event, call.args.p_http_status, call.args.p_code]), [
+    [requestId, 'server_received', null, null], [requestId, 'preflight_rejected', 409, 'GENERATION_IN_PROGRESS'],
+  ])
 })
 
 test('plan failure after claim settles zero output and leaves provider untouched', async () => {
@@ -318,7 +331,7 @@ test('snapshot write failure refunds the request before streaming, including ind
     const item = fixture({ snapshotError: { code: '42P01', message: 'contents must stay private' }, input })
     const response = await item.route.POST(item.request)
     assert.equal(response.status, 503)
-    assert.deepEqual(await response.json(), { error: 'PROMPT_SNAPSHOT_UNAVAILABLE', retryable: true })
+    assert.deepEqual(await response.json(), { error: 'PROMPT_SNAPSHOT_UNAVAILABLE', requestId, retryable: true })
     assert.equal(item.calls.includes('streamText'), false)
     const { args } = item.calls.find(call => call.name === 'settle_generation')
     assert.equal(args.p_had_output, false)

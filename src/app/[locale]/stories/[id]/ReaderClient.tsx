@@ -9,7 +9,9 @@ import ReactMarkdown from 'react-markdown'
 import { BookOpen, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Loader2, Square, RotateCcw, Check, Copy, Share2, Download, Dices, Sparkles, MessageSquare, MessageSquareQuote, ThumbsUp, ThumbsDown, Flame, FoldVertical, UnfoldVertical, Save } from 'lucide-react'
 import ProgressStatus from '@/components/ProgressStatus'
 import { chapterLengths, type ChapterLength } from '@/lib/chapter-lengths'
-import { requestChapter } from '@/lib/chapter-generation-client'
+import { ChapterGenerationError, requestChapter, requireGenerationResponse } from '@/lib/chapter-generation-client'
+import { useGenerationStatus } from '@/lib/use-generation-status'
+import GenerationNotice from './GenerationNotice'
 import { MAX_CHAPTER_LENGTH, chapterLengthLimit, chapterTextWithinLimit } from '@/lib/chapter-limits'
 import StoryExportModal from '@/components/StoryExportModal'
 import StoryShareModal from '@/components/StoryShareModal'
@@ -42,7 +44,7 @@ import { paragraphReplacement, shouldApplyParagraphRevision, type ParagraphAsses
 import { newCriticHistory, paragraphVersionsFor, parseCriticHistory, recordChapterReview, recordParagraphVersion, type CriticHistory } from '@/lib/critic-history'
 import { applyCloudSave, canFastForwardDraft, cloudAsDraft, reconcileStoredDraft, sameDraftContent, samePromptRequests, type DraftVersion } from '@/lib/draft-sync'
 import { finishContinuation, instructionStateSchema, isChapterScopeStageRedirect, recordContinuationOutput, relocateInstructionState, requestsChapterRemainder, sameInstructionState, stageProgress, type InstructionRange, type InstructionState } from '@/lib/chapter-instructions'
-import { legacyPromptInstruction, promptRequestIdsSchema, promptSnapshotUnavailable, type ChapterPromptHistory } from '@/lib/generation-prompt'
+import { legacyPromptInstruction, promptRequestIdsSchema, type ChapterPromptHistory } from '@/lib/generation-prompt'
 import { notifyCredits, watchBatchCredits } from '@/lib/credits-client'
 import { useLocale, useTranslations } from 'next-intl'
 import { fetchChapterBatch, fetchChapterDirectory } from '@/lib/chapter-client'
@@ -345,7 +347,8 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const reviewAndSaveInFlight = useRef(false)
   const generating = useRef(false)
   const paused = useRef(false)
-  const generationAbort = useRef<AbortController | null>(null)
+  const [generationStatus, generation] = useGenerationStatus(storyId)
+  const generationBlocked = generationStatus.phase !== 'ready'
   const autoStarted = useRef(false)
   const restored = useRef(false)
   const cloudSyncInFlight = useRef<Promise<boolean> | null>(null)
@@ -1342,7 +1345,7 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
   }
 
   const handleGenerate = useCallback(async (resume = false, customInstruction?: string, overrideGoal = false) => {
-    if (generating.current || refinementController.current || reviewAndSaveInFlight.current || isSaving || saveError || chapterHeadings.length || memoryUpdate?.status === 'pending' || memoryUpdate?.status === 'failed' || (draft && !resume)) return
+    if (!generation.canGenerate() || generating.current || refinementController.current || reviewAndSaveInFlight.current || isSaving || saveError || chapterHeadings.length || memoryUpdate?.status === 'pending' || memoryUpdate?.status === 'failed' || (draft && !resume)) return
     if (resume && draft && draft.content.length >= MAX_CHAPTER_LENGTH) {
       setNotice(t(draft.content.length > MAX_CHAPTER_LENGTH ? 'draftOverLengthLimit' : 'chapterLengthLimit'))
       return
@@ -1394,7 +1397,7 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
     const previousRequestId = requestDraft.prompt_request_ids[0]
     const appendedRequests = [...requestDraft.prompt_request_ids, requestId]
     const controller = new AbortController()
-    generationAbort.current = controller
+    generation.begin(requestId, controller)
     notifyCredits('reserved')
     try {
       const finished = await requestChapter({
@@ -1415,14 +1418,15 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
             { start: content.length - accepted.length, end: content.length },
             supplementalInstruction || nextWritingReferences.length ? { id: requestId, throughEnd: Boolean(supplementalInstruction) && (overrideGoal || (continueThroughEnd ?? requestsChapterRemainder(supplementalInstruction))) } : undefined)
           installDraft({ ...requestDraft, content, instruction_state: instructionState, prompt_request_ids: appendedRequests, localDirty: true })
+          generation.proseWritten(requestId)
         }
         if (accepted.length < text.length) {
           controller.abort()
-          throw new Error(chapterLengthLimit)
+          throw new ChapterGenerationError(chapterLengthLimit, 200)
         }
       })
       let rawDraft = liveDraft.current
-      if (finished && !paused.current && rawDraft?.prompt_request_ids.includes(requestId)) {
+      if (finished && !paused.current && rawDraft?.prompt_request_ids.includes(requestId) && generation.finish(requestId)) {
         if (rawDraft.instruction_state?.unfinishedContinuation) {
           rawDraft = { ...rawDraft, instruction_state: finishContinuation(rawDraft.instruction_state), localDirty: true }
           installDraft(rawDraft)
@@ -1437,18 +1441,11 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
         }
         return
       }
-      setNotice(paused.current ? t('paused') : t('generationIncomplete'))
+      if (!paused.current) generation.fail(requestId, 'GENERATION_CONNECTION_INTERRUPTED', false, 'browser_disconnected')
     } catch (error) {
-      const message = error instanceof Error ? error.message : ''
-      setNotice(paused.current ? t('paused')
-        : message.includes(chapterLengthLimit) ? t('chapterLengthLimit')
-        : message.includes(promptSnapshotUnavailable) ? t('promptSnapshotUnavailable')
-        : message.includes('CONTINUITY') ? t('memoryPending')
-        : message.includes('INSUFFICIENT') ? t('insufficientCredits')
-        : message.includes('长度上限') ? t('generationOutputLimit')
-        : message.includes('没有收到正文') ? t('generationNoBody')
-        : message.includes('GENERATION_INCOMPLETE') || message.includes('已停止或超时') || liveDraft.current?.prompt_request_ids.includes(requestId) ? t('generationIncomplete')
-        : t('generationError'))
+      const failure = error instanceof ChapterGenerationError ? error : null
+      generation.fail(requestId, failure?.code ?? 'GENERATION_CONNECTION_INTERRUPTED', !failure?.status,
+        failure?.receivedError ? 'browser_error' : !failure?.status || failure.status === 200 ? 'browser_disconnected' : undefined)
     } finally {
       if (liveDraft.current?.prompt_request_ids.includes(requestId)) {
         setInstruction(current => current === instruction ? '' : current)
@@ -1456,14 +1453,13 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
         setNextWritingReferences([])
       }
       notifyCredits('settled')
-      generationAbort.current = null
       generating.current = false
       setIsGenerating(false)
     }
-  }, [advanced, chapterHeadings, continueThroughEnd, commitDraftPatch, draft, getDraftSource, installDraft, instruction, isSaving, length, memoryUpdate?.status, nextWritingReferences, runEvaluation, saveError, latestSequence, storyId, t])
+  }, [advanced, chapterHeadings, continueThroughEnd, commitDraftPatch, draft, generation, getDraftSource, installDraft, instruction, isSaving, length, memoryUpdate?.status, nextWritingReferences, runEvaluation, saveError, latestSequence, storyId, t])
 
   const handleMultiStage = useCallback(async (resume?: Draft, overrideGoal = false) => {
-    if (generating.current || reviewAndSaveInFlight.current || isSaving || saveError || chapterHeadings.length) return
+    if (!generation.canGenerate() || generating.current || reviewAndSaveInFlight.current || isSaving || saveError || chapterHeadings.length) return
     const marker = resume && stageProgress(resume.prompt, resume.instruction_state)
     if (resume && !marker) return
     if (chapterCount > 0) return
@@ -1518,24 +1514,28 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
     let stage = startStage
     let offset = marker?.offset ?? 0
     if (offset > workingDraft.content.length) { setNotice(t('invalidStageDraft')); generating.current = false; setIsGenerating(false); return }
+    let currentRequestId: string | undefined
+    let stageController: AbortController | undefined
     notifyCredits('reserved')
     try {
       for (; stage <= 3; stage = (stage + 1) as 1 | 2 | 3) {
         if (paused.current) throw new Error(t('stopped'))
         setCurrentStage(stage)
         const controller = new AbortController()
-        generationAbort.current = controller
+        stageController = controller
         const stagePartial = workingDraft.content.slice(offset)
         const stageBase = workingDraft.content
         const preStreamLength = stageBase.length
         const stageInstructionState = workingDraft.instruction_state
         const stageSupplement = isResumed && stage === startStage ? resumedSupplement : ''
         const requestId = crypto.randomUUID()
+        currentRequestId = requestId
+        generation.begin(requestId, controller)
         if (stageSupplement) {
           setContinuationTextByRequestId(current => ({ ...current, [requestId]: stageSupplement }))
         }
         const response = await fetch('/api/generate/stage', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: controller.signal,
+          method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Generation-Request-Id': requestId }, signal: controller.signal,
           body: JSON.stringify({ requestId, storyId, draftId: workingDraft.id, stage,
             previousRequestId: workingDraft.prompt_request_ids[0],
             referenceIds: nextWritingReferences.map(item => item.id),
@@ -1544,22 +1544,17 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
             ...(stageSupplement ? { supplementalInstruction: stageSupplement } : {}),
             promptRequestIds: workingDraft.prompt_request_ids, instructionState: workingDraft.instruction_state, context: workingDraft.content.slice(0, offset), partial: stagePartial }),
         })
-        if (!response.ok) {
-          const body = await response.json().catch(() => null)
-          throw new Error(body?.error === chapterLengthLimit ? t('chapterLengthLimit')
-            : body?.error === promptSnapshotUnavailable ? t('promptSnapshotUnavailable')
-            : response.status === 402 ? t('insufficientStage', { stage }) : t('stageRequestFailed'))
-        }
+        await requireGenerationResponse(response)
         notifyCredits('reserved')
         const reader = response.body?.getReader()
-        if (!reader) throw new Error(t('connectFailed'))
+        if (!reader) throw new ChapterGenerationError('GENERATION_CONNECTION_INTERRUPTED', 200)
         const decoder = new TextDecoder()
         let buffer = ''
         let finished = false
         let stageOutput = ''
         const consumeLine = (line: string) => {
           if (!line.trim()) return
-          const event = JSON.parse(line) as { type: 'delta' | 'finish' | 'error'; text?: string; message?: string }
+          const event = JSON.parse(line) as { type: 'delta' | 'finish' | 'error'; text?: string; code?: string; message?: string }
           if (event.type === 'delta' && event.text) {
             let requests = workingDraft.prompt_request_ids
             stageOutput += event.text
@@ -1578,23 +1573,37 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
                 instruction_state: instructionState, prompt_request_ids: requests, localDirty: true,
               }
               installDraft(workingDraft)
+              generation.proseWritten(requestId)
             }
-            if (accepted.length < stageOutput.length) throw new Error(t('chapterLengthLimit'))
+            if (accepted.length < stageOutput.length) throw new ChapterGenerationError(chapterLengthLimit, 200)
           } else if (event.type === 'finish') finished = true
-          else if (event.type === 'error') throw new Error(event.message === chapterLengthLimit ? t('chapterLengthLimit')
-            : event.message?.includes('中断') ? t('stageInterrupted') : t('stageFailed'))
+          else if (event.type === 'error') throw new ChapterGenerationError(event.code ?? event.message ?? 'GENERATION_INCOMPLETE', 200, true)
         }
-        while (true) {
-          const { done, value } = await reader.read()
-          if (done) break
-          buffer += decoder.decode(value, { stream: true })
-          const lines = buffer.split('\n')
-          buffer = lines.pop() || ''
-          for (const line of lines) consumeLine(line)
+        try {
+          while (!finished) {
+            const { done, value } = await reader.read()
+            if (done) break
+            buffer += decoder.decode(value, { stream: true })
+            const lines = buffer.split('\n')
+            buffer = lines.pop() || ''
+            for (const line of lines) {
+              consumeLine(line)
+              if (finished) break
+            }
+          }
+          if (!finished) {
+            buffer += decoder.decode()
+            if (buffer.trim()) consumeLine(buffer)
+          }
+        } finally {
+          void reader.cancel().catch(() => {})
+          reader.releaseLock()
         }
-        buffer += decoder.decode()
-        if (buffer.trim()) consumeLine(buffer)
-        if (!finished || paused.current) throw new Error(t('stageInterrupted'))
+        if (paused.current) return
+        if (!finished) throw new ChapterGenerationError('GENERATION_CONNECTION_INTERRUPTED', 200)
+        if (!stageOutput.trim() || !workingDraft.prompt_request_ids.includes(requestId)) throw new ChapterGenerationError('GENERATION_NO_PROSE', 200)
+        if (!generation.finish(requestId)) return
+        currentRequestId = undefined
         if (workingDraft.instruction_state?.unfinishedContinuation) {
           workingDraft = { ...workingDraft, instruction_state: finishContinuation(workingDraft.instruction_state), localDirty: true }
           installDraft(workingDraft)
@@ -1605,7 +1614,7 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
           commitDraftPatch(getDraftSource()!, stageEcho)
           workingDraft = liveDraft.current!
         }
-        generationAbort.current = null
+        stageController = undefined
         if (advanced) break
         if (stage < 3) {
           if (workingDraft.content.length + 2 >= MAX_CHAPTER_LENGTH) throw new Error(t('chapterLengthLimit'))
@@ -1620,13 +1629,18 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
       rememberEchoUndo()
       setInstruction(current => current.trim() === initialInput ? '' : current)
       if (!nextChapterHeadings(workingDraft.content, workingDraft.sequence).length) {
-        await runEvaluation(workingDraft.content, undefined, workingDraft, undefined, 'save')
+        void runEvaluation(workingDraft.content, undefined, workingDraft, undefined, 'save')
       }
     } catch (cause) {
       rememberEchoUndo()
-      generationAbort.current?.abort()
-      setNotice(paused.current ? t('stoppedWithDraft')
-        : cause instanceof Error ? cause.message : t('generationInterrupted'))
+      stageController?.abort()
+      if (currentRequestId) {
+        const failure = cause instanceof ChapterGenerationError ? cause : null
+        generation.fail(currentRequestId, failure?.code ?? 'GENERATION_CONNECTION_INTERRUPTED', !failure?.status,
+          failure?.receivedError ? 'browser_error' : !failure?.status || failure.status === 200 ? 'browser_disconnected' : undefined)
+      } else if (!paused.current) {
+        setNotice(cause instanceof Error ? cause.message : t('generationInterrupted'))
+      }
     } finally {
       if (liveDraft.current?.id === workingDraft.id && liveDraft.current.prompt_request_ids.length > initialRequestCount) {
         setInstruction(current => current.trim() === initialInput ? '' : current)
@@ -1634,12 +1648,11 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
         setNextWritingReferences([])
       }
       notifyCredits('settled')
-      generationAbort.current = null
       setCurrentStage(null)
       generating.current = false
       setIsGenerating(false)
     }
-  }, [advanced, chapterHeadings, commitDraftPatch, continueThroughEnd, getDraftSource, installDraft, instruction, isSaving, length, nextWritingReferences, runEvaluation, saveError, chapterCount, storyId, t])
+  }, [advanced, chapterHeadings, commitDraftPatch, continueThroughEnd, generation, getDraftSource, installDraft, instruction, isSaving, length, nextWritingReferences, runEvaluation, saveError, chapterCount, storyId, t])
 
   const handleFetchSuggestions = useCallback(() => {
     if (fetchingSuggestions || latestSequence === 0) return
@@ -1736,7 +1749,7 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
   }, [conflictDialog, installDraft, invalidateDraftReview])
 
   const handleGachaMode = useCallback(async () => {
-    if (gachaStartInFlight.current || gachaMode || generating.current || isSaving || saveError || draft || memoryUpdate?.status === 'pending' || memoryUpdate?.status === 'failed') return
+    if (!generation.canGenerate() || gachaStartInFlight.current || gachaMode || generating.current || isSaving || saveError || draft || memoryUpdate?.status === 'pending' || memoryUpdate?.status === 'failed') return
     gachaStartInFlight.current = true
     setGachaStarting(true)
     const requestIds = pendingGachaStart.current || { batchId: crypto.randomUUID(), requests: { psychology: crypto.randomUUID(), action: crypto.randomUUID(), plot: crypto.randomUUID() } }
@@ -1744,14 +1757,19 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
     const requestPrompt = instruction.trim() || (advanced ? '' : t('defaultPrompt'))
     try {
       const response = await fetch('/api/gacha/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ storyId, ...requestIds }) })
-      if (!response.ok) { if (response.status === 402 || response.status === 400) pendingGachaStart.current = null; setNotice(response.status === 402 ? t('insufficientGacha') : t('gachaReserveFailed')); return }
+      if (!response.ok) {
+        if (response.status === 409) generation.check()
+        if (response.status === 402 || response.status === 400 || response.status === 409) pendingGachaStart.current = null
+        setNotice(response.status === 402 ? t('insufficientGacha') : t('gachaReserveFailed'))
+        return
+      }
       const reservation = await response.json() as GachaReservation
       pendingGachaStart.current = null
       notifyCredits('reserved')
       setGachaPrompt(requestPrompt); setGachaReservation({ ...reservation, isDefaultInstruction: !instruction.trim() }); setGachaMode(true)
     } catch { setNotice(t('gachaReserveFailed')) }
     finally { gachaStartInFlight.current = false; setGachaStarting(false) }
-  }, [advanced, draft, gachaMode, instruction, isSaving, memoryUpdate?.status, saveError, storyId, t])
+  }, [advanced, draft, gachaMode, generation, instruction, isSaving, memoryUpdate?.status, saveError, storyId, t])
 
   const closeGacha = useCallback((batchId: string) => {
     setGachaMode(false)
@@ -1794,12 +1812,12 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
   }
 
   useEffect(() => {
-    if (draftReady && !draft && (initAutoStart || initMultiStage) && chapterCount === 0 && !autoStarted.current) {
+    if (draftReady && !generationBlocked && !generationStatus.notice && !draft && (initAutoStart || initMultiStage) && chapterCount === 0 && !autoStarted.current) {
       autoStarted.current = true
       if (advanced) void handleGenerate()
       else void handleMultiStage()
     }
-  }, [advanced, draftReady, draft, initAutoStart, initMultiStage, chapterCount, handleGenerate, handleMultiStage])
+  }, [advanced, draftReady, draft, generationBlocked, generationStatus.notice, initAutoStart, initMultiStage, chapterCount, handleGenerate, handleMultiStage])
 
   const busy = isGenerating || isSaving || isSplitting
   const nextSequence = latestSequence + 1
@@ -2994,7 +3012,7 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
             {draft.syncChoiceRequired ? <Button onClick={() => void resaveCloudDraft()}>{t('retrySave')}</Button> : saveError ? <>
               <Button onClick={() => void retryDraftSave()}>{retryNeedsReview ? t('reviewAndSave') : t('retrySave')}</Button>
               {retryNeedsReview && <Button variant="outline" onClick={() => void handleDirectSave()}><Save className="h-4 w-4" />{t('directSave')}</Button>}
-            </> : <Button disabled={memoryUpdate?.status === 'pending' || memoryUpdate?.status === 'failed'} onClick={() => void (stageProgress(draft.prompt, draft.instruction_state) ? handleMultiStage(draft) : handleGenerate(true))}><RotateCcw aria-hidden="true" className="h-4 w-4" />{stageProgress(draft.prompt, draft.instruction_state) && !advanced ? t('resumeStage') : draftText.trim() ? t('continueChapter') : t('retryChapter')}</Button>}
+            </> : <Button disabled={generationBlocked || memoryUpdate?.status === 'pending' || memoryUpdate?.status === 'failed'} onClick={() => void (stageProgress(draft.prompt, draft.instruction_state) ? handleMultiStage(draft) : handleGenerate(true))}><RotateCcw aria-hidden="true" className="h-4 w-4" />{stageProgress(draft.prompt, draft.instruction_state) && !advanced ? t('resumeStage') : draftText.trim() ? t('continueChapter') : t('retryChapter')}</Button>}
             {!!draftText && <Button variant="outline" onClick={() => void copyDraft()}><Copy aria-hidden="true" className="h-4 w-4" />{copied ? t('copied') : t('copyText')}</Button>}
             {!saveError && !confirmDiscard && <Button variant="ghost" onClick={() => void discardDraft()}>{t('discardDraft')}</Button>}
             {!saveError && confirmDiscard && (
@@ -3379,12 +3397,12 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
               hasSaveError: Boolean(saveError),
               syncChoiceRequired: Boolean(draft?.syncChoiceRequired),
               isStaged: hasStagedProgress && !advanced,
-              hasContinuationInput: Boolean(instruction.trim()),
+              hasContinuationInput: Boolean(instruction.trim()) || Boolean(generationStatus.notice && !currentEvalResult),
               needsRevision: Boolean(currentEvalResult?.needsRevision),
               reviewComplete: currentEvalResult?.reviewStatus === 'complete',
               saveReviewReady: Boolean(currentEvalResult?.saveReviewReady),
             })
-            const primaryDisabled = busy || !draftReady || !!chapterHeadings.length || (!saveError && !memoryReady)
+            const primaryDisabled = busy || !draftReady || !!chapterHeadings.length || (!saveError && (generationBlocked || !memoryReady))
             const runWritingAction = () => draft ? (saveError ? void retryDraftSave() : hasStagedProgress ? void handleMultiStage(draft) : void handleGenerate(true)) : !chapterCount && !advanced ? void handleMultiStage() : void handleGenerate()
             return (
           <div className="space-y-3">
@@ -3476,7 +3494,7 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
                             {writingContinuation && instruction.trim() && (
                               <button
                                 type="button"
-                                disabled={busy || !memoryReady}
+                                disabled={busy || generationBlocked || !memoryReady}
                                 onClick={() => void (draftStage ? handleMultiStage(draft ?? undefined, true) : handleGenerate(true, undefined, true))}
                                 className="text-emerald-700 hover:underline dark:text-emerald-400"
                               >
@@ -3560,14 +3578,14 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
                 </label>
               )}
               {isGenerating ? (
-                <div data-studio-primary-action="stop">
-                  <Button variant="outline" onClick={() => { paused.current = true; generationAbort.current?.abort() }} className="h-10 w-full sm:w-auto">
+                <div id="writing-actions" data-studio-primary-action="stop">
+                  <Button variant="outline" onClick={() => { paused.current = true; generation.stop() }} className="h-10 w-full sm:w-auto">
                     <Square aria-hidden="true" className="h-3 w-3" />{t('stop')}
                   </Button>
                 </div>
               ) : (
                 <div className="space-y-2.5">
-                  <div data-studio-primary-action={primaryStudioAction}>
+                  <div id="writing-actions" data-studio-primary-action={primaryStudioAction}>
                     {primaryStudioAction === 'completeChapter' && draft ? (
                       <Button
                         title={t('criticSave')}
@@ -3688,7 +3706,7 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
                             {fetchingSuggestions ? <Loader2 aria-hidden="true" className="mr-1 h-3 w-3 animate-spin" /> : <Sparkles aria-hidden="true" className="mr-1 h-3 w-3" />}
                             {fetchingSuggestions ? t('suggesting') : t('plotDirection')}
                           </Button>
-                          <Button onClick={handleGachaMode} variant="outline" size="sm" disabled={isSaving || gachaStarting || !draftReady} className="h-8 border-amber-200 bg-amber-50/50 px-2 text-xs text-amber-700 hover:bg-amber-100/50">
+                          <Button onClick={handleGachaMode} variant="outline" size="sm" disabled={generationBlocked || isSaving || gachaStarting || !draftReady} className="h-8 border-amber-200 bg-amber-50/50 px-2 text-xs text-amber-700 hover:bg-amber-100/50">
                             <Dices aria-hidden="true" className="mr-1 h-3 w-3" />
                             {t('gachaCost')}
                           </Button>
@@ -3699,6 +3717,8 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
                 </div>
               )}
             </div>
+            <GenerationNotice status={generationStatus} retryStatus={generation.check}
+              hasProse={Boolean(draft?.prompt_request_ids.includes(generationStatus.notice?.requestId ?? ''))} />
             {!hasDraftProse && <p className={`text-[11px] text-center ${theme === 'night' ? 'text-stone-500' : 'text-stone-400'}`}>
               {t('studioHint')}
             </p>}

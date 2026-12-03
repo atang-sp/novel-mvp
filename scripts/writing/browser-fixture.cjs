@@ -169,6 +169,8 @@ async function main() {
       for await (const chunk of req) raw += chunk
       const input = raw ? JSON.parse(raw) : null
       if (pathname.startsWith('/writing-action/')) return json(actions[pathname.split('/').at(-1)]?.(...input) ?? null)
+      if (pathname.endsWith('/generation-status')) return json({ active: null, attempt: null })
+      if (pathname.endsWith('/generation-events')) { res.writeHead(204); res.end(); return }
       if (pathname.endsWith('/draft')) return json({ draft })
       if (pathname.endsWith('/commit')) {
         const result = actions.trySaveSegment(storyId, input.content, input.prompt, input.sequence, input.segmentId, null, null,

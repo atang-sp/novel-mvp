@@ -92,5 +92,6 @@ test('generation accepts structured instructions and never accepts a full client
   assert.match(route, /continuation:\s*z\.string\(\)\.max\(MAX_CHAPTER_LENGTH\)/)
   assert.doesNotMatch(route, /body\.prompt|input\.prompt/)
   assert.match(route, /reserve_generation/)
-  assert.match(route, /settle_generation/)
+  assert.match(route, /diagnostics\.settle/);
+  assert.match(read('src/lib/generation-diagnostics.ts'), /settle_generation/)
 })

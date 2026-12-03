@@ -35,7 +35,7 @@ type PlanInput = {
   signal?: AbortSignal
 }
 
-type PlanResult = { ok: true; state: SerialState; continuationPlan?: SerialState['chapterPlans'][number]; planChanges?: GenerationWritingContext['planChanges'] } | { ok: false; error: 'CHAPTER_PLAN_UNAVAILABLE' | 'CONTINUITY_CONTEXT_PENDING' }
+type PlanResult = { ok: true; state: SerialState; continuationPlan?: SerialState['chapterPlans'][number]; planChanges?: GenerationWritingContext['planChanges'] } | { ok: false; error: 'CHAPTER_PLAN_UNAVAILABLE' | 'CONTINUITY_CONTEXT_PENDING' | 'GENERATION_TIMEOUT' }
 
 export async function checkChapterPlanLimit(admin: AdminClient, userId: string): Promise<{ ok: boolean; status: number }> {
   const minute = await admin.rpc('check_rate_limit', { p_scope: 'chapter-plan:minute', p_subject_hash: userId, p_window_seconds: 60, p_limit: 5 })
@@ -66,6 +66,7 @@ export async function ensureChapterPlan(input: PlanInput): Promise<PlanResult> {
   if (!input.refresh && (hasExistingPlan || input.continuationPlan)) return { ok: true, state: current }
 
   let generatedPlan
+  const timeout = AbortSignal.timeout(30000)
   const basePlan = current.chapterPlans.find(plan => plan.chapter === input.sequence)
   const scopedPrior = input.scopedRefresh ? input.continuationPlan ?? basePlan : undefined
   try {
@@ -110,7 +111,7 @@ ${JSON.stringify(input.directionSources)}
       system: '你是连载小说的剧情策划。只返回一个 JSON 对象，不要 Markdown 或解释。保持既定事实连贯，以作者当前指令决定后续剧情。计划中的承诺仍待正文兑现。',
       prompt,
       temperature: 0.2,
-      abortSignal: AbortSignal.any([input.signal || new AbortController().signal, AbortSignal.timeout(30000)]),
+      abortSignal: input.signal ? AbortSignal.any([input.signal, timeout]) : timeout,
       maxOutputTokens: 1200,
       maxRetries: 1,
     })
@@ -144,7 +145,7 @@ ${JSON.stringify(input.directionSources)}
     }
   } catch (error) {
     console.error('[chapter.plan.generate]', error instanceof Error ? error.message : 'unknown')
-    return { ok: false, error: 'CHAPTER_PLAN_UNAVAILABLE' }
+    return { ok: false, error: timeout.aborted ? 'GENERATION_TIMEOUT' : 'CHAPTER_PLAN_UNAVAILABLE' }
   }
 
   try {

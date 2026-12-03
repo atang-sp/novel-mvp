@@ -23,6 +23,9 @@ import { stageLengthTarget } from '@/lib/chapter-lengths'
 import { formatWritingMemory, resolveEstablishedPov, writingMemory, writingOutline } from '@/lib/memory-context'
 import { factSelectionSchema } from '@/lib/generation-writing-context'
 import { formatWritingReferences, withoutReferencedFacts, writingContextForSnapshot, writingReferenceCatalog, writingReferencesForRequest } from '@/lib/writing-references'
+import { generationDiagnostics, reservationRejection, unassociatedGenerationRejection } from '@/lib/generation-diagnostics'
+
+const requestIdentity = z.object({ requestId: z.string().uuid(), storyId: z.string().uuid() })
 
 export const maxDuration = 120
 export const runtime = 'nodejs'
@@ -60,36 +63,47 @@ function localizedStageContinuationPriorityNote(locale: string): string {
 }
 
 export async function POST(request: Request) {
+  const startedAt = Date.now()
   const deadline = AbortSignal.timeout(110000)
   const signal = AbortSignal.any([deadline, request.signal])
   const supabase = await createClient()
   const { data: { user }, error: authError } = await supabase.auth.getUser()
-  if (authError || !user) return new Response('请先登录。', { status: 401 })
-
-  const parsed = schema.safeParse(await request.json().catch(() => null))
-  if (!parsed.success) return Response.json({ error: 'INVALID_REQUEST' }, { status: 400 })
+  if (authError || !user) {
+    const requestId = z.string().uuid().safeParse(request.headers.get('X-Generation-Request-Id')).data
+    return unassociatedGenerationRejection(requestId, 'UNAUTHORIZED', 401)
+  }
+  const raw = await request.json().catch(() => null)
+  const identity = requestIdentity.safeParse(raw)
+  const requestId = z.string().uuid().safeParse(raw?.requestId).data
+  if (!identity.success) return unassociatedGenerationRejection(requestId, 'INVALID_REQUEST', 400)
+  const parsed = schema.safeParse(raw)
+  const { storyId } = identity.data
+  const { data: story, error: storyError } = await supabase.from('stories')
+    .select('id, premise, settings, last_memory_sequence, review_preferences, long_term_outline').eq('id', storyId).eq('user_id', user.id).single()
+  if (storyError && storyError.code !== 'PGRST116') return unassociatedGenerationRejection(requestId, 'CONTINUITY_CONTEXT_UNAVAILABLE', 503)
+  if (!story) return unassociatedGenerationRejection(requestId, 'STORY_NOT_FOUND', 404)
+  const diagnostics = generationDiagnostics({ ...identity.data, userId: user.id }, parsed.success ? `stage:${parsed.data.stage}` : 'stage', startedAt)
+  const { reject } = diagnostics
+  if (!parsed.success) return reject('INVALID_REQUEST', 400)
   const input = parsed.data
   const existingLength = input.context.length + input.partial.length
-  if (existingLength >= MAX_CHAPTER_LENGTH) return Response.json({ error: chapterLengthLimit }, { status: 409 })
-  const { data: story, error: storyError } = await supabase.from('stories')
-    .select('id, premise, settings, last_memory_sequence, review_preferences, long_term_outline').eq('id', input.storyId).eq('user_id', user.id).single()
-  if (storyError || !story) return new Response('小说不存在或无权访问。', { status: 404 })
-  if ([...(story.premise || '')].length > 40000) return Response.json({ error: 'PREMISE_TOO_LONG' }, { status: 409 })
+  if (existingLength >= MAX_CHAPTER_LENGTH) return reject(chapterLengthLimit, 409)
+  if ([...(story.premise || '')].length > 40000) return reject('PREMISE_TOO_LONG', 409)
   const { data: existing, error: segmentError } = await supabase.from('story_segments')
     .select('id').eq('story_id', input.storyId).eq('sequence', 1).maybeSingle()
-  if (segmentError) return new Response('读取章节失败。', { status: 500 })
-  if (existing) return Response.json({ error: 'CHAPTER_ALREADY_SAVED' }, { status: 409 })
+  if (segmentError) return reject('CONTINUITY_CONTEXT_UNAVAILABLE', 503)
+  if (existing) return reject('CHAPTER_ALREADY_SAVED', 409)
   const { data: loreCards, error: loreError } = await supabase.from('lore_cards')
     .select('id, name, aliases, category, content, entity_state, pinned, archived').eq('story_id', input.storyId)
-  if (loreError) return new Response('读取设定集失败。', { status: 500 })
+  if (loreError) return reject('CONTINUITY_CONTEXT_UNAVAILABLE', 503)
 
   const settings = (story.settings || {}) as Record<string, unknown>
   const reviewPreferences = (story.review_preferences || '').trim()
   const serialState = SerialStateSchema.safeParse(settings.serialState)
   if (story.last_memory_sequence !== 0) {
-    return Response.json({ error: 'CONTINUITY_CONTEXT_PENDING' }, { status: 409 })
+    return reject('CONTINUITY_CONTEXT_PENDING', 409)
   }
-  if (!serialState.success) return Response.json({ error: 'CHAPTER_PLAN_UNAVAILABLE', retryable: true }, { status: 503 })
+  if (!serialState.success) return reject('CHAPTER_PLAN_UNAVAILABLE', 503, { retryable: true })
 
   const effectiveInstructionState = input.supplementalInstruction
     ? finishContinuation(input.instructionState)
@@ -105,30 +119,20 @@ export async function POST(request: Request) {
   }
   catch (error) {
     console.error('[ai.stage.config]', error instanceof Error ? error.message : 'unknown')
-    return new Response('AI 创作服务暂未配置。', { status: 503 })
+    return reject('SERVER_BUSY', 503, { retryable: true })
   }
 
   const reservation = await supabase.rpc('reserve_generation', {
     p_request_id: input.requestId, p_story_id: input.storyId, p_kind: 'chapter',
   })
-  if (reservation.error) {
-    const message = reservation.error.message.toLowerCase()
-    const active = message.includes('already running')
-    const terms = message.includes('adult terms')
-    return Response.json({ error: message.includes('insufficient') ? 'INSUFFICIENT_CREDITS' : terms ? 'TERMS_ACCEPTANCE_REQUIRED' : active ? 'GENERATION_IN_PROGRESS' : 'RESERVATION_FAILED' },
-      { status: message.includes('insufficient') ? 402 : terms ? 403 : active ? 409 : 400 })
-  }
-  if (reservation.data?.[0]?.request_status !== 'reserved') {
-    return Response.json({ error: 'REQUEST_ALREADY_PROCESSED' }, { status: 409 })
-  }
+  if (reservation.error) return reject(...reservationRejection(reservation.error.message))
+  const priorStatus = reservation.data?.[0]?.request_status
+  if (!priorStatus) return reject('GENERATION_STATUS_UNAVAILABLE', 503)
+  if (priorStatus !== 'reserved') return reject('REQUEST_ALREADY_PROCESSED', 409, { status: priorStatus })
   const { data: claim, error: claimError } = await admin.rpc('mark_generation_running', { p_request_id: input.requestId })
-  if (claimError || claim !== 'claimed') return Response.json({ error: 'REQUEST_ALREADY_RUNNING' }, { status: 409 })
-  const refundPlan = async (reason: string) => {
-    try {
-      const { data, error } = await admin.rpc('settle_generation', { p_request_id: input.requestId, p_had_output: false, p_error_code: reason })
-      if (error || data === 'refund_pending' || data === 'running') console.error('[credits.stage-plan-settle.pending]', { requestId: input.requestId, code: error?.code || data })
-    } catch { console.error('[credits.stage-plan-settle.pending]', { requestId: input.requestId, code: reason }) }
-  }
+  if (claimError || !claim || claim === 'missing') return reject('GENERATION_STATUS_UNAVAILABLE', 503)
+  if (claim !== 'claimed') return reject('REQUEST_ALREADY_RUNNING', 409, { status: claim })
+  const refundPlan = (reason: string) => diagnostics.settle(admin, false, reason)
 
   const existingPlan = serialState.data.chapterPlans.find(plan => plan.chapter === 1)
   let resumedReferences: string[] | undefined
@@ -147,7 +151,7 @@ export async function POST(request: Request) {
     inheritedPlan = planAtBreakpoint(resolved.writingContexts, effectiveInstructionState, existingLength, existingPlan)
   } catch {
     await refundPlan(promptSnapshotUnavailable)
-    return Response.json({ error: promptSnapshotUnavailable, retryable: true }, { status: 503 })
+    return reject(promptSnapshotUnavailable, 503, { retryable: true })
   }
   const authorInstruction = advancedStoryInstruction(settings, story.premise || '')
   const background = sources.find(source => source.kind === 'premise')?.text || ''
@@ -184,7 +188,7 @@ export async function POST(request: Request) {
       input.supplementalInstruction ? input.requestId : effectiveInstructionState?.unfinishedContinuation ?? (chapterGoal ? 'chapter' : 'opening'))
   } catch {
     await refundPlan('writing_context_unavailable')
-    return Response.json({ error: 'CONTINUITY_CONTEXT_PENDING', retryable: true }, { status: 503 })
+    return reject('CONTINUITY_CONTEXT_UNAVAILABLE', 503, { retryable: true })
   }
   const { references } = selectedContext
   const referencePrompt = formatWritingReferences(references)
@@ -194,7 +198,7 @@ export async function POST(request: Request) {
       const limit = await checkChapterPlanLimit(admin, user.id)
       if (!limit.ok) {
         await refundPlan('chapter_plan_rate_limited')
-        return Response.json({ error: limit.status === 429 ? 'RATE_LIMITED' : 'RATE_LIMIT_UNAVAILABLE' }, { status: limit.status })
+        return reject(limit.status === 429 ? 'RATE_LIMITED' : 'RATE_LIMIT_UNAVAILABLE', limit.status)
       }
     }
     ensuredPlan = authorInstruction !== undefined
@@ -211,14 +215,16 @@ export async function POST(request: Request) {
         })
   } catch { ensuredPlan = { ok: false, error: 'CHAPTER_PLAN_UNAVAILABLE' } }
   if (!ensuredPlan.ok) {
-    await refundPlan(ensuredPlan.error)
-    const status = ensuredPlan.error === 'CONTINUITY_CONTEXT_PENDING' ? 409 : 503
-    return Response.json({ error: ensuredPlan.error, retryable: status === 503 }, { status })
+    const code = request.signal.aborted ? 'GENERATION_CONNECTION_INTERRUPTED' : deadline.aborted ? 'GENERATION_TIMEOUT' : ensuredPlan.error
+    const status = code === 'CONTINUITY_CONTEXT_PENDING' ? 409
+      : code === 'GENERATION_TIMEOUT' || code === 'GENERATION_CONNECTION_INTERRUPTED' ? 408 : 503
+    await refundPlan(code)
+    return reject(code, status, { retryable: status >= 500 || status === 408 })
   }
   const currentState = SerialStateSchema.safeParse(ensuredPlan.state)
   if (!currentState.success) {
     await refundPlan('chapter_plan_invalid')
-    return Response.json({ error: 'CHAPTER_PLAN_UNAVAILABLE', retryable: true }, { status: 503 })
+    return reject('CHAPTER_PLAN_UNAVAILABLE', 503, { retryable: true })
   }
 
   const locale = typeof settings.language === 'string' ? settings.language : 'zh'
@@ -385,12 +391,8 @@ export async function POST(request: Request) {
     if (hasText && input.supplementalInstruction) {
       await finalizeGenerationPromptScope(admin, input.requestId, existingLength + characters)
     }
-    const { data, error } = await admin.rpc('settle_generation', {
-      p_request_id: input.requestId, p_had_output: hadOutput, p_error_code: reason,
-    })
-    if (error || data === 'running' || data === 'refund_pending') {
-      console.error('[ai.stage.settle]', { requestId: input.requestId, error: error?.message || String(data) })
-    }
+    await diagnostics.settle(admin, hadOutput, reason)
+    await diagnostics.flush()
   }
 
   let releaseSlot: (() => void) | undefined
@@ -399,12 +401,12 @@ export async function POST(request: Request) {
   } catch (error) {
     if (signal.aborted) {
       await settle(request.signal.aborted ? 'aborted' : 'timeout')
-      return Response.json({ error: 'GENERATION_INCOMPLETE' }, { status: 408 })
+      return reject(request.signal.aborted ? 'GENERATION_CONNECTION_INTERRUPTED' : 'GENERATION_TIMEOUT', 408)
     }
     await settle('throttle_queue_timeout')
     if (error instanceof AiThrottleTimeoutError) {
       console.warn('[ai.stage.throttle]', { requestId: input.requestId, error: error.message })
-      return Response.json({ error: 'SERVER_BUSY', retryable: true }, { status: 503 })
+      return reject('SERVER_BUSY', 503, { retryable: true })
     }
     throw error
   }
@@ -429,12 +431,12 @@ export async function POST(request: Request) {
   if (!recorded) {
     releaseSlot?.()
     await refundPlan(promptSnapshotUnavailable)
-    return Response.json({ error: promptSnapshotUnavailable, retryable: true }, { status: 503 })
+    return reject(promptSnapshotUnavailable, 503, { retryable: true })
   }
 
   return new Response(new ReadableStream({
     async start(controller) {
-      const write = (event: { type: 'delta'; text: string } | { type: 'finish' } | { type: 'error'; message: string }) => {
+      const write = (event: { type: 'delta'; text: string } | { type: 'finish' } | { type: 'error'; code: string; message: string }) => {
         try { controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`)) }
         catch { /* The reader disconnected; settlement still runs below. */ }
       }
@@ -458,31 +460,39 @@ export async function POST(request: Request) {
             hasText ||= !!text.trim()
             if (!hadOutput && hasText) {
               hadOutput = true
+              diagnostics.firstProse()
               const { error } = await admin.rpc('mark_generation_output', { p_request_id: input.requestId })
               if (error) console.error('[ai.stage.output-marker]', error.message)
             }
             if (text) write({ type: 'delta', text })
             if (text.length < part.text.length) {
               modelAbort.abort()
+              diagnostics.modelEnd(chapterLengthLimit)
               await settle(chapterLengthLimit)
-              write({ type: 'error', message: chapterLengthLimit })
+              write({ type: 'error', code: chapterLengthLimit, message: chapterLengthLimit })
               return
             }
           } else if (part.type === 'finish') finishReason = part.finishReason
           else if (part.type === 'error') throw part.error
           else if (part.type === 'abort') throw new Error('stage aborted')
         }
+        const outcome = `finish:${finishReason || 'incomplete'}`
+        diagnostics.modelEnd(outcome)
         if (!hasText || finishReason !== 'stop') {
-          await settle(`finish:${finishReason || 'incomplete'}`)
-          write({ type: 'error', message: hasText ? '本阶段未完整结束，正文已保留。' : '本阶段没有生成正文，请重试。' })
+          await settle(outcome)
+          const code = !hasText ? 'GENERATION_NO_PROSE' : finishReason === 'length' ? 'GENERATION_OUTPUT_LIMIT' : 'GENERATION_INCOMPLETE'
+          write({ type: 'error', code, message: code })
         } else {
           await settle('finish:stop')
           write({ type: 'finish' })
         }
       } catch (error) {
-        await settle('stream_error')
+        const outcome = request.signal.aborted ? 'aborted' : deadline.aborted ? 'timeout' : 'provider_error'
+        diagnostics.modelEnd(outcome)
+        await settle(outcome)
         console.error('[ai.stage.stream]', { requestId: input.requestId, error: error instanceof Error ? error.message : 'unknown' })
-        write({ type: 'error', message: '生成中断，已收到的正文会保留。' })
+        const code = outcome === 'timeout' ? 'GENERATION_TIMEOUT' : 'GENERATION_CONNECTION_INTERRUPTED'
+        write({ type: 'error', code, message: code })
       } finally {
         releaseSlot?.(); releaseSlot = undefined
         try { controller.close() } catch { /* The reader disconnected. */ }

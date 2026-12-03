@@ -81,6 +81,11 @@ export default async function AdminDashboard() {
           </Link>
         </div>
 
+        <Link href="/admin/generation-diagnostics"
+          className="inline-flex items-center gap-2 rounded-lg border border-stone-200 bg-white px-4 py-2 text-sm font-medium text-stone-700 hover:bg-stone-50">
+          <FileText aria-hidden="true" className="h-4 w-4" />{t('generationDiagnostics')}
+        </Link>
+
         {/* Stats */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <Link

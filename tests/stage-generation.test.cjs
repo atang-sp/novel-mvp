@@ -146,7 +146,7 @@ test('a stage continuation respects the combined chapter capacity without breaki
   const response = await route.POST(request(2, context, { partial: '已写成' }))
   assert.deepEqual((await response.text()).trim().split('\n').map(JSON.parse), [
     { type: 'delta', text: '字' },
-    { type: 'error', message: 'CHAPTER_LENGTH_LIMIT' },
+    { type: 'error', code: 'CHAPTER_LENGTH_LIMIT', message: 'CHAPTER_LENGTH_LIMIT' },
   ])
   assert.deepEqual(calls.filter(call => call.name === 'settle_generation').map(call => call.args.p_had_output), [true])
 })
@@ -200,7 +200,7 @@ test('stage snapshot failure refunds without invoking the model', async () => {
   const { route, calls } = makeRoute([], true, [], undefined, { snapshotError: { code: '42P01' } })
   const response = await route.POST(request(2, '已保留的第一阶段', { partial: '第二阶段的已有正文' }))
   assert.equal(response.status, 503)
-  assert.deepEqual(await response.json(), { error: 'PROMPT_SNAPSHOT_UNAVAILABLE', retryable: true })
+  assert.deepEqual(await response.json(), { error: 'PROMPT_SNAPSHOT_UNAVAILABLE', requestId, retryable: true })
   assert.equal(calls.some(call => call.name === 'streamText'), false)
   assert.equal(calls.find(call => call.name === 'settle_generation').args.p_had_output, false)
 })

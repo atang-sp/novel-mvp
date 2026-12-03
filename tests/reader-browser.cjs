@@ -165,6 +165,10 @@ if (fs.existsSync(localLib)) {
     if (/^\/api\/gacha\/[^/]+\/cancel$/.test(req.url)) {
       res.setHeader('Content-Type', 'application/json'); res.end('{"success":true,"refunded":0}'); return;
     }
+    if (req.url.includes('/generation-status')) {
+      res.setHeader('Content-Type', 'application/json'); res.end('{"active":null,"attempt":null}'); return
+    }
+    if (req.url.endsWith('/generation-events')) { res.writeHead(204); res.end(); return }
     if (req.url === '/api/generate') {
       const thisMode = mode, number = ++requests;
       if (thisMode === 'insufficient') { res.writeHead(402, { 'Content-Type': 'application/json' }); res.end('{"error":"INSUFFICIENT_CREDITS"}'); return; }
@@ -399,7 +403,7 @@ if (fs.existsSync(localLib)) {
     mode = 'eof'; await page.getByRole('button', { name: '创作第 4 章' }).click();
     await page.getByRole('button', { name: /^(接着写本章|继续写第 \d+ 章)$/ }).first().waitFor();
     assert.equal(reviews, reviewsBeforeDisconnect, 'a stream without a finish event must not start review');
-    await page.getByRole('alert').waitFor(); assert.match(await page.getByRole('alert').innerText(), /本次生成未完成/);
+    await page.locator('[data-generation-notice=ready]').filter({ hasText: '生成连接中断' }).waitFor();
     assert.equal(await count(), 3); await delay(350);
     await page.reload(); await page.getByText(/第2次请求的第一段/).waitFor(); assert.match(await page.locator('article').innerText(), /第2次请求的第一段/);
     assert.equal(requests, 2);
@@ -418,13 +422,13 @@ if (fs.existsSync(localLib)) {
     assert.match(await page.locator('article').innerText(), /第3次请求的第一段/);
 
     mode = 'empty'; await page.getByRole('button', { name: '创作第 5 章' }).click();
-    await page.getByRole('alert').waitFor(); assert.match(await page.getByRole('alert').innerText(), /没有收到正文/);
+    await page.locator('[data-generation-notice=ready]').filter({ hasText: '没有收到正文' }).waitFor();
     assert.equal(await count(), 4);
     mode = 'success'; await page.getByRole('button', { name: '重试本章', exact: true }).first().click(); await saveCurrentDraft(); assert.equal(await count(), 5);
 
     mode = 'slow'; await page.getByRole('button', { name: '创作第 6 章' }).click();
     await page.getByText(/第6次请求的第一段/).waitFor(); await page.getByRole('button', { name: '停止', exact: true }).click();
-    await page.getByRole('alert').waitFor(); assert.match(await page.getByRole('alert').innerText(), /已暂停/);
+    await page.locator('[data-generation-notice=ready]').filter({ hasText: '页面已停止接收正文' }).waitFor();
     assert.equal(await count(), 5); await delay(350);
     fs.mkdirSync(path.join(root, '.test-artifacts'), { recursive: true });
     await page.screenshot({ path: path.join(root, '.test-artifacts/reader-desktop.png'), fullPage: true });
@@ -626,7 +630,7 @@ if (fs.existsSync(localLib)) {
     assert.equal(lastReviewText, '草稿片段已经修复。后续既定事实保持一致。');
     mode = 'insufficient';
     await page.getByRole('button', { name: /^(接着写本章|继续写第 \d+ 章)$/ }).first().click();
-    await page.getByRole('alert').getByText(/额度不足，无法继续创作/).waitFor();
+    await page.locator('[data-generation-notice=ready]').getByText(/创作额度不足/).waitFor();
     assert.match(await page.locator('article').innerText(), /草稿片段已经修复/);
     const blockedPage = await browser.newPage();
     await blockedPage.addInitScript(() => localStorage.setItem('novel-draft:00000000-0000-4000-8000-000000000001', JSON.stringify({
@@ -941,13 +945,13 @@ if (fs.existsSync(localLib)) {
     await continuationPage.locator('#chapter-instruction').fill('让侦探找到信封');
     mode = 'length';
     await continuationPage.getByRole('button', { name: '创作第 3 章' }).click();
-    await continuationPage.getByRole('alert').filter({ hasText: '长度上限' }).waitFor();
+    await continuationPage.locator('[data-generation-notice=ready]').filter({ hasText: '长度上限' }).waitFor();
     const original = lastRequest;
     await continuationPage.locator('#chapter-instruction').fill('检查封蜡');
     mode = 'snapshot-failure';
     const resume = continuationPage.getByRole('button', { name: /^(接着写本章|继续写第 \d+ 章)$/ }).first();
     await resume.click();
-    await continuationPage.getByRole('alert').filter({ hasText: /暂时无法保存生成提示词/ }).waitFor();
+    await continuationPage.locator('[data-generation-notice=ready]').filter({ hasText: /暂时无法保存生成提示词/ }).waitFor();
     const failed = lastRequest;
     await continuationPage.waitForFunction(id => {
       const draft = JSON.parse(localStorage.getItem('novel-draft:00000000-0000-4000-8000-000000000001') || 'null');
@@ -955,7 +959,7 @@ if (fs.existsSync(localLib)) {
     }, original.requestId);
     mode = 'length';
     await resume.click();
-    await continuationPage.getByRole('alert').filter({ hasText: '长度上限' }).waitFor();
+    await continuationPage.locator('[data-generation-notice=ready]').filter({ hasText: '长度上限' }).waitFor();
     const continued = lastRequest;
     assert.equal(continued.instruction, failed.instruction);
     assert.notEqual(continued.requestId, failed.requestId);
@@ -1503,7 +1507,7 @@ if (fs.existsSync(localLib)) {
     await capacityPage.goto(fixtureUrl);
     const beforeCapacity = generationInputs.length;
     await capacityPage.getByRole('button', {name: /^(接着写本章|继续写第 \d+ 章)$/}).first().click();
-    await capacityPage.getByRole('alert').filter({hasText:'已触及本章正文长度上限'}).waitFor();
+    await capacityPage.locator('[data-generation-notice=ready]').filter({hasText:'本章已达到字数上限'}).waitFor();
     await capacityPage.waitForFunction(key => JSON.parse(localStorage.getItem(key)).content.length === 50000, storageKey);
     await capacityPage.getByRole('button', {name: /^(接着写本章|继续写第 \d+ 章)$/}).first().click();
     assert.equal(generationInputs.length - beforeCapacity, 1);

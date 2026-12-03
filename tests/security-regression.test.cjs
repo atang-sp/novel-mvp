@@ -31,8 +31,7 @@ describe('auth guard on protected routes', () => {
   test('generate route returns 401 when no user', () => {
     const route = read('src/app/api/generate/route.ts')
     // Check that a 401 response is returned when auth fails
-    assert.match(route, /status: 401/)
-    assert.match(route, /请先登录|Unauthorized|Not logged/i, 'generate must return auth error message')
+    assert.match(route, /unassociatedGenerationRejection\(requestId, 'UNAUTHORIZED', 401\)/)
   })
 
   test('gacha reserve route checks auth before reserving', () => {

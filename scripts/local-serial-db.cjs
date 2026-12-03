@@ -50,6 +50,7 @@ const refreshPlanMigration = '20261201000000_refresh_chapter_plan_and_settings.s
 const authorOutlineMigration = '20261202000000_author_outline_and_optional_default_arc.sql'
 const writingContextMigration = '20261203000000_generation_writing_context.sql'
 const finalMigrations = [reviewMigration, splitMigration, refreshPlanMigration, authorOutlineMigration]
+const diagnosticsMigration = '20261203010000_generation_diagnostics.sql'
 const root = path.resolve(__dirname, '..')
 
 async function createLocalSerialDb(applicationRoot = root, { beforeReviewMigration } = {}) {
@@ -80,6 +81,7 @@ async function createLocalSerialDb(applicationRoot = root, { beforeReviewMigrati
     if (applicationRoot === root || fs.existsSync(path.join(applicationRoot, 'supabase/migrations', writingContextMigration))) {
       await apply(writingContextMigration)
     }
+    if (fs.existsSync(path.join(applicationRoot, 'supabase/migrations', diagnosticsMigration))) await apply(diagnosticsMigration)
     return pg
   } catch (error) {
     await pg.close()
@@ -87,4 +89,4 @@ async function createLocalSerialDb(applicationRoot = root, { beforeReviewMigrati
   }
 }
 
-module.exports = { createLocalSerialDb, migrationCount: migrations.length + finalMigrations.length + 1, reviewMigration }
+module.exports = { createLocalSerialDb, migrationCount: migrations.length + finalMigrations.length + 2, reviewMigration }
