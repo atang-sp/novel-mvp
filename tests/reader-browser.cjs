@@ -5,7 +5,7 @@ const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 const assert = require('node:assert/strict');
-const { chapterStreamResponse } = require('./load-ts.cjs')('src/lib/chapter-stream.ts');
+const { chapterStreamResponse, GenerationMessage } = require('./load-ts.cjs')('src/lib/chapter-stream.ts');
 const { CRITIC_RUBRIC_VERSION } = require('./load-ts.cjs')('src/lib/eval-judge.ts');
 const browserIntlFixture = require('./browser-intl-fixture.cjs')
 const root = path.resolve(__dirname, '..');
@@ -83,6 +83,8 @@ if (fs.existsSync(localLib)) {
   const chapterRefinements = [];
   const generationInputs = [];
   const pendingCandidates = [];
+  const cancellations = new Set();
+  let releaseCancelledResponse;
   let releaseFirstResponse;
   const firstChunkShown = new Promise(resolve => { releaseFirstResponse = resolve; });
   let mode = 'success', reviewMode = 'complete', refineMode = 'target-missing', reviewDelay = false, requests = 0, reviews = 0, lastRequest = {}, lastReviewText = '';
@@ -166,7 +168,20 @@ if (fs.existsSync(localLib)) {
       res.setHeader('Content-Type', 'application/json'); res.end('{"success":true,"refunded":0}'); return;
     }
     if (req.url.includes('/generation-status')) {
-      res.setHeader('Content-Type', 'application/json'); res.end('{"active":null,"attempt":null}'); return
+      const id = new URL(req.url, 'http://localhost').searchParams.get('requestId');
+      const attempt = cancellations.has(id) ? { id, status: 'succeeded', cancellation: 'cancelled' } : null;
+      res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify({ active: null, attempt })); return
+    }
+    const cancelMatch = req.url.match(/generation-requests\/([^/]+)\/cancel$/);
+    if (cancelMatch) {
+      const requestId = cancelMatch[1];
+      assert.equal(requestId, lastRequest.requestId);
+      cancellations.add(requestId);
+      releaseCancelledResponse?.();
+      res.setHeader('Content-Type', 'application/json');
+      res.writeHead(202);
+      res.end(JSON.stringify({ requestId, result: 'requested', ledgerStatus: 'running' }));
+      return;
     }
     if (req.url.endsWith('/generation-events')) { res.writeHead(204); res.end(); return }
     if (req.url === '/api/generate') {
@@ -203,7 +218,12 @@ if (fs.existsSync(localLib)) {
         }
         yield { type: 'text-delta', text: `第${number}次请求的第一段。雨落在车站的屋檐上，两位老朋友隔着水雾认出了彼此。\n\n` };
         if (number === 1) await firstChunkShown;
-        else await delay(thisMode === 'slow' ? 3000 : 700);
+        else if (thisMode === 'slow') await new Promise(resolve => { releaseCancelledResponse = resolve; });
+        else await delay(700);
+        if (cancellations.has(input.requestId)) {
+          yield { type: 'error', error: new GenerationMessage('GENERATION_CANCELLED') };
+          return;
+        }
         if (res.destroyed || thisMode === 'eof') return;
         yield { type: 'text-delta', text: '第二段随后送达，不需要等待整章才开始阅读。' };
         yield { type: 'finish', finishReason: thisMode === 'length' ? 'length' : 'stop' };
@@ -388,7 +408,7 @@ if (fs.existsSync(localLib)) {
     await page.getByRole('button', { name: /前往最新章节/ }).click();
     await page.getByRole('button', { name: '创作第 3 章' }).click();
     await page.getByText(/第1次请求的第一段/).waitFor();
-    assert.equal(await page.getByRole('button', { name: '停止', exact: true }).isVisible(), true);
+    assert.equal(await page.getByRole('button', { name: '取消生成', exact: true }).isVisible(), true);
     assert.ok(!(await page.locator('article').innerText()).includes('第二段随后'));
     releaseFirstResponse();
     await page.getByRole('button', { name: /^完成第 \d+ 章$/ }).waitFor();
@@ -427,8 +447,8 @@ if (fs.existsSync(localLib)) {
     mode = 'success'; await page.getByRole('button', { name: '重试本章', exact: true }).first().click(); await saveCurrentDraft(); assert.equal(await count(), 5);
 
     mode = 'slow'; await page.getByRole('button', { name: '创作第 6 章' }).click();
-    await page.getByText(/第6次请求的第一段/).waitFor(); await page.getByRole('button', { name: '停止', exact: true }).click();
-    await page.locator('[data-generation-notice=ready]').filter({ hasText: '页面已停止接收正文' }).waitFor();
+    await page.getByText(/第6次请求的第一段/).waitFor(); await page.getByRole('button', { name: '取消生成', exact: true }).click();
+    await page.locator('[data-generation-notice=ready]').filter({ hasText: '已取消生成' }).waitFor();
     assert.equal(await count(), 5); await delay(350);
     fs.mkdirSync(path.join(root, '.test-artifacts'), { recursive: true });
     await page.screenshot({ path: path.join(root, '.test-artifacts/reader-desktop.png'), fullPage: true });

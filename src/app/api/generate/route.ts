@@ -10,7 +10,7 @@ import { DEFAULT_GENERATION_TEMPERATURE } from '@/lib/ai-config'
 import { acquireAiSlot, AiThrottleTimeoutError } from '@/lib/ai-throttle'
 import { chapterStreamResponse, GenerationMessage } from '@/lib/chapter-stream'
 import { chapterLengths } from '@/lib/chapter-lengths'
-import { MAX_CHAPTER_LENGTH, chapterLengthLimit, chapterTextWithinLimit } from '@/lib/chapter-limits'
+import { MAX_CHAPTER_LENGTH, chapterLengthLimit } from '@/lib/chapter-limits'
 import { getPromptProvider } from '@/lib/prompts'
 import { activeLorePrompt, formatPinnedLorePrefix } from '@/lib/lore-activation'
 import { SerialStateSchema, formatChapterPlanForWriting, isPresetChapterPlan } from '@/lib/serial-continuity'
@@ -22,8 +22,10 @@ import { factSelectionSchema } from '@/lib/generation-writing-context'
 import { formatWritingReferences, withoutReferencedFacts, writingContextForSnapshot, writingReferenceCatalog, writingReferencesForRequest } from '@/lib/writing-references'
 import { chapterContextWindow } from '@/lib/chapter-handoff'
 import { generationPromptReference, promptRequestIdsSchema, promptSnapshotUnavailable } from '@/lib/generation-prompt'
-import { finalizeGenerationPromptScope, recordGenerationPrompt } from '@/lib/record-generation-prompt'
+import { recordGenerationPrompt } from '@/lib/record-generation-prompt'
 import { sameChapterContinuationTask } from '@/lib/chapter-boundary'
+import { chapterGenerationRun, generationInterruption } from '@/lib/chapter-generation-run'
+import { generationCancelled } from '@/lib/generation-cancellation'
 import { generationDiagnostics, reservationRejection, unassociatedGenerationRejection } from '@/lib/generation-diagnostics'
 
 const requestIdentity = z.object({ requestId: z.string().uuid(), storyId: z.string().uuid() })
@@ -83,7 +85,7 @@ export async function POST(request: Request) {
   const startedAt = Date.now()
   // Count planning and queue time against the same deadline and leave time to settle credits.
   const deadline = AbortSignal.timeout((maxDuration - 10) * 1000)
-  const signal = AbortSignal.any([request.signal, deadline])
+  const baseSignal = AbortSignal.any([request.signal, deadline])
   const supabase = await createClient()
   const { data: { user }, error: authError } = await supabase.auth.getUser()
   if (authError || !user) {
@@ -150,232 +152,259 @@ export async function POST(request: Request) {
     return reject('CONTINUITY_CONTEXT_PENDING', 409)
   }
 
-  const reservation = input.reservationId
-    ? await supabase.rpc('consume_reserved_generation', { p_request_id: input.requestId, p_batch_id: input.reservationId, p_story_id: input.storyId, p_kind: input.variant! })
-    : await supabase.rpc('reserve_generation', { p_request_id: input.requestId, p_story_id: input.storyId, p_kind: 'chapter' })
-  if (reservation.error) return reject(...reservationRejection(reservation.error.message))
-  const priorStatus = input.reservationId ? reservation.data : reservation.data?.[0]?.request_status
-  if (!priorStatus) return reject('GENERATION_STATUS_UNAVAILABLE', 503)
-  if (priorStatus !== 'reserved') return reject('REQUEST_ALREADY_PROCESSED', 409, { status: priorStatus })
-  const { data: runningState, error: runningError } = await admin.rpc('mark_generation_running', { p_request_id: input.requestId })
-  if (runningError || !runningState || runningState === 'missing') return reject('GENERATION_STATUS_UNAVAILABLE', 503)
-  if (runningState !== 'claimed') return reject('REQUEST_ALREADY_RUNNING', 409, { status: runningState })
-  const refundPlan = (reason: string) => diagnostics.settle(admin, false, reason)
-
-  const { promptRequestIds } = input
-  const existingPlan = initialState.data.chapterPlans.find(plan => plan.chapter === input.sequence)
-  let resumedReferences: string[] | undefined
-  let inheritedPlan: ReturnType<typeof planAtBreakpoint>
-  let background: string
-  let activeDirections = ''
-  let planDirections = ''
-  let planSources: Parameters<typeof formatWritingDirections>[0] = []
-  let referenceDirections: { key: string; text: string }[] = []
-  let effectiveOriginalGoal = ''
-  try {
-    const { sources, writingContexts } = await resolveChapterInstructions(admin, {
-      storyId: input.storyId, chapterId: input.draftId, sequence: input.sequence, settings, premise: story.premise || '',
-      prompt: input.legacyInstruction ?? (input.isDefaultInstruction || latestDirection ? '' : input.instruction), content: input.continuation || '',
-      prompt_request_ids: promptRequestIds, instruction_state: instructionState,
-      preferences: reviewPreferences,
+  if (input.reservationId) {
+    const reservation = await supabase.rpc('consume_reserved_generation', {
+      p_request_id: input.requestId, p_batch_id: input.reservationId, p_story_id: input.storyId, p_kind: input.variant!,
     })
-    inheritedPlan = planAtBreakpoint(writingContexts, instructionState, existingLength, existingPlan)
-    if (!latestDirection) resumedReferences = writingContexts.find(context =>
-      context.requestId === instructionState?.unfinishedContinuation)?.manualReferenceIds
-    background = sources.find(source => source.key === 'premise')?.text || ''
-    const chapterGoal = sources.find(source => source.kind === 'chapter')
-    effectiveOriginalGoal = chapterGoal?.text.trim() || ''
-    const activeSources = activeBreakpointDirections(sources, {
-      hasProse,
-      existingLength,
-      currentRequestId: input.requestId,
-      originalChapterGoal: effectiveOriginalGoal,
+    if (reservation.error) return reject(...reservationRejection(reservation.error.message))
+    if (!reservation.data) return reject('GENERATION_STATUS_UNAVAILABLE', 503)
+    if (reservation.data !== 'reserved') return reject('REQUEST_ALREADY_PROCESSED', 409, { status: reservation.data })
+    const { data: claim, error: claimError } = await admin.rpc('mark_generation_running', { p_request_id: input.requestId })
+    if (claimError || !claim || claim === 'missing') return reject('GENERATION_STATUS_UNAVAILABLE', 503)
+    if (claim !== 'claimed') return reject('REQUEST_ALREADY_RUNNING', 409, { status: claim })
+  } else {
+    const reservation = await admin.rpc('reserve_cancellable_generation', {
+      p_request_id: input.requestId, p_story_id: input.storyId, p_user_id: user.id, p_max_duration: maxDuration,
     })
-    planSources = applyRetiredPlanDirections([...(chapterGoal ? [chapterGoal] : []), ...activeSources],
-      inheritedPlan?.planChanges?.retiredDirections)
-    referenceDirections = [...(latestDirection ? [{ key: input.requestId, text: latestDirection }] : []), ...planSources]
-    planDirections = formatWritingDirections(planSources, { mode: hasProse ? 'continuation' : 'chapter' })
-  } catch {
-    await refundPlan(promptSnapshotUnavailable)
-    return reject(promptSnapshotUnavailable, 503, { retryable: true })
+    if (reservation.error) return reject(...reservationRejection(reservation.error.message))
+    if (!reservation.data) return reject('GENERATION_STATUS_UNAVAILABLE', 503)
+    if (reservation.data === 'cancelled') return reject(generationCancelled, 409)
+    if (reservation.data === 'running') return reject('REQUEST_ALREADY_RUNNING', 409, { status: reservation.data })
+    if (reservation.data !== 'claimed') return reject('REQUEST_ALREADY_PROCESSED', 409, { status: reservation.data })
   }
-  const authorInstruction = advancedStoryInstruction(settings, story.premise || '')
-  const missingPlan = !existingPlan && !inheritedPlan
-  const chapterLength = chapterLengths[input.length]
-  const lengthRange = chapterLength.range
-  const redirect = Boolean(input.refreshPlan || requestsChapterPlanChange(latestDirection) || instructionState?.planRefreshPending)
-  const scopedRefresh = hasProse && redirect && Boolean(latestDirection)
-  const refreshPlan = Boolean(redirect ||
-    (!input.reservationId && (!inheritedPlan && isPresetChapterPlan(existingPlan) || (hasExplicitInstruction && !hasProse && !input.previousRequestId))))
-  let selectedContext: Awaited<ReturnType<typeof writingReferencesForRequest>>
+  const run = chapterGenerationRun({ ...input, admin, baseSignal, diagnostics, cancellable: !input.reservationId, existingLength })
+  const { signal } = run
+
   try {
-    const catalog = writingReferenceCatalog(initialState.data, input.sequence, loreCards || [])
-    selectedContext = await writingReferencesForRequest(supabase, input.storyId, catalog,
-      referenceDirections, input.referenceIds?.length ? input.referenceIds : resumedReferences,
-      latestDirection ? input.requestId : instructionState?.unfinishedContinuation ?? 'chapter')
-  } catch {
-    await refundPlan('writing_context_unavailable')
-    return reject('CONTINUITY_CONTEXT_UNAVAILABLE', 503, { retryable: true })
-  }
-  const { references } = selectedContext
-  const referencePrompt = formatWritingReferences(references)
-  let ensuredPlan: Awaited<ReturnType<typeof ensureChapterPlan>>
-  try {
-    if (authorInstruction === undefined && (missingPlan || refreshPlan)) {
-      const limit = await checkChapterPlanLimit(admin, user.id)
-      if (!limit.ok) {
-        await refundPlan('chapter_plan_rate_limited')
-        return reject(limit.status === 429 ? 'RATE_LIMITED' : 'RATE_LIMIT_UNAVAILABLE', limit.status)
-      }
-    }
-    ensuredPlan = authorInstruction !== undefined
-      ? { ok: true, state: initialState.data }
-      : await ensureChapterPlan({
-          admin, storyId: input.storyId, userId: user.id, sequence: input.sequence,
-          directions: planDirections, latestDirection,
-          existingProse: (refreshPlan || instructionState?.splitFromChapterId || missingPlan) ? input.continuation : undefined,
-          refresh: refreshPlan, scopedRefresh, continuationPlan: inheritedPlan?.plan, referencePrompt, references,
-          inheritedPlanChanges: inheritedPlan?.planChanges, directionSources: planSources,
-          reviewPreferences,
-          premise: background, outline: story.long_term_outline, settings,
-          lengthRange, loreCards: loreCards || [], signal,
-        })
-  } catch { ensuredPlan = { ok: false, error: 'CHAPTER_PLAN_UNAVAILABLE' } }
-  if (!ensuredPlan.ok) {
-    const code = request.signal.aborted ? 'GENERATION_CONNECTION_INTERRUPTED' : deadline.aborted ? 'GENERATION_TIMEOUT' : ensuredPlan.error
-    const status = code === 'CONTINUITY_CONTEXT_PENDING' ? 409
-      : code === 'GENERATION_TIMEOUT' || code === 'GENERATION_CONNECTION_INTERRUPTED' ? 408 : 503
-    await refundPlan(code)
-    return reject(code, status, { retryable: status >= 500 || status === 408 })
-  }
-  const serialState = SerialStateSchema.safeParse(ensuredPlan.state)
-  if (!serialState.success) {
-    await refundPlan('chapter_plan_invalid')
-    return reject('CHAPTER_PLAN_UNAVAILABLE', 503)
-  }
-  const locale = (settings.language as string) || 'zh'
-  const currentSources = applyRetiredPlanDirections(planSources, ensuredPlan.planChanges?.retiredDirections)
-  effectiveOriginalGoal = currentSources.find(source => source.kind === 'chapter')?.text.trim() || ''
-  activeDirections = formatWritingDirections(currentSources.filter(source => source.kind !== 'chapter'),
-    { mode: hasProse ? 'continuation' : 'chapter', locale })
-  const prompts = getPromptProvider(locale)
-  const tagIds = Array.isArray(settings.tagIds) ? settings.tagIds.filter((id): id is string => typeof id === 'string') : []
-  const elementIds = Array.isArray(settings.elementIds) ? settings.elementIds.filter((id): id is string => typeof id === 'string') : []
-  const discipline = analyzeDisciplineContext({
-    creationMode: typeof settings.creationMode === 'string' ? settings.creationMode : undefined,
-    styleId: typeof settings.styleId === 'string' ? settings.styleId : undefined,
-    tagIds,
-    elementIds,
-    background,
-    notes: typeof settings.notes === 'string' ? settings.notes : undefined,
-    reviewPreferences,
-    chapterGoal: effectiveOriginalGoal,
-    activeDirections,
-    latestDirection,
-    authorInstruction,
-    sequence: input.sequence,
-  })
-  const baseSystem = authorInstruction === undefined
-    ? prompts.getSystemPrompt({ suppressDefaultTrope: discipline.suppressDisciplineGuidance })
-    : advancedWritingSystem(locale, { suppressDefaultTrope: discipline.suppressDisciplineGuidance })
-  const continuationTask = hasProse ? sameChapterContinuationTask(input.sequence, locale) : ''
-  const system = [
-    baseSystem,
-    continuationTask,
-    latestDirection ? localizedContinuationPriorityNote(locale) : '',
-  ].filter(Boolean).join('\n')
-
-  const focusText = [latestDirection, activeDirections, effectiveOriginalGoal].filter(Boolean).join('\n')
-  const sceneFocus = [latestDirection || effectiveOriginalGoal, activeDirections, input.continuation?.slice(-1500)].filter(Boolean).join('\n')
-  const memory = writingMemory(withoutReferencedFacts(serialState.data, references), input.sequence, sceneFocus, authorInstruction !== undefined)
-  const establishedPov = resolveEstablishedPov({
-    state: serialState.data,
-    advanced: authorInstruction !== undefined,
-    brief: authorInstruction,
-    directions: [latestDirection, activeDirections, effectiveOriginalGoal],
-    existingProse: input.continuation,
-  })
-  const formattedMemory = formatWritingMemory(memory, locale, { establishedPov })
-  const handoffSearchText = formatHandoffSearchText(memory)
-  const priorText = [
-    referencePrompt,
-    formattedMemory,
-    !hasProse && memory.handoff ? localizedHandoffReminder(locale).trim() : '',
-  ].filter(Boolean).join('\n\n')
-  const existingProseText = hasProse ? chapterContextWindow(input.continuation, { locale, focusText }) : ''
-
-  const continuationPlan = ensuredPlan.continuationPlan ?? inheritedPlan?.plan
-  const currentPlan = continuationPlan ?? serialState.data.chapterPlans.find(plan => plan.chapter === input.sequence)
-  const planOverriddenByLatest = Boolean(hasProse && latestDirection && !continuationPlan && currentPlan)
-  const planSearchText = currentPlan
-    ? `${currentPlan.objective}\n${currentPlan.beats.join('\n')}\n${currentPlan.requiredPayoffs.join('\n')}`
-    : ''
-  const searchText = [
-    authorInstruction ?? '',
-    background,
-    reviewPreferences,
-    hasExplicitInstruction ? '' : planSearchText,
-    sceneFocus,
-    input.continuation,
-    handoffSearchText,
-  ].filter(Boolean).join('\n').toLowerCase()
-  const loreText = activeLorePrompt(loreCards || [], searchText, card =>
-    `${card.pinned && authorInstruction === undefined ? `${formatPinnedLorePrefix(card.category, card.name, locale)}\n` : ''}${prompts.formatLoreCard(card.name, card.category, card.content, card.entity_state, card.aliases)}`,
-  undefined, sceneFocus)
-
-  const variantInstruction = prompts.getVariantInstruction(input.variant)
-  const outline = writingOutline(settings, story.long_term_outline, locale)
-  const chapterPlanText = authorInstruction === undefined
-    ? formatChapterPlanForWriting(serialState.data, input.sequence, {
-        isWeakReference: hasExplicitInstruction,
-        overriddenByLatest: planOverriddenByLatest,
-        continuationPlan,
-        locale,
+    const { promptRequestIds } = input
+    const existingPlan = initialState.data.chapterPlans.find(plan => plan.chapter === input.sequence)
+    let resumedReferences: string[] | undefined
+    let inheritedPlan: ReturnType<typeof planAtBreakpoint>
+    let background: string
+    let activeDirections = ''
+    let planDirections = ''
+    let planSources: Parameters<typeof formatWritingDirections>[0] = []
+    let referenceDirections: { key: string; text: string }[] = []
+    let effectiveOriginalGoal = ''
+    try {
+      const { sources, writingContexts } = await resolveChapterInstructions(admin, {
+        storyId: input.storyId, chapterId: input.draftId, sequence: input.sequence, settings, premise: story.premise || '',
+        prompt: input.legacyInstruction ?? (input.isDefaultInstruction || latestDirection ? '' : input.instruction), content: input.continuation || '',
+        prompt_request_ids: promptRequestIds, instruction_state: instructionState,
+        preferences: reviewPreferences,
       })
-    : ''
+      inheritedPlan = planAtBreakpoint(writingContexts, instructionState, existingLength, existingPlan)
+      if (!latestDirection) resumedReferences = writingContexts.find(context =>
+        context.requestId === instructionState?.unfinishedContinuation)?.manualReferenceIds
+      background = sources.find(source => source.key === 'premise')?.text || ''
+      const chapterGoal = sources.find(source => source.kind === 'chapter')
+      effectiveOriginalGoal = chapterGoal?.text.trim() || ''
+      const activeSources = activeBreakpointDirections(sources, {
+        hasProse,
+        existingLength,
+        currentRequestId: input.requestId,
+        originalChapterGoal: effectiveOriginalGoal,
+      })
+      planSources = applyRetiredPlanDirections([...(chapterGoal ? [chapterGoal] : []), ...activeSources],
+        inheritedPlan?.planChanges?.retiredDirections)
+      referenceDirections = [...(latestDirection ? [{ key: input.requestId, text: latestDirection }] : []), ...planSources]
+      planDirections = formatWritingDirections(planSources, { mode: hasProse ? 'continuation' : 'chapter' })
+    } catch {
+      return run.reject(promptSnapshotUnavailable, 503, { retryable: true })
+    }
+    const authorInstruction = advancedStoryInstruction(settings, story.premise || '')
+    const missingPlan = !existingPlan && !inheritedPlan
+    const chapterLength = chapterLengths[input.length]
+    const lengthRange = chapterLength.range
+    const redirect = Boolean(input.refreshPlan || requestsChapterPlanChange(latestDirection) || instructionState?.planRefreshPending)
+    const scopedRefresh = hasProse && redirect && Boolean(latestDirection)
+    const refreshPlan = Boolean(redirect ||
+      (!input.reservationId && (!inheritedPlan && isPresetChapterPlan(existingPlan) || (hasExplicitInstruction && !hasProse && !input.previousRequestId))))
+    let selectedContext: Awaited<ReturnType<typeof writingReferencesForRequest>>
+    try {
+      const catalog = writingReferenceCatalog(initialState.data, input.sequence, loreCards || [])
+      selectedContext = await writingReferencesForRequest(supabase, input.storyId, catalog,
+        referenceDirections, input.referenceIds?.length ? input.referenceIds : resumedReferences,
+        latestDirection ? input.requestId : instructionState?.unfinishedContinuation ?? 'chapter')
+    } catch {
+      return run.reject('CONTINUITY_CONTEXT_UNAVAILABLE', 503, { retryable: true })
+    }
+    const { references } = selectedContext
+    const referencePrompt = formatWritingReferences(references)
+    let ensuredPlan: Awaited<ReturnType<typeof ensureChapterPlan>>
+    try {
+      if (authorInstruction === undefined && (missingPlan || refreshPlan)) {
+        const limit = await checkChapterPlanLimit(admin, user.id)
+        if (!limit.ok) {
+          return run.reject(limit.status === 429 ? 'RATE_LIMITED' : 'RATE_LIMIT_UNAVAILABLE', limit.status)
+        }
+      }
+      ensuredPlan = authorInstruction !== undefined
+        ? { ok: true, state: initialState.data }
+        : await ensureChapterPlan({
+            admin, storyId: input.storyId, userId: user.id, sequence: input.sequence,
+            directions: planDirections, latestDirection,
+            existingProse: (refreshPlan || instructionState?.splitFromChapterId || missingPlan) ? input.continuation : undefined,
+            refresh: refreshPlan, scopedRefresh, continuationPlan: inheritedPlan?.plan, referencePrompt, references,
+            inheritedPlanChanges: inheritedPlan?.planChanges, directionSources: planSources,
+            reviewPreferences,
+            premise: background, outline: story.long_term_outline, settings,
+            lengthRange, loreCards: loreCards || [], signal, beforeModel: run.beforeModel,
+          })
+    } catch { ensuredPlan = { ok: false, error: 'CHAPTER_PLAN_UNAVAILABLE' } }
+    if (!ensuredPlan.ok) {
+      const code = request.signal.aborted ? 'GENERATION_CONNECTION_INTERRUPTED' : deadline.aborted ? 'GENERATION_TIMEOUT' : ensuredPlan.error
+      const status = code === 'CONTINUITY_CONTEXT_PENDING' ? 409
+        : code === 'GENERATION_TIMEOUT' || code === 'GENERATION_CONNECTION_INTERRUPTED' ? 408 : 503
+      return run.reject(code, status, { retryable: status >= 500 || status === 408 })
+    }
+    const serialState = SerialStateSchema.safeParse(ensuredPlan.state)
+    if (!serialState.success) {
+      return run.reject('CHAPTER_PLAN_UNAVAILABLE', 503)
+    }
+    const locale = (settings.language as string) || 'zh'
+    const currentSources = applyRetiredPlanDirections(planSources, ensuredPlan.planChanges?.retiredDirections)
+    effectiveOriginalGoal = currentSources.find(source => source.kind === 'chapter')?.text.trim() || ''
+    activeDirections = formatWritingDirections(currentSources.filter(source => source.kind !== 'chapter'),
+      { mode: hasProse ? 'continuation' : 'chapter', locale })
+    const prompts = getPromptProvider(locale)
+    const tagIds = Array.isArray(settings.tagIds) ? settings.tagIds.filter((id): id is string => typeof id === 'string') : []
+    const elementIds = Array.isArray(settings.elementIds) ? settings.elementIds.filter((id): id is string => typeof id === 'string') : []
+    const discipline = analyzeDisciplineContext({
+      creationMode: typeof settings.creationMode === 'string' ? settings.creationMode : undefined,
+      styleId: typeof settings.styleId === 'string' ? settings.styleId : undefined,
+      tagIds,
+      elementIds,
+      background,
+      notes: typeof settings.notes === 'string' ? settings.notes : undefined,
+      reviewPreferences,
+      chapterGoal: effectiveOriginalGoal,
+      activeDirections,
+      latestDirection,
+      authorInstruction,
+      sequence: input.sequence,
+    })
+    const baseSystem = authorInstruction === undefined
+      ? prompts.getSystemPrompt({ suppressDefaultTrope: discipline.suppressDisciplineGuidance })
+      : advancedWritingSystem(locale, { suppressDefaultTrope: discipline.suppressDisciplineGuidance })
+    const continuationTask = hasProse ? sameChapterContinuationTask(input.sequence, locale) : ''
+    const system = [
+      baseSystem,
+      continuationTask,
+      latestDirection ? localizedContinuationPriorityNote(locale) : '',
+    ].filter(Boolean).join('\n')
 
-  const prompt = (
-    authorInstruction !== undefined
-      ? buildAdvancedWritingPrompt({
+    const focusText = [latestDirection, activeDirections, effectiveOriginalGoal].filter(Boolean).join('\n')
+    const sceneFocus = [latestDirection || effectiveOriginalGoal, activeDirections, input.continuation?.slice(-1500)].filter(Boolean).join('\n')
+    const memory = writingMemory(withoutReferencedFacts(serialState.data, references), input.sequence, sceneFocus, authorInstruction !== undefined)
+    const establishedPov = resolveEstablishedPov({
+      state: serialState.data,
+      advanced: authorInstruction !== undefined,
+      brief: authorInstruction,
+      directions: [latestDirection, activeDirections, effectiveOriginalGoal],
+      existingProse: input.continuation,
+    })
+    const formattedMemory = formatWritingMemory(memory, locale, { establishedPov })
+    const handoffSearchText = formatHandoffSearchText(memory)
+    const priorText = [
+      referencePrompt,
+      formattedMemory,
+      !hasProse && memory.handoff ? localizedHandoffReminder(locale).trim() : '',
+    ].filter(Boolean).join('\n\n')
+    const existingProseText = hasProse ? chapterContextWindow(input.continuation, { locale, focusText }) : ''
+
+    const continuationPlan = ensuredPlan.continuationPlan ?? inheritedPlan?.plan
+    const currentPlan = continuationPlan ?? serialState.data.chapterPlans.find(plan => plan.chapter === input.sequence)
+    const planOverriddenByLatest = Boolean(hasProse && latestDirection && !continuationPlan && currentPlan)
+    const planSearchText = currentPlan
+      ? `${currentPlan.objective}\n${currentPlan.beats.join('\n')}\n${currentPlan.requiredPayoffs.join('\n')}`
+      : ''
+    const searchText = [
+      authorInstruction ?? '',
+      background,
+      reviewPreferences,
+      hasExplicitInstruction ? '' : planSearchText,
+      sceneFocus,
+      input.continuation,
+      handoffSearchText,
+    ].filter(Boolean).join('\n').toLowerCase()
+    const loreText = activeLorePrompt(loreCards || [], searchText, card =>
+      `${card.pinned && authorInstruction === undefined ? `${formatPinnedLorePrefix(card.category, card.name, locale)}\n` : ''}${prompts.formatLoreCard(card.name, card.category, card.content, card.entity_state, card.aliases)}`,
+    undefined, sceneFocus)
+
+    const variantInstruction = prompts.getVariantInstruction(input.variant)
+    const outline = writingOutline(settings, story.long_term_outline, locale)
+    const chapterPlanText = authorInstruction === undefined
+      ? formatChapterPlanForWriting(serialState.data, input.sequence, {
+          isWeakReference: hasExplicitInstruction,
+          overriddenByLatest: planOverriddenByLatest,
+          continuationPlan,
           locale,
-          authorInstruction: input.sequence === 1 ? authorInstruction : (background || authorInstruction),
-          continuity: priorText,
-          outline,
-          lore: loreText,
-          reviewPreferences,
-          existingProse: existingProseText || undefined,
-          chapterInstruction: effectiveOriginalGoal || undefined,
-          activeDirections,
-          continuationInstruction: latestDirection || undefined,
-          variantInstruction,
-          task: localizedAdvancedTask({
-            locale,
-            sequence: input.sequence,
-            hasProse,
-            continuationTask,
-            lengthRange,
-          }),
         })
-      : hasProse
-        ? prompts.buildContinuationPrompt
-          ? prompts.buildContinuationPrompt({
-              premise: background,
-              longTermOutline: outline,
-              chapterPlanText,
-              planOverriddenByLatest,
-              loreText,
-              priorText,
-              reviewPreferences,
-              existingProse: existingProseText,
-              originalChapterGoal: effectiveOriginalGoal,
-              activeDirections,
-              continuationInstruction: latestDirection,
-              variantInstruction,
+      : ''
+
+    const prompt = (
+      authorInstruction !== undefined
+        ? buildAdvancedWritingPrompt({
+            locale,
+            authorInstruction: input.sequence === 1 ? authorInstruction : (background || authorInstruction),
+            continuity: priorText,
+            outline,
+            lore: loreText,
+            reviewPreferences,
+            existingProse: existingProseText || undefined,
+            chapterInstruction: effectiveOriginalGoal || undefined,
+            activeDirections,
+            continuationInstruction: latestDirection || undefined,
+            variantInstruction,
+            task: localizedAdvancedTask({
+              locale,
               sequence: input.sequence,
-              lengthRange,
-              storyLength: (settings.storyLength as 'long' | 'short') || 'long',
+              hasProse,
               continuationTask,
-            })
+              lengthRange,
+            }),
+          })
+        : hasProse
+          ? prompts.buildContinuationPrompt
+            ? prompts.buildContinuationPrompt({
+                premise: background,
+                longTermOutline: outline,
+                chapterPlanText,
+                planOverriddenByLatest,
+                loreText,
+                priorText,
+                reviewPreferences,
+                existingProse: existingProseText,
+                originalChapterGoal: effectiveOriginalGoal,
+                activeDirections,
+                continuationInstruction: latestDirection,
+                variantInstruction,
+                sequence: input.sequence,
+                lengthRange,
+                storyLength: (settings.storyLength as 'long' | 'short') || 'long',
+                continuationTask,
+              })
+            : [
+                prompts.buildGenerationPrompt({
+                  premise: background,
+                  longTermOutline: outline,
+                  chapterPlanText,
+                  loreText,
+                  priorText,
+                  reviewPreferences,
+                  instruction: latestDirection || effectiveOriginalGoal,
+                  continuation: existingProseText,
+                  variantInstruction,
+                  sequence: input.sequence,
+                  lengthRange,
+                  storyLength: (settings.storyLength as 'long' | 'short') || 'long',
+                  hasExplicitInstruction,
+                }),
+                activeDirections,
+                latestDirection ? `[本次续写补充指令]\n${latestDirection}` : '',
+                continuationTask,
+              ].filter(Boolean).join('\n\n')
           : [
               prompts.buildGenerationPrompt({
                 premise: background,
@@ -385,7 +414,6 @@ export async function POST(request: Request) {
                 priorText,
                 reviewPreferences,
                 instruction: latestDirection || effectiveOriginalGoal,
-                continuation: existingProseText,
                 variantInstruction,
                 sequence: input.sequence,
                 lengthRange,
@@ -393,66 +421,22 @@ export async function POST(request: Request) {
                 hasExplicitInstruction,
               }),
               activeDirections,
-              latestDirection ? `[本次续写补充指令]\n${latestDirection}` : '',
-              continuationTask,
             ].filter(Boolean).join('\n\n')
-        : [
-            prompts.buildGenerationPrompt({
-              premise: background,
-              longTermOutline: outline,
-              chapterPlanText,
-              loreText,
-              priorText,
-              reviewPreferences,
-              instruction: latestDirection || effectiveOriginalGoal,
-              variantInstruction,
-              sequence: input.sequence,
-              lengthRange,
-              storyLength: (settings.storyLength as 'long' | 'short') || 'long',
-              hasExplicitInstruction,
-            }),
-            activeDirections,
-          ].filter(Boolean).join('\n\n')
-  ).toWellFormed()
+    ).toWellFormed()
 
-  let characters = 0
-  let hasText = false
-  let settlement: Promise<void> | undefined
-  let releaseSlot: (() => void) | undefined
-  const settle = (reason: string) => {
-    releaseSlot?.()
-    releaseSlot = undefined
-    return settlement ??= (async () => {
-      try {
-        if (hasText && input.supplementalInstruction) {
-          await finalizeGenerationPromptScope(admin, input.requestId, existingLength + characters)
-        }
-        await diagnostics.settle(admin, hasText, reason)
-      } finally {
-        await diagnostics.flush()
+    const interrupted = () => run.cancelled ? generationCancelled : request.signal.aborted ? 'aborted' : 'timeout'
+
+    try {
+      run.setSlot(await acquireAiSlot(undefined, signal))
+    } catch (error) {
+      if (signal.aborted) return run.reject(...generationInterruption(error, request, deadline))
+      if (error instanceof AiThrottleTimeoutError) {
+        console.warn('[ai.generate.throttle]', { requestId: input.requestId, error: error.message })
+        return run.reject('SERVER_BUSY', 503, { retryable: true })
       }
-    })()
-  }
-  const interrupted = () => request.signal.aborted ? 'aborted' : 'timeout'
-
-  try {
-    signal.throwIfAborted()
-    releaseSlot = await acquireAiSlot(undefined, signal)
-    signal.throwIfAborted()
-  } catch (error) {
-    if (signal.aborted) {
-      await settle(interrupted())
-      return reject(request.signal.aborted ? 'GENERATION_CONNECTION_INTERRUPTED' : 'GENERATION_TIMEOUT', 408)
+      throw error
     }
-    await settle('throttle_queue_timeout')
-    if (error instanceof AiThrottleTimeoutError) {
-      console.warn('[ai.generate.throttle]', { requestId: input.requestId, error: error.message })
-      return reject('SERVER_BUSY', 503, { retryable: true })
-    }
-    throw error
-  }
 
-  try {
     const continuing = Boolean(input.continuation?.trim() || input.previousRequestId)
     const recorded = await recordGenerationPrompt(admin, {
       ...input,
@@ -467,11 +451,8 @@ export async function POST(request: Request) {
         ? { ...writingContextForSnapshot(selectedContext), continuationPlan: ensuredPlan.continuationPlan, planChanges: ensuredPlan.planChanges } : undefined,
       system, prompt,
     })
-    if (!recorded) {
-      await settle(promptSnapshotUnavailable)
-      return reject(promptSnapshotUnavailable, 503, { retryable: true })
-    }
-    signal.throwIfAborted()
+    if (!recorded) return run.reject(promptSnapshotUnavailable, 503, { retryable: true })
+    await run.beforeModel()
     const modelAbort = new AbortController()
     const result = streamText({
       model: provider.model, system, prompt,
@@ -486,17 +467,9 @@ export async function POST(request: Request) {
       try {
         for await (const part of result.fullStream) {
           if (part.type === 'text-delta') {
-            const text = chapterTextWithinLimit(part.text, MAX_CHAPTER_LENGTH - existingLength - characters)
-            characters += text.length
-            if (!hasText && text.trim()) {
-              hasText = true
-              diagnostics.firstProse()
-              void Promise.resolve(admin.rpc('mark_generation_output', { p_request_id: input.requestId }))
-                .then(({ error }) => { if (error) throw error })
-                .catch(() => console.error('[credits.output-marker.failed]', { requestId: input.requestId }))
-            }
+            const { text, truncated } = await run.acceptProse(part.text)
             if (text) yield { ...part, text }
-            if (text.length < part.text.length) {
+            if (truncated) {
               reason = chapterLengthLimit
               modelAbort.abort()
               throw new GenerationMessage(chapterLengthLimit)
@@ -510,32 +483,31 @@ export async function POST(request: Request) {
             }
             if (part.type === 'finish') {
               reason = `finish:${part.finishReason}`
-              console.info('[ai.generate.finish]', { requestId: input.requestId, provider: provider.provider, finishReason: part.finishReason, characters, elapsedMs: Date.now() - startedAt, usage: part.totalUsage })
+              console.info('[ai.generate.finish]', { requestId: input.requestId, provider: provider.provider, finishReason: part.finishReason, characters: run.characters, elapsedMs: Date.now() - startedAt, usage: part.totalUsage })
             }
             yield part
           }
         }
       } catch (error) {
         if (reason !== chapterLengthLimit) {
-          reason = signal.aborted ? interrupted() : 'provider_error'
-          console.error('[ai.generate.error]', { requestId: input.requestId, provider: provider.provider, reason, characters, elapsedMs: Date.now() - startedAt, error: error instanceof Error ? error.message : 'unknown' })
+          reason = signal.aborted ? interrupted() : error instanceof GenerationMessage ? error.message : 'provider_error'
+          console.error('[ai.generate.error]', { requestId: input.requestId, provider: provider.provider, reason, characters: run.characters, elapsedMs: Date.now() - startedAt, error: error instanceof Error ? error.message : 'unknown' })
         }
+        modelAbort.abort()
         if (reason === 'timeout') throw new GenerationMessage('GENERATION_TIMEOUT')
         throw error
       } finally {
         if (reason === 'stream_incomplete' && signal.aborted) reason = interrupted()
         if (reason === 'aborted' || reason === 'timeout') {
-          console.info('[ai.generate.interrupted]', { requestId: input.requestId, provider: provider.provider, reason, characters, elapsedMs: Date.now() - startedAt })
+          console.info('[ai.generate.interrupted]', { requestId: input.requestId, provider: provider.provider, reason, characters: run.characters, elapsedMs: Date.now() - startedAt })
         }
         diagnostics.modelEnd(reason)
-        await settle(reason)
+        if (await run.settle(reason)) throw new GenerationMessage(generationCancelled)
       }
     }
     return chapterStreamResponse(settledStream())
   } catch (error) {
-    await settle(signal.aborted ? interrupted() : 'synchronous_error')
-    if (signal.aborted) return reject(request.signal.aborted ? 'GENERATION_CONNECTION_INTERRUPTED' : 'GENERATION_TIMEOUT', 408)
     console.error('[ai.generate.setup]', error instanceof Error ? error.message : 'unknown')
-    return reject('GENERATION_CONNECTION_INTERRUPTED', 500)
+    return run.reject(...generationInterruption(error, request, deadline))
   }
 }

@@ -44,36 +44,59 @@ function createSandbox({ premise, previous, facts = [], promises = [], settings 
       }
       return query
     },
-    async rpc(name, args) {
-      switch (name) {
-        case 'reserve_generation': return ok([{ request_status: 'reserved' }])
-        case 'mark_generation_running': return ok('claimed')
-        case 'check_rate_limit': return ok(true)
-        case 'mark_generation_output':
-        case 'record_generation_diagnostic': return ok(true)
-        case 'settle_generation': return ok('settled')
-        case 'record_generation_prompt_snapshot':
-          snapshots.push({ ...args.p_snapshot, created_at: new Date().toISOString() })
-          return ok(true)
-        case 'finalize_generation_prompt_scope': {
-          const snapshot = snapshots.find(item => item.request_id === args.p_request_id)
-          if (snapshot) snapshot.scope_end = args.p_scope_end
-          return ok(true)
-        }
-        case 'persist_story_chapter_plan':
-        case 'replace_story_chapter_plan': {
-          const state = story.settings.serialState
-          state.chapterPlans = [...state.chapterPlans.filter(item => item.chapter !== args.p_chapter), args.p_plan]
-          return ok({ status: 'stored', serial_state: state })
-        }
-        case 'issue_story_review_receipt':
-          receipts.push(args)
-          return ok(true)
-        default: throw new Error(`Unmapped fixture RPC: ${name}`)
-      }
+    rpc(name, args) {
+      const result = runRpc(name, args)
+      return Object.assign(result, { abortSignal: () => result })
     },
   }
-  return { client, story, segments, snapshots, receipts }
+  const cancellations = new Map()
+  const confirmedProse = new Set()
+  const cancelledSettlements = new Set()
+  async function runRpc(name, args) {
+    switch (name) {
+      case 'reserve_cancellable_generation': return ok('claimed')
+      case 'request_generation_cancellation':
+        if (!cancellations.has(args.p_request_id)) cancellations.set(args.p_request_id, new Date().toISOString())
+        return ok({ result: 'requested', ledgerStatus: 'running' })
+      case 'read_generation_cancellation': return ok(cancellations.get(args.p_request_id) ?? null)
+      case 'confirm_generation_prose': {
+        const cancelRequestedAt = cancellations.get(args.p_request_id)
+        if (cancelRequestedAt) return ok({ confirmed: false, cancelRequestedAt })
+        confirmedProse.add(args.p_request_id)
+        return ok({ confirmed: true })
+      }
+      case 'settle_cancellable_generation': {
+        const cancelRequestedAt = cancellations.get(args.p_request_id) ?? null
+        if (cancelRequestedAt) cancelledSettlements.add(args.p_request_id)
+        return ok({ ledgerStatus: confirmedProse.has(args.p_request_id) ? 'succeeded' : 'refunded', cancelRequestedAt })
+      }
+      case 'reserve_generation': return ok([{ request_status: 'reserved' }])
+      case 'mark_generation_running': return ok('claimed')
+      case 'check_rate_limit': return ok(true)
+      case 'mark_generation_output':
+      case 'record_generation_diagnostic': return ok(true)
+      case 'settle_generation': return ok('settled')
+      case 'record_generation_prompt_snapshot':
+        snapshots.push({ ...args.p_snapshot, created_at: new Date().toISOString() })
+        return ok(true)
+      case 'finalize_generation_prompt_scope': {
+        const snapshot = snapshots.find(item => item.request_id === args.p_request_id)
+        if (snapshot) snapshot.scope_end = args.p_scope_end
+        return ok(true)
+      }
+      case 'persist_story_chapter_plan':
+      case 'replace_story_chapter_plan': {
+        const state = story.settings.serialState
+        state.chapterPlans = [...state.chapterPlans.filter(item => item.chapter !== args.p_chapter), args.p_plan]
+        return ok({ status: 'stored', serial_state: state })
+      }
+      case 'issue_story_review_receipt':
+        receipts.push(args)
+        return ok(true)
+      default: throw new Error(`Unmapped fixture RPC: ${name}`)
+    }
+  }
+  return { client, story, segments, snapshots, receipts, cancellations, cancelledSettlements }
 }
 
 function createHarness(transport) {

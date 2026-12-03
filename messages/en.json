@@ -1451,6 +1451,14 @@
     "customPlaceholder": "Describe this aspect in your own words..."
   },
   "GenerationStatus": {
+    "cancel": "Cancel generation",
+    "cancelling": "Cancelling generation",
+    "cancelled": "Generation was cancelled.",
+    "alreadySettled": "This request already settled.",
+    "cancelUncertain": "Could not confirm whether generation was cancelled.",
+    "retryCancel": "Retry cancellation",
+    "cancelRateLimited": "Too many cancellation requests. Try again later.",
+    "cancelUnsupported": "This request does not support cancellation.",
     "title": "Writing status",
     "active": "The previous generation is still running in the background. You can continue writing when it ends.",
     "available": "There is no generation running in the background. You can continue writing.",
@@ -1487,6 +1495,8 @@
     "copyFailed": "Select the ID to copy it manually."
   },
   "GenerationDiagnostics": {
+    "cancel_received": "Server received cancellation",
+    "cancel_observed": "Worker observed cancellation",
     "title": "Generation diagnostics",
     "back": "Back to admin",
     "requestId": "Full request ID",
@@ -1505,7 +1515,7 @@
     "event": "Event",
     "http": "HTTP status",
     "outcome": "Outcome",
-    "elapsed": "First prose latency (ms)",
+    "elapsed": "Elapsed (ms)",
     "noEvents": "No diagnostic events found.",
     "server_received": "Server received request",
     "preflight_rejected": "Preflight rejected",

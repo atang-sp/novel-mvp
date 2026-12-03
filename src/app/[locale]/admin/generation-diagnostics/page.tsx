@@ -63,7 +63,7 @@ export default async function GenerationDiagnosticsPage({ searchParams }: {
                     </tr></thead>
                     <tbody>
                       {results.events.map(event => (
-                        <tr key={`${event.story_id}:${event.event}`} className="border-b last:border-0">
+                        <tr key={`${event.story_id}:${event.user_id}:${event.event}`} className="border-b last:border-0">
                           <td className="whitespace-nowrap px-3 py-2" title={event.observed_at}>{timestamp(event.observed_at)}</td>
                           <td className="whitespace-nowrap px-3 py-2">{t(event.event)}</td>
                           <td className="px-3 py-2">{event.http_status ?? '—'}</td>

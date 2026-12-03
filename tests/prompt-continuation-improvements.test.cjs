@@ -1,3 +1,4 @@
+const { generationRpc } = require('./fixtures/generation-rpc.cjs')
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const loadTS = require('./load-ts.cjs')
@@ -96,7 +97,7 @@ test('P0: new chapter uses persisted recaps and the last chapter handoff without
     rpc: async () => ({ data: [{ request_status: 'reserved' }], error: null }),
   }
   const admin = {
-    rpc: async name => ({ data: name === 'check_rate_limit' ? true : 'claimed', error: null }),
+    rpc: generationRpc,
     from: () => ({
       select: () => ({
         eq: () => ({
@@ -235,7 +236,7 @@ test('P0: in-chapter continuation uses dedicated continuation prompt, strips fin
     rpc: async () => ({ data: [{ request_status: 'reserved' }], error: null }),
   }
   const admin = {
-    rpc: async () => ({ data: 'claimed', error: null }),
+    rpc: generationRpc,
     from: table => table === 'generation_prompt_snapshots'
       ? {
           select: () => ({
@@ -435,7 +436,7 @@ test('P1: Stage route injects supplementalInstruction & review_preferences, and 
         rpc: async () => ({ data: [{ request_status: 'reserved' }], error: null }),
       }),
     },
-    '@/lib/supabase-admin': { getSupabaseAdmin: () => ({ rpc: async () => ({ data: 'claimed', error: null }) }) },
+    '@/lib/supabase-admin': { getSupabaseAdmin: () => ({ rpc: generationRpc }) },
     '@/lib/ai-provider': { getAiModel: async opts => { stageCaptured.push({ opts }); return { model: {}, provider: 'test', modelName: 'test-model' } } },
     '@/lib/record-generation-prompt': {
       recordGenerationPrompt: async () => true,
@@ -956,7 +957,7 @@ test('P1: natural plot redirects expand plan change detection, stale unfinishedC
     },
     '@/lib/supabase-admin': {
       getSupabaseAdmin: () => ({
-        rpc: async () => ({ data: 'claimed', error: null }),
+        rpc: generationRpc,
         from: table => table === 'generation_prompt_snapshots'
           ? { select: () => ({ eq: () => ({ eq: () => ({ eq: () => ({ in: async () => ({ data: [
               { request_id: staleReqId, mode: 'continuation', author_instruction: '原目标', chapter_instruction: '原目标', supplemental_instruction: '作废的旧暂停指令：回书房取戒尺', is_default: false, history_incomplete: false, scope_start: 0 },
@@ -1040,7 +1041,7 @@ test('P1: natural plot redirects expand plan change detection, stale unfinishedC
     },
     '@/lib/supabase-admin': {
       getSupabaseAdmin: () => ({
-        rpc: async () => ({ data: 'claimed', error: null }),
+        rpc: generationRpc,
         from: () => ({ select: () => ({ eq: async () => ({ data: [], error: null }) }) }),
       }),
     },
@@ -1154,7 +1155,7 @@ test('Review fixes: non-SP 打* phrases, quick non-discipline styles, ja bracket
         rpc: async () => ({ data: [{ request_status: 'reserved' }], error: null }),
       }),
     },
-    '@/lib/supabase-admin': { getSupabaseAdmin: () => ({ rpc: async () => ({ data: 'claimed', error: null }) }) },
+    '@/lib/supabase-admin': { getSupabaseAdmin: () => ({ rpc: generationRpc }) },
     '@/lib/ai-provider': { getAiModel: async () => ({ model: {}, provider: 'test', modelName: 'test-model' }) },
     '@/lib/record-generation-prompt': { recordGenerationPrompt: async () => true, finalizeGenerationPromptScope: async () => true },
     ai: {

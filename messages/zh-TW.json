@@ -1451,6 +1451,14 @@
     "customPlaceholder": "用你自己的文字描述這個維度的設定……"
   },
   "GenerationStatus": {
+    "cancel": "取消生成",
+    "cancelling": "正在取消",
+    "cancelled": "已取消生成。",
+    "alreadySettled": "這次生成已結算。",
+    "cancelUncertain": "暫時無法確認是否取消。",
+    "retryCancel": "重試取消",
+    "cancelRateLimited": "取消請求過多，請稍後再試。",
+    "cancelUnsupported": "此請求不支援主動取消。",
     "title": "生成狀態",
     "active": "上一筆生成仍在背景處理，結束後可以繼續寫。",
     "available": "背景沒有處理中的任務，可以手動繼續寫。",
@@ -1487,6 +1495,8 @@
     "copyFailed": "可長按編號手動複製。"
   },
   "GenerationDiagnostics": {
+    "cancel_received": "伺服器收到取消",
+    "cancel_observed": "執行個體偵測到取消",
     "title": "生成診斷",
     "back": "返回管理後台",
     "requestId": "完整排查編號",
@@ -1505,7 +1515,7 @@
     "event": "事件",
     "http": "HTTP 狀態",
     "outcome": "結果",
-    "elapsed": "首段耗時（毫秒）",
+    "elapsed": "耗時（毫秒）",
     "noEvents": "找不到診斷事件。",
     "server_received": "伺服器收到請求",
     "preflight_rejected": "預檢拒絕",
