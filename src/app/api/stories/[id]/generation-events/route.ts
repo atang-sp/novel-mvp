@@ -1,8 +1,8 @@
+import { isSameOriginJson } from '@/lib/same-origin-request'
 import { z } from 'zod'
 import { createClient } from '@/utils/supabase/server'
 import { browserGenerationEvents } from '@/lib/generation-status'
 import { recordGenerationDiagnostic } from '@/lib/generation-diagnostics'
-import { isSameOriginJsonRequest } from '@/lib/api-error'
 
 const report = z.object({
   requestId: z.string().uuid(),
@@ -13,7 +13,7 @@ const report = z.object({
 export async function POST(request: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params
   const error = (code: string, status: number) => Response.json({ error: code }, { status })
-  if (!isSameOriginJsonRequest(request)) return error('INVALID_ORIGIN', 403)
+  if (!isSameOriginJson(request)) return error('INVALID_ORIGIN', 403)
 
   const parsed = report.safeParse(await request.json().catch(() => null))
   if (!z.string().uuid().safeParse(id).success || !parsed.success) return error('INVALID_REQUEST', 400)

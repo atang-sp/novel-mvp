@@ -64,6 +64,7 @@ export function unassociatedGenerationRejection(
 export function reservationRejection(message: string): [string, number] {
   const normalized = message.toLowerCase()
   if (normalized.includes('memory rebuild pending')) return ['CONTINUITY_CONTEXT_PENDING', 409]
+  if (normalized.includes('generation cancelled')) return ['GENERATION_CANCELLED', 409]
   if (normalized.includes('already running')) return ['GENERATION_IN_PROGRESS', 409]
   if (normalized.includes('insufficient')) return ['INSUFFICIENT_CREDITS', 402]
   if (normalized.includes('adult terms')) return ['TERMS_ACCEPTANCE_REQUIRED', 403]
@@ -76,6 +77,8 @@ export function reservationRejection(message: string): [string, number] {
 
 export function generationDiagnostics(scope: DiagnosticsScope, mode: string, startedAt: number) {
   const pending: Promise<unknown>[] = []
+  const staged = mode.startsWith('stage')
+  const route = staged ? '/api/generate/stage' : '/api/generate'
   const record = (event: string, metadata: EventMetadata = {}, observedAt = Date.now()) => {
     pending.push(recordGenerationDiagnostic(scope, event, new Date(observedAt).toISOString(), metadata))
   }
@@ -83,6 +86,39 @@ export function generationDiagnostics(scope: DiagnosticsScope, mode: string, sta
   const flush = async () => { await Promise.all(pending) }
   return {
     firstProse: () => record('first_prose', { elapsedMs: Math.max(0, Date.now() - startedAt) }),
+    cancelObserved: (requestedAt: string, observedAt: number) =>
+      record('cancel_observed', { elapsedMs: Math.max(0, observedAt - Date.parse(requestedAt)) }, observedAt),
+    settleCancellable: async (admin: SupabaseClient, reason: string): Promise<string | undefined> => {
+      try {
+        const { data, error } = await admin.rpc('settle_cancellable_generation', {
+          p_request_id: scope.requestId, p_error_code: reason,
+        }).abortSignal(AbortSignal.timeout(4000))
+        if (error || data?.ledgerStatus === 'refund_pending' || data?.ledgerStatus === 'running') {
+          console.error('[credits.settle.pending]', { requestId: scope.requestId, reason, code: error?.code ?? data?.ledgerStatus })
+          pending.push(logAppError({ ...scope, source: 'credits_settle', route, errorCode: 'SETTLEMENT_PENDING',
+            error, details: { reason, settleOutcome: data?.ledgerStatus ?? null } }))
+        }
+        return typeof data?.cancelRequestedAt === 'string' ? data.cancelRequestedAt : undefined
+      } catch (error) {
+        console.error('[credits.settle.pending]', { requestId: scope.requestId, reason })
+        pending.push(logAppError({ ...scope, source: 'credits_settle', route, errorCode: 'SETTLEMENT_FAILED',
+          error, details: { reason } }))
+      }
+    },
+    streamFailure: (code: string, provider: string, status: number, characters: number, error?: unknown, upstreamStatus?: number | null) => {
+      pending.push(logAppError({
+        ...scope,
+        source: staged ? 'stage_stream' : 'generate_stream',
+        route,
+        level: status >= 500 ? 'error' : 'warn',
+        errorCode: code,
+        httpStatus: status,
+        provider,
+        upstreamStatus,
+        error,
+        details: { characters, elapsedMs: Date.now() - startedAt },
+      }))
+    },
     modelEnd: (outcome: string) => record('model_end', { outcome }),
     settle: async (admin: SupabaseClient, hadOutput: boolean, reason: string) => {
       try {
@@ -95,7 +131,7 @@ export function generationDiagnostics(scope: DiagnosticsScope, mode: string, sta
           pending.push(logAppError({
             requestId: scope.requestId,
             source: 'credits_settle',
-            route: mode.startsWith('stage') ? '/api/generate/stage' : '/api/generate',
+            route,
             level: 'error',
             errorCode: 'SETTLEMENT_PENDING',
             userId: scope.userId,
@@ -110,7 +146,7 @@ export function generationDiagnostics(scope: DiagnosticsScope, mode: string, sta
         pending.push(logAppError({
           requestId: scope.requestId,
           source: 'credits_settle',
-          route: mode.startsWith('stage') ? '/api/generate/stage' : '/api/generate',
+          route,
           level: 'error',
           errorCode: 'SETTLEMENT_FAILED',
           userId: scope.userId,
@@ -125,7 +161,7 @@ export function generationDiagnostics(scope: DiagnosticsScope, mode: string, sta
       status: number,
       extra?: Record<string, unknown> & { route?: string; cause?: unknown; provider?: string | null; upstreamStatus?: number | null; details?: Record<string, unknown> },
     ) => {
-      const { route, cause, provider, upstreamStatus, details, ...publicExtra } = (extra ?? {}) as {
+      const { route: routeOverride, cause, provider, upstreamStatus, details, ...publicExtra } = (extra ?? {}) as {
         route?: string
         cause?: unknown
         provider?: string | null
@@ -136,8 +172,8 @@ export function generationDiagnostics(scope: DiagnosticsScope, mode: string, sta
       record('preflight_rejected', { code: code.slice(0, 64), httpStatus: status })
       pending.push(logAppError({
         requestId: scope.requestId,
-        source: mode.startsWith('stage') ? 'stage_preflight' : 'generate_preflight',
-        route: route ?? (mode.startsWith('stage') ? '/api/generate/stage' : '/api/generate'),
+        source: staged ? 'stage_preflight' : 'generate_preflight',
+        route: routeOverride ?? route,
         level: status >= 500 || status === 408 || status === 429 ? 'error' : 'warn',
         errorCode: code,
         httpStatus: status,

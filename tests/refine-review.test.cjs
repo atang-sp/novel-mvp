@@ -8,8 +8,9 @@ const revised = '第一段先交代事情的起因，再按正确日期推进事
 
 async function refine(input, modelResponse, records = {}) {
   let params, released = 0
+  const model = value => { params = value; return { finishReason: 'stop', ...modelResponse } }
   const route = loadTS('src/app/api/refine/route.ts', {
-    ai: { generateText: async value => { params = value; return { finishReason: 'stop', ...modelResponse } } },
+    ai: { generateText: async value => model(value), streamText: model },
     '@/utils/supabase/server': { createClient: async () => ({auth:{getUser:async()=>({data:{user:{id:'owner'}}})}, from: table => {
       const query = {then: resolve => Promise.resolve(records[table] || {data:[],error:null}).then(resolve)}
       for (const method of ['select','eq','lt','order','limit','single']) query[method] = () => query
@@ -289,6 +290,33 @@ test('saved chapter candidate repair checks the saved base and can only patch th
   assert.equal(wrongParagraph.status, 422)
   assert.equal(wrongParagraph.body.error, 'TARGET_NOT_UNIQUE')
   const stale = await refine({ ...request, revisionBase: '已过期的原文' }, response, records)
+  assert.equal(stale.status, 409)
+  assert.equal(stale.body.error, 'SOURCE_CHANGED')
+  assert.equal(stale.params, undefined)
+})
+
+test('a chapter-wide issue repair on a saved chapter candidate uses the candidate and checks its saved base', async () => {
+  const { initialSerialState } = loadTS('src/lib/serial-continuity.ts')
+  const candidate = '林晚接过信封，认出了上面被涂掉的地址。\n\n信使在门口等她。'
+  const fixed = candidate.replace('信使在门口等她。', '信使在门口等她，林晚拿起信，请他带路去原地址。')
+  const request = {
+    scope: 'chapter', singleIssue: true, originalText: candidate, revisionBase: original,
+    storyId: '11111111-1111-4111-8111-111111111111', sequence: 1,
+    replacementSegmentId: '22222222-2222-4222-8222-222222222222',
+    feedback: '交代林晚决定去原地址查看。', evidence: '被涂掉的地址',
+  }
+  const records = {
+    stories: { data: { premise: '约定在雨夜送信。' } }, segment: { content: original },
+    snapshot: initialSerialState('third', '林晚', '调查',
+      Array.from({ length: 5 }, (_, index) => ({ chapter: index + 1, objective: `调查${index + 1}`, beats: ['核查线索'], requiredPayoffs: [] }))),
+  }
+  const result = await refine(request, { text: fixed }, records)
+  assert.equal(result.status, 200)
+  assert.equal(result.body.content, fixed)
+  assert.match(result.params.system, /只处理所选的一条质检意见/)
+  assert.ok(result.params.prompt.includes(candidate))
+  assert.match(result.params.prompt, /\[定位证据\]\n被涂掉的地址/)
+  const stale = await refine({ ...request, revisionBase: '已过期的原文' }, { text: fixed }, records)
   assert.equal(stale.status, 409)
   assert.equal(stale.body.error, 'SOURCE_CHANGED')
   assert.equal(stale.params, undefined)

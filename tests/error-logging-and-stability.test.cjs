@@ -156,11 +156,13 @@ test('generate and stage routes settle credits and log error if post-claim setup
       rpc: async () => ({ data: [{ request_status: 'reserved' }], error: null }),
     }
     const admin = {
-      rpc: async (name, args) => {
+      rpc: (name, args) => {
         rpcCalls.push({ name, args })
-        if (name === 'mark_generation_running') return { data: 'claimed', error: null }
-        if (name === 'settle_generation') return { data: 'refunded', error: null }
-        return { data: true, error: null }
+        const data = name === 'reserve_cancellable_generation' ? 'claimed'
+          : name === 'settle_cancellable_generation' ? { ledgerStatus: 'refunded' }
+          : true
+        const result = Promise.resolve({ data, error: null })
+        return Object.assign(result, { abortSignal: () => result })
       },
       from: () => ({ insert: row => { logged.push(row); return Promise.resolve({ error: null }) } }),
     }
@@ -181,10 +183,9 @@ test('generate and stage routes settle credits and log error if post-claim setup
     assert.equal(payload.error, 'GENERATION_SETUP_FAILED')
     assert.equal(payload.requestId, requestId)
 
-    const settle = rpcCalls.find(call => call.name === 'settle_generation')
+    const settle = rpcCalls.find(call => call.name === 'settle_cancellable_generation')
     assert.ok(settle, `${routePath} must settle generation after post-claim crash`)
-    assert.equal(settle.args.p_had_output, false)
-    assert.equal(settle.args.p_error_code, 'generation_setup_failed')
+    assert.equal(settle.args.p_error_code, 'GENERATION_SETUP_FAILED')
     assert.ok(logged.some(entry => entry.error_code === 'GENERATION_SETUP_FAILED'))
   }
 })

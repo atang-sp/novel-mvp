@@ -172,7 +172,19 @@ select throws_ok(
 );
 
 -- Test 15: Out-of-order commit (sequence 3 when last_memory_sequence=1, next should be 2)
--- Insert segment 3 and a new running job for it
+-- Both chapters are retained, so chapter 3 cannot overtake chapter 2.
+insert into public.story_segments (id, story_id, sequence, content, model, prompt_used)
+  values (
+    '00000000-0000-0000-0003-000000000002'::uuid,
+    '00000000-0000-0000-0002-000000000001'::uuid,
+    2, 'Chapter two content', 'test-model', 'test prompt'
+  );
+update public.memory_jobs
+   set id = '00000000-0000-0000-0004-000000000002'::uuid,
+       status = 'running',
+       attempts = 1
+ where segment_id = '00000000-0000-0000-0003-000000000002'::uuid;
+
 insert into public.story_segments (id, story_id, sequence, content, model, prompt_used)
   values (
     '00000000-0000-0000-0003-000000000003'::uuid,
@@ -210,18 +222,6 @@ select is(
 );
 
 -- Test 17: Wrong expected_sequence argument must fail
-insert into public.story_segments (id, story_id, sequence, content, model, prompt_used)
-  values (
-    '00000000-0000-0000-0003-000000000002'::uuid,
-    '00000000-0000-0000-0002-000000000001'::uuid,
-    2, 'Chapter two content', 'test-model', 'test prompt'
-  );
-update public.memory_jobs
-   set id = '00000000-0000-0000-0004-000000000002'::uuid,
-       status = 'running',
-       attempts = 1
- where segment_id = '00000000-0000-0000-0003-000000000002'::uuid;
-
 select throws_ok(
   $$
   select public.commit_memory_job(

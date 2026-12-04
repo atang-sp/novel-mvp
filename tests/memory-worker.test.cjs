@@ -28,6 +28,7 @@ function workerFixture(delta, { finishReason = 'stop', attempts = 1, onExtract, 
       }
       if (name === 'commit_claimed_memory_job') { commit = args; return { data: null, error: null } }
       if (name === 'wake_memory_worker_if_runnable') { wakes.push(name); return { data: null, error: null } }
+      if (name === 'due_generation_cancellations') return { data: [], error: null }
       if (name === 'refund_reserved_generation' || name === 'settle_generation') return { data: null, error: null }
       throw new Error(`Unexpected RPC ${name}`)
     } }),
@@ -39,7 +40,7 @@ function workerFixture(delta, { finishReason = 'stop', attempts = 1, onExtract, 
         abortSignal() { return this },
         select(columns) { trace.columns = columns; return this }, eq(key, value) { filters[key] = value; return this },
         neq(key, value) { trace.exclude = [key, value]; return this }, or(value) { trace.or = value; return this },
-        is() { return this }, lt() { return this }, order() { return this }, limit(value) { trace.limit = value; return this },
+        is(key, value) { filters[key] = value; return this }, lt() { return this }, order() { return this }, limit(value) { trace.limit = value; return this },
         single: async () => ({ data: table === 'stories' ? story : table === 'story_segments' ? segment : null, error: null }),
         then(resolve, reject) {
           const data = table === 'generation_requests' ? [] : table === 'lore_cards' ? lore : table === 'story_segments' ? [{ sequence: 1, content: '原始数据已经封存。' }] : null

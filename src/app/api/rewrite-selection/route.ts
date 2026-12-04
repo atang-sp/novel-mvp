@@ -42,6 +42,8 @@ const instructions = {
 
 export async function POST(request: Request) {
   const requestId = resolveRequestId(request)
+  const deadline = AbortSignal.timeout(53000)
+  const signal = AbortSignal.any([request.signal, deadline])
   const supabase = await createClient()
   const { data: { user }, error: authError } = await supabase.auth.getUser()
   if (authError || !user) return apiJsonError('UNAUTHORIZED', 401, requestId)
@@ -116,8 +118,10 @@ export async function POST(request: Request) {
         (authorInstruction !== undefined ? '同时严格尊重作者创作要求中的题材、文风与边界设定。' : ''),
       prompt: `${authorInstruction === undefined ? '' : `【作者创作要求】\n${authorInstruction}\n\n`}${preferenceBlock}${directionsBlock}【局部改写任务】\n${instructions[input.mode]}\n\n【选中片段前文】\n${input.before || '无'}\n\n【仅改写这段】\n${input.selectedText}\n\n【选中片段后文】\n${input.after || '无'}\n\n【用户本次要求（包括需保留内容）】\n${input.instruction || '无'}\n\n仅输出选中片段的替换文本。`,
       temperature: 0.5, maxOutputTokens: 2000, maxRetries: 0,
-      abortSignal: AbortSignal.any([request.signal, AbortSignal.timeout(50000)]),
+      abortSignal: signal,
     })
+    if (result.finishReason === 'length') return Response.json({ error: 'REFINE_TRUNCATED' }, { status: 502 })
+    if (result.finishReason !== 'stop') return Response.json({ error: 'REWRITE_FAILED' }, { status: 502 })
     const replacement = result.text.trim()
     if (!replacement || replacement.length > 4000) {
       await logAppError({
@@ -136,6 +140,8 @@ export async function POST(request: Request) {
     }
     return withRequestId(Response.json({ replacement }), requestId)
   } catch (error) {
+    if (request.signal.aborted) return Response.json({ error: 'REFINE_CANCELLED' }, { status: 499 })
+    if (deadline.aborted) return Response.json({ error: 'REFINE_TIMEOUT' }, { status: 504 })
     if (error instanceof AiThrottleTimeoutError) {
       await logAppError({ requestId, source: 'rewrite_selection', route: '/api/rewrite-selection', level: 'warn', errorCode: 'SERVER_BUSY', httpStatus: 503, userId: user.id, storyId: input.storyId, provider: providerName, error })
       return apiJsonError('SERVER_BUSY', 503, requestId)

@@ -23,6 +23,7 @@ test('a repair quote must identify a unique paragraph or match a verified paragr
   assert.equal(revisionEvidenceParagraph(content, '黑色的雨伞', 3), 3)
   assert.equal(revisionEvidenceParagraph(content, '黑色的雨伞', 2), undefined)
   assert.equal(revisionEvidenceParagraph(content, '红色的布包'), 2)
+  assert.equal(revisionEvidenceParagraph('红色的布包。红色的布包。\n\n另一段。', '红色的布包', 1), 1)
 })
 
 test('an extensive rewrite still folds unchanged paragraphs when the exact diff exceeds its budget', () => {

@@ -238,7 +238,8 @@ begin
 
   if v_segment.visibility_version = p_expected_version and (v_segment.withdrawn_at is not null) <> p_withdrawn then
     if exists (select 1 from public.generation_requests where story_id = p_story_id and kind = 'chapter'
-        and status in ('reserved','running','refund_pending') and reserved_at > now() - interval '10 minutes')
+        and status in ('reserved','running','refund_pending')
+        and (reserved_at > now() - interval '10 minutes' or cancel_requested_at is not null))
       or exists (select 1 from public.generation_batches where story_id = p_story_id
         and status in ('reserved','running') and created_at > now() - interval '10 minutes') then
       raise exception 'chapter generation already running' using errcode = 'P0001';
@@ -857,31 +858,52 @@ begin
 end
 $$;
 
-create or replace function public.reserve_generation(p_request_id uuid, p_story_id uuid, p_kind text default 'chapter')
+create or replace function public.reserve_chapter_generation(p_request_id uuid, p_story_id uuid, uid uuid, p_max_duration integer)
 returns table(request_id uuid, request_status text, remaining_credits integer)
-language plpgsql security definer set search_path = '' as $$
-declare uid uuid := auth.uid(); existing public.generation_requests%rowtype; balance integer;
+language plpgsql set search_path = '' as $$
+declare existing public.generation_requests%rowtype; balance integer;
 begin
   if uid is null then raise exception 'authentication required' using errcode = '28000'; end if;
-  if p_kind <> 'chapter' then raise exception 'invalid request kind'; end if;
-  if not exists(select 1 from public.stories where id = p_story_id and user_id = uid) then raise exception 'story not found' using errcode = '42501'; end if;
-  perform 1 from public.stories where id = p_story_id and memory_rebuild_from is null for update;
-  if not found then raise exception 'chapter visibility memory rebuild pending' using errcode = 'P0001'; end if;
-  if not exists(select 1 from public.adult_terms_acceptances where user_id = uid and terms_version = '2026-09-21') then raise exception 'adult terms acceptance required' using errcode = '42501'; end if;
-  if exists(select 1 from public.generation_requests where story_id = p_story_id and kind = 'chapter' and status in ('reserved','running','refund_pending') and reserved_at > now() - interval '10 minutes' and id <> p_request_id) then raise exception 'chapter generation already running' using errcode = 'P0001'; end if;
-  if exists(select 1 from public.generation_batches where story_id = p_story_id and status in ('reserved','running') and created_at > now() - interval '10 minutes') then raise exception 'chapter generation already running' using errcode = 'P0001'; end if;
+  perform 1 from public.stories where id = p_story_id and user_id = uid for no key update;
+  if not found then raise exception 'story not found' using errcode = '42501'; end if;
+  if exists(select 1 from public.stories where id = p_story_id and memory_rebuild_from is not null) then
+    raise exception 'chapter visibility memory rebuild pending' using errcode = 'P0001';
+  end if;
+  perform pg_advisory_xact_lock(hashtextextended(p_request_id::text, 0));
+  if exists (select 1 from public.generation_pre_reservation_cancellations c where c.request_id = p_request_id
+      and c.story_id = p_story_id and c.user_id = uid and c.requested_at > now() - interval '14 days') then
+    raise exception 'generation cancelled' using errcode = 'P0001';
+  end if;
+  if not exists(select 1 from public.adult_terms_acceptances where user_id = uid and terms_version = '2026-09-21') then
+    raise exception 'adult terms acceptance required' using errcode = '42501';
+  end if;
+  if exists(select 1 from public.generation_requests where story_id = p_story_id and kind = 'chapter'
+      and status in ('reserved','running','refund_pending') and id <> p_request_id
+      and (reserved_at > now() - interval '10 minutes' or cancel_requested_at is not null))
+    or exists(select 1 from public.generation_batches where story_id = p_story_id and status in ('reserved','running')
+      and created_at > now() - interval '10 minutes') then
+    raise exception 'chapter generation already running' using errcode = 'P0001';
+  end if;
+
+  select * into existing from public.generation_requests where id = p_request_id;
+  if found and (existing.user_id is distinct from uid or existing.story_id is distinct from p_story_id or existing.kind <> 'chapter') then
+    raise exception 'request id conflict';
+  end if;
   select credits into balance from public.user_balances where user_id = uid for update;
   if not found then raise exception 'account wallet is not initialized' using errcode = 'P0002'; end if;
-  select * into existing from public.generation_requests where id = p_request_id;
-  if found then
-    if existing.user_id <> uid or existing.story_id <> p_story_id or existing.kind <> p_kind then raise exception 'request id conflict'; end if;
-    return query select existing.id, existing.status, balance; return;
+  if existing.id is not null then
+    return query select existing.id, existing.status, balance;
+    return;
   end if;
   if balance < 1 then raise exception 'insufficient credits' using errcode = 'P0001'; end if;
-  insert into public.generation_requests(id, user_id, story_id, kind) values (p_request_id, uid, p_story_id, p_kind);
-  update public.user_balances set credits = credits - 1, total_consumed = total_consumed + 1, updated_at = now() where user_id = uid returning credits into balance;
+  insert into public.generation_requests(id, user_id, story_id, kind, status, started_at, cancel_after_seconds)
+    values (p_request_id, uid, p_story_id, 'chapter',
+      case when p_max_duration is null then 'reserved' else 'running' end,
+      case when p_max_duration is not null then clock_timestamp() end, p_max_duration);
+  update public.user_balances set credits = credits - 1, total_consumed = total_consumed + 1, updated_at = now()
+    where user_id = uid returning credits into balance;
   insert into public.credit_transactions(user_id, amount, source, request_id) values (uid, -1, 'generation_reserve', p_request_id);
-  return query select p_request_id, 'reserved'::text, balance;
+  return query select p_request_id, case when p_max_duration is null then 'reserved' else 'claimed' end, balance;
 end $$;
 
 create or replace function public.reserve_generation_batch(p_batch_id uuid, p_story_id uuid, p_psychology_id uuid, p_action_id uuid, p_plot_id uuid)
@@ -892,10 +914,10 @@ begin
   if uid is null then raise exception 'authentication required' using errcode = '28000'; end if;
   if not exists(select 1 from public.stories where id = p_story_id and user_id = uid) then raise exception 'story not found' using errcode = '42501'; end if;
   if cardinality(array[p_psychology_id,p_action_id,p_plot_id]) <> cardinality(array(select distinct x from unnest(array[p_psychology_id,p_action_id,p_plot_id]) x)) then raise exception 'child request ids must be unique'; end if;
-  perform 1 from public.stories where id = p_story_id and memory_rebuild_from is null for update;
+  perform 1 from public.stories where id = p_story_id and memory_rebuild_from is null for no key update;
   if not found then raise exception 'chapter visibility memory rebuild pending' using errcode = 'P0001'; end if;
   if not exists(select 1 from public.adult_terms_acceptances where user_id = uid and terms_version = '2026-09-21') then raise exception 'adult terms acceptance required' using errcode = '42501'; end if;
-  if exists(select 1 from public.generation_requests where story_id = p_story_id and kind = 'chapter' and status in ('reserved','running','refund_pending') and reserved_at > now() - interval '10 minutes') then raise exception 'chapter generation already running' using errcode = 'P0001'; end if;
+  if exists(select 1 from public.generation_requests where story_id = p_story_id and kind = 'chapter' and status in ('reserved','running','refund_pending') and (reserved_at > now() - interval '10 minutes' or cancel_requested_at is not null)) then raise exception 'chapter generation already running' using errcode = 'P0001'; end if;
   if exists(select 1 from public.generation_batches where story_id = p_story_id and status in ('reserved','running') and created_at > now() - interval '10 minutes' and id <> p_batch_id) then raise exception 'chapter generation already running' using errcode = 'P0001'; end if;
   select credits into balance from public.user_balances where user_id = uid for update;
   if not found then raise exception 'account wallet is not initialized' using errcode = 'P0002'; end if;

@@ -90,9 +90,9 @@ describe('internal memory worker auth', () => {
 // 3. Idempotency: duplicate requestId must not double-charge
 // -------------------------------------------------------------------------
 describe('generation idempotency', () => {
-  test('generate route includes requestId in reserve_generation call', () => {
+  test('generate route includes requestId in the trusted cancellable reservation call', () => {
     const route = read('src/app/api/generate/route.ts')
-    assert.match(route, /reserve_generation/, 'must call reserve_generation')
+    assert.match(route, /admin\.rpc\('reserve_cancellable_generation'/, 'must use the trusted reservation RPC')
     // requestId must be passed
     assert.match(route, /p_request_id|requestId/, 'requestId must be threaded through')
   })

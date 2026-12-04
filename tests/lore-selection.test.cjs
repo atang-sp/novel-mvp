@@ -1,3 +1,4 @@
+const { generationRpc } = require('./fixtures/generation-rpc.cjs')
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
@@ -59,7 +60,7 @@ test('ordinary chapter generation injects pinned lore with only pronouns in the 
   }
   const route = loadTS('src/app/api/generate/route.ts', {
     '@/utils/supabase/server': { createClient: async () => supabase },
-    '@/lib/supabase-admin': { getSupabaseAdmin: () => ({ rpc: async () => ({ data: 'claimed', error: null }) }) },
+    '@/lib/supabase-admin': { getSupabaseAdmin: () => ({ rpc: generationRpc }) },
     '@/lib/ai-provider': { getAiModel: async () => ({ model: {}, provider: 'test' }) },
     '@/lib/chapter-planning': {
       checkChapterPlanLimit: async () => ({ ok: true }),

@@ -37,6 +37,7 @@ type PlanInput = {
   lengthRange?: string
   loreCards?: (ActivatableLoreCard & { category: string; content: string; entity_state: unknown })[]
   signal?: AbortSignal
+  beforeModel?: () => Promise<void>
 }
 
 type PlanResult = { ok: true; state: SerialState; continuationPlan?: SerialState['chapterPlans'][number]; planChanges?: GenerationWritingContext['planChanges'] } | { ok: false; error: 'CHAPTER_PLAN_UNAVAILABLE' | 'CONTINUITY_CONTEXT_PENDING' | 'GENERATION_TIMEOUT' }
@@ -146,6 +147,8 @@ ${JSON.stringify(input.directionSources)}
     try {
       const structuredOutput = typeof Output?.json === 'function' ? { output: Output.json() } : {}
       const callPlanModel = async (callPrompt: string, maxRetries: number) => {
+        await input.beforeModel?.()
+        abortSignal.throwIfAborted()
         const result = await generateText({
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           model: ai.model as any,
@@ -232,6 +235,7 @@ ${JSON.stringify(input.directionSources)}
   }
 
   try {
+    input.signal?.throwIfAborted()
     const isReplacing = Boolean(input.refresh && hasExistingPlan)
     const rpcName = isReplacing ? 'replace_story_chapter_plan' : 'persist_story_chapter_plan'
     const { data, error } = await input.admin.rpc(rpcName, {

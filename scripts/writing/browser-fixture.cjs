@@ -40,21 +40,26 @@ function fixtureReview(prompt) {
   })
 }
 
-function modelResponse(body, content, pause) {
+function modelResponse(body, content, pause, signal) {
   const model = body.model
   if (!body.stream) return Response.json({ id: 'writing-fixture', model,
     choices: [{ index: 0, message: { role: 'assistant', content }, finish_reason: 'stop' }] })
   const encoder = new TextEncoder()
   let timer
+  let onAbort
+  const cleanup = () => { clearTimeout(timer); signal?.removeEventListener('abort', onAbort) }
   const readable = new ReadableStream({
     start(stream) {
       const send = choice => stream.enqueue(encoder.encode(`data: ${JSON.stringify({ model, choices: [{ index: 0, ...choice }] })}\n\n`))
       send({ delta: { content }, finish_reason: null })
-      const finish = () => { send({ delta: {}, finish_reason: 'stop' }); stream.enqueue(encoder.encode('data: [DONE]\n\n')); stream.close() }
-      if (pause) timer = setTimeout(finish, 12000)
-      else finish()
+      const finish = () => { cleanup(); send({ delta: {}, finish_reason: 'stop' }); stream.enqueue(encoder.encode('data: [DONE]\n\n')); stream.close() }
+      if (pause) {
+        onAbort = () => { cleanup(); stream.error(signal.reason) }
+        signal?.addEventListener('abort', onAbort, { once: true })
+        timer = setTimeout(finish, 12000)
+      } else finish()
     },
-    cancel() { clearTimeout(timer) },
+    cancel() { cleanup() },
   })
   return new Response(readable, { headers: { 'Content-Type': 'text/event-stream' } })
 }
@@ -97,7 +102,7 @@ async function main() {
   let continuation = 0
   // A dummy key reaches the real provider adapter. The adapter has no network transport in this fixture.
   process.env.OPENCODE_GO_API_KEY = 'writing-fixture'
-  const run = createHarness(async (_url, _init, { body, step }) => {
+  const run = createHarness(async (_url, init, { body, step }) => {
     const prompt = body.messages.find(item => item.role === 'user')?.content
     let content
     let pause = false
@@ -122,7 +127,7 @@ async function main() {
       assert(content.endsWith(near))
       content = content.slice(0, -near.length) + end
     } else throw new Error(`Unexpected SDK step: ${step}`)
-    return modelResponse(body, content, pause)
+    return modelResponse(body, content, pause, init.signal)
   })
   const bundle = await bundleReader()
   let draft = null
@@ -169,7 +174,19 @@ async function main() {
       for await (const chunk of req) raw += chunk
       const input = raw ? JSON.parse(raw) : null
       if (pathname.startsWith('/writing-action/')) return json(actions[pathname.split('/').at(-1)]?.(...input) ?? null)
-      if (pathname.endsWith('/generation-status')) return json({ active: null, attempt: null })
+      if (pathname.endsWith('/generation-status')) {
+        const id = url.searchParams.get('requestId')
+        const settled = sandbox.cancelledSettlements.has(id)
+        return json({
+          active: !settled && sandbox.cancellations.has(id) ? { id, kind: 'chapter', status: 'running', canCancel: true, cancelRequested: true } : null,
+          attempt: settled ? { id, status: 'succeeded', cancellation: 'cancelled' } : null,
+        })
+      }
+      const cancelledRequest = pathname.match(/generation-requests\/([^/]+)\/cancel$/)?.[1]
+      if (cancelledRequest) {
+        const { data } = await sandbox.client.rpc('request_generation_cancellation', { p_request_id: cancelledRequest })
+        return json({ requestId: cancelledRequest, ...data }, 202)
+      }
       if (pathname.endsWith('/generation-events')) { res.writeHead(204); res.end(); return }
       if (pathname.endsWith('/draft')) return json({ draft })
       if (pathname.endsWith('/commit')) {

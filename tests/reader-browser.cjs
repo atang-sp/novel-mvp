@@ -5,7 +5,7 @@ const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 const assert = require('node:assert/strict');
-const { chapterStreamResponse } = require('./load-ts.cjs')('src/lib/chapter-stream.ts');
+const { chapterStreamResponse, GenerationMessage } = require('./load-ts.cjs')('src/lib/chapter-stream.ts');
 const { CRITIC_RUBRIC_VERSION } = require('./load-ts.cjs')('src/lib/eval-judge.ts');
 const browserIntlFixture = require('./browser-intl-fixture.cjs')
 const root = path.resolve(__dirname, '..');
@@ -157,6 +157,8 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
   const chapterRefinements = [];
   const generationInputs = [];
   const pendingCandidates = [];
+  const cancellations = new Set();
+  let releaseCancelledResponse;
   let releaseFirstResponse;
   const firstChunkShown = new Promise(resolve => { releaseFirstResponse = resolve; });
   let mode = 'success', reviewMode = 'complete', refineMode = 'target-missing', reviewDelay = false, requests = 0, reviews = 0, lastRequest = {}, lastReviewText = '';
@@ -241,7 +243,20 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
       res.setHeader('Content-Type', 'application/json'); res.end('{"success":true,"refunded":0}'); return;
     }
     if (req.url.includes('/generation-status')) {
-      res.setHeader('Content-Type', 'application/json'); res.end('{"active":null,"attempt":null}'); return
+      const id = new URL(req.url, 'http://localhost').searchParams.get('requestId');
+      const attempt = cancellations.has(id) ? { id, status: 'succeeded', cancellation: 'cancelled' } : null;
+      res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify({ active: null, attempt })); return
+    }
+    const cancelMatch = req.url.match(/generation-requests\/([^/]+)\/cancel$/);
+    if (cancelMatch) {
+      const requestId = cancelMatch[1];
+      assert.equal(requestId, lastRequest.requestId);
+      cancellations.add(requestId);
+      releaseCancelledResponse?.();
+      res.setHeader('Content-Type', 'application/json');
+      res.writeHead(202);
+      res.end(JSON.stringify({ requestId, result: 'requested', ledgerStatus: 'running' }));
+      return;
     }
     if (req.url.endsWith('/generation-events')) { res.writeHead(204); res.end(); return }
     if (req.url === '/api/generate') {
@@ -278,7 +293,12 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
         }
         yield { type: 'text-delta', text: `第${number}次请求的第一段。雨落在车站的屋檐上，两位老朋友隔着水雾认出了彼此。\n\n` };
         if (number === 1) await firstChunkShown;
-        else await delay(thisMode === 'slow' ? 3000 : 700);
+        else if (thisMode === 'slow') await new Promise(resolve => { releaseCancelledResponse = resolve; });
+        else await delay(700);
+        if (cancellations.has(input.requestId)) {
+          yield { type: 'error', error: new GenerationMessage('GENERATION_CANCELLED') };
+          return;
+        }
         if (res.destroyed || thisMode === 'eof') return;
         yield { type: 'text-delta', text: '第二段随后送达，不需要等待整章才开始阅读。' };
         yield { type: 'finish', finishReason: thisMode === 'length' ? 'length' : 'stop' };
@@ -469,7 +489,7 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
     await page.getByRole('button', { name: /前往最新章节/ }).click();
     await page.getByRole('button', { name: '创作第 3 章' }).click();
     await page.getByText(/第1次请求的第一段/).waitFor();
-    assert.equal(await page.getByRole('button', { name: '停止', exact: true }).isVisible(), true);
+    assert.equal(await page.getByRole('button', { name: '取消生成', exact: true }).isVisible(), true);
     assert.ok(!(await page.locator('article').innerText()).includes('第二段随后'));
     releaseFirstResponse();
     await page.getByRole('button', { name: /^完成第 \d+ 章$/ }).waitFor();
@@ -508,8 +528,8 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
     mode = 'success'; await page.getByRole('button', { name: '重试本章', exact: true }).first().click(); await saveCurrentDraft(); assert.equal(await count(), 5);
 
     mode = 'slow'; await page.getByRole('button', { name: '创作第 6 章' }).click();
-    await page.getByText(/第6次请求的第一段/).waitFor(); await page.getByRole('button', { name: '停止', exact: true }).click();
-    await page.locator('[data-generation-notice=ready]').filter({ hasText: '页面已停止接收正文' }).waitFor();
+    await page.getByText(/第6次请求的第一段/).waitFor(); await page.getByRole('button', { name: '取消生成', exact: true }).click();
+    await page.locator('[data-generation-notice=ready]').filter({ hasText: '已取消生成' }).waitFor();
     assert.equal(await count(), 5); await delay(350);
     fs.mkdirSync(path.join(root, '.test-artifacts'), { recursive: true });
     await page.screenshot({ path: path.join(root, '.test-artifacts/reader-desktop.png'), fullPage: true });
@@ -1173,6 +1193,12 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
     const instruction = '只管大便排泄，不要管小便。';
     let revisionAttempts = 0;
     let repairs = 0;
+    let releaseRevision;
+    const revisionResponse = new Promise(resolve => { releaseRevision = resolve; });
+    let startCancelledRequest, finishCancelledRequest;
+    const cancelledRequestStarted = new Promise(resolve => { startCancelledRequest = resolve; });
+    const cancelledResponse = new Promise(resolve => { finishCancelledRequest = resolve; });
+    let testCancellation = false;
     await revisionPage.route('**/api/refine', async route => {
       const body = route.request().postDataJSON();
       assert.equal(body.revisionInstruction, instruction);
@@ -1186,7 +1212,15 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
       }
       assert.equal(route.request().headers()['x-refine-keepalive'], '1');
       assert.equal(body.originalText, revisionAttempts === 3 ? revisedDraft : originalRevisionDraft);
-      if (++revisionAttempts === 1) return route.abort('connectionreset');
+      if (testCancellation) {
+        startCancelledRequest();
+        await cancelledResponse;
+        return route.fulfill({ json: { content: revisedDraft } }).catch(() => {});
+      }
+      if (++revisionAttempts === 1) {
+        await revisionResponse;
+        return route.fulfill({ body: '\n{"error":"REFINE_TIMEOUT"}', contentType: 'application/json' });
+      }
       if (revisionAttempts === 2) return route.fulfill({ body: '\n{"error":"NO_CHANGE"}', contentType: 'application/json' });
       const content = revisionAttempts === 3 ? rejectedDraft : extensivelyRevisedDraft;
       return route.fulfill({ body: '\n\n' + JSON.stringify({ content }), contentType: 'application/json' });
@@ -1221,8 +1255,28 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
     const reviseChapter = revisionPage.getByRole('button', { name: '修订整章' });
     await revisionField.fill(instruction);
     await reviseChapter.click();
-    await revisionPage.getByRole('alert').filter({ hasText: '未收到完整修订稿' }).waitFor();
+    const inView = element => {
+      const { top, bottom } = element.getBoundingClientRect();
+      return top >= 0 && bottom <= window.innerHeight;
+    };
+    try {
+      const progress = revisionPage.getByRole('status').filter({ hasText: '正在修订整章' });
+      assert.equal(await progress.evaluate(inView), true, 'progress is visible where the author submitted the revision');
+    } finally {
+      releaseRevision();
+    }
+    const revisionFailure = revisionPage.getByRole('alert').filter({ hasText: '整章修订已超时' });
+    assert.equal(await revisionFailure.evaluate(inView), true, 'failure is visible without scrolling');
     assert.equal(await revisionField.inputValue(), instruction);
+    testCancellation = true;
+    await reviseChapter.click();
+    await cancelledRequestStarted;
+    await revisionPage.getByRole('button', { name: '停止修订', exact: true }).click();
+    await revisionPage.getByRole('alert').filter({ hasText: '已停止等待改稿' }).waitFor();
+    finishCancelledRequest();
+    testCancellation = false;
+    assert.equal(await revisionField.inputValue(), instruction);
+    assert.equal(await revisionPage.getByRole('region', { name: '整章修订预览' }).count(), 0);
     await reviseChapter.click();
     await revisionPage.getByRole('alert').filter({ hasText: '模型返回的内容与原文相同' }).waitFor();
     await reviseChapter.click();
@@ -1276,6 +1330,129 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
     assert.equal(await revisionPage.locator('#draft-editor').inputValue(), extensivelyRevisedDraft);
     assert.equal(await revisionPage.evaluate(() => window.saveModes?.length ?? 0), 0);
     await revisionPage.close();
+
+    const repairPage = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+    repairPage.on('pageerror', error => errors.push(error.stack || error.message));
+    const firstPassage = '林晚把退回的信放回桌上，心里很不踏实。';
+    const secondPassage = '天亮以后，信使仍坐在门外，等她开口。';
+    const source = `${firstPassage}\n\n${secondPassage}`;
+    const firstRepair = '林晚把退回的信放回桌上，用台灯照亮被刮去的地址。';
+    const repairedOnce = `${firstRepair}\n\n${secondPassage}`;
+    const repairedBoth = `${firstRepair}\n\n天亮以后，信使仍坐在门外。林晚把信递给他，请他带她去原地址。`;
+    const draftKey = 'novel-draft:00000000-0000-4000-8000-000000000001';
+    await repairPage.addInitScript(({ key, content }) => localStorage.setItem(key, JSON.stringify({
+      id: '00000000-0000-4000-8000-000000000037', sequence: 3, prompt: '', content,
+      deviceId: 'review-issue-test', cloudRevision: 0, localDirty: true,
+    })), { key: draftKey, content: source });
+    const firstFinding = { paragraph: 1, quote: firstPassage, issue: '开头的担忧缺少具体缘由', suggestion: '让信件上的细节引出她的担忧。', severity: 'minor' };
+    const plotIssue = { code: 'PLAN_NOT_FULFILLED', detail: '交代林晚决定去原地址查看。', blocking: true };
+    const repairReviewPayload = () => ({ ...reviewPayload(), reviewPreferencesVersion: 0 });
+    let repairAttempts = 0;
+    const repairReviews = [];
+    await repairPage.route('**/api/refine', route => {
+      const body = route.request().postDataJSON();
+      assert.equal(body.singleIssue, true);
+      assert.equal(body.revisionInstruction, undefined);
+      ++repairAttempts;
+      if (repairAttempts <= 2) {
+        assert.equal(body.originalText, source);
+        assert.equal(body.scope, 'passage');
+        assert.equal(body.paragraph, 1);
+        assert.equal(body.evidence, firstPassage);
+        assert.equal(JSON.parse(body.feedback).issue, firstFinding.issue);
+        assert.ok(!body.feedback.includes(plotIssue.detail));
+        // A patch targeting the other paragraph must fail without changing the draft.
+        return route.fulfill({ json: { old: repairAttempts === 1 ? secondPassage : firstPassage, replacement: firstRepair } });
+      }
+      assert.equal(body.originalText, repairedOnce);
+      assert.equal(body.scope, 'chapter');
+      assert.equal(body.paragraph, undefined);
+      assert.equal(body.feedback, plotIssue.detail);
+      return route.fulfill({ json: { content: repairedBoth } });
+    });
+    await repairPage.route('**/api/evaluate', async route => {
+      const body = route.request().postDataJSON();
+      repairReviews.push(body.text);
+      if (body.text !== source) {
+        assert.equal(body.revisionScope, 'chapter');
+        assert.equal(body.revisionOriginal, body.text === repairedOnce ? source : repairedOnce);
+        assert.equal(body.instruction, '');
+      }
+      return route.fulfill({ json: {
+        ...repairReviewPayload(), needsRevision: body.text !== repairedBoth,
+        paragraphComments: body.text === source ? [firstFinding] : [],
+        continuityIssues: body.text === repairedBoth ? [] : [plotIssue],
+      } });
+    });
+    await repairPage.goto(fixtureUrl);
+    await repairPage.locator('article').getByText(firstPassage, { exact: true }).waitFor();
+    await repairPage.locator('#critic-toggle-btn').click();
+    const issuePanel = repairPage.locator('#critic-panel');
+    await issuePanel.getByText(firstFinding.issue, { exact: true }).waitFor();
+    const fixParagraphIssue = issuePanel.getByRole('region', { name: '逐段质检意见' }).getByRole('button', { name: '让 AI 修这一处' });
+    await fixParagraphIssue.click();
+    await issuePanel.getByRole('alert').getByText('没能生成这条意见的修订稿。原稿已保留，可以重试。').waitFor();
+    const storedDraft = () => repairPage.evaluate(key => JSON.parse(localStorage.getItem(key)), draftKey);
+    assert.equal((await storedDraft()).content, source);
+    await fixParagraphIssue.click();
+    const fixedPreview = repairPage.getByRole('region', { name: '整章修订预览' });
+    await fixedPreview.getByText('改稿第 1 段', { exact: true }).waitFor();
+    assert.equal(await fixedPreview.locator('[data-revision-change]').count(), 1);
+    await fixedPreview.getByText('评审发现需要处理的问题，请查看意见并决定如何继续。').waitFor();
+    assert.equal((await storedDraft()).content, source);
+    await fixedPreview.getByRole('button', { name: '采纳修订' }).click();
+    await issuePanel.getByText(plotIssue.detail).waitFor();
+    assert.equal(await issuePanel.getByText(firstFinding.issue).count(), 0);
+    await repairPage.waitForFunction(({ key, text }) => JSON.parse(localStorage.getItem(key)).content === text, { key: draftKey, text: repairedOnce });
+    await issuePanel.getByRole('button', { name: '让 AI 修这一处' }).click();
+    await fixedPreview.getByText('已质检通过，可以采纳修订。').waitFor();
+    await fixedPreview.getByRole('button', { name: '采纳修订' }).click();
+    await repairPage.waitForFunction(({ key, text }) => JSON.parse(localStorage.getItem(key)).content === text, { key: draftKey, text: repairedBoth });
+    assert.equal((await storedDraft()).instruction_state?.revisions?.length ?? 0, 0);
+    assert.equal(await repairPage.evaluate(() => window.saveModes?.length ?? 0), 0);
+    assert.deepEqual(repairReviews, [source, repairedOnce, repairedBoth]);
+    await repairPage.close();
+
+    const savedRepairPage = await browser.newPage();
+    savedRepairPage.on('pageerror', error => errors.push(error.stack || error.message));
+    await savedRepairPage.addInitScript(chapters => localStorage.setItem('chapters', JSON.stringify(chapters)), [
+      { id: 'one', sequence: 1, content: '第一章正文。' },
+      { id: savedChapterId, sequence: 2, content: repairedOnce },
+    ]);
+    await savedRepairPage.route('**/api/refine', route => {
+      const body = route.request().postDataJSON();
+      assert.equal(body.replacementSegmentId, savedChapterId);
+      assert.equal(body.originalText, repairedOnce);
+      assert.equal(body.singleIssue, true);
+      return route.fulfill({ json: { content: repairedBoth } });
+    });
+    let savedRepairReviews = 0;
+    await savedRepairPage.route('**/api/evaluate', route => {
+      const body = route.request().postDataJSON();
+      assert.equal(body.replacementSegmentId, savedChapterId);
+      if (body.text === repairedOnce) return route.fulfill({ json: {
+        ...repairReviewPayload(), needsRevision: true, continuityIssues: [plotIssue],
+      } });
+      assert.equal(body.text, repairedBoth);
+      assert.equal(body.revisionId, undefined);
+      assert.equal(body.instruction, '');
+      if (++savedRepairReviews === 1) return route.fulfill({ json: { ...repairReviewPayload(), reviewStatus: 'incomplete' } });
+      revisionReceipts.add(revisionKey(body));
+      return route.fulfill({ json: repairReviewPayload() });
+    });
+    await savedRepairPage.goto(fixtureUrl + '?chapter=2');
+    await savedRepairPage.locator('#critic-toggle-btn').click();
+    await savedRepairPage.locator('#critic-panel').getByRole('button', { name: '让 AI 修这一处' }).click();
+    const savedRepairPreview = savedRepairPage.getByRole('region', { name: '整章修订预览' });
+    const adoptSavedRepair = savedRepairPreview.getByRole('button', { name: '采纳修订' });
+    await savedRepairPreview.getByText('评审未完成，请重试。').waitFor();
+    assert.equal(await adoptSavedRepair.isDisabled(), true);
+    assert.equal(await savedRepairPage.evaluate(() => JSON.parse(localStorage.getItem('chapters'))[1].content), repairedOnce);
+    await savedRepairPreview.getByRole('button', { name: '重试质检' }).click();
+    await adoptSavedRepair.click();
+    await savedRepairPreview.waitFor({ state: 'hidden' });
+    assert.equal(await savedRepairPage.evaluate(() => JSON.parse(localStorage.getItem('chapters'))[1].content), repairedBoth);
+    await savedRepairPage.close();
 
     const impactPage = await browser.newPage();
     impactPage.on('pageerror', error => errors.push(error.stack || error.message));
