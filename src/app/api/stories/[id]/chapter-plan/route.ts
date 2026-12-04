@@ -1,6 +1,8 @@
 import { createClient } from '@/utils/supabase/server'
 import { SerialStateSchema } from '@/lib/serial-continuity'
 import { z } from 'zod'
+import { apiJsonError, resolveRequestId, withRequestId } from '@/lib/api-error'
+import { logAppError } from '@/lib/app-error-log'
 
 const privateResponse = { headers: { 'Cache-Control': 'private, no-store' } }
 type RouteContext = { params: Promise<{ id: string }> }
@@ -14,53 +16,64 @@ function parseRequestedSequence(request: Request): { ok: true; sequence?: number
 }
 
 export async function GET(request: Request, { params }: RouteContext) {
+  const requestId = resolveRequestId(request)
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
-  if (!user) return Response.json({ error: 'UNAUTHORIZED' }, { status: 401 })
+  if (!user) return apiJsonError('UNAUTHORIZED', 401, requestId, { includeRequestIdInBody: false })
 
   const { id } = await params
   const parsedSeq = parseRequestedSequence(request)
   if (!z.string().uuid().safeParse(id).success || !parsedSeq.ok) {
-    return Response.json({ error: 'INVALID_REQUEST' }, { status: 400 })
+    return apiJsonError('INVALID_REQUEST', 400, requestId, { includeRequestIdInBody: false })
   }
 
   const { data: story, error } = await supabase.from('stories')
-    .select('id, settings, last_memory_sequence')
+    .select('id, settings, last_memory_sequence, last_allocated_sequence, memory_rebuild_from, chapter_visibility_revision')
     .eq('id', id).eq('user_id', user.id).single()
-  if (error || !story) return Response.json({ error: 'STORY_NOT_FOUND' }, { status: 404 })
+  if (error && error.code !== 'PGRST116') {
+    await logAppError({ requestId, source: 'chapter_plan_route', route: '/api/stories/[id]/chapter-plan', errorCode: 'CHAPTER_PLAN_UNAVAILABLE', httpStatus: 503, userId: user.id, storyId: id, error })
+  }
+  if (error || !story) return apiJsonError('STORY_NOT_FOUND', 404, requestId, { includeRequestIdInBody: false })
 
-  const targetSequence = parsedSeq.sequence ?? (story.last_memory_sequence + 1)
+  const nextSequence = (story.last_allocated_sequence ?? story.last_memory_sequence) + 1
+  const targetSequence = parsedSeq.sequence ?? nextSequence
   const state = SerialStateSchema.safeParse((story.settings as Record<string, unknown> | null)?.serialState)
   const plan = state.success
     ? state.data.chapterPlans.find(item => item.chapter === targetSequence) ?? null
     : null
 
-  return Response.json({
+  return withRequestId(Response.json({
     sequence: targetSequence,
-    editable: targetSequence === story.last_memory_sequence + 1,
+    editable: targetSequence === nextSequence && story.memory_rebuild_from == null &&
+      (story.chapter_visibility_revision > 0 || story.last_memory_sequence === nextSequence - 1),
     chapterPlan: plan,
-  }, privateResponse)
+  }, privateResponse), requestId)
 }
 
 export async function DELETE(request: Request, { params }: RouteContext) {
+  const requestId = resolveRequestId(request)
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
-  if (!user) return Response.json({ error: 'UNAUTHORIZED' }, { status: 401 })
+  if (!user) return apiJsonError('UNAUTHORIZED', 401, requestId, { includeRequestIdInBody: false })
 
   const { id } = await params
   const parsedSeq = parseRequestedSequence(request)
   if (!z.string().uuid().safeParse(id).success || !parsedSeq.ok) {
-    return Response.json({ error: 'INVALID_REQUEST' }, { status: 400 })
+    return apiJsonError('INVALID_REQUEST', 400, requestId, { includeRequestIdInBody: false })
   }
 
   const { data: story, error: storyError } = await supabase.from('stories')
-    .select('id, last_memory_sequence')
+    .select('id, last_memory_sequence, last_allocated_sequence, memory_rebuild_from, chapter_visibility_revision')
     .eq('id', id).eq('user_id', user.id).single()
-  if (storyError || !story) return Response.json({ error: 'STORY_NOT_FOUND' }, { status: 404 })
+  if (storyError && storyError.code !== 'PGRST116') {
+    await logAppError({ requestId, source: 'chapter_plan_route', route: '/api/stories/[id]/chapter-plan', errorCode: 'CHAPTER_PLAN_UNAVAILABLE', httpStatus: 503, userId: user.id, storyId: id, error: storyError })
+  }
+  if (storyError || !story) return apiJsonError('STORY_NOT_FOUND', 404, requestId, { includeRequestIdInBody: false })
 
-  const sequence = parsedSeq.sequence ?? (story.last_memory_sequence + 1)
-  if (sequence !== story.last_memory_sequence + 1) {
-    return Response.json({ error: 'CHAPTER_PLAN_LOCKED' }, { status: 409 })
+  const nextSequence = (story.last_allocated_sequence ?? story.last_memory_sequence) + 1
+  const sequence = parsedSeq.sequence ?? nextSequence
+  if (sequence !== nextSequence || story.memory_rebuild_from != null) {
+    return apiJsonError('CHAPTER_PLAN_LOCKED', 409, requestId, { includeRequestIdInBody: false })
   }
 
   const { data, error } = await supabase.rpc('clear_story_chapter_plan', {
@@ -70,16 +83,17 @@ export async function DELETE(request: Request, { params }: RouteContext) {
   if (error) {
     const message = error.message?.toLowerCase() || ''
     if (error.code === '42501' || message.includes('not found')) {
-      return Response.json({ error: 'STORY_NOT_FOUND' }, { status: 404 })
+      return apiJsonError('STORY_NOT_FOUND', 404, requestId, { includeRequestIdInBody: false })
     }
     if (error.code === 'P0001' || error.code === '22023' || message.includes('locked') || message.includes('memory') || message.includes('conflict')) {
-      return Response.json({ error: 'CHAPTER_PLAN_LOCKED' }, { status: 409 })
+      return apiJsonError('CHAPTER_PLAN_LOCKED', 409, requestId, { includeRequestIdInBody: false })
     }
-    return Response.json({ error: 'CHAPTER_PLAN_UNAVAILABLE' }, { status: 503 })
+    await logAppError({ requestId, source: 'chapter_plan_route', route: '/api/stories/[id]/chapter-plan', errorCode: 'CHAPTER_PLAN_UNAVAILABLE', httpStatus: 503, userId: user.id, storyId: id, error, details: { sequence } })
+    return apiJsonError('CHAPTER_PLAN_UNAVAILABLE', 503, requestId, { includeRequestIdInBody: false })
   }
   if (data === false || (data && typeof data === 'object' && 'cleared' in data && data.cleared === false)) {
-    return Response.json({ error: 'CHAPTER_PLAN_LOCKED' }, { status: 409 })
+    return apiJsonError('CHAPTER_PLAN_LOCKED', 409, requestId, { includeRequestIdInBody: false })
   }
 
-  return Response.json({ cleared: true, sequence }, privateResponse)
+  return withRequestId(Response.json({ cleared: true, sequence }, privateResponse), requestId)
 }

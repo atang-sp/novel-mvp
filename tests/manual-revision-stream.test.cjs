@@ -79,12 +79,16 @@ test('a transient upstream HTTP failure gets a single retry', async () => {
 
 test('stopping a revision aborts the provider call without starting a retry', async () => {
   const controller = new AbortController()
+  let providerAborted = false
   const { result, captures } = await revise((_url, { signal }) => {
-    setTimeout(() => controller.abort(), 25)
-    return reply(signal, '正在修订。')
+    const response = reply(signal, '正在修订。')
+    signal.addEventListener('abort', () => { providerAborted = true }, { once: true })
+    // Cancel after the fake provider attaches its listener, even on a busy runner.
+    queueMicrotask(() => controller.abort())
+    return response
   }, controller.signal)
   assert.equal(result.error, 'REFINE_CANCELLED')
   assert.equal(result.content, undefined)
   assert.equal(captures.length, 1)
-  assert.equal(captures[0].errorCode, 'aborted')
+  assert.equal(providerAborted, true)
 })

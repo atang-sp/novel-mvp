@@ -7,7 +7,7 @@ module.exports = function loadTS(relative, mocks = {}, modules = new Map()) {
   const filename = path.resolve(root, relative);
   if (modules.has(filename)) return modules.get(filename).exports;
   const source = ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true },
   }).outputText;
   const requireFromFile = createRequire(filename);
   const module = { exports: {} };

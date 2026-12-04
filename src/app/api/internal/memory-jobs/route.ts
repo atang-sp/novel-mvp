@@ -3,10 +3,11 @@ import { createHash } from 'node:crypto'
 import { getSupabaseAdmin } from '@/lib/supabase-admin'
 import { getAiModel } from '@/lib/ai-provider'
 import { throttledGenerateText } from '@/lib/ai-throttle'
-import { applySerialDelta, auditSerialChapter, canonicalizeSerialDelta, defaultSerialState, detectNarrativePov, discardUnsupportedDelta, extractThemeDirectives, inspectChapter, mergeSerialState, normalizeSerialDeltaShape, parseJsonObject, serialExtractionPrompt, SerialDeltaSchema, SerialStateSchema } from '@/lib/serial-continuity'
+import { applySerialDelta, auditSerialChapter, canonicalizeSerialDelta, defaultSerialState, detectNarrativePov, discardUnsupportedDelta, extractThemeDirectives, inspectChapter, mergeSerialState, normalizeSerialDeltaShape, parseJsonObject, serialExtractionPrompt, SerialDeltaSchema, SerialStateSchema, tryRepairJson } from '@/lib/serial-continuity'
 import { hasEarlierParagraph } from '@/lib/paragraph-summary'
 import { appendChapterOutline, memoryLoreContext, recentOutline, serialMemoryCards } from '@/lib/memory-context'
 import { ZodError } from 'zod'
+import { classifyAiProviderError, logAppError } from '@/lib/app-error-log'
 
 export const runtime = 'nodejs'
 export const maxDuration = 120
@@ -61,37 +62,6 @@ async function reconcileCredits(admin: ReturnType<typeof getSupabaseAdmin>) {
   }
 }
 
-/**
- * Try to fix common JSON issues programmatically before falling back to
- * a full AI re-extraction. Handles trailing commas, unclosed brackets,
- * and markdown fences.
- */
-function tryRepairJson(raw: string): unknown | null {
-  let text = raw.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '')
-  const match = text.match(/\{[\s\S]*\}/)
-  if (match) text = match[0]
-  else return null
-
-  // Remove trailing commas before closing brackets/braces
-  text = text.replace(/,(\s*[}\]])/g, '$1')
-
-  // Try to fix unclosed strings (remove the last incomplete key-value)
-  try { return JSON.parse(text) } catch { /* continue */ }
-
-  // Try trimming from the end to find a valid JSON prefix
-  for (let i = text.length - 1; i > text.length - 200 && i > 0; i--) {
-    const candidate = text.slice(0, i)
-    const open = (candidate.match(/\{/g) || []).length
-    const close = (candidate.match(/\}/g) || []).length
-    if (open > close) {
-      const patched = candidate + '}'.repeat(open - close)
-      try { return JSON.parse(patched) } catch { /* continue */ }
-    }
-  }
-
-  return null
-}
-
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 async function processOneJob(admin: ReturnType<typeof getSupabaseAdmin>, job: any, invocationStart: number) {
   const jobStart = Date.now()
@@ -101,21 +71,22 @@ async function processOneJob(admin: ReturnType<typeof getSupabaseAdmin>, job: an
 
   try {
     // Capture the version before reading dependent rows, just like chapter review.
-    const { data: story, error: storyError } = await admin.from('stories').select('premise, long_term_outline, last_memory_sequence, settings, review_context_version').eq('id', job.story_id).single()
+    const { data: story, error: storyError } = await admin.from('stories').select('premise, long_term_outline, last_memory_sequence, settings, review_context_version, memory_rebuild_from').eq('id', job.story_id).single()
     if (storyError || !story) throw new Error('Memory source data is missing')
     const [{ data: segment, error: segmentError }, { data: lore, error: loreError }, { data: earlier, error: earlierError }] = await Promise.all([
-      admin.from('story_segments').select('id, content, sequence').eq('id', job.segment_id).eq('story_id', job.story_id).single(),
+      admin.from('story_segments').select('id, content, sequence').eq('id', job.segment_id).eq('story_id', job.story_id).is('withdrawn_at', null).single(),
       // Generated cards duplicate serialState; exclude them before transferring rows.
       admin.from('lore_cards').select('name, aliases, category, content, pinned, archived').eq('story_id', job.story_id).eq('archived', false)
         .neq('name', '全书连续性档案').or('entity_state->>source.is.null,entity_state->>source.neq.memory-worker')
         .order('pinned', { ascending: false, nullsFirst: false }).order('id').limit(64),
-      admin.from('story_segments').select('content').eq('story_id', job.story_id).lt('sequence', job.sequence).order('sequence', { ascending: false }).limit(1),
+      admin.from('story_segments').select('sequence, content').eq('story_id', job.story_id).is('withdrawn_at', null).lt('sequence', job.sequence).order('sequence', { ascending: false }).limit(1),
     ])
     if (segmentError || loreError || earlierError || !segment) throw new Error('Memory source data is missing')
-    if (segment.sequence !== story.last_memory_sequence + 1) throw new Error('Out-of-order memory job')
+    if ((earlier?.[0]?.sequence ?? 0) !== story.last_memory_sequence) throw new Error('Out-of-order memory job')
 
     const settings = story.settings as Record<string, unknown>
     const advanced = isAdvancedStory(settings)
+    const rebuilding = story.memory_rebuild_from != null
     const parsedState = SerialStateSchema.safeParse(settings?.serialState)
     const priorState = parsedState.success ? parsedState.data : defaultSerialState(String(settings?.opening || ''), story.premise || '', advanced)
     if (!advanced && priorState.themeDirectives.length === 0 && story.premise) {
@@ -130,7 +101,7 @@ async function processOneJob(admin: ReturnType<typeof getSupabaseAdmin>, job: an
     const provider = await getAiModel()
     phase = 'extraction'
     const extractionStartedAt = Date.now()
-    const prompt = `[近期大纲]\n${recentOutline(story.long_term_outline) || '无'}\n[用户设定卡]\n${memoryLoreContext(lore || [])}\n${serialExtractionPrompt(priorState, segment.sequence, segment.content, advanced)}${job.last_error ? `\n[上次提取失败，必须修正]\n${String(job.last_error).slice(0, 500)}` : ''}`
+    const prompt = `[近期大纲]\n${recentOutline(story.long_term_outline) || '无'}\n[用户设定卡]\n${memoryLoreContext(lore || [])}\n${serialExtractionPrompt(priorState, segment.sequence, segment.content, advanced, rebuilding)}${job.last_error ? `\n[上次提取失败，必须修正]\n${String(job.last_error).slice(0, 500)}` : ''}`
     let lastRawText = ''
     const extractDelta = async (repairError?: Error) => {
       const callStartedAt = Date.now()
@@ -140,7 +111,7 @@ async function processOneJob(admin: ReturnType<typeof getSupabaseAdmin>, job: an
       const extraction = await throttledGenerateText({
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         model: provider.model as any,
-        system: '你是小说事实编辑。仅输出本章变化的精简 JSON，不要解释或 Markdown。旧事实由程序保留，不得重复输出全书记忆；只提取有正文证据的新增事实和状态变化。',
+        system: '你是小说事实编辑。仅输出本章变化的精简 JSON，不要解释或 Markdown。旧事实由程序保留，不得重复输出全书记忆；只提取有正文证据的新增事实和状态变化。' + (rebuilding ? '重建时只记录保留正文明确建立的内容。不得根据含糊指代补写缺失的事件，也不要生成后续计划。' : ''),
         prompt: callPrompt,
         abortSignal: AbortSignal.timeout(remainingMs),
         // If the first response was truncated, the queued retry has room to finish.
@@ -183,10 +154,8 @@ async function processOneJob(admin: ReturnType<typeof getSupabaseAdmin>, job: an
     const delta = discardUnsupportedDelta(
       canonicalizeSerialDelta(parsedDelta, segment.sequence, segment.content),
       priorState, segment.sequence, segment.content)
-    if (advanced) {
-      delta.futurePlans = []
-      delta.localArcResolvedBy = null
-    }
+    if (advanced || rebuilding) delta.futurePlans = []
+    if (advanced) delta.localArcResolvedBy = null
     let workingPriorState = priorState
     if (advanced && !workingPriorState.povConfirmed) {
       const detectedPov = detectNarrativePov(segment.content)
@@ -242,7 +211,25 @@ async function processOneJob(admin: ReturnType<typeof getSupabaseAdmin>, job: an
     }).eq('id', job.id).eq('status', 'running').eq('locked_at', job.locked_at)
       .abortSignal(AbortSignal.timeout(5000))
     if (retryError) console.error('[memory.retry.failed]', { jobId: job.id, error: retryError.message })
-    console.error('[memory.job.failed]', { jobId: job.id, attempt: job.attempts, phase, totalMs: Date.now() - jobStart, retryDelaySeconds: terminal ? null : delaySeconds, terminal, error: message })
+    const classified = classifyAiProviderError(error, { fallbackCode: 'MEMORY_JOB_FAILED' })
+    await logAppError({
+      source: 'memory_worker',
+      route: '/api/internal/memory-jobs',
+      level: terminal ? 'error' : 'warn',
+      errorCode: irrecoverable ? 'MEMORY_CONFLICT' : classified.code === 'GENERATION_INCOMPLETE' ? 'MEMORY_JOB_FAILED' : classified.code,
+      storyId: job.story_id,
+      upstreamStatus: classified.upstreamStatus,
+      error,
+      message,
+      details: {
+        jobId: job.id,
+        attempt: job.attempts,
+        phase,
+        totalMs: Date.now() - jobStart,
+        retryDelaySeconds: terminal ? null : delaySeconds,
+        terminal,
+      },
+    })
     return false
   }
 }
@@ -258,7 +245,13 @@ export async function POST(request: Request) {
   const reconcilePromise = reconcileCredits(admin)
   const { data: firstJobs, error: claimError } = await admin.rpc('claim_memory_job').abortSignal(AbortSignal.timeout(WORKER_RPC_TIMEOUT_MS))
   if (claimError) {
-    console.error('[memory.claim.failed]', claimError.message)
+    await logAppError({
+      source: 'memory_worker_claim',
+      route: '/api/internal/memory-jobs',
+      errorCode: 'MEMORY_CLAIM_FAILED',
+      httpStatus: 500,
+      error: claimError,
+    })
     await reconcilePromise
     return Response.json({ error: 'CLAIM_FAILED' }, { status: 500 })
   }

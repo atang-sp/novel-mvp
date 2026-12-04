@@ -68,10 +68,19 @@ export default function WebViewScreen() {
   }
 
   function onHttpError(e: WebViewHttpErrorEvent) {
-    const { statusCode } = e.nativeEvent;
-    if (statusCode >= 500) {
-      setError(`Server error (${statusCode})`);
+    const { statusCode, url } = e.nativeEvent;
+    if (statusCode < 500) return;
+    // Ignore API/background requests and third-party assets so in-page error handling works without wiping active drafts.
+    try {
+      const parsed = new URL(url);
+      const isAppOrigin = parsed.origin === new URL(TARGET_ORIGIN).origin || parsed.origin === new URL(FORUM_ORIGIN).origin;
+      if (!isAppOrigin || parsed.pathname.startsWith('/api/') || parsed.pathname.startsWith('/_next/')) {
+        return;
+      }
+    } catch {
+      return;
     }
+    setError(`Server error (${statusCode})`);
   }
 
   function onShouldStartLoadWithRequest(request: { url: string }) {

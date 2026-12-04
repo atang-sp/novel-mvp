@@ -7,7 +7,7 @@ import type { BrowserGenerationEvent, GenerationCancellation, StoryGenerationSta
 
 type Phase = 'checking' | 'active' | 'unavailable' | 'ready'
 type Attempt = { requestId: string; hasProse: boolean; code: string; confirmMissing: boolean }
-type Notice = { requestId?: string; hasProse: boolean; code: string; refunded?: boolean }
+type Notice = { requestId?: string; hasProse: boolean; code: string; refunded?: boolean; uncharged?: boolean }
 type Cancellation = { requestId: string; phase: 'sending' | 'requested' | 'uncertain'; error?: string }
 export type GenerationStatusView = {
   phase: Phase
@@ -229,6 +229,7 @@ export function useGenerationStatus(storyId: string) {
             : ['GENERATION_IN_PROGRESS', 'REQUEST_ALREADY_RUNNING', 'REQUEST_ALREADY_PROCESSED'].includes(attempt.code)
               ? 'GENERATION_AVAILABLE' : attempt.code,
           refunded: attemptStatus?.status === 'refunded',
+          uncharged: attemptStatus?.status == null,
         } : priorNotice && ['GENERATION_IN_PROGRESS', 'GENERATION_CANCELLING'].includes(priorNotice.code) ? { ...priorNotice, code: 'GENERATION_AVAILABLE' } : priorNotice)
         persist(null)
         publish({ phase: 'ready', notice })

@@ -78,7 +78,7 @@ export function chapterGenerationRun({
       return { text, truncated }
     },
     settle,
-    async reject(reason: string, status: number, extra?: object) {
+    async reject(reason: string, status: number, extra?: Parameters<typeof diagnostics.reject>[2]) {
       if (await settle(reason)) return diagnostics.reject(generationCancelled, 409)
       return diagnostics.reject(reason, status, extra)
     },

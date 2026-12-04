@@ -14,7 +14,7 @@ export default async function StoryReaderPage({
   searchParams
 }: {
   params: Promise<{ id: string; locale: string }>
-  searchParams: Promise<{ init?: string; chapter?: string }>
+  searchParams: Promise<{ init?: string; chapter?: string; view?: string }>
 }) {
   const [{ id, locale }, query] = await Promise.all([params, searchParams])
   const t = await getTranslations({ locale, namespace: 'StoryReaderPage' })
@@ -23,7 +23,7 @@ export default async function StoryReaderPage({
   // Fetch story
   const { data: story, error: storyError } = await supabase
     .from('stories')
-    .select('*')
+    .select('id, title, premise, settings, is_public, long_term_outline, last_memory_sequence, last_allocated_sequence, memory_rebuild_from, chapter_visibility_revision, review_preferences_version')
     .eq('id', id)
     .single()
 
@@ -38,7 +38,9 @@ export default async function StoryReaderPage({
   if (latestError || countError || chapterCount === null) return <div className="p-8 text-red-500">{t('loadSegmentsFailed')}</div>
   const latestSequence = latest?.sequence || 0
   const requestedChapter = Number(query.chapter)
-  const target = Number.isSafeInteger(requestedChapter) && requestedChapter > 0 && requestedChapter <= latestSequence ? requestedChapter : latestSequence
+  const explicitChapter = query.chapter !== undefined
+  if (explicitChapter && (!Number.isSafeInteger(requestedChapter) || requestedChapter < 1 || requestedChapter > latestSequence)) notFound()
+  const target = explicitChapter ? requestedChapter : latestSequence
   // Fetch one bounded directory window around the requested chapter.
   let directory
   try { directory = await listChapterDirectory(supabase, id, target === latestSequence
@@ -46,20 +48,23 @@ export default async function StoryReaderPage({
   catch {
     return <div className="p-8 text-red-500">{t('loadSegmentsFailed')}</div>
   }
-  const selected = directory.find(segment => segment.sequence === target) || directory.at(-1)
+  const selected = directory.find(segment => segment.sequence === target)
+  if (explicitChapter && !selected) notFound()
   const { data: body, error: bodyError } = selected
-    ? await supabase.from('story_segments').select('id, sequence, title, content, review_status').eq('story_id', id).eq('id', selected.id).single()
+    ? await supabase.from('story_segments').select('id, sequence, title, content, review_status, visibility_version').eq('story_id', id).eq('id', selected.id).single()
     : { data: null, error: null }
   if (bodyError) return <div className="p-8 text-red-500">{t('loadSegmentsFailed')}</div>
-  const segments = directory.map(segment => ({ ...segment, title: segment.title || undefined, content: segment.id === body?.id ? body.content : '' }))
+  const segments = directory.map(segment => ({ ...segment, title: segment.title || undefined, content: segment.id === body?.id ? body.content : '', review_status: segment.id === body?.id ? body.review_status : undefined, visibility_version: segment.id === body?.id ? body.visibility_version : undefined }))
   const settings = story.settings as Record<string, unknown> | null
   const advanced = isAdvancedStory(settings)
   const serialParsed = SerialStateSchema.safeParse(settings?.serialState)
   const hasSerialState = serialParsed.success
-  const initialChapterPlan = !advanced && serialParsed.success
-    ? serialParsed.data.chapterPlans.find(plan => plan.chapter === latestSequence + 1) ?? null
+  const lastAllocated = story.last_allocated_sequence ?? latestSequence
+  const rebuilding = story.memory_rebuild_from != null
+  const initialChapterPlan = !advanced && !rebuilding && serialParsed.success
+    ? serialParsed.data.chapterPlans.find(plan => plan.chapter === lastAllocated + 1) ?? null
     : null
-  const memoryPending = hasSerialState && latestSequence > Number(story.last_memory_sequence || 0)
+  const memoryPending = rebuilding || (hasSerialState && latestSequence > Number(story.last_memory_sequence || 0))
   const { data: failedMemory } = memoryPending
     ? await supabase.from('memory_jobs').select('sequence').eq('story_id', id).eq('status', 'failed').order('sequence').limit(1).maybeSingle()
     : { data: null }
@@ -78,7 +83,7 @@ export default async function StoryReaderPage({
         <h1 className="text-3xl font-bold text-center mb-10 text-stone-900">
           {story.title}
         </h1>
-        {!hasSerialState && (
+        {!rebuilding && !hasSerialState && (
           <form action={queueLegacyContinuityRebuild.bind(null, story.id, locale)} className="mb-6 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-stone-800">
             <p>{t('legacyNotice')}</p>
             <button type="submit" className="mt-3 rounded-lg bg-stone-900 px-3 py-2 text-white">{t('rebuild')}</button>
@@ -86,24 +91,27 @@ export default async function StoryReaderPage({
         )}
       </div>
       <ReaderClient
-        key={story.id}
+        key={`${story.id}:${story.chapter_visibility_revision ?? 0}`}
         storyId={story.id}
         title={story.title}
         initialSegments={segments || []}
         initialChapterCount={chapterCount || 0}
         initialLatestSequence={latestSequence}
+        initialAllocatedSequence={lastAllocated}
+        memoryRevision={story.chapter_visibility_revision ?? 0}
         initialCloudDraft={cloudDraft || null}
         premise={story.premise || ''}
         initialOutline={authorOutline(story.settings || {}, story.long_term_outline)}
         initialChapterPlan={initialChapterPlan}
         initialReviewPreferencesVersion={story.review_preferences_version}
         initialChapter={Number(query.chapter) || undefined}
+        preferInitialChapter={query.view === 'chapter'}
         advanced={advanced}
         initialLength={advanced && settings?.storyLength === 'short' ? 'short' : undefined}
         initAutoStart={query.init === 'true'}
         initMultiStage={query.init === 'multi' || query.init === 'true'}
         initialIsPublic={!!story.is_public}
-        initialMemoryUpdate={memoryPending ? { sequence: latestSequence, status: failedMemory ? 'failed' : 'pending', failedSequence: failedMemory?.sequence } : null}
+        initialMemoryUpdate={memoryPending ? { sequence: latestSequence, rebuilding, status: failedMemory ? 'failed' : 'pending', failedSequence: failedMemory?.sequence } : null}
       />
     </div>
   )

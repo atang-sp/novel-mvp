@@ -16,19 +16,93 @@ if (fs.existsSync(localLib)) {
   process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boolean).join(':');
 }
 
+async function checkWithdrawal(browser, fixtureUrl, errors) {
+  const withdrawalContext = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  const withdrawalPage = await withdrawalContext.newPage();
+  withdrawalPage.on('pageerror', error => errors.push(error.stack || error.message));
+  const retained = [5, 6, 7].map(sequence => ({ id: `chapter-${sequence}`, sequence, content: `第${sequence}章的合成验收正文。`, visibility_version: 0 }));
+  const draft = { id: '00000000-0000-4000-8000-000000000006', sequence: 8, prompt: '保留作者指令',
+    content: '保留尚未同步的草稿正文。', cloudRevision: 0, deviceId: 'withdrawal-fixture', localDirty: true, prompt_request_ids: [] };
+  await withdrawalPage.addInitScript(({ retained, draft }) => {
+    if (localStorage.getItem('chapters')) return;
+    localStorage.setItem('chapters', JSON.stringify(retained));
+    localStorage.setItem('novel-draft:00000000-0000-4000-8000-000000000001', JSON.stringify(draft));
+  }, { retained, draft });
+  let archived;
+  await withdrawalPage.route('**/api/memory?*', route => route.fulfill({
+    json: { status: 'pending', pendingSequence: 7, rebuilding: true, jobStatus: 'running' },
+  }));
+  await withdrawalPage.route('**/api/revision-impact', async route => {
+    assert.equal(route.request().postDataJSON().withdrawal, true);
+    await route.fulfill({ json: { checked: 1, through: 7, partial: true, findings: [{
+      chapter: 7, originalQuote: retained[1].content, laterQuote: retained[2].content, detail: '第 7 章回顾了第 6 章的事件。',
+    }] } });
+  });
+  await withdrawalPage.route('**/chapter-withdrawals*', async route => {
+    const request = route.request();
+    if (request.method() === 'GET') {
+      const detail = new URL(request.url()).searchParams.has('segmentId');
+      return route.fulfill({ json: detail ? { chapter: archived } : { chapters: archived ? [archived] : [], legacyOutline: null } });
+    }
+    const submitted = request.postDataJSON();
+    assert.equal(submitted.expectedContent, retained[1].content);
+    assert.equal(submitted.expectedVersion, submitted.withdrawn ? 0 : 1);
+    archived = submitted.withdrawn ? { ...retained[1], visibility_version: 1 } : null;
+    const chapters = archived ? retained.filter(item => item.sequence !== 6) : retained;
+    await withdrawalPage.evaluate(({ chapters, revision }) => {
+      localStorage.setItem('chapters', JSON.stringify(chapters));
+      localStorage.setItem('fixture-withdrawal-revision', String(revision));
+      localStorage.setItem('fixture-withdrawal-pending', String(revision === 1));
+    }, { chapters, revision: submitted.withdrawn ? 1 : 2 });
+    return route.fulfill({ json: { latest_sequence: 7, rebuild_from: null } });
+  });
+  await withdrawalPage.route('**/api/stories/*/chapters/*/prompts', route => route.fulfill({ json: {
+    history: { requests: [], legacyInstruction: '历史生成指令', incomplete: false },
+  } }));
+  await withdrawalPage.goto(fixtureUrl + '?chapter=6&view=chapter');
+  await withdrawalPage.locator('article').getByText(retained[1].content).waitFor();
+  await withdrawalPage.getByRole('button', { name: '章节菜单' }).click();
+  await withdrawalPage.getByRole('menuitem', { name: '撤回此章' }).click();
+  const confirmation = withdrawalPage.getByRole('alertdialog');
+  await confirmation.getByText(retained[2].content).waitFor();
+  assert.equal(await confirmation.getByRole('link').getAttribute('href'), '?chapter=7&view=chapter');
+  await confirmation.getByRole('button', { name: '撤回此章' }).click();
+  await withdrawalPage.getByRole('button', { name: '已撤回章节' }).waitFor();
+  await withdrawalPage.getByText('正在重建写作记忆，完成后可继续写作和保存。').waitFor();
+  assert.equal(await withdrawalPage.locator('#chapter-select option').filter({ hasText: /第\s*6\s*章/ }).count(), 0);
+  await withdrawalPage.getByText(draft.content).waitFor();
+  await withdrawalPage.getByRole('button', { name: '已撤回章节' }).click();
+  const archiveDialog = withdrawalPage.getByRole('dialog', { name: '已撤回章节' });
+  await archiveDialog.getByRole('button', { name: '预览' }).click();
+  await archiveDialog.getByText(retained[1].content).waitFor();
+  await archiveDialog.getByText('历史提示词').click();
+  await archiveDialog.getByText('历史生成指令').waitFor();
+  const archiveBox = await archiveDialog.boundingBox();
+  assert(archiveBox && archiveBox.x >= 0 && archiveBox.x + archiveBox.width <= 390);
+  await archiveDialog.getByRole('button', { name: '恢复此章' }).click();
+  await archiveDialog.getByRole('button', { name: '确认恢复' }).click();
+  await withdrawalPage.waitForURL(url => url.searchParams.get('chapter') === '6');
+  await withdrawalPage.locator('article').getByText(retained[1].content).waitFor();
+  assert.equal(new URL(withdrawalPage.url()).searchParams.get('chapter'), '6');
+  assert.equal(await withdrawalPage.evaluate(() => JSON.parse(localStorage.getItem('novel-draft:00000000-0000-4000-8000-000000000001')).prompt), draft.prompt);
+  await withdrawalContext.close();
+}
+
 (async () => {
   const bundle = await esbuild.build({ stdin: { contents: `
     import React from 'react'; import {createRoot} from 'react-dom/client';
     import Reader from './src/app/[locale]/stories/[id]/ReaderClient';
     import RefreshPageButton from './src/components/RefreshPageButton';
     const memoryParam = new URL(location.href).searchParams.get('memory');
+    const withdrawalRevision = Number(localStorage.getItem('fixture-withdrawal-revision') || 0);
+    const withdrawalPending = localStorage.getItem('fixture-withdrawal-pending') === 'true';
     const initial=JSON.parse(localStorage.getItem('chapters') || '[{"id":"one","sequence":1,"content":"第一章正文。"},{"id":"two","sequence":2,"content":"第二章正文。"}]');
     const cloudDraft = new URL(location.href).searchParams.has('cloud') ? {
       id: '00000000-0000-4000-8000-000000000006', sequence: 3, prompt: '',
       content: '另一台设备已经保存的草稿。', revision: 2, device_id: 'cloud-device',
     } : null;
     localStorage.setItem('chapters',JSON.stringify(initial));
-    createRoot(document.getElementById('root')).render(<><RefreshPageButton /><Reader storyId="00000000-0000-4000-8000-000000000001" title="测试小说" initialSegments={initial} initialCloudDraft={cloudDraft} premise="两位成年朋友在雨夜重逢。" initAutoStart={false} initialMemoryUpdate={memoryParam === 'pending' ? {sequence:2,status:'pending'} : ['failed','prior'].includes(memoryParam) ? {sequence:2,status:'failed',failedSequence:memoryParam === 'prior' ? 1 : 2} : null} initialIsPublic={localStorage.getItem('public') === 'true'} initialChapter={Number(new URL(location.href).searchParams.get('chapter')) || undefined}/></>);
+    createRoot(document.getElementById('root')).render(<><RefreshPageButton /><Reader storyId="00000000-0000-4000-8000-000000000001" title="测试小说" initialSegments={initial} memoryRevision={withdrawalRevision} initialCloudDraft={cloudDraft} premise="两位成年朋友在雨夜重逢。" initAutoStart={false} initialMemoryUpdate={withdrawalPending ? {sequence:7,status:'pending',rebuilding:true} : memoryParam === 'pending' ? {sequence:2,status:'pending'} : ['failed','prior'].includes(memoryParam) ? {sequence:2,status:'failed',failedSequence:memoryParam === 'prior' ? 1 : 2} : null} initialIsPublic={localStorage.getItem('public') === 'true'} initialChapter={Number(new URL(location.href).searchParams.get('chapter')) || undefined} preferInitialChapter={new URL(location.href).searchParams.get('view') === 'chapter'}/></>);
   `, loader: 'tsx', resolveDir: root }, bundle: true, write: false, format: 'iife', jsx: 'automatic', alias: { '@': root + '/src' }, define: { 'process.env.NEXT_PUBLIC_SUPABASE_URL': '"http://127.0.0.1:54321"', 'process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY': '"test-key"' }, plugins: [browserIntlFixture(), { name: 'mock-save', setup(build) {
     build.onResolve({ filter: /actions$/ }, args => (args.importer.endsWith('ReaderClient.tsx') || args.importer.endsWith('StoryShareModal.tsx')) ? { path: 'save', namespace: 'fixture' } : undefined);
     build.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({ loader: 'js', contents: `
@@ -100,7 +174,8 @@ if (fs.existsSync(localLib)) {
       auth: { getUser: async () => ({data: {user: {id: 'owner'}}}) },
       from(table) {
         const filters = {};
-        const query = { select: () => query, eq(key,value) { filters[key] = value; return query; }, single: () => query.maybeSingle(), async maybeSingle() {
+        const query = { select: () => query, eq(key,value) { filters[key] = value; return query; },
+          lt: () => query, order: () => query, limit: () => query, single: () => query.maybeSingle(), async maybeSingle() {
           return { data: table === 'stories' ? { premise: '测试原始设定' }
             : filters.id ? { content: passageInput.originalText } : { content: '第一章正文。' } };
         } };
@@ -343,6 +418,12 @@ if (fs.existsSync(localLib)) {
     browser = await chromium.launch({ headless: true, args: ['--no-sandbox'] });
     const page = await browser.newPage({ viewport: { width: 1100, height: 900 } });
     const errors = []; page.on('pageerror', error => errors.push(error.stack || error.message));
+    if (process.argv.includes('--withdrawal-only')) {
+      await checkWithdrawal(browser, `http://127.0.0.1:${server.address().port}`, errors);
+      assert.deepEqual(errors, []);
+      console.log('PASS: withdrawal and restoration UI, chapter-7 impact link, archived prompt history, and unsynced draft at 390px.');
+      return;
+    }
     page.on('console', message => { if (message.type() === 'error') console.error('browser console:', message.text()); });
     await page.goto(`http://127.0.0.1:${server.address().port}`);
     await page.getByText('已保存 2 章').waitFor({ timeout: 10000 }).catch(async error => {
@@ -1866,6 +1947,8 @@ if (fs.existsSync(localLib)) {
     await versionPage.getByRole('button', { name: '将此版本作为修订稿' }).click();
     await versionPage.getByRole('region', { name: '整章修订预览' }).waitFor();
     await versionContext.close();
+
+    await checkWithdrawal(browser, fixtureUrl, errors);
 
     assert.deepEqual(errors, []);
     console.log('PASS: reader flow, stale review isolation, review preferences, edits during review, local patches and undo, save preflight, Markdown/echo preservation, and draft/saved suggestion adoption. Fixture AI and persistence.');

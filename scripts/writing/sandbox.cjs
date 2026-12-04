@@ -104,6 +104,8 @@ function createHarness(transport) {
   const get = () => scoped.getStore()
   const mocks = {
     'next/cache': { revalidatePath() {} },
+    'next/headers': { cookies: async () => ({ get: name => name === 'age_confirmed' ? { value: '1' } : undefined }) },
+    'next-intl/server': { getTranslations: async () => key => key },
     'server-only': {},
     '@/lib/prompts': load('src/lib/prompts/index.ts'),
     '@ai-sdk/openai-compatible': { createOpenAICompatible: config => providerClient(config, get, transport) },
@@ -133,6 +135,14 @@ function createHarness(transport) {
       const file = `src/app/api/stories/[id]/${endpoint}/route.ts`
       return require('node:fs').existsSync(path.join(applicationRoot, file)) ? [[key, load(file, mocks)[method]]] : []
     })),
+    ...Object.fromEntries([
+      ['withdraw', 'stories/[id]/chapter-withdrawals', 'POST'],
+      ['withdrawn', 'stories/[id]/chapter-withdrawals', 'GET'],
+      ['sharedChapters', 'share/[id]/chapters', 'GET'],
+    ].flatMap(([key, endpoint, method]) => {
+      const file = `src/app/api/${endpoint}/route.ts`
+      return require('node:fs').existsSync(path.join(applicationRoot, file)) ? [[key, load(file, mocks)[method]]] : []
+    })),
     evaluate: load('src/app/api/evaluate/route.ts', mocks).POST,
     refine: load('src/app/api/refine/route.ts', mocks).POST,
     chapterPrompts: load('src/app/api/stories/[id]/chapters/[segmentId]/prompts/route.ts', mocks).GET,
@@ -140,7 +150,7 @@ function createHarness(transport) {
   }
   const run = async (route, sandbox, input, options = {}) => {
     const url = options.url ?? `http://localhost/api/${route}`
-    const method = ['chapterPrompts', 'chapters', 'draft', 'memoryStatus', 'generationStatus'].includes(route) ? 'GET' : 'POST'
+    const method = ['chapterPrompts', 'chapters', 'draft', 'memoryStatus', 'generationStatus', 'withdrawn', 'sharedChapters'].includes(route) ? 'GET' : 'POST'
     return scoped.run({ ...options, route, sandbox, requestId: input?.requestId }, () => routes[route](new Request(url, {
       method, headers: options.headers, ...(method === 'POST' && { body: JSON.stringify(input) }), signal: options.signal,
     }), { params: Promise.resolve({ id: storyId, segmentId: options.segmentId ?? sandbox.segments?.at(-1)?.id }) }))

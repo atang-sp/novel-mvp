@@ -1,9 +1,11 @@
 import enMessages from '../../messages/en.json'
+import jaMessages from '../../messages/ja.json'
 import zhMessages from '../../messages/zh.json'
 import zhTwMessages from '../../messages/zh-TW.json'
 
 const catalogs = {
   en: enMessages,
+  ja: jaMessages,
   zh: zhMessages,
   'zh-TW': zhTwMessages,
 } as const

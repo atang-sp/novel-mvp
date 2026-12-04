@@ -71,7 +71,7 @@ function RequestDetails({ endpoint, draftBody, request }: PromptEndpoint & { req
   ))
 }
 
-function PromptHistory({ endpoint, draftBody, draftInstruction }: PromptEndpoint & { draftInstruction: string | null }) {
+export function PromptHistory({ endpoint, draftBody, draftInstruction }: PromptEndpoint & { draftInstruction: string | null }) {
   const t = useTranslations('ChapterPrompts')
   const variants = useTranslations('GachaPanel')
   const locale = useLocale()

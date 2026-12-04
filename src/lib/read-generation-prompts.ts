@@ -1,16 +1,23 @@
 import { createClient } from '@/utils/supabase/server'
 import { legacyPromptInstruction, promptSnapshotMissing, promptSnapshotUnavailable, type ChapterPromptHistory, type PromptSummary } from '@/lib/generation-prompt'
+import { generationWritingContextSchema } from './generation-writing-context'
+import { logAppError } from './app-error-log'
 
 type Client = Awaited<ReturnType<typeof createClient>>
 const headers = { 'Cache-Control': 'private, no-store' }
-import { generationWritingContextSchema } from './generation-writing-context'
 
 const summaryColumns = 'request_id, created_at, mode, stage, variant, model, author_instruction, is_default, supplemental_instruction, chapter_instruction, scope_start, scope_end, stage_offset, history_incomplete, system_version, writing_context'
 
 export const promptHistoryNotFound = () => Response.json({ error: 'NOT_FOUND' }, { status: 404, headers })
 
 export function promptHistoryUnavailable(code?: string, requestId?: string | null) {
-  console.error('[generation.prompt.read]', { requestId, code: code || promptSnapshotUnavailable })
+  void logAppError({
+    requestId,
+    source: 'generation_prompt_read',
+    route: 'readGenerationPrompts',
+    errorCode: code || promptSnapshotUnavailable,
+    httpStatus: 503,
+  })
   return Response.json({ error: promptSnapshotUnavailable, retryable: true }, { status: 503, headers })
 }
 

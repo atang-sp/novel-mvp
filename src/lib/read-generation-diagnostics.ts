@@ -1,16 +1,51 @@
+import { z } from 'zod'
 import { isAdminUser } from '@/lib/admin-auth'
 import { getSupabaseAdmin } from '@/lib/supabase-admin'
+
+const uuidSchema = z.string().uuid()
+
+export type AppErrorLogRow = {
+  id: string
+  created_at: string
+  request_id: string | null
+  source: string
+  route: string
+  level: string
+  error_code: string
+  http_status: number | null
+  user_id: string | null
+  story_id: string | null
+  provider: string | null
+  upstream_status: number | null
+  message: string | null
+  details: Record<string, unknown> | null
+}
+
+export type AppErrorLogFilters = {
+  requestId?: string
+  errorCode?: string
+  source?: string
+  level?: 'warn' | 'error'
+  userId?: string
+  storyId?: string
+  limit?: number
+}
 
 export async function readGenerationDiagnostics(user: { id: string } | null, requestId: string) {
   if (!isAdminUser(user)) return null
   const admin = getSupabaseAdmin()
-  const [events, ledger, transactions, preReservations] = await Promise.all([
+  const [events, ledger, transactions, errorLogs, preReservations] = await Promise.all([
     admin.from('generation_diagnostics').select('story_id,user_id,event,observed_at,http_status,code,outcome,elapsed_ms')
       .eq('request_id', requestId).order('observed_at').order('recorded_at').limit(100),
     admin.from('generation_requests').select('story_id,user_id,status,error_code,reserved_at,settled_at')
       .eq('id', requestId).maybeSingle(),
     admin.from('credit_transactions').select('amount').eq('request_id', requestId)
       .in('source', ['generation_reserve', 'generation_refund']),
+    admin.from('app_error_logs')
+      .select('id,created_at,request_id,source,route,level,error_code,http_status,user_id,story_id,provider,upstream_status,message,details')
+      .eq('request_id', requestId)
+      .order('created_at', { ascending: false })
+      .limit(50),
     admin.from('generation_pre_reservation_cancellations').select('story_id,user_id,requested_at').eq('request_id', requestId),
   ])
   const scope = ledger.data ?? events.data?.[0]
@@ -24,6 +59,29 @@ export async function readGenerationDiagnostics(user: { id: string } | null, req
       .sort((a, b) => Date.parse(a.observed_at) - Date.parse(b.observed_at)),
     ledger: ledger.data,
     credits: (transactions.data ?? []).reduce((total, row) => total + row.amount, 0),
+    errorLogs: (errorLogs.data ?? []) as AppErrorLogRow[],
     unavailable: Boolean(events.error || ledger.error || transactions.error || preReservations.error),
+  }
+}
+
+export async function readRecentAppErrors(user: { id: string } | null, filters: AppErrorLogFilters = {}) {
+  if (!isAdminUser(user)) return null
+  const admin = getSupabaseAdmin()
+  let query = admin.from('app_error_logs')
+    .select('id,created_at,request_id,source,route,level,error_code,http_status,user_id,story_id,provider,upstream_status,message,details')
+    .order('created_at', { ascending: false })
+    .limit(Math.min(Math.max(filters.limit ?? 30, 1), 100))
+
+  if (filters.requestId?.trim()) query = query.eq('request_id', filters.requestId.trim())
+  if (filters.errorCode?.trim()) query = query.eq('error_code', filters.errorCode.trim())
+  if (filters.source?.trim()) query = query.eq('source', filters.source.trim())
+  if (filters.level) query = query.eq('level', filters.level)
+  if (filters.userId && uuidSchema.safeParse(filters.userId).success) query = query.eq('user_id', filters.userId)
+  if (filters.storyId && uuidSchema.safeParse(filters.storyId).success) query = query.eq('story_id', filters.storyId)
+
+  const { data, error } = await query
+  return {
+    rows: (data ?? []) as AppErrorLogRow[],
+    unavailable: Boolean(error),
   }
 }

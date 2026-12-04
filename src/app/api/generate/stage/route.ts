@@ -1,3 +1,4 @@
+import { classifyAiProviderError } from '@/lib/app-error-log'
 import { GenerationMessage } from '@/lib/chapter-stream'
 import { applyRetiredPlanDirections, planAtBreakpoint } from '@/lib/scoped-chapter-plan'
 import { resolveChapterInstructions } from '@/lib/resolve-chapter-instructions'
@@ -73,7 +74,7 @@ export async function POST(request: Request) {
   const { data: { user }, error: authError } = await supabase.auth.getUser()
   if (authError || !user) {
     const requestId = z.string().uuid().safeParse(request.headers.get('X-Generation-Request-Id')).data
-    return unassociatedGenerationRejection(requestId, 'UNAUTHORIZED', 401)
+    return unassociatedGenerationRejection(requestId, 'UNAUTHORIZED', 401, { route: '/api/generate/stage', error: authError })
   }
   const raw = await request.json().catch(() => null)
   const identity = requestIdentity.safeParse(raw)
@@ -82,7 +83,7 @@ export async function POST(request: Request) {
   const parsed = schema.safeParse(raw)
   const { storyId } = identity.data
   const { data: story, error: storyError } = await supabase.from('stories')
-    .select('id, premise, settings, last_memory_sequence, review_preferences, long_term_outline').eq('id', storyId).eq('user_id', user.id).single()
+    .select('id, premise, settings, last_memory_sequence, last_allocated_sequence, review_preferences, long_term_outline, chapter_visibility_revision, memory_rebuild_from').eq('id', storyId).eq('user_id', user.id).single()
   if (storyError && storyError.code !== 'PGRST116') return unassociatedGenerationRejection(requestId, 'CONTINUITY_CONTEXT_UNAVAILABLE', 503)
   if (!story) return unassociatedGenerationRejection(requestId, 'STORY_NOT_FOUND', 404)
   const diagnostics = generationDiagnostics({ ...identity.data, userId: user.id }, parsed.success ? `stage:${parsed.data.stage}` : 'stage', startedAt)
@@ -95,7 +96,8 @@ export async function POST(request: Request) {
   const { data: existing, error: segmentError } = await supabase.from('story_segments')
     .select('id').eq('story_id', input.storyId).eq('sequence', 1).maybeSingle()
   if (segmentError) return reject('CONTINUITY_CONTEXT_UNAVAILABLE', 503)
-  if (existing) return reject('CHAPTER_ALREADY_SAVED', 409)
+  if (story.memory_rebuild_from != null) return reject('CONTINUITY_CONTEXT_PENDING', 409)
+  if (existing || story.last_allocated_sequence > 0) return reject('CHAPTER_ALREADY_SAVED', 409)
   const { data: loreCards, error: loreError } = await supabase.from('lore_cards')
     .select('id, name, aliases, category, content, entity_state, pinned, archived').eq('story_id', input.storyId)
   if (loreError) return reject('CONTINUITY_CONTEXT_UNAVAILABLE', 503)
@@ -122,7 +124,8 @@ export async function POST(request: Request) {
   }
   catch (error) {
     console.error('[ai.stage.config]', error instanceof Error ? error.message : 'unknown')
-    return reject('SERVER_BUSY', 503, { retryable: true })
+    const failure = classifyAiProviderError(error, { fallbackCode: 'SERVER_BUSY' })
+    return reject(failure.code, failure.status, { retryable: failure.retryable, cause: error, upstreamStatus: failure.upstreamStatus })
   }
 
   const reservation = await admin.rpc('reserve_cancellable_generation', {
@@ -137,6 +140,14 @@ export async function POST(request: Request) {
   const { signal } = run
 
   try {
+    // The reservation serializes with withdrawals. Check that the context read
+    // before the reservation still belongs to the same memory revision.
+    if (story.chapter_visibility_revision != null) {
+      const current = await supabase.from('stories').select('chapter_visibility_revision').eq('id', storyId).single()
+      if (current.error || current.data?.chapter_visibility_revision !== story.chapter_visibility_revision) {
+        return run.reject('CONTINUITY_CONTEXT_PENDING', 409)
+      }
+    }
     const existingPlan = serialState.data.chapterPlans.find(plan => plan.chapter === 1)
     let resumedReferences: string[] | undefined
     let inheritedPlan: ReturnType<typeof planAtBreakpoint>
@@ -146,7 +157,7 @@ export async function POST(request: Request) {
         storyId: input.storyId, chapterId: input.draftId, sequence: 1, settings, premise: story.premise || '',
         prompt: input.instruction || '', content: input.context + input.partial,
         prompt_request_ids: input.promptRequestIds, instruction_state: effectiveInstructionState,
-        preferences: reviewPreferences,
+        preferences: reviewPreferences, memoryRevision: story.chapter_visibility_revision,
       })
       sources = resolved.sources
       if (!input.supplementalInstruction) resumedReferences = resolved.writingContexts.find(context =>
@@ -452,7 +463,15 @@ export async function POST(request: Request) {
               outcome = error instanceof GenerationMessage ? error.message
                 : request.signal.aborted ? 'aborted' : deadline.aborted ? 'timeout' : 'provider_error'
             }
-            throw error
+            if (run.cancelled || outcome === chapterLengthLimit) throw error
+            if (error instanceof GenerationMessage || signal.aborted) {
+              const [code, status] = generationInterruption(error, request, deadline)
+              diagnostics.streamFailure(code, provider.provider, status, run.characters, error)
+              throw error
+            }
+            const failure = classifyAiProviderError(error, { fallbackCode: 'PROVIDER_UNAVAILABLE' })
+            diagnostics.streamFailure(failure.code, provider.provider, failure.status, run.characters, error, failure.upstreamStatus)
+            throw new GenerationMessage(failure.code)
           } finally {
             diagnostics.modelEnd(outcome)
             if (await run.settle(outcome)) throw new GenerationMessage(generationCancelled)
@@ -467,9 +486,13 @@ export async function POST(request: Request) {
           try { controller.close() } catch { /* The reader disconnected. */ }
         }
       },
-    }), { headers: { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-cache, no-transform', 'X-Accel-Buffering': 'no' } })
+    }), { headers: { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-cache, no-transform', 'X-Accel-Buffering': 'no', 'X-Request-Id': input.requestId } })
   } catch (error) {
     console.error('[ai.stage.setup]', error instanceof Error ? error.message : 'unknown')
-    return run.reject(...generationInterruption(error, request, deadline))
+    if (request.signal.aborted || deadline.aborted || error instanceof GenerationMessage) {
+      return run.reject(...generationInterruption(error, request, deadline))
+    }
+    const failure = classifyAiProviderError(error, { fallbackCode: 'GENERATION_SETUP_FAILED', fallbackStatus: 500 })
+    return run.reject(failure.code, failure.status, { cause: error, provider: provider.provider, upstreamStatus: failure.upstreamStatus })
   }
 }

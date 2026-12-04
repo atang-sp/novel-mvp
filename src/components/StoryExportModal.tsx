@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button'
 import { Download, FileText, Check, Copy, X } from 'lucide-react'
 import { formatAsPlainText, formatAsMarkdown, downloadTextFile, type ExportSegment } from '@/lib/story-export'
 import { useTranslations } from 'next-intl'
-import { fetchWholeStory } from '@/lib/chapter-client'
+import { fetchChapterBatch, fetchWholeStory } from '@/lib/chapter-client'
 
 export default function StoryExportModal({
   isOpen,
@@ -22,7 +22,7 @@ export default function StoryExportModal({
   title: string
   premise?: string
   segments: ExportSegment[]
-  currentChapter?: ExportSegment | null
+  currentChapter?: (ExportSegment & { id: string }) | null
   chaptersEndpoint?: string
   expectedCount?: number
 }) {
@@ -72,13 +72,21 @@ export default function StoryExportModal({
 
   const handleCopyCurrent = async () => {
     if (!currentChapter) return
+    setLoading(true)
+    setExportError('')
     try {
-      const text = currentChapter.content.replace(/\n{3,}/g, '\n\n')
+      const chapter = chaptersEndpoint
+        ? (await fetchChapterBatch(chaptersEndpoint, currentChapter.sequence - 1, 1))[0]
+        : currentChapter
+      if (!chapter || chapter.id !== currentChapter.id || chapter.sequence !== currentChapter.sequence) throw new Error('CHAPTERS_CHANGED')
+      const text = chapter.content.replace(/\n{3,}/g, '\n\n')
       await navigator.clipboard.writeText(text)
       setCopiedCurrent(true)
       setTimeout(() => setCopiedCurrent(false), 2000)
     } catch {
-      alert(t('copyError'))
+      setExportError(t('loadFailed'))
+    } finally {
+      setLoading(false)
     }
   }
 
@@ -142,6 +150,7 @@ export default function StoryExportModal({
               <Button
                 variant="ghost"
                 onClick={handleCopyCurrent}
+                disabled={loading}
                 className="w-full justify-center gap-2 text-stone-600 hover:text-stone-900 text-xs"
               >
                 {copiedCurrent ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}

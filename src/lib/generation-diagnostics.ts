@@ -1,5 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { getSupabaseAdmin } from '@/lib/supabase-admin'
+import { logAppError } from '@/lib/app-error-log'
 
 type DiagnosticsScope = { requestId: string; storyId: string; userId: string }
 type EventMetadata = { httpStatus?: number; code?: string; outcome?: string; elapsedMs?: number }
@@ -34,16 +35,35 @@ export async function recordGenerationDiagnostic(scope: DiagnosticsScope, event:
 }
 
 function generationRejection(requestId: string | undefined, code: string, status: number, extra?: object) {
-  return Response.json({ error: code, requestId: requestId ?? null, ...extra }, { status })
+  const headers = new Headers()
+  if (requestId) headers.set('X-Request-Id', requestId)
+  return Response.json({ error: code, requestId: requestId ?? null, ...extra }, { status, headers })
 }
 
-export function unassociatedGenerationRejection(requestId: string | undefined, code: string, status: number) {
+export function unassociatedGenerationRejection(
+  requestId: string | undefined,
+  code: string,
+  status: number,
+  options: { route?: string; userId?: string | null; storyId?: string | null; error?: unknown } = {},
+) {
   console.info('[generation.preflight.unassociated]', { requestId, code, httpStatus: status })
+  void logAppError({
+    requestId,
+    source: 'generation_preflight',
+    route: options.route ?? '/api/generate',
+    level: status >= 500 || status === 408 || status === 429 ? 'error' : 'warn',
+    errorCode: code,
+    httpStatus: status,
+    userId: options.userId ?? null,
+    storyId: options.storyId ?? null,
+    error: options.error,
+  })
   return generationRejection(requestId, code, status)
 }
 
 export function reservationRejection(message: string): [string, number] {
   const normalized = message.toLowerCase()
+  if (normalized.includes('memory rebuild pending')) return ['CONTINUITY_CONTEXT_PENDING', 409]
   if (normalized.includes('generation cancelled')) return ['GENERATION_CANCELLED', 409]
   if (normalized.includes('already running')) return ['GENERATION_IN_PROGRESS', 409]
   if (normalized.includes('insufficient')) return ['INSUFFICIENT_CREDITS', 402]
@@ -57,6 +77,8 @@ export function reservationRejection(message: string): [string, number] {
 
 export function generationDiagnostics(scope: DiagnosticsScope, mode: string, startedAt: number) {
   const pending: Promise<unknown>[] = []
+  const staged = mode.startsWith('stage')
+  const route = staged ? '/api/generate/stage' : '/api/generate'
   const record = (event: string, metadata: EventMetadata = {}, observedAt = Date.now()) => {
     pending.push(recordGenerationDiagnostic(scope, event, new Date(observedAt).toISOString(), metadata))
   }
@@ -73,11 +95,29 @@ export function generationDiagnostics(scope: DiagnosticsScope, mode: string, sta
         }).abortSignal(AbortSignal.timeout(4000))
         if (error || data?.ledgerStatus === 'refund_pending' || data?.ledgerStatus === 'running') {
           console.error('[credits.settle.pending]', { requestId: scope.requestId, reason, code: error?.code ?? data?.ledgerStatus })
+          pending.push(logAppError({ ...scope, source: 'credits_settle', route, errorCode: 'SETTLEMENT_PENDING',
+            error, details: { reason, settleOutcome: data?.ledgerStatus ?? null } }))
         }
         return typeof data?.cancelRequestedAt === 'string' ? data.cancelRequestedAt : undefined
-      } catch {
+      } catch (error) {
         console.error('[credits.settle.pending]', { requestId: scope.requestId, reason })
+        pending.push(logAppError({ ...scope, source: 'credits_settle', route, errorCode: 'SETTLEMENT_FAILED',
+          error, details: { reason } }))
       }
+    },
+    streamFailure: (code: string, provider: string, status: number, characters: number, error?: unknown, upstreamStatus?: number | null) => {
+      pending.push(logAppError({
+        ...scope,
+        source: staged ? 'stage_stream' : 'generate_stream',
+        route,
+        level: status >= 500 ? 'error' : 'warn',
+        errorCode: code,
+        httpStatus: status,
+        provider,
+        upstreamStatus,
+        error,
+        details: { characters, elapsedMs: Date.now() - startedAt },
+      }))
     },
     modelEnd: (outcome: string) => record('model_end', { outcome }),
     settle: async (admin: SupabaseClient, hadOutput: boolean, reason: string) => {
@@ -88,16 +128,64 @@ export function generationDiagnostics(scope: DiagnosticsScope, mode: string, sta
         record('settlement', { outcome: error ? 'write_failed' : data ?? 'unknown', code: error?.code })
         if (error || data === 'refund_pending' || data === 'running') {
           console.error('[credits.settle.pending]', { requestId: scope.requestId, reason, code: error?.code ?? data })
+          pending.push(logAppError({
+            requestId: scope.requestId,
+            source: 'credits_settle',
+            route,
+            level: 'error',
+            errorCode: 'SETTLEMENT_PENDING',
+            userId: scope.userId,
+            storyId: scope.storyId,
+            error,
+            details: { reason, settleOutcome: data ?? null, hadOutput },
+          }))
         }
-      } catch {
+      } catch (settleError) {
         record('settlement', { outcome: 'write_failed' })
         console.error('[credits.settle.pending]', { requestId: scope.requestId, reason })
+        pending.push(logAppError({
+          requestId: scope.requestId,
+          source: 'credits_settle',
+          route,
+          level: 'error',
+          errorCode: 'SETTLEMENT_FAILED',
+          userId: scope.userId,
+          storyId: scope.storyId,
+          error: settleError,
+          details: { reason, hadOutput },
+        }))
       }
     },
-    reject: async (code: string, status: number, extra?: object) => {
-      record('preflight_rejected', { code, httpStatus: status })
+    reject: async (
+      code: string,
+      status: number,
+      extra?: Record<string, unknown> & { route?: string; cause?: unknown; provider?: string | null; upstreamStatus?: number | null; details?: Record<string, unknown> },
+    ) => {
+      const { route: routeOverride, cause, provider, upstreamStatus, details, ...publicExtra } = (extra ?? {}) as {
+        route?: string
+        cause?: unknown
+        provider?: string | null
+        upstreamStatus?: number | null
+        details?: Record<string, unknown>
+        [key: string]: unknown
+      }
+      record('preflight_rejected', { code: code.slice(0, 64), httpStatus: status })
+      pending.push(logAppError({
+        requestId: scope.requestId,
+        source: staged ? 'stage_preflight' : 'generate_preflight',
+        route: routeOverride ?? route,
+        level: status >= 500 || status === 408 || status === 429 ? 'error' : 'warn',
+        errorCode: code,
+        httpStatus: status,
+        userId: scope.userId,
+        storyId: scope.storyId,
+        provider: provider ?? null,
+        upstreamStatus: upstreamStatus ?? null,
+        error: cause,
+        details: { mode, ...(details ?? {}) },
+      }))
       await flush()
-      return generationRejection(scope.requestId, code, status, extra)
+      return generationRejection(scope.requestId, code, status, Object.keys(publicExtra).length ? publicExtra : undefined)
     },
     flush,
   }

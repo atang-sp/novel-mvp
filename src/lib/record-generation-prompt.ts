@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto'
 import type { getSupabaseAdmin } from '@/lib/supabase-admin'
 import { promptSnapshotUnavailable, type PromptSnapshotMode, type PromptVariant } from '@/lib/generation-prompt'
-
 import type { GenerationWritingContext } from '@/lib/generation-writing-context'
+import { logAppError } from '@/lib/app-error-log'
 
 export async function recordGenerationPrompt(admin: ReturnType<typeof getSupabaseAdmin>, snapshot: {
   requestId: string
@@ -26,6 +26,7 @@ export async function recordGenerationPrompt(admin: ReturnType<typeof getSupabas
   prompt: string
 }) {
   let code: string | undefined
+  let failure: unknown
   try {
     const { error } = await admin.rpc('record_generation_prompt_snapshot', {
       p_snapshot: {
@@ -53,14 +54,46 @@ export async function recordGenerationPrompt(admin: ReturnType<typeof getSupabas
     })
     if (!error) return true
     code = error.code
-  } catch { /* Map transport failures to the same retryable result. */ }
-  console.error('[generation.prompt.write]', { requestId: snapshot.requestId, code: code || promptSnapshotUnavailable })
+    failure = error
+  } catch (error) {
+    /* Map transport failures to the same retryable result. */
+    failure = error
+  }
+  await logAppError({
+    requestId: snapshot.requestId,
+    source: 'generation_prompt_write',
+    route: 'recordGenerationPrompt',
+    errorCode: code || promptSnapshotUnavailable,
+    storyId: snapshot.storyId,
+    error: failure,
+    details: { mode: snapshot.mode, stage: snapshot.stage, sequence: snapshot.sequence },
+  })
   return false
 }
 
 export async function finalizeGenerationPromptScope(admin: ReturnType<typeof getSupabaseAdmin>, requestId: string, end: number) {
   try {
     const { error } = await admin.rpc('finalize_generation_prompt_scope', { p_request_id: requestId, p_scope_end: Math.min(end, 50000) })
-    if (error) console.error('[generation.prompt.scope]', { requestId, code: error.code })
-  } catch { console.error('[generation.prompt.scope]', { requestId, code: promptSnapshotUnavailable }) }
+    if (error) {
+      await logAppError({
+        requestId,
+        source: 'generation_prompt_scope',
+        route: 'finalizeGenerationPromptScope',
+        level: 'warn',
+        errorCode: error.code || promptSnapshotUnavailable,
+        error,
+        details: { end },
+      })
+    }
+  } catch (error) {
+    await logAppError({
+      requestId,
+      source: 'generation_prompt_scope',
+      route: 'finalizeGenerationPromptScope',
+      level: 'warn',
+      errorCode: promptSnapshotUnavailable,
+      error,
+      details: { end },
+    })
+  }
 }

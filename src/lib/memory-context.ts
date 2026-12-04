@@ -99,7 +99,7 @@ export function writingMemory(state: SerialState, sequence: number, focusText: s
   const facts = state.facts.map(compactFact)
   const timeline = state.timeline.map(compactFact)
   const unresolved = state.unresolved.map(compactFact)
-  const previous = sequence - 1
+  const previous = Math.min(sequence - 1, state.lastReviewedChapter)
   const handoff = previous > 0 ? {
     chapter: previous,
     characters: characters.filter(item => item.chapter === previous),

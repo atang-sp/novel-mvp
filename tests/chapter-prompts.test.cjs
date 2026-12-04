@@ -24,6 +24,10 @@ function fixture({ userId = 'owner', references = [first, second], legacy = 'Rec
   })
   const tableData = { stories, story_segments: [chapter], generation_prompt_snapshots: records }
   const client = {
+    rpc: async name => {
+      assert.equal(name, 'list_withdrawn_chapters')
+      return { data: [], error: null }
+    },
     auth: { getUser: async () => ({ data: { user: userId ? { id: userId } : null } }) },
     from: table => ({
       select: columns => {

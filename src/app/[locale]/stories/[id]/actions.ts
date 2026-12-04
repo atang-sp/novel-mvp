@@ -18,8 +18,9 @@ import { savedSegmentErrorCodes, savedSegmentFailure, type SavedSegmentErrorCode
 import { refineParagraphSpan } from '@/lib/refine-patch'
 import { promptRequestIdsSchema } from '@/lib/generation-prompt'
 import { samePromptRequests, type CloudDraftVersion, type DraftVersion } from '@/lib/draft-sync'
+import { logAppError } from '@/lib/app-error-log'
 
-const supportedLocales = new Set(['zh', 'zh-TW', 'en'])
+const supportedLocales = new Set(['zh', 'zh-TW', 'en', 'ja'])
 const localized = (locale: string) => supportedLocales.has(locale) ? locale : 'zh'
 
 const uuidSchema = z.string().uuid()
@@ -56,7 +57,10 @@ export async function queueLegacyContinuityRebuild(storyId: string, locale: stri
   const settings = story.settings as Record<string, unknown>
   const seed = defaultSerialState(first?.content || String(settings?.opening || ''), story.premise || '')
   const { error } = await supabase.rpc('queue_legacy_serial_rebuild', { p_story_id: storyId, p_initial_state: seed })
-  if (error) throw new Error(t('legacyRebuildFailed'))
+  if (error) {
+    await logAppError({ source: 'legacy_rebuild', route: 'actions/queueLegacyContinuityRebuild', errorCode: 'LEGACY_REBUILD_FAILED', userId: user.id, storyId, error })
+    throw new Error(t('legacyRebuildFailed'))
+  }
   await wakeMemoryWorker()
   revalidatePath(`/stories/${storyId}`)
   revalidatePath(`/share/${storyId}`)
@@ -132,34 +136,46 @@ export async function saveSegment(storyId: string, content: string, promptUsed: 
   }
   const alreadyCommitted = await recoverCommit()
   if (alreadyCommitted) return alreadyCommitted
-  if (confirmation && reviewedState.splitFromChapterId) {
-    const { prepareSplitChapterPlan } = await import('@/lib/split-chapter-planning')
-    const status = await prepareSplitChapterPlan(getSupabaseAdmin(), {
+  const loadStory = () => supabase.from('stories').select('settings, last_memory_sequence, last_allocated_sequence, memory_rebuild_from, chapter_visibility_revision, review_context_version, premise')
+    .eq('id', storyId).eq('user_id', user.id).single()
+  const loaded = await loadStory()
+  let story = loaded.data
+  if (loaded.error) {
+    await logAppError({ source: 'save_segment', route: 'actions/saveSegment', level: loaded.error.code === 'PGRST116' ? 'warn' : 'error', errorCode: loaded.error.code === 'PGRST116' ? 'STORY_NOT_FOUND' : 'SAVE_SERVICE_UNAVAILABLE', userId: user.id, storyId, error: loaded.error })
+  }
+  if (!story) throw new Error(loaded.error?.code === 'PGRST116' ? 'STORY_NOT_FOUND' : 'SAVE_SERVICE_UNAVAILABLE')
+  if (confirmation && (reviewedState.splitFromChapterId || (story.chapter_visibility_revision > 0 &&
+    !isAdvancedStory(story.settings) && !SerialStateSchema.safeParse(story.settings?.serialState).data?.chapterPlans.some(plan => plan.chapter === sequence)))) {
+    const { prepareDraftChapterPlan } = await import('@/lib/draft-chapter-planning')
+    const status = await prepareDraftChapterPlan(getSupabaseAdmin(), {
       storyId, userId: user.id, chapterId: segmentId, sequence, splitFromChapterId: reviewedState.splitFromChapterId,
       content: normalizedContent, prompt: promptUsed, prompt_request_ids: promptRequestIds, instruction_state: reviewedState,
-    }).catch(() => 'unavailable' as const)
+    }).catch(async (planError) => {
+      await logAppError({ source: 'save_segment_plan', route: 'actions/saveSegment', errorCode: 'DRAFT_CHAPTER_PLAN_FAILED', userId: user.id, storyId, error: planError, details: { sequence } })
+      return 'unavailable' as const
+    })
     if (status !== 'ready') throw new Error(status === 'pending' ? 'CONTINUITY_CONTEXT_PENDING' : 'SAVE_SERVICE_UNAVAILABLE')
+    story = (await loadStory()).data
+    if (!story) throw new Error('SAVE_SERVICE_UNAVAILABLE')
   }
-
-  const { data: story, error: storyError } = await supabase.from('stories').select('settings, last_memory_sequence, review_context_version, premise').eq('id', storyId).eq('user_id', user.id).single()
-  if (storyError) console.error('[chapter.save.story]', storyError.code, storyError.message)
-  if (!story) throw new Error(storyError?.code === 'PGRST116' ? 'STORY_NOT_FOUND' : 'SAVE_SERVICE_UNAVAILABLE')
   const state = SerialStateSchema.safeParse((story.settings as Record<string, unknown>)?.serialState)
-  if (!state.success || story.last_memory_sequence !== sequence - 1) throw new Error('CONTINUITY_CONTEXT_PENDING')
-  const { data: earlier, error: earlierError } = await supabase.from('story_segments').select('content').eq('story_id', storyId).lt('sequence', sequence).order('sequence', { ascending: false }).limit(1)
-  if (earlierError) throw new Error('CONTINUITY_CONTEXT_PENDING')
+  if (!state.success || story.memory_rebuild_from != null ||
+    (story.last_allocated_sequence ?? story.last_memory_sequence) !== sequence - 1) throw new Error('CONTINUITY_CONTEXT_PENDING')
+  const { data: earlier, error: earlierError } = await supabase.from('story_segments').select('sequence, content').eq('story_id', storyId).lt('sequence', sequence).order('sequence', { ascending: false }).limit(1)
+  if (earlierError || (earlier?.[0]?.sequence ?? 0) !== story.last_memory_sequence) throw new Error('CONTINUITY_CONTEXT_PENDING')
   const issues = inspectChapter(normalizedContent, state.data, sequence, (earlier || []).map(item => item.content), isAdvancedStory(story.settings))
   if (issues.some(issue => issue.blocking)) throw new Error(`CONTINUITY_BLOCKED:${issues.map(issue => issue.code).join(',')}`)
   let admin: ReturnType<typeof getSupabaseAdmin>
   try { admin = getSupabaseAdmin() }
   catch (error) {
-    console.error('[chapter.save.config]', error instanceof Error ? error.message : error)
+    await logAppError({ source: 'save_segment_config', route: 'actions/saveSegment', errorCode: 'SAVE_SERVICE_UNAVAILABLE', userId: user.id, storyId, error })
     throw new Error('SAVE_SERVICE_UNAVAILABLE')
   }
   try {
     if (await hasEarlierParagraph(admin, storyId, sequence, normalizedContent)) throw new Error('CONTINUITY_BLOCKED:REPEATED_PARAGRAPH')
   } catch (error) {
     if (error instanceof Error && error.message.startsWith('CONTINUITY_BLOCKED:')) throw error
+    await logAppError({ source: 'save_segment_dedup', route: 'actions/saveSegment', level: 'warn', errorCode: 'CONTINUITY_CONTEXT_PENDING', userId: user.id, storyId, error })
     throw new Error('CONTINUITY_CONTEXT_PENDING')
   }
   let nextDraft: CloudDraft | undefined
@@ -167,7 +183,10 @@ export async function saveSegment(storyId: string, content: string, promptUsed: 
     const resolved = await resolveChapterInstructions(admin, {
       storyId, chapterId: segmentId, sequence, settings: story.settings, premise: story.premise || '',
       prompt: promptUsed, content: source.content, prompt_request_ids: source.promptRequestIds, instruction_state: source.state,
-    }).catch(() => { throw new Error('SAVE_SERVICE_UNAVAILABLE') })
+    }).catch(async (resolveError) => {
+      await logAppError({ source: 'save_segment_split', route: 'actions/saveSegment', errorCode: 'SAVE_SERVICE_UNAVAILABLE', userId: user.id, storyId, error: resolveError })
+      throw new Error('SAVE_SERVICE_UNAVAILABLE')
+    })
     const nextState = { ...splitContinuationState(resolved.sources, partition.nextStart, source.content.length), splitFromChapterId: segmentId }
     if (!instructionStateSchema.safeParse(nextState).success) throw new Error('SPLIT_INSTRUCTION_LIMIT')
     nextDraft = {
@@ -210,7 +229,7 @@ export async function saveSegment(storyId: string, content: string, promptUsed: 
       const { data: latest } = await supabase.from('story_segments').select('sequence').eq('story_id', storyId).order('sequence', { ascending: false }).limit(1).maybeSingle()
       throw new Error(`CHAPTER_SEQUENCE_CONFLICT:${latest?.sequence || 0}`)
     }
-    console.error('[chapter.save.insert]', { code: error?.code, message: error?.message })
+    await logAppError({ source: 'save_segment_insert', route: 'actions/saveSegment', errorCode: error?.code || 'SAVE_WRITE_FAILED', userId: user.id, storyId, error, details: { sequence, segmentId } })
     const reason = error?.message?.toLowerCase() || ''
     if (reason.includes('cloud draft changed')) throw new Error('SAVE_DRAFT_CONFLICT')
     if (reason.includes('review receipt')) throw new Error('REVIEW_REQUIRED')
@@ -260,7 +279,10 @@ export async function retryMemoryUpdate(storyId: string, sequence: number) {
     status: 'retry', attempts: 0, locked_at: null, last_error: null,
     next_attempt_at: new Date().toISOString(), updated_at: new Date().toISOString(),
   }).eq('segment_id', segment.id).eq('status', 'failed').select('id').maybeSingle()
-  if (error || !job) throw new Error('记忆任务暂时无法重试，请刷新后查看状态。')
+  if (error || !job) {
+    await logAppError({ source: 'memory_retry', route: 'actions/retryMemoryUpdate', level: 'warn', errorCode: 'MEMORY_RETRY_UNAVAILABLE', userId: user.id, storyId, error, details: { sequence } })
+    throw new Error('记忆任务暂时无法重试，请刷新后查看状态。')
+  }
   await wakeMemoryWorker()
   return { status: 'pending' as const }
 }
@@ -274,7 +296,7 @@ export async function wakeStuckMemoryJob(storyId: string, sequence: number) {
   if (!story) throw new Error('小说不存在或无权访问。')
   if (story.last_memory_sequence >= sequence) return { status: 'complete' as const }
   const { data: job, error: jobError } = await supabase.from('memory_jobs').select('sequence, status')
-    .eq('story_id', storyId).eq('sequence', story.last_memory_sequence + 1).maybeSingle()
+    .eq('story_id', storyId).gt('sequence', story.last_memory_sequence).order('sequence').limit(1).maybeSingle()
   if (jobError) throw new Error('暂时无法读取记忆任务。')
   if (job?.status === 'failed') return { status: 'failed' as const, failedSequence: job.sequence }
 
@@ -298,7 +320,10 @@ export async function forceSkipMemory(storyId: string, sequence: number) {
   // later chapters, so both the failed and abandoned-pending paths use it.
   const admin = getSupabaseAdmin()
   const { error } = await admin.rpc('force_skip_memory_job', { p_story_id: storyId, p_segment_id: segment.id })
-  if (error) throw new Error('强制跳过失败，请稍后再试。')
+  if (error) {
+    await logAppError({ source: 'memory_skip', route: 'actions/forceSkipMemory', errorCode: 'MEMORY_SKIP_FAILED', userId: user.id, storyId, error, details: { sequence } })
+    throw new Error('强制跳过失败，请稍后再试。')
+  }
   await wakeMemoryWorker()
   revalidatePath(`/stories/${storyId}`)
   return { status: 'complete' as const }
@@ -394,7 +419,7 @@ export async function replaceSavedSegment(storyId: string, segmentId: string, ex
     p_expected_instruction_state: expectedState, p_instruction_state: nextState,
   }).single()
   if (error || !data) {
-    console.error('[chapter.selection-rewrite.save]', { code: error?.code, message: error?.message || 'no row returned' })
+    await logAppError({ source: 'replace_saved_segment', route: 'actions/replaceSavedSegment', errorCode: error?.code || 'SAVE_WRITE_FAILED', userId: user.id, storyId, error, details: { segmentId } })
     const code = savedSegmentFailure(error)
     throw new Error(adoption && !adoption.reviewed && code === 'REVIEW_REQUIRED' ? 'CONTINUITY_CONTEXT_PENDING' : code)
   }
@@ -459,7 +484,7 @@ export async function toggleStoryPublic(storyId: string, input: boolean | { isPu
     .eq('user_id', user.id)
 
   if (error) {
-    console.error('Failed to toggle public state', error.message)
+    await logAppError({ source: 'toggle_story_public', route: 'actions/toggleStoryPublic', errorCode: error.code || 'SHARE_TOGGLE_FAILED', userId: user.id, storyId, error })
     const detail = error.message.toLowerCase()
     if (detail.includes('local arc')) throw new Error(t('localArcPending'))
     if (detail.includes('memory') || detail.includes('continuity') || detail.includes('serial')) throw new Error(t('reviewPending'))
@@ -520,7 +545,7 @@ export async function submitFeedback(storyId: string, type: 'thumbs_up' | 'thumb
     ])
 
   if (error) {
-    console.error('Failed to submit feedback', error)
+    await logAppError({ source: 'submit_feedback', route: 'actions/submitFeedback', errorCode: error.code || 'FEEDBACK_FAILED', userId: user.id, storyId, error })
     throw new Error('反馈提交失败')
   }
 
@@ -550,7 +575,7 @@ export async function saveDraftToCloud(storyId: string, draft: CloudDraftInput) 
   }).single()
 
   if (error) {
-    console.error('Failed to save cloud draft', error.message)
+    await logAppError({ source: 'save_cloud_draft', route: 'actions/saveDraftToCloud', level: 'warn', errorCode: error.code || 'DRAFT_SAVE_FAILED', userId: user.id, storyId, error })
     return { success: false as const, conflict: false as const }
   }
   const result = data as unknown as (CloudDraft & { conflict: boolean }) | null
@@ -572,7 +597,7 @@ export async function replaceConflictedDraft(storyId: string, expectedCloudId: s
     p_instruction_state: draft.instruction_state ?? null,
   }).single()
   if (error) {
-    console.error('Failed to replace conflicted draft', error.message)
+    await logAppError({ source: 'replace_cloud_draft', route: 'actions/replaceConflictedDraft', level: 'warn', errorCode: error.code || 'DRAFT_REPLACE_FAILED', userId: user.id, storyId, error })
     return { success: false as const, conflict: false as const }
   }
   const result = data as unknown as (CloudDraft & { conflict: boolean }) | null

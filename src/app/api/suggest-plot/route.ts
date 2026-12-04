@@ -5,6 +5,8 @@ import { getSupabaseAdmin } from '@/lib/supabase-admin'
 import { getAiModel } from '@/lib/ai-provider'
 import { getPromptProvider } from '@/lib/prompts'
 import { throttledGenerateObject, AiThrottleTimeoutError } from '@/lib/ai-throttle'
+import { apiJsonError, resolveRequestId, withRequestId } from '@/lib/api-error'
+import { classifyAiProviderError, logAppError } from '@/lib/app-error-log'
 
 export const runtime = 'nodejs'
 export const maxDuration = 75
@@ -13,15 +15,29 @@ const schema = z.object({ storyId: z.string().uuid(), segmentId: z.string().uuid
 const suggestionSchema = z.object({ suggestions: z.array(z.string().max(30)).length(3) })
 
 export async function POST(request: Request) {
+  const requestId = resolveRequestId(request)
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
-  if (!user) return new Response('请先登录。', { status: 401 })
+  if (!user) return apiJsonError('UNAUTHORIZED', 401, requestId)
   const parsed = schema.safeParse(await request.json().catch(() => null))
-  if (!parsed.success) return new Response('请求无效。', { status: 400 })
+  if (!parsed.success) return apiJsonError('INVALID_REQUEST', 400, requestId)
 
-  const { data: segment } = await supabase.from('story_segments').select('id, content, story_id, stories!inner(settings,premise)').eq('id', parsed.data.segmentId).eq('story_id', parsed.data.storyId).single()
-  if (!segment) return new Response('章节不存在或无权访问。', { status: 404 })
-  type StoryContext = { settings?: Record<string, unknown>; premise?: string }
+  const { data: segment, error: segmentError } = await supabase.from('story_segments').select('id, content, story_id, stories!inner(settings,premise,chapter_visibility_revision)').eq('id', parsed.data.segmentId).eq('story_id', parsed.data.storyId).single()
+  if (segmentError && segmentError.code !== 'PGRST116') {
+    await logAppError({
+      requestId,
+      source: 'suggest_plot',
+      route: '/api/suggest-plot',
+      errorCode: 'SUGGESTION_READ_FAILED',
+      httpStatus: 503,
+      userId: user.id,
+      storyId: parsed.data.storyId,
+      error: segmentError,
+    })
+    return apiJsonError('SUGGESTION_READ_FAILED', 503, requestId)
+  }
+  if (!segment) return apiJsonError('SEGMENT_NOT_FOUND', 404, requestId)
+  type StoryContext = { settings?: Record<string, unknown>; premise?: string; chapter_visibility_revision?: number }
   const storiesData = segment.stories as unknown as StoryContext | StoryContext[]
   const firstStory = Array.isArray(storiesData) ? storiesData[0] : storiesData
   const settings = firstStory?.settings || {}
@@ -31,22 +47,71 @@ export async function POST(request: Request) {
   const { data: claimed, error: claimError } = await admin.rpc('claim_plot_suggestion', {
     p_segment_id: segment.id, p_user_id: user.id, p_retry_failed: parsed.data.retryFailed || false,
   }).single()
-  if (claimError || !claimed) return new Response('剧情建议任务创建失败。', { status: 500 })
+  if (claimError?.code === '42501') return apiJsonError('CHAPTER_UNAVAILABLE', 409, requestId)
+  if (claimError || !claimed) {
+    await logAppError({
+      requestId,
+      source: 'suggest_plot',
+      route: '/api/suggest-plot',
+      errorCode: 'SUGGESTION_CLAIM_FAILED',
+      httpStatus: 500,
+      userId: user.id,
+      storyId: parsed.data.storyId,
+      error: claimError,
+      details: { segmentId: segment.id },
+    })
+    return apiJsonError('SUGGESTION_CLAIM_FAILED', 500, requestId)
+  }
   const claim = claimed as { state: 'claimed' | 'complete' | 'generating' | 'failed'; token: string | null; suggestions: string[] }
-  if (claim.state === 'complete') return Response.json({ status: 'complete', suggestions: claim.suggestions })
-  if (claim.state === 'generating') return Response.json({ status: 'generating' }, { status: 202 })
-  if (claim.state === 'failed') return Response.json({ status: 'failed' }, { status: 503 })
+  if (claim.state === 'complete') return withRequestId(Response.json({ status: 'complete', suggestions: claim.suggestions }), requestId)
+  if (claim.state === 'generating') return withRequestId(Response.json({ status: 'generating', requestId }, { status: 202 }), requestId)
+  if (claim.state === 'failed') return withRequestId(Response.json({ status: 'failed', requestId }, { status: 503 }), requestId)
   const token = claim.token
+  let providerName: string | undefined
   try {
+    if (firstStory?.chapter_visibility_revision != null) {
+      const current = await supabase.from('stories').select('chapter_visibility_revision').eq('id', parsed.data.storyId).single()
+      if (current.error || current.data?.chapter_visibility_revision !== firstStory.chapter_visibility_revision) {
+        await admin.rpc('finish_plot_suggestion', { p_segment_id: segment.id, p_user_id: user.id, p_token: token, p_suggestions: [], p_success: false })
+        if (current.error) {
+          await logAppError({
+            requestId,
+            source: 'suggest_plot',
+            route: '/api/suggest-plot',
+            errorCode: 'CHAPTER_UNAVAILABLE',
+            httpStatus: 409,
+            userId: user.id,
+            storyId: parsed.data.storyId,
+            error: current.error,
+          })
+        }
+        return apiJsonError('CHAPTER_UNAVAILABLE', 409, requestId)
+      }
+    }
     const [minute, daily] = await Promise.all([
       admin.rpc('check_rate_limit', { p_scope: 'plot:minute', p_subject_hash: user.id, p_window_seconds: 60, p_limit: 10 }),
       admin.rpc('check_rate_limit', { p_scope: 'plot:day', p_subject_hash: user.id, p_window_seconds: 86400, p_limit: 100 }),
     ])
     if (minute.error || daily.error || !minute.data || !daily.data) {
       await admin.rpc('finish_plot_suggestion', { p_segment_id: segment.id, p_user_id: user.id, p_token: token, p_suggestions: [], p_success: false })
-      return new Response(minute.error || daily.error ? '限流服务暂不可用。' : '请求过于频繁。', { status: minute.error || daily.error ? 503 : 429 })
+      const unavailable = Boolean(minute.error || daily.error)
+      const code = unavailable ? 'RATE_LIMIT_UNAVAILABLE' : 'RATE_LIMITED'
+      const status = unavailable ? 503 : 429
+      await logAppError({
+        requestId,
+        source: 'suggest_plot',
+        route: '/api/suggest-plot',
+        level: unavailable ? 'error' : 'warn',
+        errorCode: code,
+        httpStatus: status,
+        userId: user.id,
+        storyId: parsed.data.storyId,
+        error: minute.error || daily.error,
+      })
+      return apiJsonError(code, status, requestId)
     }
     const provider = await getAiModel()
+    providerName = provider.provider
     const result = await throttledGenerateObject({
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       model: provider.model as any,
@@ -62,12 +127,27 @@ export async function POST(request: Request) {
       p_segment_id: segment.id, p_user_id: user.id, p_token: token, p_suggestions: suggestions, p_success: true,
     })
     if (saveError) throw saveError
-    if (!saved) return Response.json({ status: 'generating' }, { status: 202 })
-    return Response.json({ status: 'complete', suggestions })
+    if (!saved) return withRequestId(Response.json({ status: 'generating', requestId }, { status: 202 }), requestId)
+    return withRequestId(Response.json({ status: 'complete', suggestions }), requestId)
   } catch (error) {
     await admin.rpc('finish_plot_suggestion', { p_segment_id: segment.id, p_user_id: user.id, p_token: token, p_suggestions: [], p_success: false })
-    if (error instanceof AiThrottleTimeoutError) console.warn('[ai.suggest-plot.throttle]', error.message)
-    else console.error('[ai.suggest-plot.error]', error instanceof Error ? error.message : 'unknown')
-    return Response.json({ status: 'failed' }, { status: 503 })
+    const throttled = error instanceof AiThrottleTimeoutError
+    const classified = throttled ? null : classifyAiProviderError(error, { fallbackCode: 'SUGGESTION_FAILED' })
+    const code = throttled ? 'SERVER_BUSY' : classified!.code
+    await logAppError({
+      requestId,
+      source: 'suggest_plot',
+      route: '/api/suggest-plot',
+      level: throttled ? 'warn' : 'error',
+      errorCode: code,
+      httpStatus: 503,
+      userId: user.id,
+      storyId: parsed.data.storyId,
+      provider: providerName,
+      upstreamStatus: classified?.upstreamStatus,
+      error,
+      details: { segmentId: segment.id },
+    })
+    return withRequestId(Response.json({ status: 'failed', error: code, requestId }, { status: 503 }), requestId)
   }
 }

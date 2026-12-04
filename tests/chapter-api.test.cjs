@@ -16,7 +16,7 @@ function client({ owner = true, published = true, ready = true, age = true } = {
       limit: () => ({ ...q, then: resolve => resolve({ data: [{ id: 'chapter-1', sequence: 1, title: '', content: '正文' }], error: null }), maybeSingle: async () => ({ data: { sequence: 1 }, error: null }) }),
       maybeSingle: async () => ({ data: table === 'stories' && (conditions.some(([key]) => key === 'user_id') ? owner : published) ? { id, settings: { serialState: {} }, last_memory_sequence: 1 } : null, error: null }),
     }
-    if (table === 'story_segments') reads.push(conditions)
+    if (['story_segments', 'shared_story_segments'].includes(table)) reads.push(conditions)
     return q
   }
   const admin = { from: query }
