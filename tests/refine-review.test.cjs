@@ -8,8 +8,9 @@ const revised = '第一段先交代事情的起因，再按正确日期推进事
 
 async function refine(input, modelResponse, records = {}) {
   let params, released = 0
+  const model = value => { params = value; return { finishReason: 'stop', ...modelResponse } }
   const route = loadTS('src/app/api/refine/route.ts', {
-    ai: { generateText: async value => { params = value; return { finishReason: 'stop', ...modelResponse } } },
+    ai: { generateText: async value => model(value), streamText: model },
     '@/utils/supabase/server': { createClient: async () => ({auth:{getUser:async()=>({data:{user:{id:'owner'}}})}, from: table => {
       const query = {then: resolve => Promise.resolve(records[table] || {data:[],error:null}).then(resolve)}
       for (const method of ['select','eq','lt','order','limit','single']) query[method] = () => query

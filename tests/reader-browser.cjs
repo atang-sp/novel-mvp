@@ -1112,6 +1112,12 @@ if (fs.existsSync(localLib)) {
     const instruction = '只管大便排泄，不要管小便。';
     let revisionAttempts = 0;
     let repairs = 0;
+    let releaseRevision;
+    const revisionResponse = new Promise(resolve => { releaseRevision = resolve; });
+    let startCancelledRequest, finishCancelledRequest;
+    const cancelledRequestStarted = new Promise(resolve => { startCancelledRequest = resolve; });
+    const cancelledResponse = new Promise(resolve => { finishCancelledRequest = resolve; });
+    let testCancellation = false;
     await revisionPage.route('**/api/refine', async route => {
       const body = route.request().postDataJSON();
       assert.equal(body.revisionInstruction, instruction);
@@ -1125,7 +1131,15 @@ if (fs.existsSync(localLib)) {
       }
       assert.equal(route.request().headers()['x-refine-keepalive'], '1');
       assert.equal(body.originalText, revisionAttempts === 3 ? revisedDraft : originalRevisionDraft);
-      if (++revisionAttempts === 1) return route.abort('connectionreset');
+      if (testCancellation) {
+        startCancelledRequest();
+        await cancelledResponse;
+        return route.fulfill({ json: { content: revisedDraft } }).catch(() => {});
+      }
+      if (++revisionAttempts === 1) {
+        await revisionResponse;
+        return route.fulfill({ body: '\n{"error":"REFINE_TIMEOUT"}', contentType: 'application/json' });
+      }
       if (revisionAttempts === 2) return route.fulfill({ body: '\n{"error":"NO_CHANGE"}', contentType: 'application/json' });
       const content = revisionAttempts === 3 ? rejectedDraft : extensivelyRevisedDraft;
       return route.fulfill({ body: '\n\n' + JSON.stringify({ content }), contentType: 'application/json' });
@@ -1160,8 +1174,28 @@ if (fs.existsSync(localLib)) {
     const reviseChapter = revisionPage.getByRole('button', { name: '修订整章' });
     await revisionField.fill(instruction);
     await reviseChapter.click();
-    await revisionPage.getByRole('alert').filter({ hasText: '未收到完整修订稿' }).waitFor();
+    const inView = element => {
+      const { top, bottom } = element.getBoundingClientRect();
+      return top >= 0 && bottom <= window.innerHeight;
+    };
+    try {
+      const progress = revisionPage.getByRole('status').filter({ hasText: '正在修订整章' });
+      assert.equal(await progress.evaluate(inView), true, 'progress is visible where the author submitted the revision');
+    } finally {
+      releaseRevision();
+    }
+    const revisionFailure = revisionPage.getByRole('alert').filter({ hasText: '整章修订已超时' });
+    assert.equal(await revisionFailure.evaluate(inView), true, 'failure is visible without scrolling');
     assert.equal(await revisionField.inputValue(), instruction);
+    testCancellation = true;
+    await reviseChapter.click();
+    await cancelledRequestStarted;
+    await revisionPage.getByRole('button', { name: '停止修订', exact: true }).click();
+    await revisionPage.getByRole('alert').filter({ hasText: '已停止等待改稿' }).waitFor();
+    finishCancelledRequest();
+    testCancellation = false;
+    assert.equal(await revisionField.inputValue(), instruction);
+    assert.equal(await revisionPage.getByRole('region', { name: '整章修订预览' }).count(), 0);
     await reviseChapter.click();
     await revisionPage.getByRole('alert').filter({ hasText: '模型返回的内容与原文相同' }).waitFor();
     await reviseChapter.click();
