@@ -924,7 +924,12 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
           lastStatus = info.status
           break
         }
-        const data = await res.json() as { status?: string; suggestions?: string[]; error?: string; requestId?: string }
+        const data = await res.json() as { status?: string; suggestions?: string[]; error?: string; requestId?: string } | string[]
+        if (Array.isArray(data)) {
+          if (data.length) setPlotSuggestions(data)
+          finished = true
+          break
+        }
         if (typeof data.requestId === 'string') lastRequestId = data.requestId
         if (data.status === 'complete') {
           if (Array.isArray(data.suggestions)) setPlotSuggestions(data.suggestions)
@@ -2548,7 +2553,7 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
         }),
       })
       const result = (response.ok ? await response.json() : await response.json().catch(() => null)) as
-        { replacement?: string; content?: string; error?: string } | null
+        { replacement?: string; content?: string; error?: string; requestId?: string } | null
       if (controller.signal.aborted) return
       if (!sourceStillCurrent(selection)) {
         setEditSelection(null)
@@ -2556,21 +2561,32 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
         return
       }
       if (!response.ok || result?.error) {
-        const info = await readApiError(response, result?.error || 'REWRITE_FAILED')
-        const ref = info.requestId ? t('requestRef', { id: info.requestId }) : ''
-        const message = response.status === 429 || info.code === 'RATE_LIMITED' ? t('rewriteRateLimit')
-          : response.status === 401 || info.code === 'UNAUTHORIZED' ? t('evaluateSessionExpired')
-          : info.code === 'NO_CHANGE' ? t('revisionNoChange')
-          : info.code === 'REFINE_CONTEXT_PENDING' ? t('refineContextPending')
-          : info.code === 'TARGET_NOT_UNIQUE' ? t('refineTargetMissing')
-          : info.code === 'PATCH_TOO_LARGE' ? t('refineTooLarge')
-          : info.code === 'SOURCE_CHANGED' ? t('sourceChanged')
-          : info.code === 'EMPTY_RESULT' ? t('rewriteEmpty')
-          : info.code === 'SERVER_BUSY' ? t('refineServerBusy')
+        const requestId = typeof result?.requestId === 'string'
+          ? result.requestId
+          : response.headers.get('X-Request-Id') || undefined
+        const code = typeof result?.error === 'string' && result.error
+          ? result.error
+          : response.status === 429
+            ? 'RATE_LIMITED'
+            : response.status === 401
+              ? 'UNAUTHORIZED'
+              : response.status === 503
+                ? 'SERVER_BUSY'
+                : 'REWRITE_FAILED'
+        const ref = requestId ? t('requestRef', { id: requestId }) : ''
+        const message = response.status === 429 || code === 'RATE_LIMITED' ? t('rewriteRateLimit')
+          : response.status === 401 || code === 'UNAUTHORIZED' ? t('evaluateSessionExpired')
+          : code === 'NO_CHANGE' ? t('revisionNoChange')
+          : code === 'REFINE_CONTEXT_PENDING' ? t('refineContextPending')
+          : code === 'TARGET_NOT_UNIQUE' ? t('refineTargetMissing')
+          : code === 'PATCH_TOO_LARGE' ? t('refineTooLarge')
+          : code === 'SOURCE_CHANGED' ? t('sourceChanged')
+          : code === 'EMPTY_RESULT' ? t('rewriteEmpty')
+          : code === 'SERVER_BUSY' ? t('refineServerBusy')
           : t('rewriteFailed')
         setRewriteError(`${message}${ref}`)
-        if (info.status >= 500) {
-          reportClientError({ source: 'selection_rewrite', errorCode: info.code, requestId: info.requestId, storyId, httpStatus: info.status })
+        if (response.status >= 500) {
+          reportClientError({ source: 'selection_rewrite', errorCode: code, requestId, storyId, httpStatus: response.status })
         }
         return
       }
@@ -2704,13 +2720,21 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
           evidence: repair.evidence?.slice(0, 300), revisionInstruction: preview.instruction || undefined, locale,
         }),
       })
-      const result = await response.json().catch(() => null) as RefinePatch | null
+      const result = await response.json().catch(() => null) as (RefinePatch & { error?: string; requestId?: string }) | null
       if (controller.signal.aborted || !sourceStillCurrent(preview.selection)) return
       if (!response.ok || typeof result?.old !== 'string' || typeof result.replacement !== 'string' || !result.replacement.trim()) {
-        const info = !response.ok ? await readApiError(response, 'INVALID_SUGGESTION_PATCH') : { code: 'INVALID_SUGGESTION_PATCH', requestId: response.headers.get('X-Request-Id') || undefined, status: response.status }
-        const err = new Error(info.code) as Error & { requestId?: string; status?: number }
-        err.requestId = info.requestId
-        err.status = info.status
+        const requestId = typeof result?.requestId === 'string'
+          ? result.requestId
+          : response.headers.get('X-Request-Id') || undefined
+        const code = !response.ok
+          ? (typeof result?.error === 'string' && result.error ? result.error
+            : response.status === 429 ? 'RATE_LIMITED'
+            : response.status === 503 ? 'SERVER_BUSY'
+            : 'INVALID_SUGGESTION_PATCH')
+          : 'INVALID_SUGGESTION_PATCH'
+        const err = new Error(code) as Error & { requestId?: string; status?: number }
+        err.requestId = requestId
+        err.status = response.status
         throw err
       }
       const located = resolveRefinePatch(preview.replacement, result, repair.paragraph)

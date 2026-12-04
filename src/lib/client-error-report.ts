@@ -13,7 +13,9 @@ export type ApiErrorInfo = {
 
 export async function readApiError(response: Response, fallbackCode = 'REQUEST_FAILED'): Promise<ApiErrorInfo> {
   const headerId = response.headers.get('X-Request-Id') || undefined
-  const body = await response.clone().json().catch(() => null) as Record<string, unknown> | null
+  const body = response.bodyUsed
+    ? null
+    : await response.clone().json().catch(() => null) as Record<string, unknown> | null
   const code = typeof body?.error === 'string' && body.error
     ? body.error
     : typeof body?.errorCode === 'string' && body.errorCode
