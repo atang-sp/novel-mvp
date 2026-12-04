@@ -4,7 +4,7 @@ const loadTS = require('./load-ts.cjs')
 
 const storyId = '00000000-0000-4000-8000-000000000001'
 
-function setup(authenticated = true, ownsStory = true, story = {}) {
+function setup(authenticated = true, ownsStory = true, story = {}, finishReason = 'stop') {
   const calls = []
   const supabase = {
     auth: { getUser: async () => ({ data: { user: authenticated ? { id: 'owner' } : null }, error: null }) },
@@ -14,7 +14,7 @@ function setup(authenticated = true, ownsStory = true, story = {}) {
     '@/utils/supabase/server': { createClient: async () => supabase },
     '@/lib/supabase-admin': { getSupabaseAdmin: () => ({ rpc: async () => ({ data: true, error: null }) }) },
     '@/lib/ai-provider': { getAiModel: async () => ({ model: {} }) },
-    ai: { generateText: async input => { calls.push(input); return { text: '改写后的正文。' } } },
+    ai: { generateText: async input => { calls.push(input); return { text: '改写后的正文。', finishReason } } },
   })
   return { route, calls }
 }
@@ -45,6 +45,13 @@ test('all three modes generate replacement text without modifying the chapter', 
   assert.ok(calls[0].prompt.includes('加重心理压迫感'))
   assert.ok(calls[1].prompt.includes('补充感官'))
   assert.ok(calls[2].prompt.includes('Show Not Tell'))
+})
+
+test('a truncated selection rewrite reports the output limit without offering partial text', async () => {
+  const { route } = setup(true, true, {}, 'length')
+  const response = await route.POST(request('custom', '缩短这段'))
+  assert.equal(response.status, 502)
+  assert.deepEqual(await response.json(), { error: 'REFINE_TRUNCATED' })
 })
 
 test('custom revision forwards the requested change and preservation constraints; empty input is rejected', async () => {

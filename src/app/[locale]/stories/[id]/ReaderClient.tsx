@@ -2373,7 +2373,10 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
     }
     const controller = new AbortController()
     rewriteRequest.current = controller
-    const timeout = AbortSignal.timeout(wholeChapter ? 130000 : 65000)
+    const timeout = AbortSignal.timeout(wholeChapter ? 180000 : 65000)
+    const timedOut = wholeChapter ? 'revisionTimedOut' : 'selectionRewriteTimedOut'
+    const incomplete = wholeChapter ? 'revisionConnectionLost' : 'rewriteFailed'
+    const sourceChanged = wholeChapter ? 'revisionRefreshSource' : 'sourceChanged'
     setRewriteBusy(true)
     setRewritePreview(null)
     setRewriteError('')
@@ -2402,16 +2405,33 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
       if (controller.signal.aborted) return
       if (!sourceStillCurrent(selection)) {
         setEditSelection(null)
-        setRewriteError(t('sourceChanged'))
+        setRewriteError(t(sourceChanged))
         return
       }
       if (!response.ok || result?.error) {
-        setRewriteError(response.status === 429 ? t('rewriteRateLimit')
-          : response.status === 401 ? t('evaluateSessionExpired')
-          : result?.error === 'NO_CHANGE' ? t('revisionNoChange')
-          : result?.error === 'REFINE_CONTEXT_PENDING' ? t('contextPending')
-          : t('rewriteFailed'))
-        return
+        switch (result?.error ?? String(response.status)) {
+          case '429':
+          case 'RATE_LIMITED': return setRewriteError(t('rewriteRateLimit'))
+          case '401': return setRewriteError(t('evaluateSessionExpired'))
+          case '504':
+          case 'REFINE_TIMEOUT': return setRewriteError(t(timedOut))
+          case '404':
+          case 'STORY_NOT_FOUND':
+          case 'SEGMENT_NOT_FOUND':
+          case 'SOURCE_CHANGED': return setRewriteError(t(sourceChanged))
+          case 'AI_CONCURRENCY_LIMITED':
+          case 'SERVER_BUSY':
+          case 'RATE_LIMIT_UNAVAILABLE': return setRewriteError(t('revisionServerBusy'))
+          case 'REFINE_TRUNCATED': return setRewriteError(t('revisionTruncated'))
+          case 'EMPTY_RESULT': return setRewriteError(t('rewriteEmpty'))
+          case 'INVALID_REQUEST': return setRewriteError(t(wholeChapter ? 'revisionInvalidInput' : 'selectionRewriteInvalidInput'))
+          case 'AI_UNAVAILABLE':
+          case 'REFINE_PROVIDER_FAILED':
+          case 'REWRITE_FAILED': return setRewriteError(t('revisionModelUnavailable'))
+          case 'NO_CHANGE': return setRewriteError(t('revisionNoChange'))
+          case 'REFINE_CONTEXT_PENDING': return setRewriteError(t('contextPending'))
+          default: return setRewriteError(t(incomplete))
+        }
       }
       const replacement = (result?.replacement || result?.content)?.trim()
       if (!replacement) { setRewriteError(t('rewriteEmpty')); return }
@@ -2428,9 +2448,7 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
       setEditSelection(null)
       window.getSelection()?.removeAllRanges()
     } catch {
-      if (!controller.signal.aborted) {
-        setRewriteError(wholeChapter ? t(timeout.aborted ? 'revisionTimedOut' : 'revisionConnectionLost') : t('rewriteFailed'))
-      }
+      if (!controller.signal.aborted) setRewriteError(t(timeout.aborted ? timedOut : incomplete))
     } finally {
       if (rewriteRequest.current === controller) {
         rewriteRequest.current = null
@@ -2720,6 +2738,12 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
       window.requestAnimationFrame(() => document.getElementById('critic-panel')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }))
     }
   }
+
+  const rewriteFeedback = <>
+    {rewriteStatus && <p role="status" className="text-sm text-emerald-700">{rewriteStatus}</p>}
+    {rewriteError && <p role="alert" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">{rewriteError}</p>}
+  </>
+  const showRevisionForm = (selectedChapter || draft) && !rewritePreview
 
   return (
     <>
@@ -3274,8 +3298,7 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
         </article>
       )}
 
-      {rewriteStatus && <p role="status" className="text-sm text-emerald-700">{rewriteStatus}</p>}
-      {rewriteError && <p role="alert" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">{rewriteError}</p>}
+      {!showRevisionForm && rewriteFeedback}
       {rewritePreview && <section ref={rewritePreviewRef} tabIndex={-1} aria-label={t(rewritePreview.wholeChapter ? 'chapterRevisionPreview' : 'rewritePreview')} className="space-y-3 rounded-xl border border-amber-200 bg-amber-50 p-4">
         <h3 className="text-sm font-semibold text-amber-950">{t(rewritePreview.wholeChapter ? 'chapterRevisionPreview' : 'rewritePreview')}</h3>
         {rewritePreview.wholeChapter ? <>
@@ -3737,10 +3760,11 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
       <GenerationNotice status={generationStatus} retryStatus={generation.check} cancel={cancelGeneration} isGenerating={isGenerating}
         hasProse={Boolean(draft?.prompt_request_ids.includes(generationStatus.notice?.requestId ?? ''))} />
 
-      {(selectedChapter || draft) && !rewritePreview && <section className="space-y-2 rounded-xl border p-4">
+      {showRevisionForm && <section className="space-y-2 rounded-xl border p-4">
         <label htmlFor="revision-instruction" className="text-sm font-medium">{t('revisionInstruction')}</label>
         <Textarea id="revision-instruction" maxLength={4000} value={revisionInstruction} onChange={event => setRevisionInstruction(event.target.value)} placeholder={t('revisionPlaceholder')} />
         <p className="text-xs text-stone-500">{revisionInstruction.length}/4000</p>
+        {rewriteFeedback}
         <div className="flex flex-wrap gap-2">
           {parkedRevision && parkedRevision.source === visibleText && <Button type="button" variant="outline" disabled={busy || rewriteBusy} onClick={() => {
             setRevisionInstruction(parkedRevision.instruction)
@@ -3749,6 +3773,10 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
           }}>{t('revisionResume')}</Button>}
           <Button type="button" disabled={busy || rewriteBusy || !revisionInstruction.trim()} onClick={() => void startSelectionRewrite('custom', true)}>{t('reviseChapter')}</Button>
           <Button type="button" variant="outline" disabled={busy || rewriteBusy || !editSelection?.span || !revisionInstruction.trim()} onClick={() => void startSelectionRewrite('custom')}>{t('reviseSelection')}</Button>
+          {rewriteBusy && rewriteRequest.current && <Button type="button" variant="outline" onClick={() => {
+            rewriteRequest.current?.abort()
+            setRewriteError(t('revisionCancelled'))
+          }}>{t('refineStop')}</Button>}
         </div>
         {parkedRevision && visibleText && parkedRevision.source !== visibleText && <details className="space-y-2 text-sm">
           <summary className="cursor-pointer">{t('revisionParkStale')}</summary>

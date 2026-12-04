@@ -163,7 +163,7 @@ export async function throttledGenerateText(
   options: Parameters<typeof generateText>[0],
   queueTimeoutMs = QUEUE_TIMEOUT_MS
 ): Promise<Awaited<ReturnType<typeof generateText>>> {
-  const release = await acquireAiSlot(Math.min(queueTimeoutMs, QUEUE_TIMEOUT_MS))
+  const release = await acquireAiSlot(Math.min(queueTimeoutMs, QUEUE_TIMEOUT_MS), options.abortSignal)
   try {
     options.abortSignal?.throwIfAborted()
     return await generateText(options)
