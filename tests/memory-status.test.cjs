@@ -12,9 +12,11 @@ function route({ user = { id: 'owner' }, lastMemorySequence = 1, failedSequence 
     from(table) {
       const filters = {}
       const query = {
-        select: () => query, eq: (field, value) => { filters[field] = value; return query }, lte: () => query, in: async (field, values) => table === failingTable
+        select: () => query, eq: (field, value) => { filters[field] = value; return query }, lte: () => query,
+        gte: (_field, value) => { filters.fromSequence = value; return query }, order: () => query, limit: () => query,
+        then: resolve => resolve(table === failingTable
           ? { data: null, error: { message: 'Database unavailable' } }
-          : { data: jobs.filter(job => values.includes(job[field])) }, order: () => query, limit: () => query,
+          : { data: jobs.filter(job => job.sequence >= filters.fromSequence).sort((a, b) => a.sequence - b.sequence).slice(0, 2) }),
         single: async () => ({ data: table === 'stories' ? { last_memory_sequence: lastMemorySequence } : null }),
         maybeSingle: async () => {
           if (table === failingTable) return {data: null, error: {message: 'Database unavailable'}}

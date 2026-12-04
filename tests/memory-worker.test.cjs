@@ -39,10 +39,10 @@ function workerFixture(delta, { finishReason = 'stop', attempts = 1, onExtract, 
         abortSignal() { return this },
         select(columns) { trace.columns = columns; return this }, eq(key, value) { filters[key] = value; return this },
         neq(key, value) { trace.exclude = [key, value]; return this }, or(value) { trace.or = value; return this },
-        lt() { return this }, order() { return this }, limit(value) { trace.limit = value; return this },
+        is() { return this }, lt() { return this }, order() { return this }, limit(value) { trace.limit = value; return this },
         single: async () => ({ data: table === 'stories' ? story : table === 'story_segments' ? segment : null, error: null }),
         then(resolve, reject) {
-          const data = table === 'generation_requests' ? [] : table === 'lore_cards' ? lore : table === 'story_segments' ? [{ content: '原始数据已经封存。' }] : null
+          const data = table === 'generation_requests' ? [] : table === 'lore_cards' ? lore : table === 'story_segments' ? [{ sequence: 1, content: '原始数据已经封存。' }] : null
           return Promise.resolve({ data, error: null }).then(resolve, reject)
         },
         update(values) { retry = values; retryFilters = filters; return this },

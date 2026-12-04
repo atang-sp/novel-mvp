@@ -109,6 +109,7 @@ test('P1: readable localized memory renders handoff/character/promise sections w
     { key: '匿名举报信来源', value: '寄信人笔迹仍未查明', evidence: { chapter: 1, quote: 'evidenceMarker-never-leak-7' } },
   )
 
+  state.lastReviewedChapter = 2
   const memory = writingMemory(state, 3, '林晚 书房 钥匙')
   const renderedZh = formatWritingMemory(memory, 'zh')
   assert.match(renderedZh, /\[叙事与主线设定\]/)

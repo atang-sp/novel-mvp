@@ -19,9 +19,9 @@ export async function POST(request: Request) {
   const parsed = schema.safeParse(await request.json().catch(() => null))
   if (!parsed.success) return new Response('请求无效。', { status: 400 })
 
-  const { data: segment } = await supabase.from('story_segments').select('id, content, story_id, stories!inner(settings,premise)').eq('id', parsed.data.segmentId).eq('story_id', parsed.data.storyId).single()
+  const { data: segment } = await supabase.from('story_segments').select('id, content, story_id, stories!inner(settings,premise,chapter_visibility_revision)').eq('id', parsed.data.segmentId).eq('story_id', parsed.data.storyId).single()
   if (!segment) return new Response('章节不存在或无权访问。', { status: 404 })
-  type StoryContext = { settings?: Record<string, unknown>; premise?: string }
+  type StoryContext = { settings?: Record<string, unknown>; premise?: string; chapter_visibility_revision?: number }
   const storiesData = segment.stories as unknown as StoryContext | StoryContext[]
   const firstStory = Array.isArray(storiesData) ? storiesData[0] : storiesData
   const settings = firstStory?.settings || {}
@@ -31,6 +31,7 @@ export async function POST(request: Request) {
   const { data: claimed, error: claimError } = await admin.rpc('claim_plot_suggestion', {
     p_segment_id: segment.id, p_user_id: user.id, p_retry_failed: parsed.data.retryFailed || false,
   }).single()
+  if (claimError?.code === '42501') return new Response('章节暂不可用。', { status: 409 })
   if (claimError || !claimed) return new Response('剧情建议任务创建失败。', { status: 500 })
   const claim = claimed as { state: 'claimed' | 'complete' | 'generating' | 'failed'; token: string | null; suggestions: string[] }
   if (claim.state === 'complete') return Response.json({ status: 'complete', suggestions: claim.suggestions })
@@ -38,6 +39,13 @@ export async function POST(request: Request) {
   if (claim.state === 'failed') return Response.json({ status: 'failed' }, { status: 503 })
   const token = claim.token
   try {
+    if (firstStory?.chapter_visibility_revision != null) {
+      const current = await supabase.from('stories').select('chapter_visibility_revision').eq('id', parsed.data.storyId).single()
+      if (current.error || current.data?.chapter_visibility_revision !== firstStory.chapter_visibility_revision) {
+        await admin.rpc('finish_plot_suggestion', { p_segment_id: segment.id, p_user_id: user.id, p_token: token, p_suggestions: [], p_success: false })
+        return new Response('章节暂不可用。', { status: 409 })
+      }
+    }
     const [minute, daily] = await Promise.all([
       admin.rpc('check_rate_limit', { p_scope: 'plot:minute', p_subject_hash: user.id, p_window_seconds: 60, p_limit: 10 }),
       admin.rpc('check_rate_limit', { p_scope: 'plot:day', p_subject_hash: user.id, p_window_seconds: 86400, p_limit: 100 }),

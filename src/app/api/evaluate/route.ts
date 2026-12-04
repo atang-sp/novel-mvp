@@ -211,17 +211,18 @@ export async function POST(request: Request) {
   const referenceCandidates = new Map<string, ReferenceCandidate>()
   if (parsed.data.storyId && parsed.data.sequence) {
     // Read the version before all dependent context reads; issuance checks it again.
-    const loadStory = () => supabase.from('stories').select('premise, settings, last_memory_sequence, review_context_version, review_preferences, review_preferences_version, long_term_outline')
+    const loadStory = () => supabase.from('stories').select('premise, settings, last_memory_sequence, last_allocated_sequence, memory_rebuild_from, chapter_visibility_revision, review_context_version, review_preferences, review_preferences_version, long_term_outline')
       .eq('id', parsed.data.storyId).eq('user_id', user.id).maybeSingle()
     let storyResult = await loadStory()
     const { splitFromChapterId } = instructionInput.instruction_state ?? {}
-    if (savePreflight && storyResult.data && !parsed.data.replacementSegmentId && parsed.data.draftId && splitFromChapterId &&
+    if (savePreflight && storyResult.data && !parsed.data.replacementSegmentId && parsed.data.draftId &&
+      (splitFromChapterId || storyResult.data.chapter_visibility_revision > 0) &&
       advancedStoryInstruction(storyResult.data.settings, storyResult.data.premise ?? '') === undefined) {
       const state = SerialStateSchema.safeParse(storyResult.data.settings?.serialState)
       if (state.success && !state.data.chapterPlans.some(plan => plan.chapter === parsed.data.sequence)) {
         reviewPreferencesVersion = storyResult.data.review_preferences_version ?? 0
-        const { prepareSplitChapterPlan } = await import('@/lib/split-chapter-planning')
-        const status = await prepareSplitChapterPlan(getSupabaseAdmin(), {
+        const { prepareDraftChapterPlan } = await import('@/lib/draft-chapter-planning')
+        const status = await prepareDraftChapterPlan(getSupabaseAdmin(), {
           ...instructionInput, content: rawText,
           storyId: parsed.data.storyId, userId: user.id, chapterId: parsed.data.draftId,
           sequence: parsed.data.sequence, splitFromChapterId, signal: request.signal,
@@ -237,15 +238,22 @@ export async function POST(request: Request) {
       resultCode = 'STORY_NOT_FOUND'
       return Response.json({ error: resultCode }, { status: 404 })
     }
+    if (!parsed.data.replacementSegmentId && story.memory_rebuild_from != null) {
+      return savePreflight ? preflightFailure('PREVIOUS_MEMORY_PENDING')
+        : Response.json({ error: 'CONTINUITY_CONTEXT_PENDING' }, { status: 409 })
+    }
     reviewedContextVersion = story.review_context_version
     reviewPreferences = story.review_preferences || ''
     reviewPreferencesVersion = story.review_preferences_version ?? 0
     const [priorResult, loreResult] = await Promise.all([
       supabase.from('story_segments').select('sequence, content').eq('story_id', parsed.data.storyId)
-        .eq('sequence', parsed.data.sequence - 1).limit(1),
+        .lt('sequence', parsed.data.sequence).order('sequence', { ascending: false }).limit(1),
       supabase.from('lore_cards')
         .select('id, name, aliases, category, content, entity_state, pinned, archived').eq('story_id', parsed.data.storyId),
     ])
+    const { data: prior, error: priorError } = priorResult
+    const previousSequence = prior?.[0]?.sequence ?? 0
+    const nextAllocated = (story.last_allocated_sequence ?? story.last_memory_sequence) + 1
     const settings = story.settings || {}
     longTermDirection = writingOutline(settings, parsed.data.replacementSegmentId ? undefined : story.long_term_outline)
     const authorInstruction = advancedStoryInstruction(story.settings || {}, story.premise || '')
@@ -289,7 +297,7 @@ export async function POST(request: Request) {
         if (error || archived?.content?.trim() !== rawText) return Response.json({ error: 'SOURCE_CHANGED' }, { status: 409 })
         instructionInput.instruction_state = instructionStateForReview(instructionStateSchema.parse(archived.instruction_state ?? {}), archived.content)
       }
-      const { data: snapshot } = await getSupabaseAdmin().from('serial_state_snapshots').select('state').eq('story_id', parsed.data.storyId).eq('chapter', parsed.data.sequence - 1).single()
+      const { data: snapshot } = await getSupabaseAdmin().from('serial_state_snapshots').select('state').eq('story_id', parsed.data.storyId).eq('chapter', previousSequence).single()
       rawState = snapshot?.state
     }
     const revisionText = manualRevisionInstruction || revisionSuggestion?.revisionInstruction
@@ -303,6 +311,7 @@ export async function POST(request: Request) {
       effective = await resolveChapterInstructions(supabase, {
         ...instructionInput, storyId: parsed.data.storyId, chapterId, sequence: parsed.data.sequence,
         premise: story.premise || '', settings, content: rawText, preferences: reviewPreferences,
+        memoryRevision: story.chapter_visibility_revision,
       })
     } catch (cause) {
       const code = cause instanceof Error ? cause.message : 'PROMPT_HISTORY_UNAVAILABLE'
@@ -310,7 +319,6 @@ export async function POST(request: Request) {
     }
     savedPremise = effective.sources.find(source => source.kind === 'premise')?.text || ''
     const stateResult = SerialStateSchema.safeParse(rawState)
-    const { data: prior, error: priorError } = priorResult
     priorChapterExcerpt = chapterEnding(prior?.[0]?.content)
     if (stateResult.success && !advanced) {
       const base = stateResult.data.chapterPlans.find(plan => plan.chapter === parsed.data.sequence)
@@ -320,10 +328,8 @@ export async function POST(request: Request) {
     savedChapterInstruction = effective.sources.find(source => source.kind === 'chapter')?.text || ''
     if (savePreflight) {
       if (priorError) return preflightFailure('CONTINUITY_CONTEXT_PENDING')
-      const previousSequence = parsed.data.sequence - 1
-      if (!stateResult.success || story.last_memory_sequence !== previousSequence ||
+      if (parsed.data.sequence !== nextAllocated || !stateResult.success || story.last_memory_sequence !== previousSequence ||
         stateResult.data.lastReviewedChapter !== previousSequence ||
-        (prior?.[0]?.sequence ?? 0) !== previousSequence ||
         (previousSequence > 0 && !prior?.[0]?.content?.trim())) return preflightFailure('PREVIOUS_MEMORY_PENDING')
       if (!advanced && !scopedReviewPlan) return preflightFailure('CHAPTER_PLAN_MISSING')
     }
@@ -335,7 +341,7 @@ export async function POST(request: Request) {
         ...(stateResult.success ? serialMemoryCards(stateResult.data).map(card => ({ ...card, pinned: false })) : [])]
       : (loreCards || []).filter(card => card.name !== '全书连续性档案')
     if (!priorError && stateResult.success) {
-      reviewedMemorySequence = parsed.data.replacementSegmentId ? parsed.data.sequence - 1 : story.last_memory_sequence
+      reviewedMemorySequence = parsed.data.replacementSegmentId ? previousSequence : story.last_memory_sequence
       serialState = stateResult.data
       // Legacy directives were inferred from keywords, not explicit user requirements.
       serialState.themeDirectives = []
@@ -364,11 +370,10 @@ export async function POST(request: Request) {
           continuityIssues.push(issue)
         }
       } catch { return savePreflight ? preflightFailure('CONTINUITY_CONTEXT_PENDING') : Response.json({ error: 'CONTINUITY_CONTEXT_PENDING' }, { status: 503 }) }
-      const previousSequence = parsed.data.sequence - 1
       const hasHandoff = previousSequence === 0 || Boolean(priorChapterExcerpt) && (!advanced || prior?.[0]?.sequence === previousSequence)
       const reviewedThroughPrevious = serialState.lastReviewedChapter === previousSequence
       contextComplete = hasHandoff && reviewedThroughPrevious && (advanced || !!chapterPlan || reviewingSavedText) &&
-        (!!parsed.data.replacementSegmentId || story.last_memory_sequence === previousSequence)
+        (!!parsed.data.replacementSegmentId || (story.last_memory_sequence === previousSequence && parsed.data.sequence === nextAllocated))
     }
     if (loreError) return savePreflight ? preflightFailure('CONTINUITY_CONTEXT_PENDING')
       : Response.json({ error: 'LORE_CONTEXT_PENDING' }, { status: 503 })

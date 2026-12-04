@@ -20,7 +20,7 @@ test('public reader hides pending or corrupt serial state before loading chapter
 test('share page verifies public visibility before querying chapter content', () => {
   const source = fs.readFileSync('src/app/[locale]/share/[id]/page.tsx', 'utf8')
   const publicStoryLookup = source.indexOf("from('stories').select('id, title, public_summary")
-  const chapterLookup = source.indexOf("from('story_segments').select('id, sequence, title, content')")
+  const chapterLookup = source.indexOf("from('shared_story_segments').select('id, sequence, title, content')")
   assert.ok(publicStoryLookup >= 0 && chapterLookup > publicStoryLookup)
   assert.ok(source.slice(publicStoryLookup, chapterLookup).includes("eq('is_public', true)"))
 })

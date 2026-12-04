@@ -20,6 +20,7 @@ type Snapshot = {
   history_incomplete: boolean
   scope_start: number | null
   writing_context?: unknown
+  memory_revision?: number
 }
 
 const legacySupplement = /\n\n\[续写补充指令\] /
@@ -32,6 +33,7 @@ export async function resolveChapterInstructions(client: ReturnType<typeof getSu
   settings: Record<string, unknown>
   content: string
   preferences?: string
+  memoryRevision?: number
 }) {
   const sources: InstructionSource[] = storyInstructionSources(input.premise, input.settings, input.sequence)
   const ids = input.prompt_request_ids ?? []
@@ -41,7 +43,7 @@ export async function resolveChapterInstructions(client: ReturnType<typeof getSu
     const byId = new Map<string, Snapshot>()
     for (let index = 0; index < ids.length; index += 50) {
       const { data, error } = await client.from('generation_prompt_snapshots')
-        .select('request_id, mode, author_instruction, chapter_instruction, supplemental_instruction, is_default, history_incomplete, scope_start, writing_context')
+        .select('request_id, mode, author_instruction, chapter_instruction, supplemental_instruction, is_default, history_incomplete, scope_start, writing_context, memory_revision')
         .eq('story_id', input.storyId).eq('draft_id', input.chapterId).eq('sequence', input.sequence).in('request_id', ids.slice(index, index + 50))
       if (error || !data) throw new Error('PROMPT_HISTORY_UNAVAILABLE')
       for (const snapshot of data as Snapshot[]) byId.set(snapshot.request_id, snapshot)
@@ -95,6 +97,7 @@ export async function resolveChapterInstructions(client: ReturnType<typeof getSu
     add(chapterDirection(revision.id, 'revision', revision.text, revision.range === 'chapter' ? 'chapter' : scoped(revision.range)))
   }
   const writingContexts = prompts.flatMap(snapshot => {
+    if ((snapshot.memory_revision ?? 0) !== (input.memoryRevision ?? 0)) return []
     const parsed = generationWritingContextSchema.safeParse(snapshot.writing_context)
     return parsed.success ? [{ requestId: snapshot.request_id, ...parsed.data }] : []
   })

@@ -26,25 +26,26 @@ export async function GET(request: Request) {
   const parsed = statusSchema.safeParse({ storyId: url.searchParams.get('storyId'), sequence: Number(url.searchParams.get('sequence')) })
   if (!parsed.success) return Response.json({ error: 'INVALID_REQUEST' }, { status: 400, headers: noStore })
   const { storyId, sequence } = parsed.data
-  const { data: story, error: storyError } = await supabase.from('stories').select('last_memory_sequence').eq('id', storyId).eq('user_id', user.id).maybeSingle()
+  const { data: story, error: storyError } = await supabase.from('stories').select('last_memory_sequence, memory_rebuild_from').eq('id', storyId).eq('user_id', user.id).maybeSingle()
   if (storyError) return Response.json({ error: 'MEMORY_STATUS_UNAVAILABLE' }, { status: 503, headers: noStore })
   if (!story) return Response.json({ error: 'STORY_NOT_FOUND' }, { status: 404, headers: noStore })
   const { data: segment, error: segmentError } = await supabase.from('story_segments').select('id').eq('story_id', storyId).eq('sequence', sequence).maybeSingle()
   if (segmentError) return Response.json({ error: 'MEMORY_STATUS_UNAVAILABLE' }, { status: 503, headers: noStore })
   if (!segment) return Response.json({ error: 'CHAPTER_NOT_SAVED' }, { status: 404, headers: noStore })
   if (story.last_memory_sequence >= sequence) return Response.json({ status: 'complete' }, { headers: noStore })
+  const rebuild = story.memory_rebuild_from == null ? {} : { rebuilding: true }
   const cursor = story.last_memory_sequence
   const { data: jobs, error: jobError } = await supabase.from('memory_jobs')
     .select('sequence, status, attempts, locked_at, next_attempt_at, updated_at').eq('story_id', storyId)
-    .in('sequence', [cursor, cursor + 1])
+    .gte('sequence', cursor).order('sequence').limit(2)
   if (jobError) return Response.json({ error: 'MEMORY_STATUS_UNAVAILABLE' }, { status: 503, headers: noStore })
-  const job = jobs.find(item => item.sequence === cursor + 1)
+  const job = jobs.find(item => item.sequence > cursor)
   if (job?.status === 'failed') {
-    return Response.json({ status: 'failed', failedSequence: job.sequence }, { headers: noStore })
+    return Response.json({ status: 'failed', failedSequence: job.sequence, ...rebuild }, { headers: noStore })
   }
   if (!job || job.status === 'succeeded') {
     // A commit may have advanced the cursor since the story was read.
-    return Response.json({ status: 'pending' }, { headers: noStore })
+    return Response.json({ status: 'pending', ...rebuild }, { headers: noStore })
   }
 
   // Rebuild jobs share an enqueue timestamp. The next one only becomes
@@ -56,7 +57,7 @@ export async function GET(request: Request) {
     ? now - Date.parse(job.locked_at) > STALE_CLAIM_MS
     : now - eligibleAt > OVERDUE_JOB_MS
   const jobStatus = job.status === 'retry' && job.attempts === 0 ? 'queued' : job.status
-  const progress = { pendingSequence: job.sequence, jobStatus }
+  const progress = { ...rebuild, pendingSequence: job.sequence, jobStatus }
   return Response.json(stuck
     ? { status: 'stuck', stuckSequence: job.sequence, ...progress }
     : { status: 'pending', ...progress }, { headers: noStore })

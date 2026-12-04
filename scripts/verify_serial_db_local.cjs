@@ -42,8 +42,10 @@ async function beforeReviewMigration(pg, apply) {
     const memorySchedule = (await pg.query("select jobname,schedule,command from cron.job where jobname like 'memory-worker-%'")).rows
     assert.deepEqual(memorySchedule, [{ jobname: 'memory-worker-every-minute', schedule: '* * * * *', command: 'select public.invoke_memory_worker();' }])
     // Reapplying the scheduling migration must not create duplicate invocations.
+    await pg.exec('begin')
     await pg.exec(fs.readFileSync(path.join(root, 'supabase/migrations/20261115000000_reduce_memory_retry_latency.sql'), 'utf8'))
     assert.equal(Number((await pg.query("select count(*) as total from cron.job where jobname like 'memory-worker-%'")).rows[0].total), 1)
+    await pg.exec('rollback')
     assert.equal((await pg.query("select has_function_privilege('authenticated','public.claim_memory_job()','EXECUTE') as allowed")).rows[0].allowed, false)
     console.log('RUNTIME memory retries run every minute without duplicate schedules or public claim privileges')
     await pg.query("insert into public.rate_limits(scope,subject_hash,window_start) values ('test','old',now()-interval '3 days'),('test','current',now())")
@@ -112,6 +114,9 @@ async function beforeReviewMigration(pg, apply) {
     const advancedSettings = JSON.stringify({ creationMode: 'advanced', serialState: advancedState })
     await pg.query('insert into public.stories(id,user_id,title,premise,settings,last_memory_sequence) values($1,$2,$3,$4,$5::jsonb,4)',
       [advancedStory, user, '自由创作', '静止的晨景', advancedSettings])
+    await pg.query(`insert into public.story_segments(story_id,sequence,content,model)
+      select $1, chapter, '此前已完成的正文 ' || chapter, 'fixture' from generate_series(1,4) chapter`, [advancedStory])
+    await pg.query("update public.memory_jobs set status='succeeded' where story_id=$1", [advancedStory])
     await pg.query(`select set_config('request.jwt.claims', '{"role":"authenticated"}', false)`)
     const advancedChapter = crypto.randomUUID()
     const insertAdvancedChapter = (id = advancedChapter, prompt = 'Keep the scene quiet', status = 'passed') =>
@@ -153,6 +158,11 @@ async function beforeReviewMigration(pg, apply) {
     const nextState = { splitFromChapterId: splitChapter }
     await pg.query('insert into public.stories(id,user_id,title,premise,settings,last_memory_sequence) values($1,$2,$3,$4,$5::jsonb,4)',
       [splitStory, user, '分章测试', '灯塔与港口', advancedSettings])
+    await pg.query(`select set_config('request.jwt.claims', '{"role":"service_role"}', false)`)
+    await pg.query(`insert into public.story_segments(story_id,sequence,content,model)
+      select $1, chapter, '分章前已完成的正文 ' || chapter, 'fixture' from generate_series(1,4) chapter`, [splitStory])
+    await pg.query("update public.memory_jobs set status='succeeded' where story_id=$1", [splitStory])
+    await pg.query(`select set_config('request.jwt.claims', '{"role":"authenticated"}', false)`)
     await pg.query("select * from public.save_story_draft($1,$2,5,'',$3,'fixture',0,'{}','{}')", [splitStory, splitChapter, content1 + '\n\n' + nextContent])
     const split = (id, revision) => pg.query(
       "select * from public.commit_story_chapter_split($1,$2,5,$3,'','{}','{}','passed','fixture',$4,$5,$6,$7,'fixture')",
@@ -161,13 +171,13 @@ async function beforeReviewMigration(pg, apply) {
     await issueReview(splitStory, 5, content1, splitChapter, blankInput, 'passed')
     await assert.rejects(split(nextDraft, 0), /cloud draft changed/)
     await assert.rejects(split(advancedChapter, 1), /duplicate key/)
-    assert.equal((await pg.query('select id from public.story_segments where story_id=$1', [splitStory])).rows.length, 0)
+    assert.equal((await pg.query('select id from public.story_segments where story_id=$1 and sequence=5', [splitStory])).rows.length, 0)
     assert.equal((await pg.query('select id from public.story_drafts where story_id=$1', [splitStory])).rows[0].id, splitChapter)
     const splitResult = await split(nextDraft, 1)
     assert.equal(splitResult.rows[0].content, content1)
     assert.deepEqual((await pg.query('select id, sequence, content, instruction_state from public.story_drafts where story_id=$1', [splitStory])).rows[0],
       { id: nextDraft, sequence: 6, content: nextContent, instruction_state: nextState })
-    assert.equal((await pg.query('select sequence from public.memory_jobs where story_id=$1', [splitStory])).rows[0].sequence, 5)
+    assert.equal((await pg.query('select sequence from public.memory_jobs where story_id=$1 and sequence=5', [splitStory])).rows[0].sequence, 5)
     await assert.rejects(split(nextDraft, 1), /cloud draft changed/)
     console.log('RUNTIME split verifies the original revision and rolls back both writes on failure')
     await pg.query(`select set_config('request.jwt.claims', '{"role":"service_role"}', false)`)

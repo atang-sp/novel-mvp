@@ -6,7 +6,7 @@ const root = path.resolve(__dirname, '..');
 module.exports = function loadTS(relative, mocks = {}) {
   const filename = path.resolve(root, relative);
   const source = ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true },
   }).outputText;
   const requireFromFile = createRequire(filename);
   const module = { exports: {} };

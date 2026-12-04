@@ -18,13 +18,13 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
   const admin = getSupabaseAdmin()
   const { data: story } = await admin.from('stories').select('settings, last_memory_sequence').eq('id', id).eq('is_public', true).maybeSingle()
   if (!story) return Response.json({ error: 'NOT_FOUND' }, { status: 404 })
-  const { data: latest, error: latestError } = await admin.from('story_segments').select('sequence').eq('story_id', id).order('sequence', { ascending: false }).limit(1).maybeSingle()
+  const { data: latest, error: latestError } = await admin.from('shared_story_segments').select('sequence').eq('story_id', id).order('sequence', { ascending: false }).limit(1).maybeSingle()
   if (latestError) return Response.json({ error: 'CHAPTERS_UNAVAILABLE' }, { status: 503 })
   const settings = story.settings as Record<string, unknown> | null
   if (!isReviewedShareReady(settings?.serialState, story.last_memory_sequence, latest?.sequence || 0, isAdvancedStory(settings))) {
     return Response.json({ error: 'SHARE_UNAVAILABLE' }, { status: 404 })
   }
-  let query = admin.from('story_segments').select(directory ? 'id, sequence, title' : 'id, sequence, title, content').eq('story_id', id)
+  let query = admin.from('shared_story_segments').select(directory ? 'id, sequence, title' : 'id, sequence, title, content').eq('story_id', id)
   query = before === undefined ? query.gt('sequence', after) : query.lt('sequence', before)
   const { data, error } = await query.order('sequence', { ascending: before === undefined }).limit(limit)
   if (error) return Response.json({ error: 'CHAPTERS_UNAVAILABLE' }, { status: 503 })

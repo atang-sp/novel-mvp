@@ -51,6 +51,7 @@ const authorOutlineMigration = '20261202000000_author_outline_and_optional_defau
 const writingContextMigration = '20261203000000_generation_writing_context.sql'
 const finalMigrations = [reviewMigration, splitMigration, refreshPlanMigration, authorOutlineMigration]
 const diagnosticsMigration = '20261203010000_generation_diagnostics.sql'
+const withdrawalMigration = '20261204000000_withdraw_story_chapters.sql'
 const root = path.resolve(__dirname, '..')
 
 async function createLocalSerialDb(applicationRoot = root, { beforeReviewMigration } = {}) {
@@ -82,6 +83,7 @@ async function createLocalSerialDb(applicationRoot = root, { beforeReviewMigrati
       await apply(writingContextMigration)
     }
     if (fs.existsSync(path.join(applicationRoot, 'supabase/migrations', diagnosticsMigration))) await apply(diagnosticsMigration)
+    if (fs.existsSync(path.join(applicationRoot, 'supabase/migrations', withdrawalMigration))) await apply(withdrawalMigration)
     return pg
   } catch (error) {
     await pg.close()
@@ -89,4 +91,4 @@ async function createLocalSerialDb(applicationRoot = root, { beforeReviewMigrati
   }
 }
 
-module.exports = { createLocalSerialDb, migrationCount: migrations.length + finalMigrations.length + 2, reviewMigration }
+module.exports = { createLocalSerialDb, migrationCount: migrations.length + finalMigrations.length + 3, reviewMigration }

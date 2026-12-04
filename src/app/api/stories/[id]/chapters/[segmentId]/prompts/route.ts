@@ -12,11 +12,17 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
     const { data: chapter, error } = await client.from('story_segments')
       .select('sequence, prompt_used, prompt_request_ids').eq('story_id', id).eq('id', segmentId).maybeSingle()
     if (error) return promptHistoryUnavailable(error.code, requestId)
-    if (!chapter) return promptHistoryNotFound()
+    let source = chapter
+    if (!source) {
+      const { data: archived, error: archivedError } = await client.rpc('list_withdrawn_chapters', { p_story_id: id, p_segment_id: segmentId })
+      if (archivedError) return promptHistoryUnavailable(archivedError.code, requestId)
+      source = archived?.[0]
+    }
+    if (!source) return promptHistoryNotFound()
 
     return readGenerationPrompts(client, {
-      storyId: id, draftId: segmentId, sequence: chapter.sequence,
-      requestIds: chapter.prompt_request_ids, legacyPrompt: chapter.prompt_used,
+      storyId: id, draftId: segmentId, sequence: source.sequence,
+      requestIds: source.prompt_request_ids, legacyPrompt: source.prompt_used,
     }, requestId)
   })
 }

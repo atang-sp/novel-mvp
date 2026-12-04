@@ -132,22 +132,28 @@ export async function saveSegment(storyId: string, content: string, promptUsed: 
   }
   const alreadyCommitted = await recoverCommit()
   if (alreadyCommitted) return alreadyCommitted
-  if (confirmation && reviewedState.splitFromChapterId) {
-    const { prepareSplitChapterPlan } = await import('@/lib/split-chapter-planning')
-    const status = await prepareSplitChapterPlan(getSupabaseAdmin(), {
+  const loadStory = () => supabase.from('stories').select('settings, last_memory_sequence, last_allocated_sequence, memory_rebuild_from, chapter_visibility_revision, review_context_version, premise')
+    .eq('id', storyId).eq('user_id', user.id).single()
+  const loaded = await loadStory()
+  let story = loaded.data
+  if (loaded.error) console.error('[chapter.save.story]', loaded.error.code, loaded.error.message)
+  if (!story) throw new Error(loaded.error?.code === 'PGRST116' ? 'STORY_NOT_FOUND' : 'SAVE_SERVICE_UNAVAILABLE')
+  if (confirmation && (reviewedState.splitFromChapterId || (story.chapter_visibility_revision > 0 &&
+    !isAdvancedStory(story.settings) && !SerialStateSchema.safeParse(story.settings?.serialState).data?.chapterPlans.some(plan => plan.chapter === sequence)))) {
+    const { prepareDraftChapterPlan } = await import('@/lib/draft-chapter-planning')
+    const status = await prepareDraftChapterPlan(getSupabaseAdmin(), {
       storyId, userId: user.id, chapterId: segmentId, sequence, splitFromChapterId: reviewedState.splitFromChapterId,
       content: normalizedContent, prompt: promptUsed, prompt_request_ids: promptRequestIds, instruction_state: reviewedState,
     }).catch(() => 'unavailable' as const)
     if (status !== 'ready') throw new Error(status === 'pending' ? 'CONTINUITY_CONTEXT_PENDING' : 'SAVE_SERVICE_UNAVAILABLE')
+    story = (await loadStory()).data
+    if (!story) throw new Error('SAVE_SERVICE_UNAVAILABLE')
   }
-
-  const { data: story, error: storyError } = await supabase.from('stories').select('settings, last_memory_sequence, review_context_version, premise').eq('id', storyId).eq('user_id', user.id).single()
-  if (storyError) console.error('[chapter.save.story]', storyError.code, storyError.message)
-  if (!story) throw new Error(storyError?.code === 'PGRST116' ? 'STORY_NOT_FOUND' : 'SAVE_SERVICE_UNAVAILABLE')
   const state = SerialStateSchema.safeParse((story.settings as Record<string, unknown>)?.serialState)
-  if (!state.success || story.last_memory_sequence !== sequence - 1) throw new Error('CONTINUITY_CONTEXT_PENDING')
-  const { data: earlier, error: earlierError } = await supabase.from('story_segments').select('content').eq('story_id', storyId).lt('sequence', sequence).order('sequence', { ascending: false }).limit(1)
-  if (earlierError) throw new Error('CONTINUITY_CONTEXT_PENDING')
+  if (!state.success || story.memory_rebuild_from != null ||
+    (story.last_allocated_sequence ?? story.last_memory_sequence) !== sequence - 1) throw new Error('CONTINUITY_CONTEXT_PENDING')
+  const { data: earlier, error: earlierError } = await supabase.from('story_segments').select('sequence, content').eq('story_id', storyId).lt('sequence', sequence).order('sequence', { ascending: false }).limit(1)
+  if (earlierError || (earlier?.[0]?.sequence ?? 0) !== story.last_memory_sequence) throw new Error('CONTINUITY_CONTEXT_PENDING')
   const issues = inspectChapter(normalizedContent, state.data, sequence, (earlier || []).map(item => item.content), isAdvancedStory(story.settings))
   if (issues.some(issue => issue.blocking)) throw new Error(`CONTINUITY_BLOCKED:${issues.map(issue => issue.code).join(',')}`)
   let admin: ReturnType<typeof getSupabaseAdmin>
@@ -274,7 +280,7 @@ export async function wakeStuckMemoryJob(storyId: string, sequence: number) {
   if (!story) throw new Error('小说不存在或无权访问。')
   if (story.last_memory_sequence >= sequence) return { status: 'complete' as const }
   const { data: job, error: jobError } = await supabase.from('memory_jobs').select('sequence, status')
-    .eq('story_id', storyId).eq('sequence', story.last_memory_sequence + 1).maybeSingle()
+    .eq('story_id', storyId).gt('sequence', story.last_memory_sequence).order('sequence').limit(1).maybeSingle()
   if (jobError) throw new Error('暂时无法读取记忆任务。')
   if (job?.status === 'failed') return { status: 'failed' as const, failedSequence: job.sequence }
 

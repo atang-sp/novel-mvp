@@ -79,7 +79,7 @@ export async function POST(request: Request) {
   const parsed = schema.safeParse(raw)
   const { storyId } = identity.data
   const { data: story, error: storyError } = await supabase.from('stories')
-    .select('id, premise, settings, last_memory_sequence, review_preferences, long_term_outline').eq('id', storyId).eq('user_id', user.id).single()
+    .select('id, premise, settings, last_memory_sequence, last_allocated_sequence, review_preferences, long_term_outline, chapter_visibility_revision, memory_rebuild_from').eq('id', storyId).eq('user_id', user.id).single()
   if (storyError && storyError.code !== 'PGRST116') return unassociatedGenerationRejection(requestId, 'CONTINUITY_CONTEXT_UNAVAILABLE', 503)
   if (!story) return unassociatedGenerationRejection(requestId, 'STORY_NOT_FOUND', 404)
   const diagnostics = generationDiagnostics({ ...identity.data, userId: user.id }, parsed.success ? `stage:${parsed.data.stage}` : 'stage', startedAt)
@@ -92,7 +92,8 @@ export async function POST(request: Request) {
   const { data: existing, error: segmentError } = await supabase.from('story_segments')
     .select('id').eq('story_id', input.storyId).eq('sequence', 1).maybeSingle()
   if (segmentError) return reject('CONTINUITY_CONTEXT_UNAVAILABLE', 503)
-  if (existing) return reject('CHAPTER_ALREADY_SAVED', 409)
+  if (story.memory_rebuild_from != null) return reject('CONTINUITY_CONTEXT_PENDING', 409)
+  if (existing || story.last_allocated_sequence > 0) return reject('CHAPTER_ALREADY_SAVED', 409)
   const { data: loreCards, error: loreError } = await supabase.from('lore_cards')
     .select('id, name, aliases, category, content, entity_state, pinned, archived').eq('story_id', input.storyId)
   if (loreError) return reject('CONTINUITY_CONTEXT_UNAVAILABLE', 503)
@@ -134,6 +135,14 @@ export async function POST(request: Request) {
   if (claim !== 'claimed') return reject('REQUEST_ALREADY_RUNNING', 409, { status: claim })
   const refundPlan = (reason: string) => diagnostics.settle(admin, false, reason)
 
+  if (story.chapter_visibility_revision != null) {
+    const current = await supabase.from('stories').select('chapter_visibility_revision').eq('id', storyId).single()
+    if (current.error || current.data?.chapter_visibility_revision !== story.chapter_visibility_revision) {
+      await refundPlan('chapter_visibility_changed')
+      return reject('CONTINUITY_CONTEXT_PENDING', 409)
+    }
+  }
+
   const existingPlan = serialState.data.chapterPlans.find(plan => plan.chapter === 1)
   let resumedReferences: string[] | undefined
   let inheritedPlan: ReturnType<typeof planAtBreakpoint>
@@ -143,7 +152,7 @@ export async function POST(request: Request) {
       storyId: input.storyId, chapterId: input.draftId, sequence: 1, settings, premise: story.premise || '',
       prompt: input.instruction || '', content: input.context + input.partial,
       prompt_request_ids: input.promptRequestIds, instruction_state: effectiveInstructionState,
-      preferences: reviewPreferences,
+      preferences: reviewPreferences, memoryRevision: story.chapter_visibility_revision,
     })
     sources = resolved.sources
     if (!input.supplementalInstruction) resumedReferences = resolved.writingContexts.find(context =>

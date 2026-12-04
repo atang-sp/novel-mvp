@@ -25,6 +25,7 @@ export default function PublicReaderClient({
   segments,
   chapterCount,
   latestSequence,
+  initialChapterId,
 }: {
   storyId: string
   title: string
@@ -32,14 +33,15 @@ export default function PublicReaderClient({
   segments: Segment[]
   chapterCount?: number
   latestSequence?: number
+  initialChapterId?: string
 }) {
   const locale = useLocale()
   const t = useTranslations('PublicReader')
   const [directory, setDirectory] = useState(segments)
-  const [selectedId, setSelectedId] = useState<string | null>(segments[0]?.id || null)
+  const [selectedId, setSelectedId] = useState<string | null>(initialChapterId ?? segments[0]?.id ?? null)
   const [jumpSequence, setJumpSequence] = useState('')
   const [directoryBusy, setDirectoryBusy] = useState(false)
-  const [loaded, setLoaded] = useState<Record<string, string>>(() => Object.fromEntries(segments.filter(item => item.content).map(item => [item.id, item.content])))
+  const [loaded, setLoaded] = useState(() => segments.find(item => item.content) ?? null)
   const [chapterLoadError, setChapterLoadError] = useState(false)
   const [isExportOpen, setIsExportOpen] = useState(false)
   const [copiedLink, setCopiedLink] = useState(false)
@@ -49,18 +51,30 @@ export default function PublicReaderClient({
   const lastSequence = latestSequence ?? directory.at(-1)?.sequence ?? 0
   const selectedIndex = directory.findIndex(s => s.id === selectedId)
   const selected = selectedIndex >= 0 ? directory[selectedIndex] : directory[0]
-  const currentSegment = selected ? { ...selected, content: loaded[selected.id] || '' } : undefined
+  const currentSegment = selected ? { ...selected, content: loaded?.id === selected.id ? loaded.content : '' } : undefined
   useEffect(() => {
-    if (!selected || loaded[selected.id]) return
+    if (!selected || loaded?.id === selected.id) return
     let active = true
     setChapterLoadError(false)
     fetchChapterBatch(`/api/share/${storyId}/chapters`, selected.sequence - 1, 1)
       .then(chapters => {
         if (!active || chapters[0]?.id !== selected.id) throw new Error('CHAPTERS_UNAVAILABLE')
-        setLoaded(previous => ({ ...previous, [selected.id]: chapters[0].content }))
+        setLoaded({ ...selected, content: chapters[0].content })
       }).catch(() => { if (active) setChapterLoadError(true) })
     return () => { active = false }
   }, [selected, loaded, storyId])
+
+  useEffect(() => {
+    const controller = new AbortController()
+    const verifyShare = async () => {
+      try {
+        const response = await fetch(`/api/share/${storyId}/chapters?directory=1&limit=1`, { cache: 'no-store', signal: controller.signal })
+        if (response.status === 404) window.location.reload()
+      } catch { /* Retain the last loaded page if disconnected. */ }
+    }
+    window.addEventListener('focus', verifyShare)
+    return () => { controller.abort(); window.removeEventListener('focus', verifyShare) }
+  }, [storyId])
 
   const loadDirectory = async (direction: 'older' | 'newer') => {
     if (directoryBusy || !directory.length) return

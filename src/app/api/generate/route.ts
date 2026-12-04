@@ -20,7 +20,7 @@ import { checkChapterPlanLimit, ensureChapterPlan } from '@/lib/chapter-planning
 import { formatHandoffSearchText, formatWritingMemory, resolveEstablishedPov, writingMemory, writingOutline } from '@/lib/memory-context'
 import { factSelectionSchema } from '@/lib/generation-writing-context'
 import { formatWritingReferences, withoutReferencedFacts, writingContextForSnapshot, writingReferenceCatalog, writingReferencesForRequest } from '@/lib/writing-references'
-import { chapterContextWindow } from '@/lib/chapter-handoff'
+import { chapterContextWindow, chapterEnding, chapterHandoffPrompt } from '@/lib/chapter-handoff'
 import { generationPromptReference, promptRequestIdsSchema, promptSnapshotUnavailable } from '@/lib/generation-prompt'
 import { finalizeGenerationPromptScope, recordGenerationPrompt } from '@/lib/record-generation-prompt'
 import { sameChapterContinuationTask } from '@/lib/chapter-boundary'
@@ -96,11 +96,7 @@ export async function POST(request: Request) {
   if (!identity.success) return unassociatedGenerationRejection(requestId, 'INVALID_REQUEST', 400)
   const parsed = requestSchema.safeParse(raw)
   const { storyId } = identity.data
-  const [{ data: story, error: storyError }, { data: latestSegment, error: segmentsError }, { data: loreCards, error: loreError }] = await Promise.all([
-    supabase.from('stories').select('id, premise, long_term_outline, settings, last_memory_sequence, review_preferences').eq('id', storyId).eq('user_id', user.id).single(),
-    supabase.from('story_segments').select('sequence').eq('story_id', storyId).order('sequence', { ascending: false }).limit(1),
-    supabase.from('lore_cards').select('id, name, aliases, category, content, entity_state, pinned, archived').eq('story_id', storyId),
-  ])
+  const { data: story, error: storyError } = await supabase.from('stories').select('id, premise, long_term_outline, settings, last_memory_sequence, last_allocated_sequence, review_preferences, chapter_visibility_revision, memory_rebuild_from').eq('id', storyId).eq('user_id', user.id).single()
   if (storyError && storyError.code !== 'PGRST116') return unassociatedGenerationRejection(requestId, 'CONTINUITY_CONTEXT_UNAVAILABLE', 503)
   if (!story) return unassociatedGenerationRejection(requestId, 'STORY_NOT_FOUND', 404)
   const diagnostics = generationDiagnostics({ ...identity.data, userId: user.id }, parsed.success && parsed.data.variant ? 'candidate' : parsed.success && (parsed.data.continuation?.trim() || parsed.data.previousRequestId) ? 'continuation' : 'chapter', startedAt)
@@ -109,10 +105,26 @@ export async function POST(request: Request) {
   const input = parsed.data
   const existingLength = input.continuation?.length ?? 0
   if (existingLength >= MAX_CHAPTER_LENGTH) return reject(chapterLengthLimit, 409)
+  const tailGap = story.chapter_visibility_revision > 0 && story.last_allocated_sequence > story.last_memory_sequence
+  const segments = supabase.from('story_segments')
+  const latestChapter = tailGap ? segments.select('sequence, content') : segments.select('sequence')
+  const [{ data: latestSegment, error: segmentsError }, { data: loreCards, error: loreError }] = await Promise.all([
+    latestChapter.eq('story_id', storyId).order('sequence', { ascending: false }).limit(1),
+    supabase.from('lore_cards').select('id, name, aliases, category, content, entity_state, pinned, archived').eq('story_id', storyId),
+  ])
   if (segmentsError || loreError) return reject('CONTINUITY_CONTEXT_UNAVAILABLE', 503)
   if ([...(story.premise || '')].length > 40000) return reject('PREMISE_TOO_LONG', 409)
 
+  const priorEnding = tailGap && latestSegment?.[0] && 'content' in latestSegment[0]
+    ? chapterEnding(latestSegment[0].content) : ''
   const settings = (story.settings || {}) as Record<string, unknown>
+  const initialState = SerialStateSchema.safeParse(settings.serialState)
+  const latestRetained = latestSegment?.[0]?.sequence || 0
+  if (!initialState.success || story.memory_rebuild_from != null || story.last_memory_sequence !== latestRetained ||
+    input.sequence !== (story.last_allocated_sequence ?? latestRetained) + 1) {
+    return reject('CONTINUITY_CONTEXT_PENDING', 409)
+  }
+
   if (!input.instruction && (!input.isDefaultInstruction || !isAdvancedStory(settings))) {
     return reject('INVALID_REQUEST', 400)
   }
@@ -144,12 +156,6 @@ export async function POST(request: Request) {
     return reject('SERVER_BUSY', 503, { retryable: true })
   }
 
-  const initialState = SerialStateSchema.safeParse(settings.serialState)
-  if (!initialState.success || story.last_memory_sequence !== input.sequence - 1 ||
-    (latestSegment?.[0]?.sequence || 0) !== input.sequence - 1) {
-    return reject('CONTINUITY_CONTEXT_PENDING', 409)
-  }
-
   const reservation = input.reservationId
     ? await supabase.rpc('consume_reserved_generation', { p_request_id: input.requestId, p_batch_id: input.reservationId, p_story_id: input.storyId, p_kind: input.variant! })
     : await supabase.rpc('reserve_generation', { p_request_id: input.requestId, p_story_id: input.storyId, p_kind: 'chapter' })
@@ -161,6 +167,16 @@ export async function POST(request: Request) {
   if (runningError || !runningState || runningState === 'missing') return reject('GENERATION_STATUS_UNAVAILABLE', 503)
   if (runningState !== 'claimed') return reject('REQUEST_ALREADY_RUNNING', 409, { status: runningState })
   const refundPlan = (reason: string) => diagnostics.settle(admin, false, reason)
+
+  // A withdrawal can finish while the request is waiting to reserve credits.
+  // Compare the revision again once the reservation excludes visibility changes.
+  if (story.chapter_visibility_revision != null) {
+    const current = await supabase.from('stories').select('chapter_visibility_revision').eq('id', storyId).single()
+    if (current.error || current.data?.chapter_visibility_revision !== story.chapter_visibility_revision) {
+      await refundPlan('chapter_visibility_changed')
+      return reject('CONTINUITY_CONTEXT_PENDING', 409)
+    }
+  }
 
   const { promptRequestIds } = input
   const existingPlan = initialState.data.chapterPlans.find(plan => plan.chapter === input.sequence)
@@ -177,7 +193,7 @@ export async function POST(request: Request) {
       storyId: input.storyId, chapterId: input.draftId, sequence: input.sequence, settings, premise: story.premise || '',
       prompt: input.legacyInstruction ?? (input.isDefaultInstruction || latestDirection ? '' : input.instruction), content: input.continuation || '',
       prompt_request_ids: promptRequestIds, instruction_state: instructionState,
-      preferences: reviewPreferences,
+      preferences: reviewPreferences, memoryRevision: story.chapter_visibility_revision,
     })
     inheritedPlan = planAtBreakpoint(writingContexts, instructionState, existingLength, existingPlan)
     if (!latestDirection) resumedReferences = writingContexts.find(context =>
@@ -237,7 +253,7 @@ export async function POST(request: Request) {
           refresh: refreshPlan, scopedRefresh, continuationPlan: inheritedPlan?.plan, referencePrompt, references,
           inheritedPlanChanges: inheritedPlan?.planChanges, directionSources: planSources,
           reviewPreferences,
-          premise: background, outline: story.long_term_outline, settings,
+          premise: background, outline: story.long_term_outline, settings, priorEnding,
           lengthRange, loreCards: loreCards || [], signal,
         })
   } catch { ensuredPlan = { ok: false, error: 'CHAPTER_PLAN_UNAVAILABLE' } }
@@ -300,6 +316,7 @@ export async function POST(request: Request) {
   const priorText = [
     referencePrompt,
     formattedMemory,
+    priorEnding && chapterHandoffPrompt(priorEnding),
     !hasProse && memory.handoff ? localizedHandoffReminder(locale).trim() : '',
   ].filter(Boolean).join('\n\n')
   const existingProseText = hasProse ? chapterContextWindow(input.continuation, { locale, focusText }) : ''

@@ -122,8 +122,9 @@ async function refine(
     let outline = ''
     let ignoreOldPlan = false
     if (input.storyId && input.sequence) {
-      const { data: story, error } = await supabase.from('stories').select('premise, settings, review_preferences, long_term_outline').eq('id', input.storyId).eq('user_id', userId).single()
+      const { data: story, error } = await supabase.from('stories').select('premise, settings, review_preferences, long_term_outline, memory_rebuild_from').eq('id', input.storyId).eq('user_id', userId).single()
       if (error || !story) return Response.json({ error: 'STORY_NOT_FOUND' }, { status: 404 })
+      if (!input.replacementSegmentId && story.memory_rebuild_from != null) return Response.json({ error: 'REFINE_CONTEXT_PENDING' }, { status: 409 })
       reviewPreferences = (story.review_preferences || '').trim()
       let prompt = input.chapterInstruction ?? input.instruction ?? ''
       let requestIds = input.promptRequestIds
@@ -162,7 +163,7 @@ async function refine(
         if (storyError || !story) return Response.json({ error: 'STORY_NOT_FOUND' }, { status: 404 })
         reviewPreferences = (story.review_preferences || '').trim() || reviewPreferences
         const [prior, lore] = await Promise.all([
-          supabase.from('story_segments').select('content').eq('story_id', input.storyId)
+          supabase.from('story_segments').select('sequence, content').eq('story_id', input.storyId)
             .lt('sequence', input.sequence).order('sequence', { ascending: false }).limit(1),
           supabase.from('lore_cards').select('name, aliases, category, content, entity_state, pinned, archived').eq('story_id', input.storyId),
         ])
@@ -173,7 +174,7 @@ async function refine(
         if (input.replacementSegmentId) {
           const { getSupabaseAdmin } = await import('@/lib/supabase-admin')
           const { data: snapshot } = await getSupabaseAdmin().from('serial_state_snapshots').select('state')
-            .eq('story_id', input.storyId).eq('chapter', input.sequence - 1).maybeSingle()
+            .eq('story_id', input.storyId).eq('chapter', prior.data?.[0]?.sequence ?? 0).maybeSingle()
           if (!snapshot) return Response.json({ error: 'REFINE_CONTEXT_PENDING' }, { status: 503 })
           stateSource = snapshot.state
         }
@@ -224,9 +225,9 @@ async function refine(
       const [story, segment, prior] = await Promise.all([
         supabase.from('stories').select('premise, review_preferences').eq('id', storyId).eq('user_id', userId).maybeSingle(),
         supabase.from('story_segments').select('content').eq('story_id', storyId).eq('id', replacementSegmentId).eq('sequence', sequence).maybeSingle(),
-        sequence > 1 ? supabase.from('story_segments').select('content').eq('story_id', storyId).eq('sequence', sequence - 1).maybeSingle() : null,
+        supabase.from('story_segments').select('content').eq('story_id', storyId).lt('sequence', sequence).order('sequence', { ascending: false }).limit(1).maybeSingle(),
       ])
-      if (story.error || segment.error || prior?.error || (sequence > 1 && !prior?.data?.content?.trim())) {
+      if (story.error || segment.error || prior?.error) {
         return Response.json({ error: 'REFINE_CONTEXT_PENDING' }, { status: 503 })
       }
       if (!story.data || segment.data?.content !== expectedSavedText) return Response.json({ error: 'SOURCE_CHANGED' }, { status: 409 })

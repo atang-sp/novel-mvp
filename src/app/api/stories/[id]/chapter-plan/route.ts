@@ -25,11 +25,12 @@ export async function GET(request: Request, { params }: RouteContext) {
   }
 
   const { data: story, error } = await supabase.from('stories')
-    .select('id, settings, last_memory_sequence')
+    .select('id, settings, last_memory_sequence, last_allocated_sequence, memory_rebuild_from, chapter_visibility_revision')
     .eq('id', id).eq('user_id', user.id).single()
   if (error || !story) return Response.json({ error: 'STORY_NOT_FOUND' }, { status: 404 })
 
-  const targetSequence = parsedSeq.sequence ?? (story.last_memory_sequence + 1)
+  const nextSequence = (story.last_allocated_sequence ?? story.last_memory_sequence) + 1
+  const targetSequence = parsedSeq.sequence ?? nextSequence
   const state = SerialStateSchema.safeParse((story.settings as Record<string, unknown> | null)?.serialState)
   const plan = state.success
     ? state.data.chapterPlans.find(item => item.chapter === targetSequence) ?? null
@@ -37,7 +38,8 @@ export async function GET(request: Request, { params }: RouteContext) {
 
   return Response.json({
     sequence: targetSequence,
-    editable: targetSequence === story.last_memory_sequence + 1,
+    editable: targetSequence === nextSequence && story.memory_rebuild_from == null &&
+      (story.chapter_visibility_revision > 0 || story.last_memory_sequence === nextSequence - 1),
     chapterPlan: plan,
   }, privateResponse)
 }
@@ -54,12 +56,13 @@ export async function DELETE(request: Request, { params }: RouteContext) {
   }
 
   const { data: story, error: storyError } = await supabase.from('stories')
-    .select('id, last_memory_sequence')
+    .select('id, last_memory_sequence, last_allocated_sequence, memory_rebuild_from, chapter_visibility_revision')
     .eq('id', id).eq('user_id', user.id).single()
   if (storyError || !story) return Response.json({ error: 'STORY_NOT_FOUND' }, { status: 404 })
 
-  const sequence = parsedSeq.sequence ?? (story.last_memory_sequence + 1)
-  if (sequence !== story.last_memory_sequence + 1) {
+  const nextSequence = (story.last_allocated_sequence ?? story.last_memory_sequence) + 1
+  const sequence = parsedSeq.sequence ?? nextSequence
+  if (sequence !== nextSequence || story.memory_rebuild_from != null) {
     return Response.json({ error: 'CHAPTER_PLAN_LOCKED' }, { status: 409 })
   }
 

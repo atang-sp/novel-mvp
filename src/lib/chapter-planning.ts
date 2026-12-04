@@ -1,3 +1,4 @@
+import { chapterHandoffPrompt } from '@/lib/chapter-handoff'
 import { generateText } from 'ai'
 import { z } from 'zod'
 import { getAiModel } from '@/lib/ai-provider'
@@ -30,6 +31,7 @@ type PlanInput = {
   referencePrompt?: string
   references?: WritingReference[]
   settings: Record<string, unknown>
+  priorEnding?: string
   lengthRange?: string
   loreCards?: (ActivatableLoreCard & { category: string; content: string; entity_state: unknown })[]
   signal?: AbortSignal
@@ -103,6 +105,7 @@ ${JSON.stringify(input.directionSources)}
       outline,
       lore !== '无' && `[相关设定卡]\n${lore}`,
       memoryText && `[剧情进度与既定事实]\n${memoryText}`,
+      input.priorEnding && chapterHandoffPrompt(input.priorEnding),
       prose && `[本章已有草稿]\n${prose.length <= 8000 ? prose : `${prose.slice(0, 4000)}\n…\n${prose.slice(-4000)}`}\n从断点规划剩余篇幅，承接本章已发生的事。`,
     ].filter(Boolean).join('\n\n').toWellFormed()
     const result = await generateText({

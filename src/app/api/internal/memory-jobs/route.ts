@@ -91,21 +91,22 @@ async function processOneJob(admin: ReturnType<typeof getSupabaseAdmin>, job: an
 
   try {
     // Capture the version before reading dependent rows, just like chapter review.
-    const { data: story, error: storyError } = await admin.from('stories').select('premise, long_term_outline, last_memory_sequence, settings, review_context_version').eq('id', job.story_id).single()
+    const { data: story, error: storyError } = await admin.from('stories').select('premise, long_term_outline, last_memory_sequence, settings, review_context_version, memory_rebuild_from').eq('id', job.story_id).single()
     if (storyError || !story) throw new Error('Memory source data is missing')
     const [{ data: segment, error: segmentError }, { data: lore, error: loreError }, { data: earlier, error: earlierError }] = await Promise.all([
-      admin.from('story_segments').select('id, content, sequence').eq('id', job.segment_id).eq('story_id', job.story_id).single(),
+      admin.from('story_segments').select('id, content, sequence').eq('id', job.segment_id).eq('story_id', job.story_id).is('withdrawn_at', null).single(),
       // Generated cards duplicate serialState; exclude them before transferring rows.
       admin.from('lore_cards').select('name, aliases, category, content, pinned, archived').eq('story_id', job.story_id).eq('archived', false)
         .neq('name', '全书连续性档案').or('entity_state->>source.is.null,entity_state->>source.neq.memory-worker')
         .order('pinned', { ascending: false, nullsFirst: false }).order('id').limit(64),
-      admin.from('story_segments').select('content').eq('story_id', job.story_id).lt('sequence', job.sequence).order('sequence', { ascending: false }).limit(1),
+      admin.from('story_segments').select('sequence, content').eq('story_id', job.story_id).is('withdrawn_at', null).lt('sequence', job.sequence).order('sequence', { ascending: false }).limit(1),
     ])
     if (segmentError || loreError || earlierError || !segment) throw new Error('Memory source data is missing')
-    if (segment.sequence !== story.last_memory_sequence + 1) throw new Error('Out-of-order memory job')
+    if ((earlier?.[0]?.sequence ?? 0) !== story.last_memory_sequence) throw new Error('Out-of-order memory job')
 
     const settings = story.settings as Record<string, unknown>
     const advanced = isAdvancedStory(settings)
+    const rebuilding = story.memory_rebuild_from != null
     const parsedState = SerialStateSchema.safeParse(settings?.serialState)
     const priorState = parsedState.success ? parsedState.data : defaultSerialState(String(settings?.opening || ''), story.premise || '', advanced)
     if (!advanced && priorState.themeDirectives.length === 0 && story.premise) {
@@ -120,7 +121,7 @@ async function processOneJob(admin: ReturnType<typeof getSupabaseAdmin>, job: an
     const provider = await getAiModel()
     phase = 'extraction'
     const extractionStartedAt = Date.now()
-    const prompt = `[近期大纲]\n${recentOutline(story.long_term_outline) || '无'}\n[用户设定卡]\n${memoryLoreContext(lore || [])}\n${serialExtractionPrompt(priorState, segment.sequence, segment.content, advanced)}${job.last_error ? `\n[上次提取失败，必须修正]\n${String(job.last_error).slice(0, 500)}` : ''}`
+    const prompt = `[近期大纲]\n${recentOutline(story.long_term_outline) || '无'}\n[用户设定卡]\n${memoryLoreContext(lore || [])}\n${serialExtractionPrompt(priorState, segment.sequence, segment.content, advanced, rebuilding)}${job.last_error ? `\n[上次提取失败，必须修正]\n${String(job.last_error).slice(0, 500)}` : ''}`
     let lastRawText = ''
     const extractDelta = async (repairError?: Error) => {
       const callStartedAt = Date.now()
@@ -130,7 +131,7 @@ async function processOneJob(admin: ReturnType<typeof getSupabaseAdmin>, job: an
       const extraction = await throttledGenerateText({
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         model: provider.model as any,
-        system: '你是小说事实编辑。仅输出本章变化的精简 JSON，不要解释或 Markdown。旧事实由程序保留，不得重复输出全书记忆；只提取有正文证据的新增事实和状态变化。',
+        system: '你是小说事实编辑。仅输出本章变化的精简 JSON，不要解释或 Markdown。旧事实由程序保留，不得重复输出全书记忆；只提取有正文证据的新增事实和状态变化。' + (rebuilding ? '重建时只记录保留正文明确建立的内容。不得根据含糊指代补写缺失的事件，也不要生成后续计划。' : ''),
         prompt: callPrompt,
         abortSignal: AbortSignal.timeout(remainingMs),
         // If the first response was truncated, the queued retry has room to finish.
@@ -173,10 +174,8 @@ async function processOneJob(admin: ReturnType<typeof getSupabaseAdmin>, job: an
     const delta = discardUnsupportedDelta(
       canonicalizeSerialDelta(parsedDelta, segment.sequence, segment.content),
       priorState, segment.sequence, segment.content)
-    if (advanced) {
-      delta.futurePlans = []
-      delta.localArcResolvedBy = null
-    }
+    if (advanced || rebuilding) delta.futurePlans = []
+    if (advanced) delta.localArcResolvedBy = null
     let workingPriorState = priorState
     if (advanced && !workingPriorState.povConfirmed) {
       const detectedPov = detectNarrativePov(segment.content)

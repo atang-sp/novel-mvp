@@ -44,6 +44,7 @@ export function unassociatedGenerationRejection(requestId: string | undefined, c
 
 export function reservationRejection(message: string): [string, number] {
   const normalized = message.toLowerCase()
+  if (normalized.includes('memory rebuild pending')) return ['CONTINUITY_CONTEXT_PENDING', 409]
   if (normalized.includes('already running')) return ['GENERATION_IN_PROGRESS', 409]
   if (normalized.includes('insufficient')) return ['INSUFFICIENT_CREDITS', 402]
   if (normalized.includes('adult terms')) return ['TERMS_ACCEPTANCE_REQUIRED', 403]
