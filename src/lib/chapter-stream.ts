@@ -1,13 +1,18 @@
 import { createUIMessageStream, createUIMessageStreamResponse } from 'ai'
+import { classifyAiProviderError } from '@/lib/error-classify'
 
 export class GenerationMessage extends Error {}
 
 type StreamPart = { type: string; text?: string; finishReason?: string; error?: unknown }
 
 // Forward text immediately; never turn an empty, truncated or failed stream into success.
-export function chapterStreamResponse(parts: AsyncIterable<StreamPart>) {
+export function chapterStreamResponse(parts: AsyncIterable<StreamPart>, options: { requestId?: string } = {}) {
   return createUIMessageStreamResponse({
-    headers: { 'Cache-Control': 'no-cache, no-transform', 'X-Accel-Buffering': 'no' },
+    headers: {
+      'Cache-Control': 'no-cache, no-transform',
+      'X-Accel-Buffering': 'no',
+      ...(options.requestId ? { 'X-Request-Id': options.requestId } : {}),
+    },
     stream: createUIMessageStream({
       execute: async ({ writer }) => {
         const id = crypto.randomUUID()
@@ -37,9 +42,10 @@ export function chapterStreamResponse(parts: AsyncIterable<StreamPart>) {
         if (finishReason !== 'stop') throw new GenerationMessage('GENERATION_INCOMPLETE')
         writer.write({ type: 'finish', finishReason: 'stop' })
       },
-      onError: error => error instanceof GenerationMessage
-        ? error.message
-        : 'GENERATION_CONNECTION_INTERRUPTED',
+      onError: error => {
+        if (error instanceof GenerationMessage) return error.message
+        return classifyAiProviderError(error, { fallbackCode: 'GENERATION_CONNECTION_INTERRUPTED' }).code
+      },
     }),
   })
 }

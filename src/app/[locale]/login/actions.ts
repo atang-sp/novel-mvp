@@ -5,8 +5,9 @@ import { redirect } from 'next/navigation'
 import { createClient } from '@/utils/supabase/server'
 import { safeInternalPath } from '@/lib/request-security'
 import { getTranslations } from 'next-intl/server'
+import { logAppError } from '@/lib/app-error-log'
 
-const supportedLocales = new Set(['zh', 'zh-TW', 'en'])
+const supportedLocales = new Set(['zh', 'zh-TW', 'en', 'ja'])
 
 function formLocale(formData: FormData) {
   const value = String(formData.get('locale') || 'zh')
@@ -27,7 +28,14 @@ export async function login(formData: FormData) {
   })
 
   if (error) {
-    console.error('[auth.login]', error.message, { code: error.code, status: error.status })
+    await logAppError({
+      source: 'auth_login',
+      route: 'actions/login',
+      level: 'warn',
+      errorCode: error.code || 'AUTH_LOGIN_FAILED',
+      httpStatus: error.status ?? 400,
+      error,
+    })
     let friendlyMessage = t('loginFailed')
     const msg = error.message?.toLowerCase() || ''
     if (msg.includes('invalid login credentials')) {
@@ -68,7 +76,14 @@ export async function signup(formData: FormData) {
   })
 
   if (error) {
-    console.error('[auth.signup]', error.message, { code: error.code, status: error.status })
+    await logAppError({
+      source: 'auth_signup',
+      route: 'actions/signup',
+      level: 'warn',
+      errorCode: error.code || 'AUTH_SIGNUP_FAILED',
+      httpStatus: error.status ?? 400,
+      error,
+    })
     let friendlyMessage = t('signupFailed')
     const msg = error.message?.toLowerCase() || ''
     if (msg.includes('user already registered') || msg.includes('already exists')) {

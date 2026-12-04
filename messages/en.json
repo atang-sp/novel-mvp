@@ -19,6 +19,13 @@
     "title": "YaoGe AI · Immersive Novel Studio",
     "description": "YaoGe AI modern novel creation platform. Focus on character bonds and delicate psychology, atomic level draft protection, lightning-fast streaming generation and exclusive reader sharing."
   },
+  "ErrorPage": {
+    "title": "Something went wrong",
+    "description": "This page failed to load. Your saved chapters and local drafts remain intact. Try again or return home.",
+    "digest": "Reference ID: {digest}",
+    "retry": "Try again",
+    "backHome": "Back to home"
+  },
   "Actions": {
     "CreateStory": {
       "acceptTerms": "Please accept the adult content terms before creating.",
@@ -268,7 +275,11 @@
     "choose": "Choose this one",
     "title": "Gacha Continuation",
     "description": "Three continuations with different focuses are being generated. Choose your favorite.",
-    "cancel": "Cancel this draw"
+    "cancel": "Cancel this draw",
+    "refundNote": "Unfinished or unchosen branches are refunded automatically; canceling also returns reserved credits.",
+    "requestIdLabel": "Request ID",
+    "copyId": "Copy ID",
+    "copied": "Copied"
   },
   "DraftConflictDialog": {
     "title": "Draft Conflict",
@@ -514,6 +525,18 @@
     "cloudDraftChangedAfterSave": "The chapter was saved, but the cloud draft has a newer version. Your local text remains; save it again or discard the draft.",
     "copyFailed": "Copy failed. Select and copy the text manually.",
     "memoryRetryFailed": "Could not retry the memory update. Please try again later.",
+    "suggestPlotFailed": "Could not generate plot suggestions right now. Please try again shortly.",
+    "gachaInProgress": "Another generation task is currently running. Wait for it to finish before drawing.",
+    "gachaTermsRequired": "Confirm the adult content terms in your account page before using Gacha.",
+    "gachaNotConfigured": "The AI writing service is currently unavailable. Please try again later or contact support.",
+    "gachaLoginExpired": "Your session has expired. Sign in again to continue.",
+    "refineContextPending": "Chapter context or prior memory is not ready yet. Wait for memory updates to complete and retry.",
+    "refineTimeout": "Revision timed out. Your best draft is preserved; try again or use a targeted rewrite.",
+    "memoryConflictDetail": "Cause: Continuity conflict detected ({detail}). Check this chapter or use Force Skip.",
+    "memoryTransientDetail": "Cause: Temporary memory service error ({detail}). You can retry the memory update.",
+    "chapterLoadFailed": "Failed to load this chapter. Please retry.",
+    "retryLoadChapter": "Reload chapter",
+    "requestRef": " (Ref: {id})",
     "savedCount": "{count} chapters saved",
     "draftUnsaved": "Draft · not saved as a chapter",
     "savedText": "Saved chapter",
@@ -1498,6 +1521,14 @@
     "promptUnavailable": "The generation prompt could not be saved. Try again shortly.",
     "alreadySaved": "This chapter was already saved in another window. Refresh the story.",
     "storyUnavailable": "This story is temporarily unavailable.",
+    "providerRateLimited": "The AI provider is temporarily rate-limiting requests. Try again shortly.",
+    "providerAuthFailed": "AI provider authentication failed. Copy the request ID and contact support.",
+    "providerBadRequest": "The AI provider rejected this request. Adjust your instructions or draft length and retry.",
+    "providerUnavailable": "The AI writing service is temporarily unavailable. Try again shortly.",
+    "contentFiltered": "Generation stopped due to a provider content filter. Adjust your prompt or wording and retry.",
+    "setupFailed": "Generation preparation failed before prose started. Please try again shortly.",
+    "notConfigured": "AI writing service configuration is unavailable. Please contact support.",
+    "notCharged": "No credit was charged for this attempt.",
     "failed": "Generation could not continue. Try again shortly.",
     "preserved": "The prose received by this page was kept.",
     "refunded": "Your credit was refunded.",
@@ -1541,6 +1572,21 @@
     "browser_error": "Browser received a stream error",
     "browser_disconnected": "Browser stream ended early",
     "browser_stopped": "Author clicked Stop",
-    "browser_left": "Browser left the page"
+    "browser_left": "Browser left the page",
+    "errorLogs": "Correlated error logs",
+    "recentErrors": "Recent application error logs",
+    "filterCode": "Error code (optional)",
+    "filterSource": "Source module (optional)",
+    "filterLevel": "Level",
+    "allLevels": "All",
+    "filterStoryId": "Story UUID (optional)",
+    "filterSubmit": "Filter logs",
+    "resetFilters": "Reset",
+    "source": "Source",
+    "route": "Route / Entry",
+    "provider": "Provider",
+    "message": "Details / Message",
+    "noErrorLogs": "No matching error logs found.",
+    "errorLogsUnavailable": "Error logs are unavailable. Verify the latest database migration."
   }
 }

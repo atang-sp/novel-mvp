@@ -28,7 +28,36 @@ const messages: Record<string, string> = {
   PROMPT_SNAPSHOT_UNAVAILABLE: 'promptUnavailable',
   CHAPTER_ALREADY_SAVED: 'alreadySaved',
   STORY_NOT_FOUND: 'storyUnavailable',
+  PROVIDER_RATE_LIMITED: 'providerRateLimited',
+  PROVIDER_AUTH_FAILED: 'providerAuthFailed',
+  PROVIDER_BAD_REQUEST: 'providerBadRequest',
+  PROVIDER_UNAVAILABLE: 'providerUnavailable',
+  GENERATION_CONTENT_FILTERED: 'contentFiltered',
+  GENERATION_SETUP_FAILED: 'setupFailed',
+  AI_NOT_CONFIGURED: 'notConfigured',
 }
+
+const unchargedFailureCodes = new Set([
+  'CONTINUITY_CONTEXT_PENDING',
+  'CONTINUITY_CONTEXT_UNAVAILABLE',
+  'CHAPTER_PLAN_UNAVAILABLE',
+  'INSUFFICIENT_CREDITS',
+  'UNAUTHORIZED',
+  'TERMS_ACCEPTANCE_REQUIRED',
+  'SERVER_BUSY',
+  'RATE_LIMITED',
+  'RATE_LIMIT_UNAVAILABLE',
+  'GENERATION_SETUP_FAILED',
+  'AI_NOT_CONFIGURED',
+  'PROVIDER_RATE_LIMITED',
+  'PROVIDER_AUTH_FAILED',
+  'PROVIDER_BAD_REQUEST',
+  'PROVIDER_UNAVAILABLE',
+  'PROMPT_SNAPSHOT_UNAVAILABLE',
+  'CHAPTER_ALREADY_SAVED',
+  'STORY_NOT_FOUND',
+  'CHAPTER_LENGTH_LIMIT',
+])
 
 export default function GenerationNotice({ status, retryStatus, hasProse }: {
   status: GenerationStatusView; retryStatus: () => void; hasProse: boolean
@@ -46,6 +75,7 @@ export default function GenerationNotice({ status, retryStatus, hasProse }: {
     : phase === 'unavailable' ? 'unavailable' : messages[code] ?? 'failed'
   const signIn = loginExpired || code === 'UNAUTHORIZED'
   const helpHref = signIn ? `/${locale}/login` : code === 'INSUFFICIENT_CREDITS' || code === 'TERMS_ACCEPTANCE_REQUIRED' ? `/${locale}/account` : null
+  const showNotCharged = phase === 'ready' && !!notice && !notice.refunded && !notice.hasProse && unchargedFailureCodes.has(code)
   const actionClass = 'font-medium underline underline-offset-2'
   return (
     <div className="min-h-36 sm:min-h-0">
@@ -54,7 +84,7 @@ export default function GenerationNotice({ status, retryStatus, hasProse }: {
         <div role="status" aria-live="polite">
           <p>{t(message)}{phase === 'unavailable' && signIn ? ` ${t('loginExpired')}` : ''}</p>
           {hasProse && notice?.hasProse && <p>{t('preserved')}</p>}
-          {notice?.refunded && <p>{t('refunded')}</p>}
+          {notice?.refunded ? <p>{t('refunded')}</p> : showNotCharged ? <p>{t('notCharged')}</p> : null}
         </div>
         <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
           {(phase === 'unavailable' || phase === 'ready' && code === 'GENERATION_STATUS_UNAVAILABLE') && <button type="button" onClick={retryStatus} className={actionClass}>{t('recheck')}</button>}

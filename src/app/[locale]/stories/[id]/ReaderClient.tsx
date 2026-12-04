@@ -9,7 +9,8 @@ import ReactMarkdown from 'react-markdown'
 import { BookOpen, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Loader2, Square, RotateCcw, Check, Copy, Share2, Download, Dices, Sparkles, MessageSquare, MessageSquareQuote, Ellipsis, ThumbsUp, ThumbsDown, Flame, FoldVertical, UnfoldVertical, Save } from 'lucide-react'
 import ProgressStatus from '@/components/ProgressStatus'
 import { chapterLengths, type ChapterLength } from '@/lib/chapter-lengths'
-import { ChapterGenerationError, requestChapter, requireGenerationResponse } from '@/lib/chapter-generation-client'
+import { ChapterGenerationError, readWithIdleTimeout, requestChapter, requireGenerationResponse } from '@/lib/chapter-generation-client'
+import { readApiError, reportClientError } from '@/lib/client-error-report'
 import { useGenerationStatus } from '@/lib/use-generation-status'
 import GenerationNotice from './GenerationNotice'
 import { MAX_CHAPTER_LENGTH, chapterLengthLimit, chapterTextWithinLimit } from '@/lib/chapter-limits'
@@ -146,6 +147,8 @@ type MemoryUpdate = {
   stuckSequence?: number
   pendingSequence?: number
   jobStatus?: 'queued' | 'retry' | 'running'
+  failureCategory?: 'conflict' | 'transient'
+  errorSummary?: string
 }
 
 export default function ReaderClient({ storyId, title, initialSegments, initialChapterCount, initialLatestSequence, initialAllocatedSequence, memoryRevision = 0, initialCloudDraft, premise, initialOutline = '', initialChapterPlan = null, initialReviewPreferencesVersion = 0, advanced = false, initialLength, initAutoStart, initMultiStage, initialChapter, preferInitialChapter = false, initialIsPublic = false, initialMemoryUpdate = null }: {
@@ -199,6 +202,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const [jumpSequence, setJumpSequence] = useState('')
   const [directoryBusy, setDirectoryBusy] = useState(false)
   const [chapterLoadError, setChapterLoadError] = useState(false)
+  const [chapterRetryNonce, setChapterRetryNonce] = useState(0)
   const [selectedId, setSelectedId] = useState<string | null>(() =>
     (initialSegments.find(segment => segment.sequence === initialChapter) || initialSegments.at(-1))?.id || null)
   const [instruction, setInstruction] = useState('')
@@ -903,27 +907,62 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
   const fetchSuggestions = useCallback(async (segmentId: string, retryFailed = false) => {
     setFetchingSuggestions(true)
     try {
+      let finished = false
+      let lastRequestId: string | undefined
+      let lastErrorCode = 'SUGGESTION_FAILED'
+      let lastStatus: number | undefined
       for (let attempt = 0; attempt < 70; attempt++) {
         const res = await fetch('/api/suggest-plot', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ storyId, segmentId, retryFailed: attempt === 0 && retryFailed }),
         })
-        if (!res.ok && res.status !== 202) break
-        const data = await res.json()
-        if (data.status === 'complete') {
-          if (Array.isArray(data.suggestions)) setPlotSuggestions(data.suggestions)
+        if (!res.ok && res.status !== 202) {
+          const info = await readApiError(res, 'SUGGESTION_FAILED')
+          lastRequestId = info.requestId
+          lastErrorCode = info.code
+          lastStatus = info.status
           break
         }
-        if (data.status !== 'generating') break
+        const data = await res.json() as { status?: string; suggestions?: string[]; error?: string; requestId?: string }
+        if (typeof data.requestId === 'string') lastRequestId = data.requestId
+        if (data.status === 'complete') {
+          if (Array.isArray(data.suggestions)) setPlotSuggestions(data.suggestions)
+          finished = true
+          break
+        }
+        if (data.status !== 'generating') {
+          if (data.error) lastErrorCode = data.error
+          lastStatus = res.status
+          break
+        }
         await new Promise(resolve => window.setTimeout(resolve, 1500))
       }
+      if (!finished) {
+        const ref = lastRequestId ? t('requestRef', { id: lastRequestId }) : ''
+        setNotice(`${t('suggestPlotFailed')}${ref}`)
+        reportClientError({
+          source: 'suggest_plot',
+          errorCode: lastErrorCode,
+          requestId: lastRequestId,
+          storyId,
+          httpStatus: lastStatus,
+          details: { segmentId },
+        })
+      }
     } catch (err) {
-      console.error('Failed to fetch plot suggestions', err)
+      setNotice(t('suggestPlotFailed'))
+      reportClientError({
+        source: 'suggest_plot',
+        errorCode: 'SUGGESTION_NETWORK_FAILED',
+        storyId,
+        message: err instanceof Error ? err.message : undefined,
+        details: { segmentId },
+      })
     } finally {
       setFetchingSuggestions(false)
     }
-  }, [storyId])
+  }, [storyId, t])
 
   const persistDraft = useCallback(async (finished: Draft, skipReview?: boolean, split?: ChapterSplitInput): Promise<boolean> => {
     if (!finished.content.trim() || committingDraft.current) return false
@@ -1211,8 +1250,11 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
             throw new Error('REFINE_TIMEOUT')
           }
           if (!res.ok) {
-            const details = await res.json().catch(() => null) as { error?: string } | null
-            throw new Error(details?.error || (res.status === 429 ? 'RATE_LIMITED' : 'REFINE_INCOMPLETE'))
+            const info = await readApiError(res, res.status === 429 ? 'RATE_LIMITED' : 'REFINE_INCOMPLETE')
+            const err = new Error(info.code) as Error & { requestId?: string; status?: number }
+            err.requestId = info.requestId
+            err.status = info.status
+            throw err
           }
           const fix = await res.json() as { content: string }
           if (typeof fix.content !== 'string') throw new Error('REFINE_INCOMPLETE')
@@ -1242,18 +1284,33 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
         : t('refineStable') + ' ' + t('refineComparison', { before: comparison.before, after: comparison.after, resolved: comparison.resolved, remaining: comparison.remaining }))
     } catch (e) {
       if (epoch !== evaluationRequestId.current && controller.signal.aborted) return
-      const code = e instanceof Error ? e.message : ''
-      console.warn('[draft.refine]', { code: /^[A-Z_]+$/.test(code) ? code : 'REFINE_FAILED' })
+      const errObj = e instanceof Error ? e as Error & { requestId?: string; status?: number } : null
+      const code = errObj?.message ?? ''
+      const cleanCode = /^[A-Z_]+$/.test(code) ? code : 'REFINE_FAILED'
+      if (!controller.signal.aborted && cleanCode !== 'SOURCE_CHANGED') {
+        reportClientError({
+          source: 'draft_refine',
+          errorCode: cleanCode,
+          requestId: errObj?.requestId,
+          storyId,
+          httpStatus: errObj?.status,
+          message: errObj?.message,
+        })
+      }
       setRefineFailed(true)
       if (!controller.signal.aborted && draftVersion.current === source?.version) restoreReview()
-      setRefineMessage(code === 'SOURCE_CHANGED' ? t('sourceChanged')
+      const ref = errObj?.requestId ? t('requestRef', { id: errObj.requestId }) : ''
+      const baseMsg = code === 'SOURCE_CHANGED' ? t('sourceChanged')
         : controller.signal.aborted ? t('refineCancelled')
         : code === 'TARGET_NOT_UNIQUE' ? t('refineTargetMissing')
+        : code === 'PATCH_TOO_LARGE' ? t('refineTooLarge')
         : code === 'RATE_LIMITED' || code === 'AI_CONCURRENCY_LIMITED' ? t('refineRateLimited')
         : code === 'SERVER_BUSY' || code === 'RATE_LIMIT_UNAVAILABLE' ? t('refineServerBusy')
         : code === 'REVIEW_INCOMPLETE' ? t('refineReviewIncomplete')
-        : code === 'REFINE_INCOMPLETE' || code === 'REFINE_CONTEXT_PENDING' || code === 'REFINE_TIMEOUT' ? t('refineStopped')
-        : t('refineStopped'))
+        : code === 'REFINE_CONTEXT_PENDING' ? t('refineContextPending')
+        : code === 'REFINE_TIMEOUT' ? t('refineTimeout')
+        : t('refineStopped')
+      setRefineMessage(code === 'SOURCE_CHANGED' || controller.signal.aborted ? baseMsg : `${baseMsg}${ref}`)
     } finally {
       refinementController.current = null
       setIsRefining(false)
@@ -1492,6 +1549,16 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
       if (!paused.current) generation.fail(requestId, 'GENERATION_CONNECTION_INTERRUPTED', false, 'browser_disconnected')
     } catch (error) {
       const failure = error instanceof ChapterGenerationError ? error : null
+      if (!paused.current) {
+        reportClientError({
+          source: 'chapter_generation',
+          errorCode: failure?.code ?? 'GENERATION_CONNECTION_INTERRUPTED',
+          requestId,
+          storyId,
+          httpStatus: failure?.status,
+          message: error instanceof Error ? error.message : undefined,
+        })
+      }
       generation.fail(requestId, failure?.code ?? 'GENERATION_CONNECTION_INTERRUPTED', !failure?.status,
         failure?.receivedError ? 'browser_error' : !failure?.status || failure.status === 200 ? 'browser_disconnected' : undefined)
     } finally {
@@ -1583,7 +1650,7 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
           setContinuationTextByRequestId(current => ({ ...current, [requestId]: stageSupplement }))
         }
         const response = await fetch('/api/generate/stage', {
-          method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Generation-Request-Id': requestId }, signal: controller.signal,
+          method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Generation-Request-Id': requestId, 'X-Request-Id': requestId }, signal: controller.signal,
           body: JSON.stringify({ requestId, storyId, draftId: workingDraft.id, stage,
             previousRequestId: workingDraft.prompt_request_ids[0],
             referenceIds: nextWritingReferences.map(item => item.id),
@@ -1595,7 +1662,7 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
         await requireGenerationResponse(response)
         notifyCredits('reserved')
         const reader = response.body?.getReader()
-        if (!reader) throw new ChapterGenerationError('GENERATION_CONNECTION_INTERRUPTED', 200)
+        if (!reader) throw new ChapterGenerationError('GENERATION_CONNECTION_INTERRUPTED', 200, false, requestId)
         const decoder = new TextDecoder()
         let buffer = ''
         let finished = false
@@ -1623,13 +1690,17 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
               installDraft(workingDraft)
               generation.proseWritten(requestId)
             }
-            if (accepted.length < stageOutput.length) throw new ChapterGenerationError(chapterLengthLimit, 200)
+            if (accepted.length < stageOutput.length) throw new ChapterGenerationError(chapterLengthLimit, 200, false, requestId)
           } else if (event.type === 'finish') finished = true
-          else if (event.type === 'error') throw new ChapterGenerationError(event.code ?? event.message ?? 'GENERATION_INCOMPLETE', 200, true)
+          else if (event.type === 'error') throw new ChapterGenerationError(event.code ?? event.message ?? 'GENERATION_INCOMPLETE', 200, true, requestId)
         }
         try {
           while (!finished) {
-            const { done, value } = await reader.read()
+            const { done, value } = await readWithIdleTimeout(
+              () => reader.read(),
+              60_000,
+              () => controller.abort(),
+            )
             if (done) break
             buffer += decoder.decode(value, { stream: true })
             const lines = buffer.split('\n')
@@ -1643,13 +1714,16 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
             buffer += decoder.decode()
             if (buffer.trim()) consumeLine(buffer)
           }
+        } catch (readError) {
+          if (readError instanceof ChapterGenerationError) throw new ChapterGenerationError(readError.code, readError.status, readError.receivedError, requestId, readError.retryable)
+          throw readError
         } finally {
           void reader.cancel().catch(() => {})
           reader.releaseLock()
         }
         if (paused.current) return
-        if (!finished) throw new ChapterGenerationError('GENERATION_CONNECTION_INTERRUPTED', 200)
-        if (!stageOutput.trim() || !workingDraft.prompt_request_ids.includes(requestId)) throw new ChapterGenerationError('GENERATION_NO_PROSE', 200)
+        if (!finished) throw new ChapterGenerationError('GENERATION_CONNECTION_INTERRUPTED', 200, false, requestId)
+        if (!stageOutput.trim() || !workingDraft.prompt_request_ids.includes(requestId)) throw new ChapterGenerationError('GENERATION_NO_PROSE', 200, false, requestId)
         if (!generation.finish(requestId)) return
         currentRequestId = undefined
         if (workingDraft.instruction_state?.unfinishedContinuation) {
@@ -1682,8 +1756,18 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
     } catch (cause) {
       rememberEchoUndo()
       stageController?.abort()
+      const failure = cause instanceof ChapterGenerationError ? cause : null
+      if (!paused.current) {
+        reportClientError({
+          source: 'stage_generation',
+          errorCode: failure?.code ?? 'GENERATION_CONNECTION_INTERRUPTED',
+          requestId: failure?.requestId ?? currentRequestId,
+          storyId,
+          httpStatus: failure?.status,
+          message: cause instanceof Error ? cause.message : undefined,
+        })
+      }
       if (currentRequestId) {
-        const failure = cause instanceof ChapterGenerationError ? cause : null
         generation.fail(currentRequestId, failure?.code ?? 'GENERATION_CONNECTION_INTERRUPTED', !failure?.status,
           failure?.receivedError ? 'browser_error' : !failure?.status || failure.status === 200 ? 'browser_disconnected' : undefined)
       } else if (!paused.current) {
@@ -1806,16 +1890,28 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
     try {
       const response = await fetch('/api/gacha/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ storyId, ...requestIds }) })
       if (!response.ok) {
+        const info = await readApiError(response, 'RESERVATION_FAILED')
         if (response.status === 409) generation.check()
         if (response.status === 402 || response.status === 400 || response.status === 409) pendingGachaStart.current = null
-        setNotice(response.status === 402 ? t('insufficientGacha') : t('gachaReserveFailed'))
+        const ref = info.requestId ? t('requestRef', { id: info.requestId }) : ''
+        const message = response.status === 401 ? t('gachaLoginExpired')
+          : response.status === 402 ? t('insufficientGacha')
+          : info.code === 'TERMS_ACCEPTANCE_REQUIRED' || response.status === 403 ? t('gachaTermsRequired')
+          : info.code === 'GENERATION_IN_PROGRESS' ? t('gachaInProgress')
+          : info.code === 'AI_NOT_CONFIGURED' ? t('gachaNotConfigured')
+          : t('gachaReserveFailed')
+        setNotice(`${message}${ref}`)
+        reportClientError({ source: 'gacha_start', errorCode: info.code, requestId: info.requestId, storyId, httpStatus: info.status })
         return
       }
       const reservation = await response.json() as GachaReservation
       pendingGachaStart.current = null
       notifyCredits('reserved')
       setGachaPrompt(requestPrompt); setGachaReservation({ ...reservation, isDefaultInstruction: !instruction.trim() }); setGachaMode(true)
-    } catch { setNotice(t('gachaReserveFailed')) }
+    } catch (cause) {
+      setNotice(t('gachaReserveFailed'))
+      reportClientError({ source: 'gacha_start', errorCode: 'GACHA_NETWORK_FAILED', storyId, message: cause instanceof Error ? cause.message : undefined })
+    }
     finally { gachaStartInFlight.current = false; setGachaStarting(false) }
   }, [advanced, draft, gachaMode, generation, instruction, isSaving, memoryUpdate?.status, saveError, storyId, t])
 
@@ -1887,9 +1983,14 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
       .then(chapters => {
         if (!active || chapters[0]?.id !== selectedChapter.id) throw new Error('CHAPTERS_UNAVAILABLE')
         setSegments(previous => previous.map(segment => segment.id === selectedChapter.id ? { ...segment, ...chapters[0], title: chapters[0].title || undefined } : segment))
-      }).catch(() => { if (active) setChapterLoadError(true) })
+      }).catch((cause) => {
+        if (active) {
+          setChapterLoadError(true)
+          reportClientError({ source: 'chapter_load', errorCode: 'CHAPTERS_UNAVAILABLE', storyId, message: cause instanceof Error ? cause.message : undefined, details: { sequence: selectedChapter.sequence } })
+        }
+      })
     return () => { active = false }
-  }, [selectedChapter, storyId])
+  }, [selectedChapter, storyId, chapterRetryNonce])
   const isLatestChapter = !selectedChapter || selectedChapter.sequence === latestSequence
   const visibleText = selectedChapter?.content || draftText
   const currentEvalResult = evaluatedContent === (selectedChapter ? visibleText.trim() : visibleText) && evaluatedSourceId === (selectedChapter?.id || draft?.id || null) ? evalResult : null
@@ -2455,11 +2556,22 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
         return
       }
       if (!response.ok || result?.error) {
-        setRewriteError(response.status === 429 ? t('rewriteRateLimit')
-          : response.status === 401 ? t('evaluateSessionExpired')
-          : result?.error === 'NO_CHANGE' ? t('revisionNoChange')
-          : result?.error === 'REFINE_CONTEXT_PENDING' ? t('contextPending')
-          : t('rewriteFailed'))
+        const info = await readApiError(response, result?.error || 'REWRITE_FAILED')
+        const ref = info.requestId ? t('requestRef', { id: info.requestId }) : ''
+        const message = response.status === 429 || info.code === 'RATE_LIMITED' ? t('rewriteRateLimit')
+          : response.status === 401 || info.code === 'UNAUTHORIZED' ? t('evaluateSessionExpired')
+          : info.code === 'NO_CHANGE' ? t('revisionNoChange')
+          : info.code === 'REFINE_CONTEXT_PENDING' ? t('refineContextPending')
+          : info.code === 'TARGET_NOT_UNIQUE' ? t('refineTargetMissing')
+          : info.code === 'PATCH_TOO_LARGE' ? t('refineTooLarge')
+          : info.code === 'SOURCE_CHANGED' ? t('sourceChanged')
+          : info.code === 'EMPTY_RESULT' ? t('rewriteEmpty')
+          : info.code === 'SERVER_BUSY' ? t('refineServerBusy')
+          : t('rewriteFailed')
+        setRewriteError(`${message}${ref}`)
+        if (info.status >= 500) {
+          reportClientError({ source: 'selection_rewrite', errorCode: info.code, requestId: info.requestId, storyId, httpStatus: info.status })
+        }
         return
       }
       const replacement = (result?.replacement || result?.content)?.trim()
@@ -2476,9 +2588,10 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
       else setRewritePreview(preview)
       setEditSelection(null)
       window.getSelection()?.removeAllRanges()
-    } catch {
+    } catch (cause) {
       if (!controller.signal.aborted) {
         setRewriteError(wholeChapter ? t(timeout.aborted ? 'revisionTimedOut' : 'revisionConnectionLost') : t('rewriteFailed'))
+        reportClientError({ source: 'selection_rewrite', errorCode: timeout.aborted ? 'REWRITE_TIMEOUT' : 'REWRITE_NETWORK_FAILED', storyId, message: cause instanceof Error ? cause.message : undefined })
       }
     } finally {
       if (rewriteRequest.current === controller) {
@@ -2594,7 +2707,11 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
       const result = await response.json().catch(() => null) as RefinePatch | null
       if (controller.signal.aborted || !sourceStillCurrent(preview.selection)) return
       if (!response.ok || typeof result?.old !== 'string' || typeof result.replacement !== 'string' || !result.replacement.trim()) {
-        throw new Error('INVALID_SUGGESTION_PATCH')
+        const info = !response.ok ? await readApiError(response, 'INVALID_SUGGESTION_PATCH') : { code: 'INVALID_SUGGESTION_PATCH', requestId: response.headers.get('X-Request-Id') || undefined, status: response.status }
+        const err = new Error(info.code) as Error & { requestId?: string; status?: number }
+        err.requestId = info.requestId
+        err.status = info.status
+        throw err
       }
       const located = resolveRefinePatch(preview.replacement, result, repair.paragraph)
       if (!located || located.start === undefined || located.end === undefined ||
@@ -2604,8 +2721,19 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
       const patch = paragraphReplacement(preview.replacement, repair.paragraph, paragraph)
       if (!patch) throw new Error('INVALID_SUGGESTION_PATCH')
       replaceRevisionCandidate(preview, patch.content)
-    } catch {
-      if (!controller.signal.aborted) setRewriteError(t('revisionRepairFailed'))
+    } catch (cause) {
+      if (!controller.signal.aborted) {
+        const errObj = cause instanceof Error ? cause as Error & { requestId?: string; status?: number } : null
+        const ref = errObj?.requestId ? t('requestRef', { id: errObj.requestId }) : ''
+        const code = errObj?.message ?? ''
+        const baseMsg = code === 'SERVER_BUSY' ? t('refineServerBusy')
+          : code === 'TARGET_NOT_UNIQUE' ? t('refineTargetMissing')
+          : code === 'PATCH_TOO_LARGE' ? t('refineTooLarge')
+          : code === 'RATE_LIMITED' ? t('refineRateLimited')
+          : t('revisionRepairFailed')
+        setRewriteError(`${baseMsg}${ref}`)
+        reportClientError({ source: 'revision_repair', errorCode: /^[A-Z_]+$/.test(code) ? code : 'REVISION_REPAIR_FAILED', requestId: errObj?.requestId, storyId, httpStatus: errObj?.status })
+      }
     } finally {
       if (rewriteRequest.current === controller) {
         rewriteRequest.current = null
@@ -3037,6 +3165,13 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
           {memoryBlockedSequence && (
             <span>{t('memoryBlockedChapter', { chapter: memoryBlockedSequence })}</span>
           )}
+          {memoryUpdate.status === 'failed' && memoryUpdate.errorSummary && (
+            <span className="basis-full text-xs text-amber-700">
+              {memoryUpdate.failureCategory === 'conflict'
+                ? t('memoryConflictDetail', { detail: memoryUpdate.errorSummary })
+                : t('memoryTransientDetail', { detail: memoryUpdate.errorSummary })}
+            </span>
+          )}
           {memoryUpdate.status === 'failed' && <><Button size="sm" variant="outline" onClick={() => void retryMemory()}>{t('retryMemory')}</Button>
             {canSkipMemory && <Button size="sm" variant="ghost" onClick={() => setSkipMemoryOpen(true)}>{t('forceSkipMemory')}</Button>}
             {memoryUpdate.rebuilding && memoryUpdate.failedSequence && <Button size="sm" variant="outline" onClick={async () => {
@@ -3189,7 +3324,12 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
               ? 'prose-p:text-xl prose-p:leading-loose'
               : 'prose-p:text-lg prose-p:leading-loose'
           }`}>
-            {selectedChapter && !selectedChapter.content ? <p role={chapterLoadError ? 'alert' : 'status'}>{chapterLoadError ? '章节加载失败，请重新选择。' : '…'}</p> : !selectedChapter && draft && editingDraft ? <Textarea
+            {selectedChapter && !selectedChapter.content ? (chapterLoadError ? (
+              <div role="alert" className="not-prose flex flex-wrap items-center gap-3 rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-950">
+                <span>{t('chapterLoadFailed')}</span>
+                <Button type="button" size="sm" variant="outline" onClick={() => setChapterRetryNonce(n => n + 1)}>{t('retryLoadChapter')}</Button>
+              </div>
+            ) : <p role="status">…</p>) : !selectedChapter && draft && editingDraft ? <Textarea
               id="draft-editor"
               aria-label={t('editDraftAria')}
               value={draftText}

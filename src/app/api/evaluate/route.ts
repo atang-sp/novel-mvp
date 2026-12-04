@@ -26,6 +26,8 @@ import { EXTRACTION_PROMPT, REQUIREMENT_REVIEW_PROMPT, REQUIREMENT_SOURCE_REVIEW
 import { ESTABLISHED_FACT_REVIEW_PROMPT, FACT_COMPARISON_INSTRUCTIONS, requiredFactChecks, type FactReviewSources } from '@/lib/established-fact-review'
 import { assessFactEvidence, FACT_EVIDENCE_SUPPLEMENT_PROMPT } from '@/lib/fact-evidence-supplement'
 import { issueChapterReceipt } from '@/lib/chapter-receipt'
+import { apiJsonError, resolveRequestId, withRequestId } from '@/lib/api-error'
+import { classifyAiProviderError, logAppError } from '@/lib/app-error-log'
 
 export const maxDuration = 240
 export const runtime = 'nodejs'
@@ -101,6 +103,7 @@ const preflightMessages = {
 } as const
 
 export async function POST(request: Request) {
+  const requestId = resolveRequestId(request)
   // Anchor the review budget to the function start: context reads plus generation
   // must fit inside the route's maxDuration.
   const routeStartedAt = Date.now()
@@ -108,12 +111,12 @@ export async function POST(request: Request) {
   const supabase = await createClient()
   const { data: { user }, error: authError } = await supabase.auth.getUser()
   if (authError || !user) {
-    return new Response('请先登录。', { status: 401 })
+    return apiJsonError('UNAUTHORIZED', 401, requestId)
   }
 
   const parsed = requestSchema.safeParse(await request.json().catch(() => null))
   if (!parsed.success) {
-    return Response.json({ error: 'INVALID_REQUEST', details: parsed.error.flatten() }, { status: 400 })
+    return apiJsonError('INVALID_REQUEST', 400, requestId, { extra: { details: parsed.error.flatten() } })
   }
 
   const submittedText = parsed.data.content || parsed.data.text || ''
@@ -121,12 +124,12 @@ export async function POST(request: Request) {
   const { revisionSuggestion, paragraph } = parsed.data
   const manualRevisionInstruction = parsed.data.revisionScope && parsed.data.instruction?.trim()
   if (!paragraph && rawText.length < 10) {
-    return Response.json({ error: 'TEXT_TOO_SHORT', message: '文字过短，无需质检。' }, { status: 400 })
+    return withRequestId(Response.json({ error: 'TEXT_TOO_SHORT', message: '文字过短，无需质检。', requestId }, { status: 400 }), requestId)
   }
   const targetSpan = paragraph && refineParagraphSpan(rawText, paragraph.number)
   const paragraphEdit = paragraph?.replacement !== undefined ? paragraphReplacement(rawText, paragraph.number, paragraph.replacement) : null
   if (paragraph && (!targetSpan || (paragraph.replacement !== undefined && !paragraphEdit))) {
-    return Response.json({ error: 'INVALID_SUGGESTION_PATCH' }, { status: 422 })
+    return apiJsonError('INVALID_SUGGESTION_PATCH', 422, requestId)
   }
 
   const paragraphRevisionSource = paragraphEdit && paragraph?.replacement !== undefined
@@ -151,7 +154,8 @@ export async function POST(request: Request) {
     const acquired = await acquireAiRequestGuard(user.id, 'evaluate')
     if (!acquired.ok) {
       resultCode = acquired.error
-      return Response.json({ error: acquired.error, retryable: acquired.status === 503 }, { status: acquired.status })
+      await logAppError({ requestId, source: 'eval_guard', route: '/api/evaluate', level: acquired.status >= 500 ? 'error' : 'warn', errorCode: acquired.error, httpStatus: acquired.status, userId: user.id, storyId: parsed.data.storyId })
+      return apiJsonError(acquired.error, acquired.status, requestId, { extra: { retryable: acquired.status === 503 } })
     }
     guard = acquired
   }
@@ -183,9 +187,9 @@ export async function POST(request: Request) {
     resultCode = code
     blockingRuleIds = issues.map(issue => issue.code)
     const language = outputLocale === 'zh-TW' ? 1 : outputLocale === 'en' ? 2 : outputLocale === 'ja' ? 3 : 0
-    return Response.json({ reviewStatus: 'incomplete', errorCode: code, retryable: false, base_score: 100,
+    return withRequestId(Response.json({ reviewStatus: 'incomplete', errorCode: code, requestId, retryable: false, base_score: 100,
       evaluations: [], final_score: 0, feedback: preflightMessages[code][language],
-      continuityIssues: issues, needsRevision: true, reviewPreferencesVersion })
+      continuityIssues: issues, needsRevision: true, reviewPreferencesVersion }), requestId)
   }
   let savedPremise = ''
   let instructionInput: ChapterInstructionInput = {
@@ -226,21 +230,26 @@ export async function POST(request: Request) {
           ...instructionInput, content: rawText,
           storyId: parsed.data.storyId, userId: user.id, chapterId: parsed.data.draftId,
           sequence: parsed.data.sequence, splitFromChapterId, signal: request.signal,
-        }).catch(() => 'unavailable' as const)
+        }).catch(async (planError) => {
+          await logAppError({ requestId, source: 'eval_preflight', route: '/api/evaluate', errorCode: 'DRAFT_CHAPTER_PLAN_FAILED', httpStatus: 503, userId: user.id, storyId: parsed.data.storyId, error: planError })
+          return 'unavailable' as const
+        })
         if (status !== 'ready') return preflightFailure(status === 'pending' ? 'PREVIOUS_MEMORY_PENDING' : 'CONTINUITY_CONTEXT_PENDING')
         storyResult = await loadStory()
       }
     }
     const story = storyResult.data
-    if (storyResult.error) return savePreflight ? preflightFailure('CONTINUITY_CONTEXT_PENDING')
-      : Response.json({ error: 'STORY_CONTEXT_UNAVAILABLE' }, { status: 503 })
+    if (storyResult.error) {
+      await logAppError({ requestId, source: 'eval_context', route: '/api/evaluate', errorCode: 'STORY_CONTEXT_UNAVAILABLE', httpStatus: 503, userId: user.id, storyId: parsed.data.storyId, error: storyResult.error })
+      return savePreflight ? preflightFailure('CONTINUITY_CONTEXT_PENDING') : apiJsonError('STORY_CONTEXT_UNAVAILABLE', 503, requestId)
+    }
     if (!story) {
       resultCode = 'STORY_NOT_FOUND'
-      return Response.json({ error: resultCode }, { status: 404 })
+      return apiJsonError(resultCode, 404, requestId)
     }
     if (!parsed.data.replacementSegmentId && story.memory_rebuild_from != null) {
       return savePreflight ? preflightFailure('PREVIOUS_MEMORY_PENDING')
-        : Response.json({ error: 'CONTINUITY_CONTEXT_PENDING' }, { status: 409 })
+        : apiJsonError('CONTINUITY_CONTEXT_PENDING', 409, requestId)
     }
     reviewedContextVersion = story.review_context_version
     reviewPreferences = story.review_preferences || ''
@@ -369,14 +378,19 @@ export async function POST(request: Request) {
           if (savePreflight) return preflightFailure('DETERMINISTIC_BLOCKED', [issue])
           continuityIssues.push(issue)
         }
-      } catch { return savePreflight ? preflightFailure('CONTINUITY_CONTEXT_PENDING') : Response.json({ error: 'CONTINUITY_CONTEXT_PENDING' }, { status: 503 }) }
+      } catch (dupError) {
+        await logAppError({ requestId, source: 'eval_context', route: '/api/evaluate', errorCode: 'CONTINUITY_CONTEXT_PENDING', httpStatus: 503, userId: user.id, storyId: parsed.data.storyId, error: dupError })
+        return savePreflight ? preflightFailure('CONTINUITY_CONTEXT_PENDING') : apiJsonError('CONTINUITY_CONTEXT_PENDING', 503, requestId)
+      }
       const hasHandoff = previousSequence === 0 || Boolean(priorChapterExcerpt) && (!advanced || prior?.[0]?.sequence === previousSequence)
       const reviewedThroughPrevious = serialState.lastReviewedChapter === previousSequence
       contextComplete = hasHandoff && reviewedThroughPrevious && (advanced || !!chapterPlan || reviewingSavedText) &&
         (!!parsed.data.replacementSegmentId || (story.last_memory_sequence === previousSequence && parsed.data.sequence === nextAllocated))
     }
-    if (loreError) return savePreflight ? preflightFailure('CONTINUITY_CONTEXT_PENDING')
-      : Response.json({ error: 'LORE_CONTEXT_PENDING' }, { status: 503 })
+    if (loreError) {
+      await logAppError({ requestId, source: 'eval_context', route: '/api/evaluate', errorCode: 'LORE_CONTEXT_PENDING', httpStatus: 503, userId: user.id, storyId: parsed.data.storyId, error: loreError })
+      return savePreflight ? preflightFailure('CONTINUITY_CONTEXT_PENDING') : apiJsonError('LORE_CONTEXT_PENDING', 503, requestId)
+    }
     if (serialState) {
       const catalog = writingReferenceCatalog(serialState, parsed.data.sequence, reviewLore)
       const current = new Map(catalog.map(item => [item.id, item]))
@@ -416,22 +430,24 @@ export async function POST(request: Request) {
           const old = fromHistory.get(id)
           return entry ? [entry] : old ? [{ ...old, verified: false }] : []
         })
-      } catch {
-        return savePreflight ? preflightFailure('CONTINUITY_CONTEXT_PENDING') : Response.json({ error: 'CONTINUITY_CONTEXT_PENDING' }, { status: 503 })
+      } catch (refError) {
+        await logAppError({ requestId, source: 'eval_context', route: '/api/evaluate', errorCode: 'CONTINUITY_CONTEXT_PENDING', httpStatus: 503, userId: user.id, storyId: parsed.data.storyId, error: refError })
+        return savePreflight ? preflightFailure('CONTINUITY_CONTEXT_PENDING') : apiJsonError('CONTINUITY_CONTEXT_PENDING', 503, requestId)
       }
     }
     relevantLore = activeLorePrompt(reviewLore, [rawText, paragraph?.replacement, savedChapterInstruction, manualRevisionInstruction, paragraphRevisionSource?.text].filter(Boolean).join('\n'), card =>
       `${card.name}（${card.category}）：${card.content}${card.entity_state ? `\n当前状态：${JSON.stringify(card.entity_state)}` : ''}`, 4000)
   }
   if (revisionOriginal && parsed.data.revisionSelection && !revisionOriginal.includes(parsed.data.revisionSelection)) {
-    return Response.json({ error: 'SOURCE_CHANGED' }, { status: 409 })
+    return apiJsonError('SOURCE_CHANGED', 409, requestId)
   }
 
   if (!guard) {
     const acquired = await acquireAiRequestGuard(user.id, 'evaluate')
     if (!acquired.ok) {
       resultCode = acquired.error
-      return Response.json({ error: acquired.error, retryable: acquired.status === 503 }, { status: acquired.status })
+      await logAppError({ requestId, source: 'eval_guard', route: '/api/evaluate', level: acquired.status >= 500 ? 'error' : 'warn', errorCode: acquired.error, httpStatus: acquired.status, userId: user.id, storyId: parsed.data.storyId })
+      return apiJsonError(acquired.error, acquired.status, requestId, { extra: { retryable: acquired.status === 503 } })
     }
     guard = acquired
   }
@@ -439,10 +455,10 @@ export async function POST(request: Request) {
   let ai
   try {
     ai = await getAiModel()
-  } catch {
+  } catch (configError) {
     resultCode = 'REVIEW_PROVIDER_CONFIG'
-    console.error('[eval.config]', { code: resultCode })
-    return new Response('AI 质检服务暂未配置。', { status: 503 })
+    await logAppError({ requestId, source: 'eval_config', route: '/api/evaluate', errorCode: resultCode, httpStatus: 503, userId: user.id, storyId: parsed.data.storyId, error: configError })
+    return apiJsonError(resultCode, 503, requestId)
   }
 
   try {
@@ -962,7 +978,7 @@ ${JSON.stringify(scopedReviewPlan.promptScopes)}
     resultCode = !contextComplete ? 'MISSING_CONTEXT' : sourceReview.conflict ? 'REQUIREMENTS_CONFLICT'
       : !requirementReviewComplete ? 'REQUIREMENTS_UNVERIFIED'
       : evalResult.rubricIncomplete ? 'PARTIAL_RUBRIC' : needsRevision ? 'NEEDS_REVISION' : 'COMPLETE'
-    return Response.json({
+    return withRequestId(Response.json({
       ...evalResult,
       needsRevision,
       reviewPreferencesVersion,
@@ -971,31 +987,68 @@ ${JSON.stringify(scopedReviewPlan.promptScopes)}
         evalResult.requirementFindings.some(item => item.status === 'unverified' && item.range !== null)),
       ...(checklistVersion && { requirementSources: { version: checklistVersion, sources: effective.sources } }),
       saveReviewReady: (savePreflight && canSave && contextComplete) || undefined,
-    })
+    }), requestId)
   } catch (error) {
     if (error instanceof AiThrottleTimeoutError) failureCode = 'REVIEW_THROTTLED'
+    const classified = classifyAiProviderError(error, { fallbackCode: failureCode })
     resultCode = failureCode
     if (paragraph) {
       resultCode = error instanceof AiThrottleTimeoutError ? 'SERVER_BUSY' : 'REVIEW_INCOMPLETE'
-      return Response.json({ error: resultCode, retryable: !request.signal.aborted }, { status: 503 })
+      await logAppError({
+        requestId,
+        source: 'eval_paragraph',
+        route: '/api/evaluate',
+        level: error instanceof AiThrottleTimeoutError ? 'warn' : 'error',
+        errorCode: resultCode,
+        httpStatus: 503,
+        userId: user.id,
+        storyId: parsed.data.storyId,
+        provider: ai.provider,
+        upstreamStatus: classified.upstreamStatus,
+        error,
+        details: { phase, purpose: parsed.data.purpose || 'paragraph', elapsedMs: Date.now() - startedAt },
+      })
+      return apiJsonError(resultCode, 503, requestId, { extra: { retryable: !request.signal.aborted } })
     }
-    console.error('[eval.run]', { phase, code: failureCode, elapsedMs: Date.now() - startedAt, budgetLeftMs: reviewDeadline - Date.now() })
-    const messages: Record<string, [string, string, string]> = {
-      REVIEW_TIMEOUT: ['评审超时，请稍后重试。', '複核逾時，請稍後重試。', 'The review timed out. Please try again.'],
-      REVIEW_THROTTLED: ['质检排队超时，请稍后重试。', '質檢排隊逾時，請稍後重試。', 'The review queue is busy. Please try again.'],
-      REVIEW_OUTPUT_TRUNCATED: ['评审输出过长被截断，请重试。', '複核輸出過長被截斷，請重試。', 'The review output was truncated. Please try again.'],
-      REVIEW_EMPTY_OUTPUT: ['模型未返回评审内容，请稍后重试。', '模型未傳回複核內容，請稍後重試。', 'The model returned no review. Please try again.'],
-      REVIEW_INVALID_JSON: ['评审返回的格式有误，请重试。', '複核傳回的格式有誤，請重試。', 'The review returned invalid JSON. Please try again.'],
-      REVIEW_INVALID_EVIDENCE: ['评审返回的规则或原文证据未通过校验，请重试。', '複核傳回的規則或原文證據未通過驗證，請重試。', 'The review rules or source evidence could not be verified. Please try again.'],
-      REVIEW_RECEIPT_FAILED: ['评审凭证保存失败，请稍后重试。', '複核憑證儲存失敗，請稍後重試。', 'The review receipt could not be saved. Please try again.'],
-      REVIEW_CONTEXT_UNAVAILABLE: ['暂时无法确认最新的质检偏好，请重试。', '暫時無法確認最新的質檢偏好，請重試。', 'The latest review preferences could not be verified. Please try again.'],
-      REVIEW_PREFERENCES_CHANGED: ['质检偏好已更新，请重新评审。', '質檢偏好已更新，請重新審查。', 'Review preferences changed. Please review again.'],
-      REVIEW_PROVIDER_ERROR: ['AI 质检服务调用失败，请稍后重试。', 'AI 質檢服務呼叫失敗，請稍後重試。', 'The AI review service failed. Please try again.'],
+    await logAppError({
+      requestId,
+      source: 'eval_run',
+      route: '/api/evaluate',
+      level: error instanceof AiThrottleTimeoutError ? 'warn' : 'error',
+      errorCode: failureCode,
+      httpStatus: 200,
+      userId: user.id,
+      storyId: parsed.data.storyId,
+      provider: ai.provider,
+      upstreamStatus: classified.upstreamStatus,
+      error,
+      details: {
+        phase,
+        purpose: parsed.data.purpose || 'legacy',
+        classifiedCode: classified.code,
+        retryable: classified.retryable,
+        elapsedMs: Date.now() - startedAt,
+        budgetLeftMs: reviewDeadline - Date.now(),
+      },
+    })
+    const messages: Record<string, [string, string, string, string]> = {
+      REVIEW_TIMEOUT: ['评审超时，请稍后重试。', '複核逾時，請稍後重試。', 'The review timed out. Please try again.', 'チェックがタイムアウトしました。時間をおいて再試行してください。'],
+      REVIEW_THROTTLED: ['质检排队超时，请稍后重试。', '質檢排隊逾時，請稍後重試。', 'The review queue is busy. Please try again.', 'チェック待機が混雑しています。時間をおいて再試行してください。'],
+      REVIEW_OUTPUT_TRUNCATED: ['评审输出过长被截断，请重试。', '複核輸出過長被截斷，請重試。', 'The review output was truncated. Please try again.', 'チェック出力が長すぎて途切れました。もう一度お試しください。'],
+      REVIEW_EMPTY_OUTPUT: ['模型未返回评审内容，请稍后重试。', '模型未傳回複核內容，請稍後重試。', 'The model returned no review. Please try again.', 'モデルからチェック結果が返りませんでした。再試行してください。'],
+      REVIEW_INVALID_JSON: ['评审返回的格式有误，请重试。', '複核傳回的格式有誤，請重試。', 'The review returned invalid JSON. Please try again.', 'チェック結果の形式が不正です。もう一度お試しください。'],
+      REVIEW_INVALID_EVIDENCE: ['评审返回的规则或原文证据未通过校验，请重试。', '複核傳回的規則或原文證據未通過驗證，請重試。', 'The review rules or source evidence could not be verified. Please try again.', 'ルールまたは本文根拠の検証に失敗しました。もう一度お試しください。'],
+      REVIEW_RECEIPT_FAILED: ['评审凭证保存失败，请稍后重试。', '複核憑證儲存失敗，請稍後重試。', 'The review receipt could not be saved. Please try again.', 'チェック証明書の保存に失敗しました。再試行してください。'],
+      REVIEW_CONTEXT_UNAVAILABLE: ['暂时无法确认最新的质检偏好，请重试。', '暫時無法確認最新的質檢偏好，請重試。', 'The latest review preferences could not be verified. Please try again.', '最新のチェック設定を確認できません。再試行してください。'],
+      REVIEW_PREFERENCES_CHANGED: ['质检偏好已更新，请重新评审。', '質檢偏好已更新，請重新審查。', 'Review preferences changed. Please review again.', 'チェック設定が更新されました。もう一度チェックしてください。'],
+      REVIEW_PROVIDER_ERROR: ['AI 质检服务调用失败，请稍后重试。', 'AI 質檢服務呼叫失敗，請稍後重試。', 'The AI review service failed. Please try again.', 'AI チェックサービスの呼び出しに失敗しました。再試行してください。'],
     }
-    const incompleteMessage = messages[failureCode][outputLocale === 'en' ? 2 : outputLocale === 'zh-TW' ? 1 : 0]
-    return Response.json({
+    const langIndex = outputLocale === 'en' ? 2 : outputLocale === 'zh-TW' ? 1 : outputLocale === 'ja' ? 3 : 0
+    const incompleteMessage = messages[failureCode][langIndex]
+    return withRequestId(Response.json({
       reviewStatus: 'incomplete',
       errorCode: failureCode,
+      requestId,
       retryable: !request.signal.aborted,
       base_score: 100,
       evaluations: [],
@@ -1004,7 +1057,7 @@ ${JSON.stringify(scopedReviewPlan.promptScopes)}
       reviewPreferencesVersion,
       continuityIssues: [{ code: 'REVIEW_FAILED', detail: incompleteMessage, blocking: true }],
       needsRevision: true,
-    }, { status: 200 })
+    }, { status: 200 }), requestId)
   }
   } finally {
     await guard?.release()

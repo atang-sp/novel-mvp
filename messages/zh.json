@@ -19,6 +19,13 @@
     "title": "窈歌AI · 沉浸式小说创作工坊",
     "description": "窈歌AI 现代小说创作平台。专注角色羁绊与细腻心理，原子级防丢稿、极速流式生成与专属读者分享。"
   },
+  "ErrorPage": {
+    "title": "页面出了点问题",
+    "description": "当前页面未能正常加载。你的已保存作品和本地草稿不会受此影响，请尝试重试或返回首页。",
+    "digest": "错误排查编号：{digest}",
+    "retry": "重新加载",
+    "backHome": "返回首页"
+  },
   "Actions": {
     "CreateStory": {
       "acceptTerms": "创作前请确认成人内容条款。",
@@ -268,7 +275,11 @@
     "choose": "就选这个",
     "title": "抽卡续写",
     "description": "系统正为您生成 3 个不同侧重点的结果。选择最喜欢的一个。",
-    "cancel": "放弃本次抽卡"
+    "cancel": "放弃本次抽卡",
+    "refundNote": "未完整生成或未采用的分支不会扣除最终额度；放弃抽卡也会退回已预留额度。",
+    "requestIdLabel": "排查编号",
+    "copyId": "复制编号",
+    "copied": "已复制"
   },
   "DraftConflictDialog": {
     "title": "草稿版本冲突",
@@ -514,6 +525,18 @@
     "cloudDraftChangedAfterSave": "章节正文已保存，但云端草稿已有新版本。本地正文仍保留；请选择重新保存或放弃草稿。",
     "copyFailed": "复制失败，请在正文中手动选择并复制。",
     "memoryRetryFailed": "记忆更新重试失败，请稍后再试。",
+    "suggestPlotFailed": "暂时无法生成剧情灵感，请稍后重试。",
+    "gachaInProgress": "当前已有生成任务在进行中，请等待结束后再抽卡。",
+    "gachaTermsRequired": "请先在个人中心确认成人创作条款后再使用抽卡。",
+    "gachaNotConfigured": "AI 创作服务暂不可用，请联系管理员或稍后重试。",
+    "gachaLoginExpired": "登录已过期，请重新登录后再试。",
+    "refineContextPending": "章节上下文或上一章记忆尚未就绪，请等待记忆更新完成后重试。",
+    "refineTimeout": "修订超时，最佳稿已保留。请稍后重试或改用局部改写。",
+    "memoryConflictDetail": "原因：检测到剧情连续性冲突（{detail}）。建议检查本章正文，或使用“强制跳过”。",
+    "memoryTransientDetail": "原因：记忆服务暂时异常（{detail}）。可点击“重试记忆更新”。",
+    "chapterLoadFailed": "章节加载失败，请重试。",
+    "retryLoadChapter": "重新加载本章",
+    "requestRef": "（排查编号：{id}）",
     "savedCount": "已保存 {count} 章",
     "draftUnsaved": "草稿，尚未正式保存",
     "savedText": "已保存正文",
@@ -1498,6 +1521,14 @@
     "promptUnavailable": "暂时无法保存生成提示词，请稍后重试。",
     "alreadySaved": "本章已在其他页面保存，请刷新作品。",
     "storyUnavailable": "暂时无法访问这部作品。",
+    "providerRateLimited": "AI 服务当前限流，请稍后重试。",
+    "providerAuthFailed": "AI 服务鉴权异常，请复制排查编号联系支持。",
+    "providerBadRequest": "创作请求未能被 AI 服务受理，请检查输入或调整指令后重试。",
+    "providerUnavailable": "AI 创作服务暂时不可用，请稍后重试。",
+    "contentFiltered": "生成内容触发了模型安全拦截，请调整措辞或剧情方向后重试。",
+    "setupFailed": "生成准备阶段发生异常，尚未开始输出；请稍后重试。",
+    "notConfigured": "AI 创作服务配置异常，请联系支持。",
+    "notCharged": "本次未扣除额度。",
     "failed": "本次生成未能继续，请稍后重试。",
     "preserved": "已收到的正文已保留。",
     "refunded": "本次额度已退回。",
@@ -1541,6 +1572,21 @@
     "browser_error": "浏览器收到流式错误",
     "browser_disconnected": "浏览器提前断流",
     "browser_stopped": "作者点击停止",
-    "browser_left": "浏览器离开页面"
+    "browser_left": "浏览器离开页面",
+    "errorLogs": "相关错误日志",
+    "recentErrors": "最近应用错误日志",
+    "filterCode": "错误码（可选）",
+    "filterSource": "来源模块（可选）",
+    "filterLevel": "级别",
+    "allLevels": "全部",
+    "filterStoryId": "作品 UUID（可选）",
+    "filterSubmit": "筛选日志",
+    "resetFilters": "重置筛选",
+    "source": "来源",
+    "route": "路由/入口",
+    "provider": "模型服务商",
+    "message": "详情/报错信息",
+    "noErrorLogs": "暂无匹配的错误日志。",
+    "errorLogsUnavailable": "错误日志暂不可用，请确认数据库迁移已应用。"
   }
 }

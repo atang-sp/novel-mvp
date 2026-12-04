@@ -3,10 +3,11 @@ import { createHash } from 'node:crypto'
 import { getSupabaseAdmin } from '@/lib/supabase-admin'
 import { getAiModel } from '@/lib/ai-provider'
 import { throttledGenerateText } from '@/lib/ai-throttle'
-import { applySerialDelta, auditSerialChapter, canonicalizeSerialDelta, defaultSerialState, detectNarrativePov, discardUnsupportedDelta, extractThemeDirectives, inspectChapter, mergeSerialState, normalizeSerialDeltaShape, parseJsonObject, serialExtractionPrompt, SerialDeltaSchema, SerialStateSchema } from '@/lib/serial-continuity'
+import { applySerialDelta, auditSerialChapter, canonicalizeSerialDelta, defaultSerialState, detectNarrativePov, discardUnsupportedDelta, extractThemeDirectives, inspectChapter, mergeSerialState, normalizeSerialDeltaShape, parseJsonObject, serialExtractionPrompt, SerialDeltaSchema, SerialStateSchema, tryRepairJson } from '@/lib/serial-continuity'
 import { hasEarlierParagraph } from '@/lib/paragraph-summary'
 import { appendChapterOutline, memoryLoreContext, recentOutline, serialMemoryCards } from '@/lib/memory-context'
 import { ZodError } from 'zod'
+import { classifyAiProviderError, logAppError } from '@/lib/app-error-log'
 
 export const runtime = 'nodejs'
 export const maxDuration = 120
@@ -49,37 +50,6 @@ async function reconcileCredits(admin: ReturnType<typeof getSupabaseAdmin>) {
   } catch (error) {
     console.error('[credits.reconcile.failed]', error instanceof Error ? error.message : 'unknown')
   }
-}
-
-/**
- * Try to fix common JSON issues programmatically before falling back to
- * a full AI re-extraction. Handles trailing commas, unclosed brackets,
- * and markdown fences.
- */
-function tryRepairJson(raw: string): unknown | null {
-  let text = raw.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '')
-  const match = text.match(/\{[\s\S]*\}/)
-  if (match) text = match[0]
-  else return null
-
-  // Remove trailing commas before closing brackets/braces
-  text = text.replace(/,(\s*[}\]])/g, '$1')
-
-  // Try to fix unclosed strings (remove the last incomplete key-value)
-  try { return JSON.parse(text) } catch { /* continue */ }
-
-  // Try trimming from the end to find a valid JSON prefix
-  for (let i = text.length - 1; i > text.length - 200 && i > 0; i--) {
-    const candidate = text.slice(0, i)
-    const open = (candidate.match(/\{/g) || []).length
-    const close = (candidate.match(/\}/g) || []).length
-    if (open > close) {
-      const patched = candidate + '}'.repeat(open - close)
-      try { return JSON.parse(patched) } catch { /* continue */ }
-    }
-  }
-
-  return null
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -231,7 +201,25 @@ async function processOneJob(admin: ReturnType<typeof getSupabaseAdmin>, job: an
     }).eq('id', job.id).eq('status', 'running').eq('locked_at', job.locked_at)
       .abortSignal(AbortSignal.timeout(5000))
     if (retryError) console.error('[memory.retry.failed]', { jobId: job.id, error: retryError.message })
-    console.error('[memory.job.failed]', { jobId: job.id, attempt: job.attempts, phase, totalMs: Date.now() - jobStart, retryDelaySeconds: terminal ? null : delaySeconds, terminal, error: message })
+    const classified = classifyAiProviderError(error, { fallbackCode: 'MEMORY_JOB_FAILED' })
+    await logAppError({
+      source: 'memory_worker',
+      route: '/api/internal/memory-jobs',
+      level: terminal ? 'error' : 'warn',
+      errorCode: irrecoverable ? 'MEMORY_CONFLICT' : classified.code === 'GENERATION_INCOMPLETE' ? 'MEMORY_JOB_FAILED' : classified.code,
+      storyId: job.story_id,
+      upstreamStatus: classified.upstreamStatus,
+      error,
+      message,
+      details: {
+        jobId: job.id,
+        attempt: job.attempts,
+        phase,
+        totalMs: Date.now() - jobStart,
+        retryDelaySeconds: terminal ? null : delaySeconds,
+        terminal,
+      },
+    })
     return false
   }
 }
@@ -247,7 +235,13 @@ export async function POST(request: Request) {
   const reconcilePromise = reconcileCredits(admin)
   const { data: firstJobs, error: claimError } = await admin.rpc('claim_memory_job').abortSignal(AbortSignal.timeout(WORKER_RPC_TIMEOUT_MS))
   if (claimError) {
-    console.error('[memory.claim.failed]', claimError.message)
+    await logAppError({
+      source: 'memory_worker_claim',
+      route: '/api/internal/memory-jobs',
+      errorCode: 'MEMORY_CLAIM_FAILED',
+      httpStatus: 500,
+      error: claimError,
+    })
     await reconcilePromise
     return Response.json({ error: 'CLAIM_FAILED' }, { status: 500 })
   }

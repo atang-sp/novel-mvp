@@ -1,8 +1,8 @@
 import { chapterHandoffPrompt } from '@/lib/chapter-handoff'
-import { generateText } from 'ai'
-import { z } from 'zod'
+import { generateText, Output } from 'ai'
+import { z, ZodError } from 'zod'
 import { getAiModel } from '@/lib/ai-provider'
-import { GeneratedChapterPlanSchema, SerialStateSchema, parseJsonObject, type SerialState } from '@/lib/serial-continuity'
+import { GeneratedChapterPlanSchema, SerialStateSchema, parseJsonObject, tryRepairJson, type SerialState } from '@/lib/serial-continuity'
 import type { getSupabaseAdmin } from '@/lib/supabase-admin'
 import { formatHandoffSearchText, formatWritingMemory, writingMemory, writingOutline } from '@/lib/memory-context'
 import { activeLorePrompt, type ActivatableLoreCard } from '@/lib/lore-activation'
@@ -10,6 +10,8 @@ import { continuationPlanSchema, retiredPlanDirectionsSchema, type GenerationWri
 import { withoutReferencedFacts } from './writing-references'
 import { chapterPlanVersion } from './scoped-chapter-plan'
 import { getPromptProvider } from './prompts/index'
+import { acquireAiSlot, AiThrottleTimeoutError } from './ai-throttle'
+import { classifyAiProviderError, logAppError } from './app-error-log'
 
 type AdminClient = ReturnType<typeof getSupabaseAdmin>
 type PlanInput = {
@@ -60,6 +62,26 @@ const planChanges = z.object({
   completed: z.array(z.object({ item: z.string(), quote: z.string().min(3).max(500) })).max(50).default([]),
 })
 
+function parsePlanPayload(rawText: string, sequence: number) {
+  let obj: unknown
+  try {
+    obj = parseJsonObject(rawText)
+  } catch (syntaxError) {
+    const repaired = tryRepairJson(rawText)
+    if (!repaired) throw syntaxError
+    obj = repaired
+  }
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+    throw new SyntaxError('Chapter plan output is not a JSON object')
+  }
+  const parsed = { ...obj, chapter: sequence }
+  const plan = GeneratedChapterPlanSchema.parse(parsed)
+  return { parsed, plan }
+}
+
+const PLAN_TIMEOUT_MS = 30_000
+const MIN_PLAN_REPAIR_BUDGET_MS = 8_000
+
 export async function ensureChapterPlan(input: PlanInput): Promise<PlanResult> {
   const parsedState = SerialStateSchema.safeParse(input.settings.serialState)
   if (!parsedState.success) return { ok: false, error: 'CHAPTER_PLAN_UNAVAILABLE' }
@@ -68,11 +90,17 @@ export async function ensureChapterPlan(input: PlanInput): Promise<PlanResult> {
   if (!input.refresh && (hasExistingPlan || input.continuationPlan)) return { ok: true, state: current }
 
   let generatedPlan
-  const timeout = AbortSignal.timeout(30000)
+  const deadline = Date.now() + PLAN_TIMEOUT_MS
+  const timeoutController = new AbortController()
+  const timeoutTimer = setTimeout(() => timeoutController.abort(), PLAN_TIMEOUT_MS)
+  if (typeof timeoutTimer === 'object' && 'unref' in timeoutTimer) timeoutTimer.unref()
   const basePlan = current.chapterPlans.find(plan => plan.chapter === input.sequence)
   const scopedPrior = input.scopedRefresh ? input.continuationPlan ?? basePlan : undefined
+  let providerName: string | undefined
+  let lastRawText = ''
   try {
     const ai = await getAiModel()
+    providerName = ai.provider
     const preferences = input.reviewPreferences?.trim()
     const directions = input.directions?.trim()
     const latestDirection = input.latestDirection?.trim()
@@ -108,19 +136,52 @@ ${JSON.stringify(input.directionSources)}
       input.priorEnding && chapterHandoffPrompt(input.priorEnding),
       prose && `[本章已有草稿]\n${prose.length <= 8000 ? prose : `${prose.slice(0, 4000)}\n…\n${prose.slice(-4000)}`}\n从断点规划剩余篇幅，承接本章已发生的事。`,
     ].filter(Boolean).join('\n\n').toWellFormed()
-    const result = await generateText({
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      model: ai.model as any,
-      system: '你是连载小说的剧情策划。只返回一个 JSON 对象，不要 Markdown 或解释。保持既定事实连贯，以作者当前指令决定后续剧情。计划中的承诺仍待正文兑现。',
-      prompt,
-      temperature: 0.2,
-      abortSignal: input.signal ? AbortSignal.any([input.signal, timeout]) : timeout,
-      maxOutputTokens: 1200,
-      maxRetries: 1,
-    })
-    console.info('[ai.chapter-plan.finish]', { storyId: input.storyId, sequence: input.sequence, provider: ai.provider, model: ai.modelName, finishReason: result.finishReason, usage: result.usage })
-    const parsed = { ...parseJsonObject(result.text) as object, chapter: input.sequence }
-    generatedPlan = GeneratedChapterPlanSchema.parse(parsed)
+
+    const abortSignal = input.signal
+      ? AbortSignal.any([input.signal, timeoutController.signal])
+      : timeoutController.signal
+    const waitBudget = Math.max(500, Math.min(10_000, deadline - Date.now() - 8_000))
+    const release = await acquireAiSlot(waitBudget, abortSignal)
+    let parsedAndValidated: ReturnType<typeof parsePlanPayload>
+    try {
+      const structuredOutput = typeof Output?.json === 'function' ? { output: Output.json() } : {}
+      const callPlanModel = async (callPrompt: string, maxRetries: number) => {
+        const result = await generateText({
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          model: ai.model as any,
+          ...structuredOutput,
+          system: '你是连载小说的剧情策划。只返回一个 JSON 对象，不要 Markdown 或解释。保持既定事实连贯，以作者当前指令决定后续剧情。计划中的承诺仍待正文兑现。',
+          prompt: callPrompt,
+          temperature: 0.2,
+          abortSignal,
+          maxOutputTokens: 1200,
+          maxRetries,
+        })
+        lastRawText = result.text
+        console.info('[ai.chapter-plan.finish]', { storyId: input.storyId, sequence: input.sequence, provider: ai.provider, model: ai.modelName, finishReason: result.finishReason, usage: result.usage })
+        return result
+      }
+
+      const first = await callPlanModel(prompt, 1)
+      try {
+        parsedAndValidated = parsePlanPayload(first.text, input.sequence)
+      } catch (parseError) {
+        const isSchemaOrJsonError = parseError instanceof SyntaxError || parseError instanceof ZodError || (parseError instanceof Error && parseError.name === 'ZodError')
+        const remaining = deadline - Date.now()
+        if (!isSchemaOrJsonError || remaining < MIN_PLAN_REPAIR_BUDGET_MS || abortSignal.aborted) {
+          throw parseError
+        }
+        const errHint = parseError instanceof Error ? parseError.message.slice(0, 400) : 'invalid json'
+        const repairPrompt = `${prompt}\n\n[JSON 格式修复要求]\n上一次返回无法解析或校验失败（${errHint}）。请严格仅返回一个合法 JSON 对象：包含字符串 objective、2 至 5 个条目的字符串数组 beats、0 至 6 个条目的字符串数组 requiredPayoffs${scopedPrior ? '，以及 replacedBeats、replacedPayoffs、completed 数组' : ''}。`
+        const repaired = await callPlanModel(repairPrompt, 0)
+        parsedAndValidated = parsePlanPayload(repaired.text, input.sequence)
+      }
+    } finally {
+      release()
+    }
+
+    const { parsed } = parsedAndValidated
+    generatedPlan = parsedAndValidated.plan
     const retiredDirections = input.scopedRefresh ? retiredPlanDirectionsSchema.parse(
       (parsed as { retiredDirections?: unknown }).retiredDirections ?? []).filter(item =>
       input.directionSources?.some(source => source.key === item.key && source.text.includes(item.quote))) : []
@@ -147,8 +208,27 @@ ${JSON.stringify(input.directionSources)}
       } }
     }
   } catch (error) {
-    console.error('[chapter.plan.generate]', error instanceof Error ? error.message : 'unknown')
-    return { ok: false, error: timeout.aborted ? 'GENERATION_TIMEOUT' : 'CHAPTER_PLAN_UNAVAILABLE' }
+    const timedOut = timeoutController.signal.aborted
+    const classified = error instanceof AiThrottleTimeoutError ? null : classifyAiProviderError(error, { fallbackCode: 'CHAPTER_PLAN_UNAVAILABLE' })
+    await logAppError({
+      source: 'chapter_plan_generate',
+      route: 'ensureChapterPlan',
+      level: error instanceof AiThrottleTimeoutError ? 'warn' : 'error',
+      errorCode: timedOut ? 'GENERATION_TIMEOUT' : error instanceof AiThrottleTimeoutError ? 'SERVER_BUSY' : 'CHAPTER_PLAN_UNAVAILABLE',
+      userId: input.userId,
+      storyId: input.storyId,
+      provider: providerName,
+      upstreamStatus: classified?.upstreamStatus,
+      error,
+      details: {
+        sequence: input.sequence,
+        scopedRefresh: Boolean(input.scopedRefresh),
+        rawSnippet: lastRawText ? lastRawText.slice(0, 300) : undefined,
+      },
+    })
+    return { ok: false, error: timedOut ? 'GENERATION_TIMEOUT' : 'CHAPTER_PLAN_UNAVAILABLE' }
+  } finally {
+    clearTimeout(timeoutTimer)
   }
 
   try {
@@ -162,21 +242,23 @@ ${JSON.stringify(input.directionSources)}
       p_plan: generatedPlan,
     })
     if (error) {
-      console.error('[chapter.plan.persist]', error.message)
+      await logAppError({ source: 'chapter_plan_persist', route: 'ensureChapterPlan', errorCode: 'CHAPTER_PLAN_UNAVAILABLE', userId: input.userId, storyId: input.storyId, error, details: { sequence: input.sequence, rpcName } })
       return { ok: false, error: 'CHAPTER_PLAN_UNAVAILABLE' }
     }
     const result = parsePersistResult(data)
     if (result.status === 'memory_pending') return { ok: false, error: 'CONTINUITY_CONTEXT_PENDING' }
     if (result.status !== 'stored' && (isReplacing || (result.status !== 'exists' && result.status !== 'stale'))) {
+      await logAppError({ source: 'chapter_plan_persist', route: 'ensureChapterPlan', level: 'warn', errorCode: 'CHAPTER_PLAN_UNAVAILABLE', userId: input.userId, storyId: input.storyId, details: { sequence: input.sequence, rpcStatus: result.status } })
       return { ok: false, error: 'CHAPTER_PLAN_UNAVAILABLE' }
     }
     const saved = SerialStateSchema.safeParse(result.serial_state)
     if (!saved.success || !saved.data.chapterPlans.some(plan => plan.chapter === input.sequence)) {
+      await logAppError({ source: 'chapter_plan_persist', route: 'ensureChapterPlan', errorCode: 'CHAPTER_PLAN_UNAVAILABLE', userId: input.userId, storyId: input.storyId, error: saved.success ? undefined : saved.error, details: { sequence: input.sequence, rpcStatus: result.status } })
       return { ok: false, error: 'CHAPTER_PLAN_UNAVAILABLE' }
     }
     return { ok: true, state: saved.data }
   } catch (error) {
-    console.error('[chapter.plan.persist]', error instanceof Error ? error.message : 'unknown')
+    await logAppError({ source: 'chapter_plan_persist', route: 'ensureChapterPlan', errorCode: 'CHAPTER_PLAN_UNAVAILABLE', userId: input.userId, storyId: input.storyId, error, details: { sequence: input.sequence } })
     return { ok: false, error: 'CHAPTER_PLAN_UNAVAILABLE' }
   }
 }

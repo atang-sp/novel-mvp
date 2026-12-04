@@ -9,20 +9,21 @@ import { defaultSerialState } from '@/lib/serial-continuity'
 import { seedLoreFromPremise } from '@/lib/premise-seed'
 
 import { getTranslations } from 'next-intl/server'
+import { logAppError } from '@/lib/app-error-log'
 
 async function createStoryRecord(formData: FormData): Promise<{ id: string } | { error: string }> {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
 
   const language = String(formData.get('language') || 'zh')
-  const t = await getTranslations({ locale: ['zh', 'zh-TW', 'en'].includes(language) ? language : 'zh', namespace: 'Actions.CreateStory' })
+  const t = await getTranslations({ locale: ['zh', 'zh-TW', 'en', 'ja'].includes(language) ? language : 'zh', namespace: 'Actions.CreateStory' })
 
   if (!user) return { error: t('loginRequired') }
   if (String(formData.get('adult_terms')) !== '2026-09-21') return { error: t('acceptTerms') }
 
   const mode = String(formData.get('creationMode') || 'advanced')
   if (mode !== 'quick' && mode !== 'advanced' && mode !== 'tag') return { error: t('invalidMode') }
-  if (!['zh', 'zh-TW', 'en'].includes(language)) return { error: t('invalidMode') }
+  if (!['zh', 'zh-TW', 'en', 'ja'].includes(language)) return { error: t('invalidMode') }
   const requestedId = formData.get('storyId')
   if (requestedId && !z.string().uuid().safeParse(requestedId).success) return { error: t('createFailed') }
   
@@ -40,7 +41,7 @@ async function createStoryRecord(formData: FormData): Promise<{ id: string } | {
     const preset = buildQuickStory(pairingId, styleId, elementIds, language)
     if (!preset) return { error: t('invalidQuickOptions') }
     title = title || preset.title
-    const notesLabel = language === 'zh-TW' ? '使用者補充偏好' : language === 'en' ? 'Additional user preferences' : '用户补充偏好'
+    const notesLabel = language === 'ja' ? 'ユーザーの補足希望' : language === 'zh-TW' ? '使用者補充偏好' : language === 'en' ? 'Additional user preferences' : '用户补充偏好'
     background = preset.background + (notes ? `\n\n[${notesLabel}]\n${notes}` : '')
     characterCards = ''
     opening = preset.opening
@@ -68,7 +69,10 @@ async function createStoryRecord(formData: FormData): Promise<{ id: string } | {
   if ([...premise].length > 40000) return { error: t('premiseTooLong') }
 
   const { error: termsError } = await supabase.from('adult_terms_acceptances').upsert({ user_id: user.id, terms_version: '2026-09-21', accepted_at: new Date().toISOString() })
-  if (termsError) return { error: t('termsSaveFailed') }
+  if (termsError) {
+    await logAppError({ source: 'create_story', route: 'actions/createStoryRecord', errorCode: 'TERMS_UPSERT_FAILED', userId: user.id, error: termsError })
+    return { error: t('termsSaveFailed') }
+  }
 
   const { data, error } = await supabase
     .from('stories')
@@ -101,7 +105,7 @@ async function createStoryRecord(formData: FormData): Promise<{ id: string } | {
   }
 
   if (error || !data) {
-    console.error('Error creating story', error)
+    await logAppError({ source: 'create_story', route: 'actions/createStoryRecord', errorCode: 'CREATE_STORY_FAILED', userId: user.id, storyId: requestedId ? String(requestedId) : null, error })
     return { error: t('createFailed') }
   }
 
@@ -112,7 +116,9 @@ async function createStoryRecord(formData: FormData): Promise<{ id: string } | {
     ...(mode === 'tag' ? { tagIds: formData.getAll('tagIds').map(String) } : {}),
     ...(mode === 'quick' ? { pairingId } : {}),
     notes,
-  }).catch(() => {})
+  }).catch((seedError) => {
+    void logAppError({ source: 'create_story_seed_lore', route: 'actions/createStoryRecord', level: 'warn', errorCode: 'SEED_LORE_FAILED', userId: user.id, storyId: data.id, error: seedError })
+  })
 
   return { id: data.id }
 }

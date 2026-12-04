@@ -250,6 +250,32 @@ export function parseJsonObject(raw: string): unknown {
   }
 }
 
+/**
+ * Attempts programmatic repair on malformed model JSON (fences, trailing commas,
+ * or slightly truncated trailing braces) before falling back to an AI retry.
+ */
+export function tryRepairJson(raw: string): unknown | null {
+  let text = raw.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '')
+  const match = text.match(/\{[\s\S]*\}/)
+  if (match) text = match[0]
+  else return null
+
+  text = text.replace(/,(\s*[}\]])/g, '$1')
+  try { return JSON.parse(text) } catch { /* continue */ }
+
+  for (let i = text.length - 1; i > text.length - 200 && i > 0; i--) {
+    const candidate = text.slice(0, i)
+    const open = (candidate.match(/\{/g) || []).length
+    const close = (candidate.match(/\}/g) || []).length
+    if (open > close) {
+      const patched = candidate + '}'.repeat(open - close)
+      try { return JSON.parse(patched) } catch { /* continue */ }
+    }
+  }
+
+  return null
+}
+
 export function normalizeSerialDeltaShape(raw: unknown, chapter: number): unknown {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw
   const result = { ...raw } as Record<string, unknown>

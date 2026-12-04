@@ -16,6 +16,8 @@ import { REVISION_INSTRUCTION_PRIORITY, validateChapterRevision } from '@/lib/re
 import { throttledGenerateText, AiThrottleTimeoutError } from '@/lib/ai-throttle'
 import { chapterEnding, chapterHandoffPrompt } from '@/lib/chapter-handoff'
 import { paragraphReplacement } from '@/lib/paragraph-review'
+import { apiJsonError, resolveRequestId, withRequestId } from '@/lib/api-error'
+import { classifyAiProviderError, logAppError } from '@/lib/app-error-log'
 
 export const maxDuration = 120
 export const runtime = 'nodejs'
@@ -45,7 +47,11 @@ const requestSchema = z.object({
     !!data.replacementSegmentId && !!data.storyId && !!data.sequence && !!data.paragraph))
 const replacementSchema = z.object({ old: z.string().min(1), replacement: z.string().min(1) })
 
-function streamChapterRefinement(run: (signal: AbortSignal) => Promise<Response>, requestSignal: AbortSignal) {
+function streamChapterRefinement(
+  run: (signal: AbortSignal) => Promise<Response>,
+  requestSignal: AbortSignal,
+  meta: { requestId: string; userId: string; storyId?: string },
+) {
   const disconnected = new AbortController()
   const signal = AbortSignal.any([requestSignal, disconnected.signal])
   const encoder = new TextEncoder()
@@ -56,22 +62,52 @@ function streamChapterRefinement(run: (signal: AbortSignal) => Promise<Response>
       // so a connection can stay open without exposing a partial revision.
       const padding = encoder.encode('\n')
       controller.enqueue(padding)
-      heartbeat = setInterval(() => controller.enqueue(padding), 5000)
+      heartbeat = setInterval(() => {
+        try {
+          if (!disconnected.signal.aborted) controller.enqueue(padding)
+        } catch {
+          clearInterval(heartbeat)
+        }
+      }, 5000)
       void (async () => {
-        let result
+        let result: Record<string, unknown>
         try {
           const response = await run(signal)
           result = await response.json()
-          if (!response.ok) console.warn('[ai.refine.stream]', { status: response.status, code: result.error })
-        } catch {
-          console.error('[ai.refine.stream]', { code: 'REFINE_INCOMPLETE' })
+          if (!response.ok) {
+            await logAppError({
+              requestId: meta.requestId,
+              source: 'refine_stream',
+              route: '/api/refine',
+              level: response.status >= 500 ? 'error' : 'warn',
+              errorCode: typeof result.error === 'string' ? result.error : 'REFINE_INCOMPLETE',
+              httpStatus: response.status,
+              userId: meta.userId,
+              storyId: meta.storyId,
+            })
+          }
+        } catch (error) {
+          await logAppError({
+            requestId: meta.requestId,
+            source: 'refine_stream',
+            route: '/api/refine',
+            errorCode: 'REFINE_INCOMPLETE',
+            httpStatus: 503,
+            userId: meta.userId,
+            storyId: meta.storyId,
+            error,
+          })
           result = { error: 'REFINE_INCOMPLETE' }
         } finally {
           clearInterval(heartbeat)
         }
         if (!disconnected.signal.aborted) {
-          controller.enqueue(encoder.encode(JSON.stringify(result)))
-          controller.close()
+          try {
+            controller.enqueue(encoder.encode(JSON.stringify(result)))
+            controller.close()
+          } catch {
+            // Stream closed concurrently with disconnect.
+          }
         }
       })()
     },
@@ -80,24 +116,37 @@ function streamChapterRefinement(run: (signal: AbortSignal) => Promise<Response>
       disconnected.abort()
     },
   })
-  return new Response(body, { headers: {
+  return withRequestId(new Response(body, { headers: {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store, no-transform',
     'X-Accel-Buffering': 'no',
-  } })
+  } }), meta.requestId)
 }
 
 export async function POST(request: Request) {
+  const requestId = resolveRequestId(request)
   const supabase = await createClient()
   const { data: { user }, error: authError } = await supabase.auth.getUser()
-  if (authError || !user) return new Response('请先登录。', { status: 401 })
+  if (authError || !user) return apiJsonError('UNAUTHORIZED', 401, requestId, { includeRequestIdInBody: false })
   const parsed = requestSchema.safeParse(await request.json().catch(() => null))
-  if (!parsed.success) return Response.json({ error: 'INVALID_REQUEST' }, { status: 400 })
+  if (!parsed.success) return apiJsonError('INVALID_REQUEST', 400, requestId, { includeRequestIdInBody: false })
   const guard = await acquireAiRequestGuard(user.id, 'refine')
-  if (!guard.ok) return Response.json({ error: guard.error, retryable: guard.status === 503 }, { status: guard.status })
-  const run = (signal: AbortSignal) => refine(parsed.data, supabase, user.id, signal).finally(() => guard.release())
+  if (!guard.ok) {
+    await logAppError({
+      requestId,
+      source: 'refine_guard',
+      route: '/api/refine',
+      level: guard.status >= 500 ? 'error' : 'warn',
+      errorCode: guard.error,
+      httpStatus: guard.status,
+      userId: user.id,
+      storyId: parsed.data.storyId,
+    })
+    return withRequestId(Response.json({ error: guard.error, retryable: guard.status === 503 }, { status: guard.status }), requestId)
+  }
+  const run = (signal: AbortSignal) => refine(parsed.data, supabase, user.id, signal, requestId).finally(() => guard.release())
   return parsed.data.scope === 'chapter' && request.headers.get('x-refine-keepalive') === '1'
-    ? streamChapterRefinement(run, request.signal)
+    ? streamChapterRefinement(run, request.signal, { requestId, userId: user.id, storyId: parsed.data.storyId })
     : run(request.signal)
 }
 
@@ -106,14 +155,20 @@ async function refine(
   supabase: Awaited<ReturnType<typeof createClient>>,
   userId: string,
   signal: AbortSignal,
+  requestId: string,
 ) {
   let ai
+  const errorJson = (code: string, status: number, extra?: Record<string, unknown>) =>
+    apiJsonError(code, status, requestId, { includeRequestIdInBody: false, extra })
   try { ai = await getAiModel(input.revisionInstruction ? { reasoning: 'low' } : undefined) }
-  catch { return Response.json({ error: 'AI_UNAVAILABLE' }, { status: 503 }) }
+  catch (configError) {
+    await logAppError({ requestId, source: 'refine', route: '/api/refine', errorCode: 'AI_UNAVAILABLE', httpStatus: 503, userId, storyId: input.storyId, error: configError })
+    return errorJson('AI_UNAVAILABLE', 503)
+  }
   const { originalText, feedback, issueCode, evidence, paragraph } = input
   const expectedSavedText = input.revisionBase ?? originalText
   const target = paragraph === undefined ? null : refineParagraphSpan(originalText, paragraph)
-  if (paragraph !== undefined && !target) return Response.json({ error: 'INVALID_REQUEST' }, { status: 400 })
+  if (paragraph !== undefined && !target) return errorJson('INVALID_REQUEST', 400)
   try {
     let scopedDirections = ''
     let mergedChapterInstructions = ''
@@ -167,15 +222,21 @@ async function refine(
             .lt('sequence', input.sequence).order('sequence', { ascending: false }).limit(1),
           supabase.from('lore_cards').select('name, aliases, category, content, entity_state, pinned, archived').eq('story_id', input.storyId),
         ])
-        if (prior.error || lore.error) return Response.json({ error: 'REFINE_CONTEXT_PENDING' }, { status: 503 })
+        if (prior.error || lore.error) {
+          await logAppError({ requestId, source: 'refine', route: '/api/refine', errorCode: 'REFINE_CONTEXT_PENDING', httpStatus: 503, userId, storyId: input.storyId, error: prior.error || lore.error })
+          return errorJson('REFINE_CONTEXT_PENDING', 503)
+        }
         const authorInstruction = advancedStoryInstruction(story.settings || {}, story.premise || '')
         const advanced = authorInstruction !== undefined
         let stateSource: unknown = (story.settings as Record<string, unknown>)?.serialState
         if (input.replacementSegmentId) {
           const { getSupabaseAdmin } = await import('@/lib/supabase-admin')
-          const { data: snapshot } = await getSupabaseAdmin().from('serial_state_snapshots').select('state')
+          const { data: snapshot, error: snapshotError } = await getSupabaseAdmin().from('serial_state_snapshots').select('state')
             .eq('story_id', input.storyId).eq('chapter', prior.data?.[0]?.sequence ?? 0).maybeSingle()
-          if (!snapshot) return Response.json({ error: 'REFINE_CONTEXT_PENDING' }, { status: 503 })
+          if (!snapshot) {
+            await logAppError({ requestId, source: 'refine', route: '/api/refine', errorCode: 'REFINE_CONTEXT_PENDING', httpStatus: 503, userId, storyId: input.storyId, error: snapshotError, details: { priorSequence: prior.data?.[0]?.sequence ?? 0 } })
+            return errorJson('REFINE_CONTEXT_PENDING', 503)
+          }
           stateSource = snapshot.state
         }
         const state = SerialStateSchema.safeParse(stateSource)
@@ -215,7 +276,7 @@ async function refine(
       if (response.finishReason !== 'stop') throw new Error('REFINE_INCOMPLETE')
       const content = validateChapterRevision(originalText, response.text, Boolean(input.revisionInstruction))
       console.info('[ai.refine.generated]', { beforeCharacters: originalText.length, afterCharacters: content.length })
-      return Response.json({ content })
+      return withRequestId(Response.json({ content }), requestId)
     }
     const { storyId, replacementSegmentId, sequence } = input
     let premise = background ?? input.premise
@@ -228,7 +289,8 @@ async function refine(
         supabase.from('story_segments').select('content').eq('story_id', storyId).lt('sequence', sequence).order('sequence', { ascending: false }).limit(1).maybeSingle(),
       ])
       if (story.error || segment.error || prior?.error) {
-        return Response.json({ error: 'REFINE_CONTEXT_PENDING' }, { status: 503 })
+        await logAppError({ requestId, source: 'refine', route: '/api/refine', errorCode: 'REFINE_CONTEXT_PENDING', httpStatus: 503, userId, storyId, error: story.error || segment.error || prior?.error })
+        return errorJson('REFINE_CONTEXT_PENDING', 503)
       }
       if (!story.data || segment.data?.content !== expectedSavedText) return Response.json({ error: 'SOURCE_CHANGED' }, { status: 409 })
       premise = background ?? story.data.premise
@@ -262,27 +324,40 @@ async function refine(
           correction = '\n[定位校验未通过]\n上次 old 无法在允许修改的正文范围内唯一匹配。请重新逐字复制连续原文，不要概括、省略或改动标点；若有重复，请带上相邻原文以唯一定位。'
           continue
         }
-        return Response.json({ error: 'TARGET_NOT_UNIQUE' }, { status: 422 })
+        return errorJson('TARGET_NOT_UNIQUE', 422)
       }
-      if (fix.old === fix.replacement) return Response.json({ error: 'NO_CHANGE' }, { status: 422 })
+      if (fix.old === fix.replacement) return errorJson('NO_CHANGE', 422)
       if (target && paragraph !== undefined) {
         const replacement = originalText.slice(target.start, fix.start!) + fix.replacement + originalText.slice(fix.end!, target.end)
-        if (!paragraphReplacement(originalText, paragraph, replacement)) return Response.json({ error: 'INVALID_SUGGESTION_PATCH' }, { status: 422 })
+        if (!paragraphReplacement(originalText, paragraph, replacement)) return errorJson('INVALID_SUGGESTION_PATCH', 422)
       }
       // Do not count unchanged context against the edit budget, or reject normal edits in short drafts.
       if (issueCode !== 'POV_SWITCH' && refineChangeLength(fix) > Math.max(1000, originalText.length * 0.45)) {
-        return Response.json({ error: 'PATCH_TOO_LARGE' }, { status: 422 })
+        return errorJson('PATCH_TOO_LARGE', 422)
       }
-      return Response.json(fix)
+      return withRequestId(Response.json(fix), requestId)
     }
-    return Response.json({ error: 'TARGET_NOT_UNIQUE' }, { status: 422 })
+    return errorJson('TARGET_NOT_UNIQUE', 422)
   } catch (error) {
     if (error instanceof AiThrottleTimeoutError) {
-      console.warn('[ai.refine.throttle]', { code: 'SERVER_BUSY' })
-      return Response.json({ error: 'SERVER_BUSY', retryable: true }, { status: 503 })
+      await logAppError({ requestId, source: 'refine', route: '/api/refine', level: 'warn', errorCode: 'SERVER_BUSY', httpStatus: 503, userId, storyId: input.storyId, provider: ai.provider, error, details: { scope: input.scope } })
+      return errorJson('SERVER_BUSY', 503, { retryable: true })
     }
-    if (error instanceof Error && error.message === 'NO_CHANGE') return Response.json({ error: 'NO_CHANGE' }, { status: 422 })
-    console.error('[ai.refine]', { code: 'REFINE_INCOMPLETE' })
-    return Response.json({ error: 'REFINE_INCOMPLETE' }, { status: 503 })
+    if (error instanceof Error && error.message === 'NO_CHANGE') return errorJson('NO_CHANGE', 422)
+    const classified = classifyAiProviderError(error, { fallbackCode: 'REFINE_INCOMPLETE' })
+    await logAppError({
+      requestId,
+      source: 'refine',
+      route: '/api/refine',
+      errorCode: classified.code === 'GENERATION_INCOMPLETE' ? 'REFINE_INCOMPLETE' : classified.code,
+      httpStatus: 503,
+      userId,
+      storyId: input.storyId,
+      provider: ai.provider,
+      upstreamStatus: classified.upstreamStatus,
+      error,
+      details: { scope: input.scope, issueCode: input.issueCode, classifiedCode: classified.code },
+    })
+    return errorJson('REFINE_INCOMPLETE', 503)
   }
 }

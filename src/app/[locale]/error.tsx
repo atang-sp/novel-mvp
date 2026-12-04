@@ -4,6 +4,7 @@ import { useEffect } from 'react'
 import { AlertCircle } from 'lucide-react'
 import { Link } from '@/i18n/routing'
 import { useTranslations } from 'next-intl'
+import { reportClientError } from '@/lib/client-error-report'
 
 export default function Error({
   error,
@@ -15,7 +16,12 @@ export default function Error({
   const t = useTranslations('ErrorPage')
 
   useEffect(() => {
-    console.error('Unhandled app error:', error)
+    reportClientError({
+      source: 'route_error_boundary',
+      errorCode: 'UNHANDLED_ROUTE_ERROR',
+      message: error.message,
+      details: { digest: error.digest ?? null },
+    })
   }, [error])
 
   return (
@@ -24,9 +30,14 @@ export default function Error({
         <AlertCircle className="h-8 w-8" />
       </div>
       <h2 className="mb-3 text-2xl font-bold text-stone-900">{t('title')}</h2>
-      <p className="mb-8 max-w-md text-sm text-stone-500">
+      <p className="mb-4 max-w-md text-sm text-stone-500">
         {t('description')}
       </p>
+      {error.digest && (
+        <p className="mb-6 font-mono text-xs text-stone-400 select-all">
+          {t('digest', { digest: error.digest })}
+        </p>
+      )}
       <div className="flex flex-col sm:flex-row gap-4">
         <button
           onClick={() => reset()}

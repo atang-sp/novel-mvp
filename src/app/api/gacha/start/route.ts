@@ -2,6 +2,8 @@ import { z } from 'zod'
 import { createClient } from '@/utils/supabase/server'
 import { getAiModel } from '@/lib/ai-provider'
 import { getSupabaseAdmin } from '@/lib/supabase-admin'
+import { apiJsonError, resolveRequestId, withRequestId } from '@/lib/api-error'
+import { logAppError } from '@/lib/app-error-log'
 
 const schema = z.object({
   storyId: z.string().uuid(), batchId: z.string().uuid(),
@@ -9,13 +11,26 @@ const schema = z.object({
 })
 
 export async function POST(request: Request) {
+  const requestId = resolveRequestId(request)
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
-  if (!user) return new Response('请先登录。', { status: 401 })
+  if (!user) return apiJsonError('UNAUTHORIZED', 401, requestId)
   const parsed = schema.safeParse(await request.json().catch(() => null))
-  if (!parsed.success) return new Response('请求无效。', { status: 400 })
+  if (!parsed.success) return apiJsonError('INVALID_REQUEST', 400, requestId)
   try { await getAiModel(); getSupabaseAdmin() }
-  catch { return new Response('AI 创作服务暂未配置。', { status: 503 }) }
+  catch (configError) {
+    await logAppError({
+      requestId,
+      source: 'gacha_start',
+      route: '/api/gacha/start',
+      errorCode: 'AI_NOT_CONFIGURED',
+      httpStatus: 503,
+      userId: user.id,
+      storyId: parsed.data.storyId,
+      error: configError,
+    })
+    return apiJsonError('AI_NOT_CONFIGURED', 503, requestId)
+  }
   const { batchId, requests } = parsed.data
   const { data, error } = await supabase.rpc('reserve_generation_batch', {
     p_batch_id: batchId, p_story_id: parsed.data.storyId,
@@ -27,7 +42,20 @@ export async function POST(request: Request) {
     const active = message.includes('already running')
     const terms = message.includes('adult terms')
     const status = message.includes('insufficient') ? 402 : terms ? 403 : active || walletMissing ? 409 : 400
-    return Response.json({ error: status === 402 ? 'INSUFFICIENT_CREDITS' : terms ? 'TERMS_ACCEPTANCE_REQUIRED' : active ? 'GENERATION_IN_PROGRESS' : walletMissing ? 'ACCOUNT_NOT_INITIALIZED' : 'RESERVATION_FAILED' }, { status })
+    const code = status === 402 ? 'INSUFFICIENT_CREDITS' : terms ? 'TERMS_ACCEPTANCE_REQUIRED' : active ? 'GENERATION_IN_PROGRESS' : walletMissing ? 'ACCOUNT_NOT_INITIALIZED' : 'RESERVATION_FAILED'
+    await logAppError({
+      requestId,
+      source: 'gacha_start',
+      route: '/api/gacha/start',
+      level: status >= 500 ? 'error' : 'warn',
+      errorCode: code,
+      httpStatus: status,
+      userId: user.id,
+      storyId: parsed.data.storyId,
+      error,
+      details: { batchId },
+    })
+    return apiJsonError(code, status, requestId)
   }
-  return Response.json({ batchId, requests, remainingCredits: data?.[0]?.remaining_credits })
+  return withRequestId(Response.json({ batchId, requests, remainingCredits: data?.[0]?.remaining_credits, requestId }), requestId)
 }

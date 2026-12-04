@@ -9,6 +9,8 @@ import { getSupabaseAdmin } from '@/lib/supabase-admin'
 import { getAiModel } from '@/lib/ai-provider'
 import { throttledGenerateText, AiThrottleTimeoutError } from '@/lib/ai-throttle'
 import { REVISION_INSTRUCTION_PRIORITY } from '@/lib/refine-review'
+import { apiJsonError, resolveRequestId, withRequestId } from '@/lib/api-error'
+import { classifyAiProviderError, logAppError } from '@/lib/app-error-log'
 
 export const maxDuration = 60
 export const runtime = 'nodejs'
@@ -39,17 +41,22 @@ const instructions = {
 } as const
 
 export async function POST(request: Request) {
+  const requestId = resolveRequestId(request)
   const supabase = await createClient()
   const { data: { user }, error: authError } = await supabase.auth.getUser()
-  if (authError || !user) return new Response('请先登录。', { status: 401 })
+  if (authError || !user) return apiJsonError('UNAUTHORIZED', 401, requestId)
   const parsed = schema.safeParse(await request.json().catch(() => null))
-  if (!parsed.success) return Response.json({ error: 'INVALID_REQUEST' }, { status: 400 })
+  if (!parsed.success) return apiJsonError('INVALID_REQUEST', 400, requestId)
   const input = parsed.data
-  if (input.mode === 'custom' && !input.instruction) return Response.json({ error: 'INVALID_REQUEST' }, { status: 400 })
+  if (input.mode === 'custom' && !input.instruction) return apiJsonError('INVALID_REQUEST', 400, requestId)
 
   const { data: story, error: storyError } = await supabase.from('stories').select('id, premise, settings, review_preferences')
     .eq('id', input.storyId).eq('user_id', user.id).single()
-  if (storyError || !story) return new Response('小说不存在或无权访问。', { status: 404 })
+  if (storyError && storyError.code !== 'PGRST116') {
+    await logAppError({ requestId, source: 'rewrite_selection', route: '/api/rewrite-selection', errorCode: 'STORY_READ_FAILED', httpStatus: 503, userId: user.id, storyId: input.storyId, error: storyError })
+    return apiJsonError('STORY_READ_FAILED', 503, requestId)
+  }
+  if (!story) return apiJsonError('STORY_NOT_FOUND', 404, requestId)
 
   const reviewPreferences = (story.review_preferences || '').trim()
   const authorInstruction = advancedStoryInstruction(story.settings || {}, story.premise || '')
@@ -59,19 +66,30 @@ export async function POST(request: Request) {
     admin.rpc('check_rate_limit', { p_scope: 'selection:minute', p_subject_hash: user.id, p_window_seconds: 60, p_limit: 20 }),
     admin.rpc('check_rate_limit', { p_scope: 'selection:day', p_subject_hash: user.id, p_window_seconds: 86400, p_limit: 200 }),
   ])
-  if (minute.error || daily.error) return new Response('限流服务暂不可用。', { status: 503 })
-  if (!minute.data || !daily.data) return new Response('局部改写请求过于频繁，请稍后再试。', { status: 429 })
+  if (minute.error || daily.error) {
+    await logAppError({ requestId, source: 'rewrite_selection', route: '/api/rewrite-selection', errorCode: 'RATE_LIMIT_UNAVAILABLE', httpStatus: 503, userId: user.id, storyId: input.storyId, error: minute.error || daily.error })
+    return apiJsonError('RATE_LIMIT_UNAVAILABLE', 503, requestId)
+  }
+  if (!minute.data || !daily.data) {
+    await logAppError({ requestId, source: 'rewrite_selection', route: '/api/rewrite-selection', level: 'warn', errorCode: 'RATE_LIMITED', httpStatus: 429, userId: user.id, storyId: input.storyId })
+    return apiJsonError('RATE_LIMITED', 429, requestId)
+  }
 
+  let providerName: string | undefined
   try {
     const segment = input.replacementSegmentId && input.sequence ? await supabase.from('story_segments')
       .select('content, prompt_used, prompt_request_ids, instruction_state').eq('id', input.replacementSegmentId)
       .eq('story_id', input.storyId).eq('sequence', input.sequence).maybeSingle() : null
-    if (input.replacementSegmentId && !segment?.data) return Response.json({ error: 'SEGMENT_NOT_FOUND' }, { status: 404 })
+    if (segment?.error) {
+      await logAppError({ requestId, source: 'rewrite_selection', route: '/api/rewrite-selection', errorCode: 'SEGMENT_READ_FAILED', httpStatus: 503, userId: user.id, storyId: input.storyId, error: segment.error })
+      return apiJsonError('SEGMENT_READ_FAILED', 503, requestId)
+    }
+    if (input.replacementSegmentId && !segment?.data) return apiJsonError('SEGMENT_NOT_FOUND', 404, requestId)
     const chapter = segment?.data
     const content = chapter?.content ?? input.content ?? ''
     if (input.selectionStart !== undefined && input.selectionEnd !== undefined &&
       content.slice(input.selectionStart, input.selectionEnd).trim() !== input.selectedText) {
-      return Response.json({ error: 'SOURCE_CHANGED' }, { status: 409 })
+      return apiJsonError('SOURCE_CHANGED', 409, requestId)
     }
     const { sources } = await resolveChapterInstructions(supabase, {
       storyId: input.storyId, chapterId: input.replacementSegmentId ?? input.draftId, sequence: input.sequence ?? 1,
@@ -88,6 +106,7 @@ export async function POST(request: Request) {
     const preferenceBlock = reviewPreferences ? `[作品偏好]\n${reviewPreferences}\n\n` : ''
     const directionsBlock = directions ? `${directions}\n\n` : ''
     const provider = await getAiModel()
+    providerName = provider.provider
     const result = await throttledGenerateText({
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       model: provider.model as any,
@@ -100,14 +119,42 @@ export async function POST(request: Request) {
       abortSignal: AbortSignal.any([request.signal, AbortSignal.timeout(50000)]),
     })
     const replacement = result.text.trim()
-    if (!replacement || replacement.length > 4000) return Response.json({ error: 'EMPTY_RESULT' }, { status: 502 })
-    return Response.json({ replacement })
+    if (!replacement || replacement.length > 4000) {
+      await logAppError({
+        requestId,
+        source: 'rewrite_selection',
+        route: '/api/rewrite-selection',
+        level: 'warn',
+        errorCode: 'EMPTY_RESULT',
+        httpStatus: 502,
+        userId: user.id,
+        storyId: input.storyId,
+        provider: providerName,
+        details: { mode: input.mode, length: replacement.length },
+      })
+      return apiJsonError('EMPTY_RESULT', 502, requestId)
+    }
+    return withRequestId(Response.json({ replacement }), requestId)
   } catch (error) {
     if (error instanceof AiThrottleTimeoutError) {
-      console.warn('[ai.selection-rewrite.throttle]', error.message)
-      return Response.json({ error: 'SERVER_BUSY' }, { status: 503 })
+      await logAppError({ requestId, source: 'rewrite_selection', route: '/api/rewrite-selection', level: 'warn', errorCode: 'SERVER_BUSY', httpStatus: 503, userId: user.id, storyId: input.storyId, provider: providerName, error })
+      return apiJsonError('SERVER_BUSY', 503, requestId)
     }
-    console.error('[ai.selection-rewrite]', error instanceof Error ? error.message : 'unknown')
-    return Response.json({ error: 'REWRITE_FAILED' }, { status: 503 })
+    const classified = classifyAiProviderError(error, { fallbackCode: 'REWRITE_FAILED' })
+    const code = classified.code === 'GENERATION_INCOMPLETE' ? 'REWRITE_FAILED' : classified.code
+    await logAppError({
+      requestId,
+      source: 'rewrite_selection',
+      route: '/api/rewrite-selection',
+      errorCode: code,
+      httpStatus: 503,
+      userId: user.id,
+      storyId: input.storyId,
+      provider: providerName,
+      upstreamStatus: classified.upstreamStatus,
+      error,
+      details: { mode: input.mode, classifiedCode: classified.code },
+    })
+    return apiJsonError(code, 503, requestId)
   }
 }
