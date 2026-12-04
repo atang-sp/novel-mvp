@@ -1,6 +1,6 @@
 import { diffArrays } from 'diff'
-import { proseMarkdownParagraphs, proseParagraphSpans } from '@/lib/prose-paragraphs'
-import { resolveRefinePatch } from '@/lib/refine-patch'
+import { normalizeProseNewlines, proseMarkdownParagraphs, proseParagraphSpans } from '@/lib/prose-paragraphs'
+import { refineParagraphSpan, resolveRefinePatch } from '@/lib/refine-patch'
 
 export type RevisionChange = {
   before: string[]
@@ -85,11 +85,22 @@ export function chapterRevisionChanges(original: string, revised: string): Revis
 }
 
 export function revisionEvidenceParagraph(content: string, quote?: string, paragraph?: number): number | undefined {
-  if (!quote) return undefined
-  if (paragraph !== undefined) return resolveRefinePatch(content, { old: quote, replacement: '' }, paragraph) ? paragraph : undefined
+  if (!quote?.trim()) return undefined
+  if (paragraph !== undefined) {
+    const span = refineParagraphSpan(content, paragraph)
+    if (!span) return undefined
+    const text = normalizeProseNewlines(content.slice(span.start, span.end))
+    return text.includes(normalizeProseNewlines(quote)) ||
+      resolveRefinePatch(content, { old: quote, replacement: '' }, paragraph) ? paragraph : undefined
+  }
   const anchor = resolveRefinePatch(content, { old: quote, replacement: '' })
   if (anchor?.start === undefined || anchor.end === undefined) return undefined
   const { start, end } = anchor
   const index = proseParagraphSpans(content).findIndex(span => span.start <= start && span.end >= end)
   return index < 0 ? undefined : index + 1
+}
+
+export function continuityRepairParagraph(content: string, issue: { issueCode?: string; evidence?: string }): number | undefined {
+  if (['OVERDUE_PROMISE', 'LOCAL_ARC_OPEN', 'REPEATED_PARAGRAPH'].includes(issue.issueCode ?? '')) return
+  return revisionEvidenceParagraph(content, issue.evidence)
 }

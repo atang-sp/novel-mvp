@@ -8,6 +8,7 @@ import { reviewReportText } from '@/lib/review-report'
 import InlineDiff from '@/components/InlineDiff'
 import { useLocale, useTranslations } from 'next-intl'
 import type { RequirementFinding } from '@/lib/author-requirements'
+import { canRepairContinuityIssue, paragraphRefinementFeedback, requirementRepairFeedback, type ReviewRepair } from '@/lib/refine-review'
 
 interface CriticPanelProps {
   evalReport: EvalResult | null
@@ -33,6 +34,9 @@ interface CriticPanelProps {
   onDirectSave?: () => void
   onJumpToQuote?: (paragraph: number, quote: string) => void
   onEditParagraph?: (paragraph: number, comment: NonNullable<EvalResult['paragraphComments']>[number]) => void
+  onRepairIssue?: (issue: ReviewRepair) => void
+  repairDisabled?: boolean
+  isRepairingIssue?: boolean
   bestScore?: number
   onPreviewBest?: () => void
   chapterComparison?: { before: string; after: string; beforeScore?: number; score: number; historical: boolean }
@@ -66,6 +70,9 @@ export default function CriticPanel({
   onDirectSave,
   onJumpToQuote,
   onEditParagraph,
+  onRepairIssue,
+  repairDisabled = false,
+  isRepairingIssue = false,
   bestScore,
   onPreviewBest,
   chapterComparison,
@@ -116,7 +123,11 @@ export default function CriticPanel({
   const violations = (evalReport?.evaluations || []).filter(e => e.violated)
   const passings = (evalReport?.evaluations || []).filter(e => !e.violated)
 
-  const actionsDisabled = isEvaluating || isRefining || isSaving
+  const actionsDisabled = isEvaluating || isRefining || isSaving || isRepairingIssue
+  const repairButton = (issue: ReviewRepair) => onRepairIssue && issue.feedback.trim() && (
+    <Button type="button" variant="outline" size="sm" className="mt-2" disabled={actionsDisabled || repairDisabled}
+      onClick={() => onRepairIssue(issue)}>{tReader('revisionRepairParagraph')}</Button>
+  )
   const needsTextChanges = !!evalReport && (!isIncomplete || ['DETERMINISTIC_BLOCKED', 'DRAFT_TOO_SHORT'].includes(evalReport.errorCode ?? '') ||
     evalReport.requirementFindings?.some(item => item.status === 'unmet') ||
     evalReport.continuityIssues?.some(issue => issue.blocking && !['MISSING_CONTEXT', 'REVIEW_FAILED'].includes(issue.code)))
@@ -189,7 +200,7 @@ export default function CriticPanel({
             variant="ghost"
             size="sm"
             onClick={onReEvaluate}
-            disabled={isEvaluating || isRefining || isSaving}
+            disabled={actionsDisabled}
             className="h-7 px-2 text-xs text-stone-500 hover:text-stone-900 dark:hover:text-stone-100"
             title={evalReport && isLegacy && !isIncomplete ? t('updateRubric') : evalReport ? retryLabel : t('generateParagraphComments')}
           >
@@ -215,9 +226,10 @@ export default function CriticPanel({
         </div>
       </div>
 
-      {isRefining && onStopRefine && <Button variant="outline" className="mx-5 my-3" onClick={onStopRefine}>{stopRefineLabel}</Button>}
+      {(isRefining || isRepairingIssue) && onStopRefine && <Button variant="outline" className="mx-5 my-3" onClick={onStopRefine}>{stopRefineLabel}</Button>}
 
       {copyStatus && <p role={copyStatus === 'copyFailed' ? 'alert' : 'status'} className="px-5 py-2 text-xs">{tReader(copyStatus)}</p>}
+      {isRepairingIssue && <p role="status" className="px-5 py-2 text-xs">{tReader('reviewIssueWorking')}</p>}
 
       {/* Evaluating Skeleton */}
       {isEvaluating && (
@@ -242,7 +254,7 @@ export default function CriticPanel({
 
       {bestScore !== undefined && <div className="flex flex-wrap items-center gap-2 px-5 pt-3 text-xs">
         <strong>{t('bestScore', { score: bestScore })}</strong>
-        {onPreviewBest && <Button type="button" variant="outline" size="sm" disabled={isEvaluating || isRefining || isSaving} onClick={onPreviewBest}>{t('restoreBestChapter')}</Button>}
+        {onPreviewBest && <Button type="button" variant="outline" size="sm" disabled={actionsDisabled} onClick={onPreviewBest}>{t('restoreBestChapter')}</Button>}
       </div>}
 
       {chapterComparison && <section aria-label={t('revisionComparison')} className="mx-4 my-2 shrink-0 max-h-[30dvh] space-y-2 overflow-y-auto rounded-lg border p-3 text-xs sm:mx-5">
@@ -253,7 +265,7 @@ export default function CriticPanel({
         <InlineDiff before={chapterComparison.before} after={chapterComparison.after} theme={theme} />
         <p>{t(chapterComparison.historical ? 'historicalScore' : 'originalKept')}</p>
         <div className="flex gap-2">
-          <Button type="button" variant="outline" size="sm" onClick={onAdoptChapter} disabled={isEvaluating || isRefining || isSaving}>{t('adoptCandidate')}</Button>
+          <Button type="button" variant="outline" size="sm" onClick={onAdoptChapter} disabled={actionsDisabled}>{t('adoptCandidate')}</Button>
           <Button type="button" variant="ghost" size="sm" onClick={onDismissChapter}>{tReader('cancel')}</Button>
         </div>
       </section>}
@@ -291,6 +303,7 @@ export default function CriticPanel({
                   {finding.detail && <p>{finding.detail}</p>}
                   {finding.status === 'unmet' && onOpenRevision && <Button type="button" variant="outline" size="sm"
                     className="mt-2" disabled={actionsDisabled} onClick={() => onOpenRevision(finding.quote)}>{t('reviseForRequirement')}</Button>}
+                  {finding.status === 'unmet' && repairButton({ feedback: requirementRepairFeedback(finding), evidence: finding.evidence })}
                   {finding.evidence && <blockquote className="mt-1 border-l-2 pl-2">“{finding.evidence}”</blockquote>}
                   {finding.override && <p className="mt-1">{t('overriddenBy')} “{finding.override.quote}”</p>}
                 </div>
@@ -307,7 +320,11 @@ export default function CriticPanel({
           {!!evalReport.continuityIssues?.length && (
             <div className="rounded-lg border border-rose-300 bg-rose-50 p-3 text-xs text-rose-900 dark:bg-rose-950/30 dark:text-rose-200">
               <strong>{t('continuityGate')}</strong>
-              <ul className="mt-2 space-y-1 list-disc pl-4">{evalReport.continuityIssues.map((issue, index) => <li key={`${issue.code}-${index}`}>{issue.code === 'MISSING_CONTEXT' ? t('missingContext') : issue.detail}{issue.evidence ? `: ${issue.evidence}` : ''}</li>)}</ul>
+              <ul className="mt-2 space-y-2 list-disc pl-4">{evalReport.continuityIssues.map((issue, index) => <li key={`${issue.code}-${index}`}>
+                <p>{issue.code === 'MISSING_CONTEXT' ? t('missingContext') : issue.detail}</p>
+                {issue.evidence && <blockquote className="border-l-2 pl-2">{issue.evidence}</blockquote>}
+                {canRepairContinuityIssue(issue) && repairButton({ feedback: issue.detail, evidence: issue.evidence, issueCode: issue.code })}
+              </li>)}</ul>
             </div>
           )}
           {evalReport.feedback && (
@@ -383,7 +400,7 @@ export default function CriticPanel({
               <Button
                 id="critic-auto-refine-btn"
                 onClick={onRefine}
-                disabled={isRefining || isSaving}
+                disabled={actionsDisabled}
                 className="w-full h-10 bg-gradient-to-r from-rose-600 via-rose-500 to-amber-600 hover:from-rose-500 hover:to-amber-500 text-white font-medium text-xs sm:text-sm shadow-md shadow-rose-500/20 transition-all active:scale-[0.98] rounded-xl flex items-center justify-center gap-2"
               >
                 <Wand2 className={`w-4 h-4 ${isRefining ? 'animate-spin' : ''}`} />
@@ -395,7 +412,7 @@ export default function CriticPanel({
               <Button
                 id="critic-accept-save-btn"
                 onClick={onAcceptAndSave}
-                disabled={isRefining || isEvaluating || isSaving || !isPassing}
+                disabled={actionsDisabled || !isPassing}
                 variant={isPassing ? 'default' : 'outline'}
                 className={`w-full h-10 text-xs sm:text-sm font-medium rounded-xl flex items-center justify-center gap-1.5 ${
                   isPassing ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-md shadow-emerald-600/20' : ''
@@ -410,7 +427,7 @@ export default function CriticPanel({
               <Button
                 id="critic-direct-save-btn"
                 onClick={onDirectSave}
-                disabled={isRefining || isEvaluating || isSaving}
+                disabled={actionsDisabled}
                 variant="outline"
                 className="w-full h-9 text-xs font-medium rounded-xl flex items-center justify-center gap-1.5 border-stone-300 text-stone-600 hover:bg-stone-100 dark:border-stone-600 dark:text-stone-400 dark:hover:bg-stone-800"
               >
@@ -445,6 +462,9 @@ export default function CriticPanel({
               <strong>{t('requestAdherence')}: {evalReport.requestAdherence.followed ? t('requestFollowed') : t('requestMissed')}</strong>
               <p className="mt-1 leading-relaxed">{evalReport.requestAdherence.detail}</p>
               {evalReport.requestAdherence.basis && <blockquote className="mt-2 border-l-2 border-current pl-2">“{evalReport.requestAdherence.basis.quote}”</blockquote>}
+              {!evalReport.requestAdherence.followed && repairButton({
+                feedback: [evalReport.requestAdherence.detail, evalReport.requestAdherence.basis?.quote].filter(Boolean).join('\n'),
+              })}
             </div>
           )}
           {evalReport.paragraphComments && (
@@ -472,6 +492,7 @@ export default function CriticPanel({
                     {comment.basis && <blockquote className="mb-2 border-l-2 border-stone-400 pl-2 text-stone-600 dark:text-stone-300">“{comment.basis.quote}”</blockquote>}
                     <p className="mb-1 text-stone-800 dark:text-stone-100">{comment.issue}</p>
                     <p className="text-stone-600 dark:text-stone-300"><span className="font-semibold">{t('suggestion')} </span>{comment.suggestion}</p>
+                    {repairButton({ feedback: paragraphRefinementFeedback(comment), evidence: comment.quote, paragraph: comment.paragraph })}
                   </div>
                 ))}
             </section>
@@ -515,6 +536,7 @@ export default function CriticPanel({
                     <p className="text-stone-600 dark:text-stone-300 leading-relaxed pl-5">
                       {item.detail}
                     </p>
+                    {item.detail.trim() && repairButton({ feedback: `${item.rule}\n${item.detail}` })}
                   </div>
                 ))}
               </div>
