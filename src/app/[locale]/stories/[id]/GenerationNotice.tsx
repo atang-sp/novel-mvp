@@ -81,7 +81,7 @@ export default function GenerationNotice({ status, retryStatus, hasProse, cancel
     : phase === 'unavailable' ? 'unavailable' : messages[code] ?? 'failed'
   const signIn = loginExpired || code === 'UNAUTHORIZED' || cancellation?.error === 'UNAUTHORIZED'
   const helpHref = signIn ? `/${locale}/login` : code === 'INSUFFICIENT_CREDITS' || code === 'TERMS_ACCEPTANCE_REQUIRED' ? `/${locale}/account` : null
-  const showNotCharged = phase === 'ready' && !!notice && !notice.refunded && !notice.hasProse && unchargedFailureCodes.has(code)
+  const showNotCharged = phase === 'ready' && notice?.uncharged && !notice.hasProse && unchargedFailureCodes.has(code)
   const actionClass = 'font-medium underline underline-offset-2'
   return (
     <div className="min-h-36 sm:min-h-0">

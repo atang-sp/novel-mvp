@@ -866,13 +866,13 @@ begin
   if uid is null then raise exception 'authentication required' using errcode = '28000'; end if;
   perform 1 from public.stories where id = p_story_id and user_id = uid for no key update;
   if not found then raise exception 'story not found' using errcode = '42501'; end if;
-  if exists(select 1 from public.stories where id = p_story_id and memory_rebuild_from is not null) then
-    raise exception 'chapter visibility memory rebuild pending' using errcode = 'P0001';
-  end if;
   perform pg_advisory_xact_lock(hashtextextended(p_request_id::text, 0));
   if exists (select 1 from public.generation_pre_reservation_cancellations c where c.request_id = p_request_id
       and c.story_id = p_story_id and c.user_id = uid and c.requested_at > now() - interval '14 days') then
     raise exception 'generation cancelled' using errcode = 'P0001';
+  end if;
+  if exists(select 1 from public.stories where id = p_story_id and memory_rebuild_from is not null) then
+    raise exception 'chapter visibility memory rebuild pending' using errcode = 'P0001';
   end if;
   if not exists(select 1 from public.adult_terms_acceptances where user_id = uid and terms_version = '2026-09-21') then
     raise exception 'adult terms acceptance required' using errcode = '42501';
