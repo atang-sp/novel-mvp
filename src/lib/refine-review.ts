@@ -1,4 +1,16 @@
 import { CRITIC_RUBRIC_VERSION, type EvalResult, type ParagraphComment } from './eval-judge'
+import type { RequirementFinding } from './author-requirements'
+
+export type ReviewRepair = { feedback: string; evidence?: string; paragraph?: number; issueCode?: string }
+
+export function requirementRepairFeedback(finding: RequirementFinding): string {
+  return [finding.quote, finding.detail, ...(finding.factChecks?.map(check => check.before.quote) ?? [])]
+    .filter(Boolean).join('\n')
+}
+
+export function canRepairContinuityIssue(issue: NonNullable<EvalResult['continuityIssues']>[number]): boolean {
+  return !['MISSING_CONTEXT', 'REVIEW_FAILED', 'MISSING_CHAPTER_PLAN'].includes(issue.code)
+}
 
 export const REVISION_INSTRUCTION_PRIORITY = '在允许修改的范围内，以作者本次修改要求和保留要求为准。若与旧创作指令、原文、设定、计划或评审建议冲突，按本次要求处理冲突部分，保留其余内容。把明确排除的内容从改稿范围内删去，并检查同义表达、间接描写和相关情节，避免换一种说法保留。'
 

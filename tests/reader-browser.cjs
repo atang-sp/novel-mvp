@@ -1250,6 +1250,129 @@ if (fs.existsSync(localLib)) {
     assert.equal(await revisionPage.evaluate(() => window.saveModes?.length ?? 0), 0);
     await revisionPage.close();
 
+    const repairPage = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+    repairPage.on('pageerror', error => errors.push(error.stack || error.message));
+    const firstPassage = '林晚把退回的信放回桌上，心里很不踏实。';
+    const secondPassage = '天亮以后，信使仍坐在门外，等她开口。';
+    const source = `${firstPassage}\n\n${secondPassage}`;
+    const firstRepair = '林晚把退回的信放回桌上，用台灯照亮被刮去的地址。';
+    const repairedOnce = `${firstRepair}\n\n${secondPassage}`;
+    const repairedBoth = `${firstRepair}\n\n天亮以后，信使仍坐在门外。林晚把信递给他，请他带她去原地址。`;
+    const draftKey = 'novel-draft:00000000-0000-4000-8000-000000000001';
+    await repairPage.addInitScript(({ key, content }) => localStorage.setItem(key, JSON.stringify({
+      id: '00000000-0000-4000-8000-000000000037', sequence: 3, prompt: '', content,
+      deviceId: 'review-issue-test', cloudRevision: 0, localDirty: true,
+    })), { key: draftKey, content: source });
+    const firstFinding = { paragraph: 1, quote: firstPassage, issue: '开头的担忧缺少具体缘由', suggestion: '让信件上的细节引出她的担忧。', severity: 'minor' };
+    const plotIssue = { code: 'PLAN_NOT_FULFILLED', detail: '交代林晚决定去原地址查看。', blocking: true };
+    const repairReviewPayload = () => ({ ...reviewPayload(), reviewPreferencesVersion: 0 });
+    let repairAttempts = 0;
+    const repairReviews = [];
+    await repairPage.route('**/api/refine', route => {
+      const body = route.request().postDataJSON();
+      assert.equal(body.singleIssue, true);
+      assert.equal(body.revisionInstruction, undefined);
+      ++repairAttempts;
+      if (repairAttempts <= 2) {
+        assert.equal(body.originalText, source);
+        assert.equal(body.scope, 'passage');
+        assert.equal(body.paragraph, 1);
+        assert.equal(body.evidence, firstPassage);
+        assert.equal(JSON.parse(body.feedback).issue, firstFinding.issue);
+        assert.ok(!body.feedback.includes(plotIssue.detail));
+        // A patch targeting the other paragraph must fail without changing the draft.
+        return route.fulfill({ json: { old: repairAttempts === 1 ? secondPassage : firstPassage, replacement: firstRepair } });
+      }
+      assert.equal(body.originalText, repairedOnce);
+      assert.equal(body.scope, 'chapter');
+      assert.equal(body.paragraph, undefined);
+      assert.equal(body.feedback, plotIssue.detail);
+      return route.fulfill({ json: { content: repairedBoth } });
+    });
+    await repairPage.route('**/api/evaluate', async route => {
+      const body = route.request().postDataJSON();
+      repairReviews.push(body.text);
+      if (body.text !== source) {
+        assert.equal(body.revisionScope, 'chapter');
+        assert.equal(body.revisionOriginal, body.text === repairedOnce ? source : repairedOnce);
+        assert.equal(body.instruction, '');
+      }
+      return route.fulfill({ json: {
+        ...repairReviewPayload(), needsRevision: body.text !== repairedBoth,
+        paragraphComments: body.text === source ? [firstFinding] : [],
+        continuityIssues: body.text === repairedBoth ? [] : [plotIssue],
+      } });
+    });
+    await repairPage.goto(fixtureUrl);
+    await repairPage.locator('article').getByText(firstPassage, { exact: true }).waitFor();
+    await repairPage.locator('#critic-toggle-btn').click();
+    const issuePanel = repairPage.locator('#critic-panel');
+    await issuePanel.getByText(firstFinding.issue, { exact: true }).waitFor();
+    const fixParagraphIssue = issuePanel.getByRole('region', { name: '逐段质检意见' }).getByRole('button', { name: '让 AI 修这一处' });
+    await fixParagraphIssue.click();
+    await issuePanel.getByRole('alert').getByText('没能生成这条意见的修订稿。原稿已保留，可以重试。').waitFor();
+    const storedDraft = () => repairPage.evaluate(key => JSON.parse(localStorage.getItem(key)), draftKey);
+    assert.equal((await storedDraft()).content, source);
+    await fixParagraphIssue.click();
+    const fixedPreview = repairPage.getByRole('region', { name: '整章修订预览' });
+    await fixedPreview.getByText('改稿第 1 段', { exact: true }).waitFor();
+    assert.equal(await fixedPreview.locator('[data-revision-change]').count(), 1);
+    await fixedPreview.getByText('评审发现需要处理的问题，请查看意见并决定如何继续。').waitFor();
+    assert.equal((await storedDraft()).content, source);
+    await fixedPreview.getByRole('button', { name: '采纳修订' }).click();
+    await issuePanel.getByText(plotIssue.detail).waitFor();
+    assert.equal(await issuePanel.getByText(firstFinding.issue).count(), 0);
+    await repairPage.waitForFunction(({ key, text }) => JSON.parse(localStorage.getItem(key)).content === text, { key: draftKey, text: repairedOnce });
+    await issuePanel.getByRole('button', { name: '让 AI 修这一处' }).click();
+    await fixedPreview.getByText('已质检通过，可以采纳修订。').waitFor();
+    await fixedPreview.getByRole('button', { name: '采纳修订' }).click();
+    await repairPage.waitForFunction(({ key, text }) => JSON.parse(localStorage.getItem(key)).content === text, { key: draftKey, text: repairedBoth });
+    assert.equal((await storedDraft()).instruction_state?.revisions?.length ?? 0, 0);
+    assert.equal(await repairPage.evaluate(() => window.saveModes?.length ?? 0), 0);
+    assert.deepEqual(repairReviews, [source, repairedOnce, repairedBoth]);
+    await repairPage.close();
+
+    const savedRepairPage = await browser.newPage();
+    savedRepairPage.on('pageerror', error => errors.push(error.stack || error.message));
+    await savedRepairPage.addInitScript(chapters => localStorage.setItem('chapters', JSON.stringify(chapters)), [
+      { id: 'one', sequence: 1, content: '第一章正文。' },
+      { id: savedChapterId, sequence: 2, content: repairedOnce },
+    ]);
+    await savedRepairPage.route('**/api/refine', route => {
+      const body = route.request().postDataJSON();
+      assert.equal(body.replacementSegmentId, savedChapterId);
+      assert.equal(body.originalText, repairedOnce);
+      assert.equal(body.singleIssue, true);
+      return route.fulfill({ json: { content: repairedBoth } });
+    });
+    let savedRepairReviews = 0;
+    await savedRepairPage.route('**/api/evaluate', route => {
+      const body = route.request().postDataJSON();
+      assert.equal(body.replacementSegmentId, savedChapterId);
+      if (body.text === repairedOnce) return route.fulfill({ json: {
+        ...repairReviewPayload(), needsRevision: true, continuityIssues: [plotIssue],
+      } });
+      assert.equal(body.text, repairedBoth);
+      assert.equal(body.revisionId, undefined);
+      assert.equal(body.instruction, '');
+      if (++savedRepairReviews === 1) return route.fulfill({ json: { ...repairReviewPayload(), reviewStatus: 'incomplete' } });
+      revisionReceipts.add(revisionKey(body));
+      return route.fulfill({ json: repairReviewPayload() });
+    });
+    await savedRepairPage.goto(fixtureUrl + '?chapter=2');
+    await savedRepairPage.locator('#critic-toggle-btn').click();
+    await savedRepairPage.locator('#critic-panel').getByRole('button', { name: '让 AI 修这一处' }).click();
+    const savedRepairPreview = savedRepairPage.getByRole('region', { name: '整章修订预览' });
+    const adoptSavedRepair = savedRepairPreview.getByRole('button', { name: '采纳修订' });
+    await savedRepairPreview.getByText('评审未完成，请重试。').waitFor();
+    assert.equal(await adoptSavedRepair.isDisabled(), true);
+    assert.equal(await savedRepairPage.evaluate(() => JSON.parse(localStorage.getItem('chapters'))[1].content), repairedOnce);
+    await savedRepairPreview.getByRole('button', { name: '重试质检' }).click();
+    await adoptSavedRepair.click();
+    await savedRepairPreview.waitFor({ state: 'hidden' });
+    assert.equal(await savedRepairPage.evaluate(() => JSON.parse(localStorage.getItem('chapters'))[1].content), repairedBoth);
+    await savedRepairPage.close();
+
     const impactPage = await browser.newPage();
     impactPage.on('pageerror', error => errors.push(error.stack || error.message));
     const impactChapterId = '00000000-0000-4000-8000-000000000034';

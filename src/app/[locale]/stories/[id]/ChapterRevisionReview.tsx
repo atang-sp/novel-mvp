@@ -4,37 +4,34 @@ import { useEffect, useMemo, useState } from 'react'
 import { useTranslations } from 'next-intl'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
-import { revisionEvidenceParagraph } from '@/lib/chapter-revision-diff'
+import { continuityRepairParagraph, revisionEvidenceParagraph } from '@/lib/chapter-revision-diff'
 import type { EvalResult } from '@/lib/eval-judge'
 import { proseParagraphSpans } from '@/lib/prose-paragraphs'
 import { refineParagraphSpan } from '@/lib/refine-patch'
+import { canRepairContinuityIssue, paragraphRefinementFeedback, requirementRepairFeedback, type ReviewRepair } from '@/lib/refine-review'
 
-type Repair = { paragraph: number; feedback: string; evidence?: string; issueCode?: string }
-type RepairSuggestion = Omit<Repair, 'paragraph'> & { paragraph?: number }
-type Issue = { detail: string; quote?: string; repair?: RepairSuggestion }
+type Issue = { detail: string; quote?: string; repair?: ReviewRepair }
 type Editor = { kind: 'chapter' | 'instruction'; text: string } | { kind: 'paragraph'; text: string; number: number }
 
 function revisionIssues(review: EvalResult, content: string): Issue[] {
   const issues: Issue[] = []
   for (const comment of review.paragraphComments || []) {
     const paragraph = revisionEvidenceParagraph(content, comment.quote, comment.paragraph)
-    const feedback = [comment.issue, comment.suggestion].filter(Boolean).join('\n')
-    issues.push({ detail: feedback, quote: comment.quote,
-      repair: paragraph && comment.severity === 'blocking' ? { paragraph, feedback, evidence: comment.quote } : undefined })
+    issues.push({ detail: [comment.issue, comment.suggestion].filter(Boolean).join('\n'), quote: comment.quote,
+      repair: paragraph ? { paragraph, feedback: paragraphRefinementFeedback(comment), evidence: comment.quote } : undefined })
   }
   for (const finding of review.requirementFindings || []) {
     if (finding.status === 'met') continue
     const paragraph = revisionEvidenceParagraph(content, finding.evidence)
-    const feedback = [finding.quote, finding.detail, ...(finding.factChecks?.map(check => check.before.quote) ?? [])]
-      .filter(Boolean).join('\n')
+    const feedback = requirementRepairFeedback(finding)
     issues.push({ detail: feedback, quote: finding.evidence,
       repair: finding.status === 'unmet' ? { paragraph, feedback, evidence: finding.evidence } : undefined })
   }
   for (const issue of review.continuityIssues || []) {
     if (issue.code === 'MISSING_CONTEXT') continue
-    const paragraph = revisionEvidenceParagraph(content, issue.evidence)
+    const paragraph = continuityRepairParagraph(content, { issueCode: issue.code, evidence: issue.evidence })
     issues.push({ detail: issue.detail, quote: issue.evidence,
-      repair: issue.blocking && issue.code !== 'REVIEW_FAILED' ? { paragraph, feedback: issue.detail, evidence: issue.evidence, issueCode: issue.code } : undefined })
+      repair: canRepairContinuityIssue(issue) ? { paragraph, feedback: issue.detail, evidence: issue.evidence, issueCode: issue.code } : undefined })
   }
   const detail = review.revisionGoal?.detail || review.requestAdherence?.detail
   if (detail && !issues.some(issue => issue.detail.includes(detail))) {
@@ -42,7 +39,10 @@ function revisionIssues(review: EvalResult, content: string): Issue[] {
     const paragraph = revisionEvidenceParagraph(content, evidence)
     issues.push({ detail, quote: evidence,
       repair: review.revisionGoal?.status === 'unmet' || review.requestAdherence?.followed === false
-        ? { paragraph, feedback: detail, evidence } : undefined })
+        ? { paragraph, feedback: [detail, review.requestAdherence?.basis?.quote].filter(Boolean).join('\n'), evidence } : undefined })
+  }
+  for (const item of review.evaluations || []) {
+    if (item.violated && item.detail.trim()) issues.push({ detail: item.detail, repair: { feedback: `${item.rule}\n${item.detail}` } })
   }
   return issues
 }
@@ -59,7 +59,7 @@ export default function ChapterRevisionReview({
   editable: boolean
   error?: string
   onRetry: () => void
-  onRepair: (repair: Repair) => void
+  onRepair: (repair: ReviewRepair) => void
   onEdit: (text: string, paragraph?: number) => boolean
   onClarify: (instruction: string) => boolean
   onRetryMemory?: () => void
@@ -82,7 +82,7 @@ export default function ChapterRevisionReview({
   const incomplete = status === 'failed' || review?.reviewStatus !== 'complete' || review?.revisionGoal?.status === 'unverified' ||
     (!!instruction && !review?.revisionGoal && !review?.requestAdherence && !review?.requirementConflict)
   const readyLabel = instruction ? 'revisionRequirementsMet' : 'revisionReviewComplete'
-  const label = status === 'checking' ? 'revisionChecking' : canApply ? readyLabel
+  const label = status === 'checking' ? 'revisionChecking' : canApply && (instruction || !review?.needsRevision) ? readyLabel
     : incomplete && !revisionUnmet ? 'revisionReviewIncomplete' : 'revisionReviewIssues'
   const located = location ? refineParagraphSpan(content, location) : null
 
@@ -126,12 +126,13 @@ export default function ChapterRevisionReview({
               setLocation(number)
               requestAnimationFrame(() => document.getElementById('revision-located-paragraph')?.focus())
             }}>{t('revisionLocateParagraph')}</Button>}
-            {number && editable && <>
-              <Button type="button" variant="outline" size="sm" disabled={busy || !!editor}
+            {editable && <Button type="button" variant="outline" size="sm" disabled={busy || !!editor || (!!choice && !number)}
                 onClick={() => onRepair({ ...repair, paragraph: number })}>{t('revisionRepairParagraph')}</Button>
+            }
+            {number && editable &&
               <Button type="button" variant="outline" size="sm" disabled={busy}
                 onClick={() => openParagraph(number)}>{t('revisionEditParagraph')}</Button>
-            </>}
+            }
           </div>}
         </li>
       })}
