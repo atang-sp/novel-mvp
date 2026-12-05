@@ -27,7 +27,7 @@ const chapters = Array.from({ length: 1201 }, (_, index) => ({ id: `chapter-${in
     build.onResolve({ filter: /^@\/i18n\/routing$/ }, () => ({ path: 'routing', namespace: 'fixture' }))
     build.onLoad({ filter: /^routing$/, namespace: 'fixture' }, () => ({ loader: 'jsx', resolveDir: root, contents: "import React from 'react'; export const Link=({href,children,...props})=><a href={href} {...props}>{children}</a>" }))
   } }, { name: 'actions', setup(build) {
-    build.onResolve({ filter: /actions$/ }, args => args.importer.endsWith('ReaderClient.tsx') || args.importer.endsWith('StoryShareModal.tsx') ? { path: 'actions', namespace: 'fixture' } : undefined)
+    build.onResolve({ filter: /actions$/ }, args => args.importer.endsWith('ReaderClient.tsx') || args.importer.endsWith('DraftConflictHistory.tsx') || args.importer.endsWith('StoryShareModal.tsx') ? { path: 'actions', namespace: 'fixture' } : undefined)
     build.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({ loader: 'js', contents: `
       export async function getChapterVersions(){return []}
       export async function getStoryShareStatus(){return {isPublic:false,reason:''}}
@@ -41,7 +41,9 @@ const chapters = Array.from({ length: 1201 }, (_, index) => ({ id: `chapter-${in
       export async function getCommittedChapter(){return null}
       export async function getCloudDraft(){return null}
       export async function saveDraftToCloud(){return {success:true,conflict:false,revision:1}}
-      export async function replaceConflictedDraft(){return {success:true,conflict:false,revision:1}}
+      export async function resolveDraftConflict(){return {success:false,draft:null}}
+      export async function listDraftConflicts(){return []}
+      export async function readDraftConflict(){return null}
       export async function deleteCloudDraft(){return true}
       export async function submitFeedback(){return {success:true}}
       export async function retryMemoryUpdate(){return {status:'complete'}}

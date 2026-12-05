@@ -24,7 +24,7 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
   alias: { '@': root + '/src' },
   define: { 'process.env.NEXT_PUBLIC_SUPABASE_URL': '"http://127.0.0.1:54321"', 'process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY': '"test-key"' },
   plugins: [browserIntlFixture(), { name: 'mock-actions', setup(build) {
-    build.onResolve({ filter: /actions$/ }, args => args.importer.endsWith('ReaderClient.tsx') || args.importer.endsWith('StoryShareModal.tsx') ? { path: 'actions', namespace: 'fixture' } : undefined)
+    build.onResolve({ filter: /actions$/ }, args => args.importer.endsWith('ReaderClient.tsx') || args.importer.endsWith('DraftConflictHistory.tsx') || args.importer.endsWith('StoryShareModal.tsx') ? { path: 'actions', namespace: 'fixture' } : undefined)
     build.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({ loader: 'js', contents: `
       import { partitionChapter } from '@/lib/chapter-boundary'
       export async function trySaveSegment(...args){
@@ -60,13 +60,26 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
         localStorage.setItem('cloudDraft',JSON.stringify(saved));
         return {success:true,conflict:false,revision:saved.revision};
       }
-      export async function replaceConflictedDraft(story, expectedCloudId, expectedRevision, draft) {
+      export async function resolveDraftConflict(story, expectedCloudId, expectedRevision, operationId, draft, resolution) {
         const cloud=JSON.parse(localStorage.getItem('cloudDraft') || 'null');
-        if(!cloud) return {success:false,conflict:false,missing:true};
-        if(cloud.id!==expectedCloudId || cloud.revision!==expectedRevision) return {success:false,conflict:true,serverDraft:cloud};
-        const saved={id:draft.id,content:draft.content,prompt:draft.prompt,sequence:draft.sequence,prompt_request_ids:draft.prompt_request_ids,instruction_state:draft.instruction_state,revision:cloud.revision+1,device_id:draft.deviceId};
+        if(window.rejectConflictArchive) throw new Error('storage unavailable');
+        if(!cloud || cloud.id!==expectedCloudId || cloud.revision!==expectedRevision) return {success:false,draft:cloud};
+        const local={id:draft.id,content:draft.content,prompt:draft.prompt,sequence:draft.sequence,prompt_request_ids:draft.prompt_request_ids,instruction_state:draft.instruction_state,revision:draft.cloudRevision,device_id:draft.deviceId};
+        const snapshots=JSON.parse(localStorage.getItem('conflictArchives') || '[]');
+        snapshots.unshift({id:operationId,created_at:new Date().toISOString(),local_draft:local,cloud_draft:cloud});
+        localStorage.setItem('conflictArchives',JSON.stringify(snapshots));
+        if(resolution==='cloud') return {success:true,draft:cloud};
+        if(resolution==='clear') {
+          localStorage.removeItem('cloudDraft');
+          return {success:true,draft:null};
+        }
+        const saved={...local,revision:cloud.revision+1};
         localStorage.setItem('cloudDraft',JSON.stringify(saved));
-        return {success:true,conflict:false,revision:saved.revision};
+        return {success:true,draft:saved};
+      }
+      export async function listDraftConflicts() { return JSON.parse(localStorage.getItem('conflictArchives') || '[]'); }
+      export async function readDraftConflict(story,id) {
+        return JSON.parse(localStorage.getItem('conflictArchives') || '[]').find(item => item.id===id);
       }
       export async function deleteCloudDraft(story,id,revision) { const cloud=JSON.parse(localStorage.getItem('cloudDraft') || 'null'); if(!cloud || cloud.id!==id || cloud.revision!==revision)return false; localStorage.removeItem('cloudDraft'); return true; }
       export async function getCloudDraft() { return JSON.parse(localStorage.getItem('cloudDraft') || 'null'); }
@@ -157,7 +170,7 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
       res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify({ final_score: 90, base_score: 100, evaluations: [], feedback: splitReviewBlocked ? '请先补足前半章的过渡。' : '通过', reviewStatus: 'complete', needsRevision: splitReviewBlocked, saveReviewReady: JSON.parse(body).purpose === 'save' && !splitReviewBlocked }))
       return
     }
-    res.setHeader('Content-Type', 'text/html'); res.end('<html lang="zh-CN"><meta charset="utf-8"><style>[role="toolbar"]{position:fixed;background:white;z-index:40}[data-slot="alert-dialog-content"]{position:fixed;top:30%;left:30%;padding:24px;background:white;z-index:10000}[data-slot="alert-dialog-overlay"]{position:fixed;inset:0;z-index:9999}</style><div id="root"></div><script src="/bundle.js"></script></html>')
+    res.setHeader('Content-Type', 'text/html'); res.end('<html lang="zh-CN"><meta charset="utf-8"><style>[role="toolbar"]{position:fixed;background:white;z-index:40}[data-slot="alert-dialog-content"],[data-slot="dialog-content"]{position:fixed;top:8%;left:5%;width:90%;max-height:84%;overflow:auto;padding:24px;background:white;z-index:10000}[data-slot="alert-dialog-overlay"],[data-slot="dialog-overlay"]{position:fixed;inset:0;z-index:9999}</style><div id="root"></div><script src="/bundle.js"></script></html>')
   })
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   let browser
@@ -449,13 +462,44 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
     const adoptCloudPage = await adoptCloudContext.newPage()
     await adoptCloudPage.goto(`http://127.0.0.1:${server.address().port}`)
     await adoptCloudPage.getByRole('heading', { name: '草稿版本冲突' }).waitFor()
+    await adoptCloudPage.evaluate(() => { window.rejectConflictArchive = true })
+    await adoptCloudPage.getByRole('button', { name: '使用另一版本' }).click()
+    await adoptCloudPage.getByRole('alert').getByText('暂存两份草稿失败，请重试。').waitFor()
+    assert.deepEqual(await adoptCloudPage.evaluate(() => [
+      JSON.parse(localStorage.getItem('cloudDraft')).content,
+      JSON.parse(localStorage.getItem('novel-draft:00000000-0000-4000-8000-000000000001')).content,
+    ]), ['云端初版', '本地保留的章节'])
+    await adoptCloudPage.evaluate(() => { window.rejectConflictArchive = false })
     await adoptCloudPage.getByRole('button', { name: '使用另一版本' }).click()
     await adoptCloudPage.locator('article').getByText('云端初版').waitFor()
     await adoptCloudPage.waitForFunction(() => {
       const draft = JSON.parse(localStorage.getItem('novel-draft:00000000-0000-4000-8000-000000000001') || 'null')
       return draft?.prompt_request_ids?.join() === '00000000-0000-4000-8000-0000000000a2'
     })
+    const cloudOnly = await adoptCloudPage.evaluate(() => Object.fromEntries(
+      ['cloudDraft', 'conflictArchives'].map(key => [key, localStorage.getItem(key)])))
     await adoptCloudContext.close()
+
+    const recoveredContext = await browser.newContext({ viewport: { width: 390, height: 844 } })
+    await recoveredContext.addInitScript(cloudState => {
+      if (!sessionStorage.getItem('seeded')) {
+        for (const [key, value] of Object.entries(cloudState)) localStorage.setItem(key, value)
+        sessionStorage.setItem('seeded', '1')
+      }
+    }, cloudOnly)
+    const recoveredPage = await recoveredContext.newPage()
+    await recoveredPage.goto(`http://127.0.0.1:${server.address().port}/?manual`)
+    await recoveredPage.getByRole('button', { name: '草稿冲突记录' }).click()
+    const history = recoveredPage.getByRole('dialog', { name: '草稿冲突记录' })
+    await history.getByRole('listitem').getByRole('button').click()
+    assert.equal(await history.getByRole('textbox', { name: '当时的本机草稿' }).inputValue(), '本地保留的章节')
+    assert.equal(await history.getByRole('textbox', { name: '当时的云端草稿' }).inputValue(), '云端初版')
+    await history.getByRole('button', { name: '取回当时的本机草稿' }).click()
+    await recoveredPage.getByRole('button', { name: '取回这个版本' }).click()
+    await recoveredPage.locator('article').getByText('本地保留的章节').waitFor()
+    assert.deepEqual(await recoveredPage.evaluate(() => JSON.parse(localStorage.getItem('cloudDraft')).prompt_request_ids),
+      ['00000000-0000-4000-8000-0000000000b2'])
+    await recoveredContext.close()
     const deletedContext = await browser.newContext()
     await deletedContext.addInitScript(() => {
       localStorage.setItem('novel-draft:00000000-0000-4000-8000-000000000001', JSON.stringify({

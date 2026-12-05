@@ -12,12 +12,14 @@ const prior = '上一节记录已交接。'
 const original = '草稿中原有的正文。'
 const partial = '浏览器收到的新正文。'
 const continuation = '人工接写后新增的正文。'
+const checkpointOnly = process.env.DRAFT_CHECKPOINT_REGRESSION === '1'
+const checkpointLine = index => `第${index}次抵达的正文。`
 const draftKey = `novel-draft:${storyId}`
 const attemptKey = `novel-generation-attempt:${storyId}`
 const draftButton = /^(重试本章|接着写本章|继续写第 \d+ 章|继续当前阶段)$/
 const plan = { chapter: 1, objective: '核对登记后交接', beats: ['检查回执'], requiredPayoffs: [] }
 
-async function exercise(browser, bundle, css, mode, beforeProse) {
+async function exercise(browser, bundle, css, mode, beforeProse, { continuous = false, forceTermination = false } = {}) {
   const local = await createWritingDb()
   const { readGenerationDiagnostics } = require('./load-ts.cjs')('src/lib/read-generation-diagnostics.ts', {
     '@/lib/supabase-admin': { getSupabaseAdmin: () => local.admin },
@@ -57,6 +59,12 @@ async function exercise(browser, bundle, css, mode, beforeProse) {
         if (first) providerStarted.resolve()
         if (first && beforeProse) await proceeds.promise
         send({ delta: { content: first ? partial : continuation }, finish_reason: null })
+        if (first && continuous) {
+          for (let index = 1; index <= 100; index++) {
+            await new Promise(resolve => setTimeout(resolve, 100))
+            send({ delta: { content: checkpointLine(index) }, finish_reason: null })
+          }
+        }
         if (first) await proceeds.promise
         send({ delta: {}, finish_reason: 'stop' })
         controller.enqueue(new TextEncoder().encode('data: [DONE]\n\n'))
@@ -111,6 +119,10 @@ async function exercise(browser, bundle, css, mode, beforeProse) {
       if (url.pathname.endsWith('/draft') || url.pathname.endsWith('/getCloudDraft')) return json(cloudDraft)
       if (url.pathname.endsWith('/saveDraftToCloud')) {
         const value = input[1]
+        if (cloudDraft && (value.id !== cloudDraft.id || value.cloudRevision !== cloudDraft.revision)) {
+          return json({ success: false, conflict: true, serverDraft: cloudDraft })
+        }
+        if (!cloudDraft && value.cloudRevision > 0) return json({ success: false, conflict: false, missing: true })
         cloudDraft = { id: value.id, sequence: value.sequence, prompt: value.prompt, content: value.content,
           prompt_request_ids: value.prompt_request_ids, instruction_state: value.instruction_state,
           revision: (cloudDraft?.revision ?? 0) + 1, device_id: value.deviceId }
@@ -141,13 +153,15 @@ async function exercise(browser, bundle, css, mode, beforeProse) {
     server.listen(0, '127.0.0.1')
     await once(server, 'listening')
     const origin = `http://127.0.0.1:${server.address().port}`
+    const processSession = forceTermination ? await browser.newBrowserCDPSession() : null
+    const initialProcesses = processSession ? (await processSession.send('SystemInfo.getProcessInfo')).processInfo : []
     context = await browser.newContext({ viewport: { width: 390, height: 844 } })
     await context.grantPermissions(['clipboard-read', 'clipboard-write'])
     if (mode !== 'next') {
       const content = staged ? `${prior}\n\n${original}` : original
       const instruction_state = staged ? { stage: { number: 2, offset: prior.length + 2 } } : {}
       await context.addInitScript(({ key, seed }) => {
-        if (!sessionStorage.getItem('seeded')) {
+        if (!sessionStorage.getItem('seeded') && !localStorage.getItem(key)) {
           localStorage.setItem(key, JSON.stringify(seed))
           sessionStorage.setItem('seeded', '1')
         }
@@ -185,11 +199,55 @@ async function exercise(browser, bundle, css, mode, beforeProse) {
     await providerStarted.promise
     if (!beforeProse) {
       await page.locator('article').getByText(partial, { exact: false }).waitFor()
+      if (continuous) {
+        await page.locator('article').getByText(checkpointLine(45), { exact: false }).waitFor()
+        const localDraft = await page.evaluate(key => JSON.parse(localStorage.getItem(key)), draftKey)
+        assert.ok(localDraft?.content.includes(checkpointLine(20)), 'Local checkpoint must advance during the stream')
+        assert.ok(cloudDraft?.content.includes(checkpointLine(10)), 'Cloud checkpoint must advance during the stream')
+        assert.deepEqual(cloudDraft.prompt_request_ids, [submissions[0]])
+        if (forceTermination) {
+          cloudDraft = { ...cloudDraft, revision: cloudDraft.revision + 1, device_id: 'second-device',
+            content: cloudDraft.content + '另一台设备已编辑。' }
+          await page.locator('[data-draft-checkpoint]').getByText(/云端版本待确认/).waitFor()
+          await page.locator('article').getByText(checkpointLine(78), { exact: false }).waitFor()
+          const afterConflict = await page.evaluate(key => JSON.parse(localStorage.getItem(key)), draftKey)
+          assert.ok(afterConflict?.content.includes(checkpointLine(65)), 'Device checkpoints must continue during a cloud conflict')
+          const { processInfo } = await processSession.send('SystemInfo.getProcessInfo')
+          const renderers = processInfo.filter(process => process.type === 'renderer' &&
+            !initialProcesses.some(initial => initial.id === process.id))
+          assert.equal(renderers.length, 1, 'The isolated test browser must have exactly one new renderer')
+          const crashed = page.waitForEvent('crash', { timeout: 8000 })
+          process.kill(renderers[0].id, 'SIGKILL')
+          await crashed
+          const restored = await context.newPage()
+          await restored.goto(origin)
+          await restored.getByRole('button', { name: '稍后选择' }).click({ timeout: 8000 })
+          await restored.locator('article').getByText(checkpointLine(65), { exact: false }).waitFor({ timeout: 8000 })
+          await restored.locator('[data-generation-notice=active]').waitFor({ timeout: 8000 })
+
+          other = await browser.newContext({ viewport: { width: 390, height: 844 } })
+          const fromCloud = await other.newPage()
+          await fromCloud.goto(origin)
+          await fromCloud.locator('article').getByText(checkpointLine(10), { exact: false }).waitFor()
+          assert.equal(await fromCloud.locator('article').getByText(checkpointLine(45), { exact: false }).count(), 0)
+          proceeds.resolve()
+          await restored.locator('[data-generation-notice=active]').waitFor({ state: 'hidden', timeout: 20_000 })
+          assert.equal((await readDiagnostics(submissions[0])).credits, -1)
+          console.log('PASS: stage, renderer crash, device and cloud checkpoint recovery')
+          return
+        }
+      }
       failReports = mode === 'continuation'
       statusFails = mode === 'continuation'
       cutPartial()
     }
     const firstId = submissions[0]
+    if (continuous) {
+      await page.locator('[data-draft-checkpoint]').getByText(/云端已同步$/).waitFor({ timeout: 2500 })
+      assert.ok(cloudDraft.content.includes(checkpointLine(45)), 'An interrupted stream must flush its final visible text immediately')
+      assert.equal(cloudDraft.content.split(partial).length, 2)
+      assert.deepEqual(cloudDraft.prompt_request_ids, [firstId])
+    }
     if (second) {
       await second.getByRole('button', { name: '创作第 2 章' }).click()
       const { requestId, error } = await rejected.promise
@@ -287,14 +345,23 @@ async function exercise(browser, bundle, css, mode, beforeProse) {
   process.env.OPENCODE_GO_API_KEY ||= 'fixture'
   const [bundle, css] = await Promise.all([
     bundleReader(),
-    postcss([tailwindcss()]).process('@tailwind utilities;', { from: undefined }).then(result => result.css),
+    postcss([tailwindcss()]).process('@tailwind base; @tailwind utilities;', { from: undefined }).then(result => result.css),
   ])
   const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH })
   try {
-    for (const mode of ['next', 'continuation', 'stage']) {
-      for (const beforeProse of [true, false]) await exercise(browser, bundle, css, mode, beforeProse)
+    if (!checkpointOnly) {
+      for (const mode of ['next', 'continuation', 'stage']) {
+        for (const beforeProse of [true, false]) await exercise(browser, bundle, css, mode, beforeProse)
+      }
     }
+    await exercise(browser, bundle, css, 'continuation', false, { continuous: true })
   } finally {
     await browser.close()
+  }
+  const crashBrowser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH })
+  try {
+    await exercise(crashBrowser, bundle, css, 'stage', false, { continuous: true, forceTermination: true })
+  } finally {
+    await crashBrowser.close()
   }
 })().catch(error => { console.error(error); process.exitCode = 1 })

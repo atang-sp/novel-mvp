@@ -319,12 +319,12 @@ describe('draft conflict UI', () => {
     }
   })
 
-  test('handleKeepLocal performs CAS save with server revision', () => {
+  test('draft conflict resolution performs CAS against the observed cloud version', () => {
     const client = read('src/app/[locale]/stories/[id]/ReaderClient.tsx')
-    assert.match(client, /handleKeepLocal/, 'must define handleKeepLocal handler')
-    assert.match(client, /replaceConflictedDraft\(storyId, conflictDialog\.server\.id, conflictDialog\.server\.revision/, 'explicit replacement must compare the observed cloud identity and revision')
+    assert.match(client, /handleResolveConflict/, 'must define handleKeepLocal handler')
+    assert.match(client, /resolveDraftConflict\(storyId, conflictDialog\.server\.id, conflictDialog\.server\.revision/, 'explicit replacement must compare the observed cloud identity and revision')
     // Must re-show dialog on CAS failure: both conditions must exist in the file
-    assert.match(client, /result\.conflict/, 'must check result.conflict for CAS retry')
+    assert.match(client, /else if \(result\.draft\) \{\s+setConflictDialog/, 'resolving a stale comparison must re-open the latest version')
     // setConflictDialog must be called in multiple places (initial + CAS retry)
     const conflictDialogCalls = (client.match(/setConflictDialog\(/g) || []).length
     assert.ok(conflictDialogCalls >= 3, `setConflictDialog must be called at least 3 times (initial, cloud sync, CAS retry), got ${conflictDialogCalls}`)

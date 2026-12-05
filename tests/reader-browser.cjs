@@ -104,7 +104,7 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
     localStorage.setItem('chapters',JSON.stringify(initial));
     createRoot(document.getElementById('root')).render(<><RefreshPageButton /><Reader storyId="00000000-0000-4000-8000-000000000001" title="测试小说" initialSegments={initial} memoryRevision={withdrawalRevision} initialCloudDraft={cloudDraft} premise="两位成年朋友在雨夜重逢。" initAutoStart={false} initialMemoryUpdate={withdrawalPending ? {sequence:7,status:'pending',rebuilding:true} : memoryParam === 'pending' ? {sequence:2,status:'pending'} : ['failed','prior'].includes(memoryParam) ? {sequence:2,status:'failed',failedSequence:memoryParam === 'prior' ? 1 : 2} : null} initialIsPublic={localStorage.getItem('public') === 'true'} initialChapter={Number(new URL(location.href).searchParams.get('chapter')) || undefined} preferInitialChapter={new URL(location.href).searchParams.get('view') === 'chapter'}/></>);
   `, loader: 'tsx', resolveDir: root }, bundle: true, write: false, format: 'iife', jsx: 'automatic', alias: { '@': root + '/src' }, define: { 'process.env.NEXT_PUBLIC_SUPABASE_URL': '"http://127.0.0.1:54321"', 'process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY': '"test-key"' }, plugins: [browserIntlFixture(), { name: 'mock-save', setup(build) {
-    build.onResolve({ filter: /actions$/ }, args => (args.importer.endsWith('ReaderClient.tsx') || args.importer.endsWith('StoryShareModal.tsx')) ? { path: 'save', namespace: 'fixture' } : undefined);
+    build.onResolve({ filter: /actions$/ }, args => (args.importer.endsWith('ReaderClient.tsx') || args.importer.endsWith('DraftConflictHistory.tsx') || args.importer.endsWith('StoryShareModal.tsx')) ? { path: 'save', namespace: 'fixture' } : undefined);
     build.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({ loader: 'js', contents: `
       export async function trySaveSegment(...args){
         try { return {ok:true,chapter:await saveSegment(...args)}; } catch(error) { return {ok:false,error:error.message}; }
@@ -139,7 +139,9 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
         if(window.holdCloudUpload){await new Promise(resolve=>{window.releaseCloudUpload=resolve})}
         return {success:true,conflict:false,revision:(draft.cloudRevision||0)+1}
       }
-      export async function replaceConflictedDraft(story,id,revision,draft){return {success:true,conflict:false,revision:revision+1}}
+      export async function resolveDraftConflict(){return {success:false,draft:null}}
+      export async function listDraftConflicts(){return []}
+      export async function readDraftConflict(){return null}
       export async function deleteCloudDraft(){return true}
       export async function getCloudDraft(){return null}
       export async function retryMemoryUpdate(){return {status:'complete'}}
@@ -1643,7 +1645,7 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
     await seedDraft(syncPage, unsynced);
     await syncPage.addInitScript(() => { window.failNextCloudUpload = true; });
     await syncPage.goto(fixtureUrl);
-    await syncPage.getByText(/草稿自动暂存失败/).waitFor();
+    await syncPage.locator('[data-draft-checkpoint]').getByText(/云端同步失败/).waitFor();
     await syncPage.waitForFunction(key => JSON.parse(localStorage.getItem(key)).localDirty === false, storageKey);
     assert.deepEqual(await syncPage.evaluate(() => window.cloudUploads), [unsynced, unsynced]);
     await syncPage.evaluate(() => { window.holdCloudUpload = true; });
