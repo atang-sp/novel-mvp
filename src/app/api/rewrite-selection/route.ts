@@ -1,3 +1,7 @@
+import { readRefillContext, refillHandoffPrompt } from '@/lib/refill-context'
+import { refillSchema } from '@/lib/refill-target'
+import { chapterHandoffPrompt } from '@/lib/chapter-handoff'
+import { serialPromptState } from '@/lib/serial-continuity'
 import { formatWritingDirections, instructionStateSchema } from '@/lib/chapter-instructions'
 import { promptRequestIdsSchema } from '@/lib/generation-prompt'
 import { resolveChapterInstructions } from '@/lib/resolve-chapter-instructions'
@@ -17,6 +21,7 @@ export const runtime = 'nodejs'
 
 const schema = z.object({
   storyId: z.string().uuid(),
+  refill: refillSchema.optional(),
   sequence: z.number().int().positive().optional(),
   replacementSegmentId: z.string().uuid().optional(),
   draftId: z.string().uuid().optional(),
@@ -50,9 +55,9 @@ export async function POST(request: Request) {
   const parsed = schema.safeParse(await request.json().catch(() => null))
   if (!parsed.success) return apiJsonError('INVALID_REQUEST', 400, requestId)
   const input = parsed.data
-  if (input.mode === 'custom' && !input.instruction) return apiJsonError('INVALID_REQUEST', 400, requestId)
+  if ((input.refill && (!input.draftId || input.replacementSegmentId)) || (input.mode === 'custom' && !input.instruction)) return apiJsonError('INVALID_REQUEST', 400, requestId)
 
-  const { data: story, error: storyError } = await supabase.from('stories').select('id, premise, settings, review_preferences')
+  const { data: story, error: storyError } = await supabase.from('stories').select('id, premise, settings, review_preferences, last_memory_sequence, memory_rebuild_from, review_context_version')
     .eq('id', input.storyId).eq('user_id', user.id).single()
   if (storyError && storyError.code !== 'PGRST116') {
     await logAppError({ requestId, source: 'rewrite_selection', route: '/api/rewrite-selection', errorCode: 'STORY_READ_FAILED', httpStatus: 503, userId: user.id, storyId: input.storyId, error: storyError })
@@ -64,6 +69,14 @@ export async function POST(request: Request) {
   const authorInstruction = advancedStoryInstruction(story.settings || {}, story.premise || '')
 
   const admin = getSupabaseAdmin()
+  const context = input.refill ? await readRefillContext(supabase, admin, input.storyId, input.refill, story, input.draftId) : null
+  if (context && !context.ok) return apiJsonError(context.code, context.status, requestId)
+  if (context) input.sequence = context.sequence
+  const handoff = context ? [
+    chapterHandoffPrompt(context.priorEnding),
+    refillHandoffPrompt(context.sequence, context.handoff, String(context.settings.language || 'zh')),
+    JSON.stringify(serialPromptState(context.state, context.sequence, 4000)),
+  ].join('\n\n') + '\n\n' : ''
   const [minute, daily] = await Promise.all([
     admin.rpc('check_rate_limit', { p_scope: 'selection:minute', p_subject_hash: user.id, p_window_seconds: 60, p_limit: 20 }),
     admin.rpc('check_rate_limit', { p_scope: 'selection:day', p_subject_hash: user.id, p_window_seconds: 86400, p_limit: 200 }),
@@ -80,7 +93,7 @@ export async function POST(request: Request) {
   let providerName: string | undefined
   try {
     const segment = input.replacementSegmentId && input.sequence ? await supabase.from('story_segments')
-      .select('content, prompt_used, prompt_request_ids, instruction_state').eq('id', input.replacementSegmentId)
+      .select('content, prompt_used, prompt_request_ids, instruction_state, prompt_draft_id').eq('id', input.replacementSegmentId)
       .eq('story_id', input.storyId).eq('sequence', input.sequence).maybeSingle() : null
     if (segment?.error) {
       await logAppError({ requestId, source: 'rewrite_selection', route: '/api/rewrite-selection', errorCode: 'SEGMENT_READ_FAILED', httpStatus: 503, userId: user.id, storyId: input.storyId, error: segment.error })
@@ -94,8 +107,8 @@ export async function POST(request: Request) {
       return apiJsonError('SOURCE_CHANGED', 409, requestId)
     }
     const { sources } = await resolveChapterInstructions(supabase, {
-      storyId: input.storyId, chapterId: input.replacementSegmentId ?? input.draftId, sequence: input.sequence ?? 1,
-      premise: story.premise || '', settings: story.settings || {}, content,
+      storyId: input.storyId, chapterId: chapter?.prompt_draft_id ?? input.replacementSegmentId ?? input.draftId, sequence: input.sequence ?? 1,
+      premise: story.premise || '', settings: context?.settings ?? story.settings ?? {}, content,
       prompt: chapter?.prompt_used ?? input.chapterInstruction ?? '',
       prompt_request_ids: chapter?.prompt_request_ids ?? input.promptRequestIds,
       instruction_state: chapter?.instruction_state ?? input.instructionState,
@@ -116,7 +129,7 @@ export async function POST(request: Request) {
         REVISION_INSTRUCTION_PRIORITY +
         getEditorialDisciplineRule('zh') +
         (authorInstruction !== undefined ? '同时严格尊重作者创作要求中的题材、文风与边界设定。' : ''),
-      prompt: `${authorInstruction === undefined ? '' : `【作者创作要求】\n${authorInstruction}\n\n`}${preferenceBlock}${directionsBlock}【局部改写任务】\n${instructions[input.mode]}\n\n【选中片段前文】\n${input.before || '无'}\n\n【仅改写这段】\n${input.selectedText}\n\n【选中片段后文】\n${input.after || '无'}\n\n【用户本次要求（包括需保留内容）】\n${input.instruction || '无'}\n\n仅输出选中片段的替换文本。`,
+      prompt: `${authorInstruction === undefined ? '' : `【作者创作要求】\n${authorInstruction}\n\n`}${preferenceBlock}${directionsBlock}${handoff}【局部改写任务】\n${instructions[input.mode]}\n\n【选中片段前文】\n${input.before || '无'}\n\n【仅改写这段】\n${input.selectedText}\n\n【选中片段后文】\n${input.after || '无'}\n\n【用户本次要求（包括需保留内容）】\n${input.instruction || '无'}\n\n仅输出选中片段的替换文本。`,
       temperature: 0.5, maxOutputTokens: 2000, maxRetries: 0,
       abortSignal: signal,
     })

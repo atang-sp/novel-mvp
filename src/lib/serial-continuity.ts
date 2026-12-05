@@ -40,7 +40,7 @@ export const SerialStateSchema = z.object({
 })
 export type SerialState = z.infer<typeof SerialStateSchema>
 export type Evidence = z.infer<typeof evidence>
-export type ContinuityIssue = { code: string; detail: string; evidence?: string; blocking: boolean }
+export type ContinuityIssue = { code: string; detail: string; evidence?: string; downstream?: { sequence: number; quote: string }; blocking: boolean }
 
 // Keep model input bounded while retaining the complete state for deterministic checks.
 export function serialPromptState(state: SerialState, chapter: number, maxChars = 12000) {

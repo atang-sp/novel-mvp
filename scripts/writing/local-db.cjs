@@ -10,7 +10,7 @@ const safeIdent = name => {
 
 const rowFunctions = new Set(['claim_memory_job', 'commit_reviewed_story_segment', 'replace_story_segment',
   'reserve_generation', 'save_story_draft', 'persist_story_chapter_plan', 'replace_story_chapter_plan',
-  'list_withdrawn_chapters', 'set_chapter_withdrawn'])
+  'list_withdrawn_chapters', 'set_chapter_withdrawn', 'get_story_refill_target'])
 const noHttpWorker = new Set(['invoke_memory_worker', 'wake_memory_worker_if_runnable'])
 const json = (key, value) => {
   if (value instanceof Date) return value.toISOString()

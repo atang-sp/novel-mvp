@@ -11,6 +11,8 @@ import type { RequirementFinding } from '@/lib/author-requirements'
 import { canRepairContinuityIssue, paragraphRefinementFeedback, requirementRepairFeedback, type ReviewRepair } from '@/lib/refine-review'
 
 interface CriticPanelProps {
+  refillStoryId?: string
+  refillChapter?: number
   evalReport: EvalResult | null
   isEvaluating: boolean
   isRefining: boolean
@@ -48,6 +50,8 @@ interface CriticPanelProps {
 
 export default function CriticPanel({
   evalReport,
+  refillStoryId,
+  refillChapter,
   isEvaluating,
   isRefining,
   canRefine,
@@ -195,7 +199,7 @@ export default function CriticPanel({
               导出
             </Button>
           )}
-          {(!evalReport || isIncomplete || scorePending || isLegacy) && <Button
+          {(!evalReport || isIncomplete || scorePending || isLegacy || (refillChapter && !isPassing)) && <Button
             id="critic-re-eval-btn"
             variant="ghost"
             size="sm"
@@ -323,6 +327,12 @@ export default function CriticPanel({
               <ul className="mt-2 space-y-2 list-disc pl-4">{evalReport.continuityIssues.map((issue, index) => <li key={`${issue.code}-${index}`}>
                 <p>{issue.code === 'MISSING_CONTEXT' ? t('missingContext') : issue.detail}</p>
                 {issue.evidence && <blockquote className="border-l-2 pl-2">{issue.evidence}</blockquote>}
+                {issue.downstream && refillStoryId && <div className="mt-1 space-y-1">
+                  <a href={`/${locale}/stories/${refillStoryId}?chapter=${issue.downstream.sequence}&view=chapter`} target="_blank" rel="noopener" className="font-medium underline">
+                    {tReader('refillDownstreamChapter', { chapter: issue.downstream.sequence })}
+                  </a>
+                  <blockquote className="border-l-2 pl-2">{issue.downstream.quote}</blockquote>
+                </div>}
                 {canRepairContinuityIssue(issue) && repairButton({ feedback: issue.detail, evidence: issue.evidence, issueCode: issue.code })}
               </li>)}</ul>
             </div>
@@ -419,7 +429,7 @@ export default function CriticPanel({
                 }`}
               >
                 <Check className="w-4 h-4" />
-                {isSaving ? t('saving') : t('save')}
+                {isSaving ? t('saving') : refillChapter ? tReader(evalReport.saveReviewReady ? 'refillSaveChapter' : 'refillReviewChapter', { chapter: refillChapter }) : t('save')}
               </Button>
             )}
 

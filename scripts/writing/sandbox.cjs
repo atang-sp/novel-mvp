@@ -119,10 +119,11 @@ function createHarness(transport) {
   const paragraphSummary = load('src/lib/paragraph-summary.ts')
   mocks['@/lib/paragraph-summary'] = noParagraphCheck
   const actions = load('src/app/[locale]/stories/[id]/actions.ts', mocks)
+  mocks['@/app/[locale]/stories/[id]/actions'] = actions
   const routes = {
     commit: load('src/app/api/stories/[id]/commit/route.ts', mocks).POST,
     chapters: load('src/app/api/stories/[id]/chapters/route.ts', mocks).GET,
-    draft: load('src/app/api/stories/[id]/draft/route.ts', mocks).GET,
+
     memoryStatus: load('src/app/api/memory/route.ts', mocks).GET,
     revisionImpact: load('src/app/api/revision-impact/route.ts', mocks).POST,
     memory: load('src/app/api/internal/memory-jobs/route.ts', mocks).POST,
@@ -136,6 +137,10 @@ function createHarness(transport) {
       return require('node:fs').existsSync(path.join(applicationRoot, file)) ? [[key, load(file, mocks)[method]]] : []
     })),
     ...Object.fromEntries([
+      ['draft', 'stories/[id]/draft', 'GET'],
+      ['writeDraft', 'stories/[id]/draft', 'PUT'],
+      ['chapterPlan', 'stories/[id]/chapter-plan', 'GET'],
+      ['clearChapterPlan', 'stories/[id]/chapter-plan', 'DELETE'],
       ['withdraw', 'stories/[id]/chapter-withdrawals', 'POST'],
       ['withdrawn', 'stories/[id]/chapter-withdrawals', 'GET'],
       ['sharedChapters', 'share/[id]/chapters', 'GET'],
@@ -150,9 +155,10 @@ function createHarness(transport) {
   }
   const run = async (route, sandbox, input, options = {}) => {
     const url = options.url ?? `http://localhost/api/${route}`
-    const method = ['chapterPrompts', 'chapters', 'draft', 'memoryStatus', 'generationStatus', 'withdrawn', 'sharedChapters'].includes(route) ? 'GET' : 'POST'
+    const method = route === 'writeDraft' ? 'PUT' : route === 'clearChapterPlan' ? 'DELETE' :
+      ['chapterPrompts', 'chapters', 'draft', 'chapterPlan', 'memoryStatus', 'generationStatus', 'withdrawn', 'sharedChapters'].includes(route) ? 'GET' : 'POST'
     return scoped.run({ ...options, route, sandbox, requestId: input?.requestId }, () => routes[route](new Request(url, {
-      method, headers: options.headers, ...(method === 'POST' && { body: JSON.stringify(input) }), signal: options.signal,
+      method, headers: options.headers, ...(input !== undefined && method !== 'GET' && { body: JSON.stringify(input) }), signal: options.signal,
     }), { params: Promise.resolve({ id: storyId, segmentId: options.segmentId ?? sandbox.segments?.at(-1)?.id }) }))
   }
   run.action = (name, sandbox, args, options = {}) => scoped.run({ ...options, sandbox }, () => actions[name](...args))

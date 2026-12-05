@@ -1,5 +1,7 @@
 'use client'
 
+import { refillQuery, type RefillTarget } from '@/lib/refill-target'
+
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { Button } from '@/components/ui/button'
 import { AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogTitle } from '@/components/ui/alert-dialog'
@@ -25,7 +27,7 @@ import StorySettingsPanel from './StorySettingsPanel'
 import InlineReviewCard from './InlineReviewCard'
 import InlineDiff from '@/components/InlineDiff'
 import ParagraphRevisionPanel, { type ParagraphComparison } from './ParagraphRevisionPanel'
-import ChapterPromptPanel from './ChapterPromptPanel'
+import ChapterPromptPanel, { PromptHistory } from './ChapterPromptPanel'
 import type { WritingReference } from '@/lib/generation-writing-context'
 import RevisionImpact from './RevisionImpact'
 import { WithdrawChapterDialog, WithdrawnChaptersDialog } from './ChapterWithdrawal'
@@ -153,8 +155,9 @@ type MemoryUpdate = {
   errorSummary?: string
 }
 
-export default function ReaderClient({ storyId, title, initialSegments, initialChapterCount, initialLatestSequence, initialAllocatedSequence, memoryRevision = 0, initialCloudDraft, premise, initialOutline = '', initialChapterPlan = null, initialReviewPreferencesVersion = 0, advanced = false, initialLength, initAutoStart, initMultiStage, initialChapter, preferInitialChapter = false, initialIsPublic = false, initialMemoryUpdate = null }: {
+export default function ReaderClient({ storyId, title, initialSegments, initialChapterCount, initialLatestSequence, initialAllocatedSequence, memoryRevision = 0, initialCloudDraft, premise, initialOutline = '', initialChapterPlan = null, initialReviewPreferencesVersion = 0, advanced = false, initialLength, initAutoStart, initMultiStage, initialChapter, preferInitialChapter = false, initialIsPublic = false, initialMemoryUpdate = null, refill }: {
   storyId: string
+  refill?: RefillTarget & { sequence: number; active: boolean }
   title: string
   initialSegments: Segment[]
   initialChapterCount?: number
@@ -177,6 +180,8 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
 }) {
   const locale = useLocale()
   const t = useTranslations('Reader')
+  const [refillClosed, setRefillClosed] = useState(Boolean(refill && !refill.active))
+  const activeWritingSequence = refill?.sequence
   const tCritic = useTranslations('CriticPanel')
   const tChecklist = useTranslations('RequirementChecklist')
   const [livePremise, setLivePremise] = useState(premise)
@@ -206,7 +211,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const [chapterLoadError, setChapterLoadError] = useState(false)
   const [chapterRetryNonce, setChapterRetryNonce] = useState(0)
   const [selectedId, setSelectedId] = useState<string | null>(() =>
-    (initialSegments.find(segment => segment.sequence === initialChapter) || initialSegments.at(-1))?.id || null)
+    refill ? null : (initialSegments.find(segment => segment.sequence === initialChapter) || initialSegments.at(-1))?.id || null)
   const [instruction, setInstruction] = useState('')
   const [length, setLength] = useState<ChapterLength>(initialLength ?? (initialSegments.length === 0 ? 'initial' : 'standard'))
   const [draft, setDraft] = useState<Draft | null>(null)
@@ -391,8 +396,9 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const cloudSyncInFlight = useRef<Promise<boolean> | null>(null)
   const committingDraft = useRef(false)
   const discardingDraft = useRef(false)
-  const storageKey = `novel-draft:${storyId}`
-  const withdrawalDraftInputKey = `novel-withdrawal-draft-input:${storyId}`
+  const refillStorage = refill ? `:${refill.sequence}:${refill.segmentId}:${refill.visibilityVersion}` : ''
+  const storageKey = `novel-draft:${storyId}${refillStorage}`
+  const withdrawalDraftInputKey = `novel-withdrawal-draft-input:${storyId}${refillStorage}`
   useEffect(() => {
     try {
       const pending = sessionStorage.getItem(withdrawalDraftInputKey)
@@ -415,6 +421,8 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const reloadAfterWithdrawal = (_result: { latest_sequence: number }, chapter: { sequence: number }, withdrawn: boolean) => {
     const url = new URL(window.location.href)
     url.searchParams.delete('init')
+    url.searchParams.delete('refill')
+    url.searchParams.delete('visibilityVersion')
     if (withdrawn) {
       url.searchParams.delete('chapter')
       url.searchParams.delete('view')
@@ -432,7 +440,8 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const draftSequence = draft?.sequence
   const chapterHeadings = useMemo(() => draftSequence ? nextChapterHeadings(draftText, draftSequence) : [], [draftText, draftSequence])
   const draftStage = draft ? stageProgress(draft.prompt, draft.instruction_state) : undefined
-  const targetChapterSequence = draft?.sequence ?? (allocatedSequence + 1)
+  const targetChapterSequence = activeWritingSequence ?? draft?.sequence ?? (allocatedSequence + 1)
+  const planEndpoint = `/api/stories/${storyId}/chapter-plan?${refill ? refillQuery(refill) : `sequence=${targetChapterSequence}`}`
 
   useEffect(() => {
     if (lengthManuallySelected.current || isGenerating) return
@@ -458,7 +467,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     try {
       const currentDraft = draft
       const planPromise = !advanced
-        ? fetch(`/api/stories/${storyId}/chapter-plan?sequence=${targetChapterSequence}`, { cache: 'no-store' })
+        ? fetch(planEndpoint, { cache: 'no-store' })
             .then(async res => res.ok ? (await res.json() as { chapterPlan?: ChapterPlanSummary | null }).chapterPlan ?? null : null)
             .catch(() => null)
         : Promise.resolve(null)
@@ -499,22 +508,28 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     } finally {
       setConstraintsLoading(false)
     }
-  }, [advanced, continuationTextByRequestId, draft, recoveredGoalByDraftId, storyId, targetChapterSequence])
+  }, [advanced, continuationTextByRequestId, draft, recoveredGoalByDraftId, storyId, planEndpoint])
 
   const resetCurrentChapterPlan = useCallback(async () => {
     if (advanced || refreshingPlanBusy) return
     setRefreshingPlanBusy(true)
     try {
-      const response = await fetch(`/api/stories/${storyId}/chapter-plan?sequence=${targetChapterSequence}`, { method: 'DELETE' })
+      const response = await fetch(planEndpoint, { method: 'DELETE' })
       if (!response.ok) throw new Error('CHAPTER_PLAN_CLEAR_FAILED')
       setActiveChapterPlan(null)
+      if (refill) {
+        saveReviewedVersion.current = null
+        evaluationRequestId.current += 1
+        setIsEvaluating(false)
+        setEvalResult(null)
+      }
       setNotice(t('chapterPlanCleared'))
     } catch {
       setNotice(t('chapterPlanClearFailed'))
     } finally {
       setRefreshingPlanBusy(false)
     }
-  }, [advanced, refreshingPlanBusy, storyId, t, targetChapterSequence])
+  }, [advanced, refreshingPlanBusy, planEndpoint, t, refill])
   const liveDraft = useRef<Draft | null>(null)
   const draftVersion = useRef(0)
   const saveReviewedVersion = useRef<number | null>(null)
@@ -692,16 +707,17 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
           const stored = raw ? JSON.parse(raw) as Partial<Draft> | null : null
           if (!stored || typeof stored.id !== 'string' || !/^[0-9a-f-]{36}$/i.test(stored.id) ||
             typeof stored.content !== 'string' || typeof stored.prompt !== 'string' ||
-            typeof stored.sequence !== 'number' || !Number.isInteger(stored.sequence) || stored.sequence < 1) return null
+            typeof stored.sequence !== 'number' || !Number.isInteger(stored.sequence) || stored.sequence < 1 ||
+            (refill && stored.sequence !== refill.sequence)) return null
           return { ...stored, id: stored.id, content: stored.content, prompt: stored.prompt, sequence: stored.sequence }
         } catch { return null }
       }
       const local = readLocal()
       try { localStorage.setItem(deviceKey, deviceId.current) } catch {}
       let cloud = initialCloudDraft || null
-      let savedLocal = local && !local.cleanupPending && local.sequence <= latestSequence
+      let savedLocal = !refill && local && !local.cleanupPending && local.sequence <= latestSequence
         ? await getCommittedChapter(storyId, local.id, local.content, local.sequence).catch(() => null) : null
-      if (local?.cleanupPending && local.localDirty === false && !cloud && local.sequence <= latestSequence) {
+      if (!refill && local?.cleanupPending && local.localDirty === false && !cloud && local.sequence <= latestSequence) {
         const requests = promptRequestIdsSchema.safeParse(local.prompt_request_ids ?? [])
         const state = instructionStateSchema.safeParse(local.instruction_state ?? {})
         try {
@@ -757,7 +773,7 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
       setDraftReady(true)
     }
     void restoreDraft()
-  }, [storageKey, initialSegments, initialCloudDraft, preferInitialChapter, storyId, latestSequence, t, updateLiveDraft, setConflictDialog])
+  }, [storageKey, initialSegments, initialCloudDraft, preferInitialChapter, storyId, latestSequence, t, updateLiveDraft, setConflictDialog, refill])
 
   const [localCheckpoint, setLocalCheckpoint] = useState<number | 'failed' | null>(null)
   const [cloudSaveFailed, setCloudSaveFailed] = useState(false)
@@ -776,11 +792,11 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
     if (cloudSyncInFlight.current) await cloudSyncInFlight.current
     if (cloudSyncInFlight.current) return cloudSyncInFlight.current
     const pending = liveDraft.current
-    if (!pending?.localDirty || pending.syncChoiceRequired || pending.cleanupPending ||
-      (!pending.cloudRevision && !pending.content.trim()) || discardingDraft.current || committingDraft.current || pendingConflict.current) return false
+    if (refillClosed || !pending?.localDirty || pending.syncChoiceRequired || pending.cleanupPending ||
+      (!refill && !pending.cloudRevision && !pending.content.trim()) || discardingDraft.current || committingDraft.current || pendingConflict.current) return false
 
     setCloudSaving(true)
-    const upload = saveDraftToCloud(storyId, pending).then(result => {
+    const upload = saveDraftToCloud(storyId, pending, refill).then(result => {
       const latest = liveDraft.current
       if (!latest || latest.id !== pending.id) return false
       if (result.success) {
@@ -800,6 +816,9 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
             pendingLocal: latest,
           })
         }
+      } else if ('targetChanged' in result && result.targetChanged) {
+        setRefillClosed(true)
+        setNotice(t('refillTargetChanged'))
       } else if ('missing' in result && result.missing) {
         installDraft({ ...latest, syncChoiceRequired: true })
         setNotice(t('cloudDraftMissing'))
@@ -818,7 +837,30 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
     })
     cloudSyncInFlight.current = upload
     return upload
-  }, [installDraft, storyId, t, setConflictDialog])
+  }, [installDraft, storyId, t, setConflictDialog, refill, refillClosed])
+
+  const switchWritingTarget = async (target?: RefillTarget) => {
+    const savedLocally = preserveWithdrawalDraft()
+    if (!pendingConflict.current && !refillClosed && liveDraft.current?.localDirty) {
+      await syncCloudDraft()
+    }
+    const latest = liveDraft.current
+    if (!savedLocally && latest?.localDirty) return false
+    preserveWithdrawalDraft()
+    const url = new URL(window.location.href)
+    url.search = target ? refillQuery(target).toString() : ''
+    window.location.assign(url)
+    return true
+  }
+
+  const beginRefillByHand = () => {
+    if (!refill || refillClosed) return
+    if (!liveDraft.current) installDraft({
+      id: crypto.randomUUID(), sequence: refill.sequence, content: '', prompt: '', prompt_request_ids: [],
+      cloudRevision: 0, localDirty: true, deviceId: deviceId.current || crypto.randomUUID(),
+    })
+    openDraftEditor()
+  }
 
   const idleDraft = isGenerating ? null : draft
   useEffect(() => {
@@ -955,6 +997,12 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
 
   const openChapter = useCallback(async (sequence: number) => {
     if (!Number.isSafeInteger(sequence) || sequence < 1 || sequence > latestSequence) return
+    if (refill) {
+      const url = new URL(window.location.href)
+      url.search = new URLSearchParams({ chapter: String(sequence), view: 'chapter' }).toString()
+      window.open(url, '_blank', 'noopener')
+      return
+    }
     const known = segments.find(segment => segment.sequence === sequence)
     if (known) { selectChapter(known); return }
     setDirectoryBusy(true)
@@ -967,7 +1015,7 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
       selectChapter(entry)
     } catch { setChapterLoadError(true); setNotice(t('directoryLoadFailed')) }
     finally { setDirectoryBusy(false) }
-  }, [latestSequence, segments, selectChapter, storyId, t])
+  }, [latestSequence, segments, selectChapter, storyId, t, refill])
 
   const loadDirectory = useCallback(async (direction: 'older' | 'newer') => {
     if (directoryBusy || !segments.length) return
@@ -1064,10 +1112,22 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
   }, [storyId, t])
 
   const persistDraft = useCallback(async (finished: Draft, skipReview?: boolean, split?: ChapterSplitInput): Promise<boolean> => {
-    if (!finished.content.trim() || committingDraft.current || pendingConflict.current) return false
+    if (refillClosed || !finished.content.trim() || committingDraft.current || pendingConflict.current) return false
     if (finished.content.trim().length > MAX_CHAPTER_LENGTH) {
       setNotice(t('draftOverLengthLimit'))
       return false
+    }
+    if (refill) {
+      setIsSaving(true)
+      await syncCloudDraft()
+      const synced = liveDraft.current
+      if (!synced || synced.id !== finished.id || synced.content !== finished.content || synced.prompt !== finished.prompt ||
+        !samePromptRequests(synced.prompt_request_ids, finished.prompt_request_ids) ||
+        !sameInstructionState(synced.instruction_state, finished.instruction_state) || synced.localDirty || !synced.cloudRevision) {
+        setIsSaving(false)
+        setNotice(t('autoSaveFailed'))
+        return false
+      }
     }
     committingDraft.current = true
     setIsSaving(true)
@@ -1081,7 +1141,7 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
       const requestIds = finished.prompt_request_ids
       const state = finished.instruction_state ?? undefined
       const result = await trySaveSegment(storyId, finished.content, finished.prompt, finished.sequence, finished.id,
-        undefined, skipReview ? 'confirmed-unreviewed' : undefined, requestIds, state, revision, split)
+        undefined, skipReview ? 'confirmed-unreviewed' : undefined, requestIds, state, revision, split, refill)
       if (!result.ok) throw new Error(result.error)
       saved = result.chapter
     } catch (error) {
@@ -1092,7 +1152,7 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
         'SAVE_PERMISSION_DENIED', 'STORY_NOT_FOUND', 'Invalid segment', 'SAVE_WRITE_FAILED', 'CHAPTER_BOUNDARY_REQUIRED',
         'SPLIT_REFRESH_REQUIRED', 'SPLIT_INSTRUCTION_LIMIT',
       ].includes(message) || message.startsWith('CONTINUITY_BLOCKED:') || message.startsWith('CHAPTER_SEQUENCE_CONFLICT:')
-      if (!knownFailure) {
+      if (!knownFailure && !refill) {
         try {
           const committed = await getCommittedChapter(storyId, finished.id, finished.content, finished.sequence, {
             prompt: finished.prompt, promptRequestIds: finished.prompt_request_ids,
@@ -1112,8 +1172,14 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
     if (!saved) {
       const message = saveFailure instanceof Error ? saveFailure.message : ''
       const original = split ? liveDraft.current ?? finished : finished
-      if (message === 'SAVE_DRAFT_CONFLICT') {
-        const cloud = await getCloudDraft(storyId).catch(() => null)
+      if (message === 'REFILL_TARGET_CHANGED') {
+        setRefillClosed(true)
+        setSaveError(t('refillTargetChanged'))
+        checkpointLocal()
+      } else if (message === 'GENERATION_IN_PROGRESS') {
+        setSaveError(t('withdrawalGenerationBusy'))
+      } else if (message === 'SAVE_DRAFT_CONFLICT') {
+        const cloud = await getCloudDraft(storyId, refill).catch(() => null)
         if (cloud) {
           setConflictDialog({ local: original, server: cloud, pendingLocal: original })
           setNotice(t('cloudDraftChanged'))
@@ -1162,6 +1228,14 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
       setIsSaving(false)
       return false
     }
+    if (refill) {
+      updateLiveDraft(null)
+      checkpointLocal()
+      const url = new URL(window.location.href)
+      url.search = new URLSearchParams({ chapter: String(saved.sequence), view: 'chapter' }).toString()
+      window.location.replace(url)
+      return true
+    }
     const nextDraft = saved.nextDraft ? cloudAsDraft(saved.nextDraft) : null
     discardingDraft.current = true
     let cloudCleanupOk = true
@@ -1203,12 +1277,12 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
     setIsSaving(false)
     if (!nextDraft) void fetchSuggestions(saved.id)
     return true
-  }, [installDraft, storyId, storageKey, selectChapter, fetchSuggestions, isPublic, latestSequence, t, updateLiveDraft, setConflictDialog])
+  }, [installDraft, storyId, storageKey, selectChapter, fetchSuggestions, isPublic, latestSequence, t, updateLiveDraft, setConflictDialog, refill, refillClosed, checkpointLocal, syncCloudDraft])
 
   const runEvaluation = useCallback(async (text: string, saved?: { id: string; sequence: number }, draftTarget?: Pick<Draft, 'id' | 'sequence' | 'content' | 'prompt' | 'prompt_request_ids' | 'instruction_state'>, signal?: AbortSignal, purpose: EvaluationPurpose = 'critique', publish = true): Promise<EvalResult | null> => {
     const requestId = publish ? ++evaluationRequestId.current : evaluationRequestId.current
     const sourceId = saved?.id || draftTarget?.id || draft?.id || null
-    const sequence = saved?.sequence || draftTarget?.sequence || draft?.sequence || allocatedSequence + 1
+    const sequence = saved?.sequence || draftTarget?.sequence || draft?.sequence || activeWritingSequence || allocatedSequence + 1
     const currentSource = getDraftSource()
     const followsLiveDraft = !saved && currentSource?.id === sourceId && currentSource.content === text
     // Completion state can render once more after the confirmed draft is installed.
@@ -1238,6 +1312,7 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
     const supplement = sourceId ? requirementSupplements.current.get(sourceId) : undefined
     const body = JSON.stringify({ text, storyId, locale, sequence, purpose, requirementConfirmation: supplement,
       ...(saved ? { replacementSegmentId: saved.id } : target ? {
+        ...(refill && { refill }),
         draftId: target.id, chapterInstruction: target.prompt,
         instruction: target.instruction_state?.chapterGoalCleared ? undefined : target.prompt,
         promptRequestIds: target.prompt_request_ids,
@@ -1250,11 +1325,12 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
     } else {
       const queued: PendingChapterReview = {
         requestId, signal,
-        response: queue.tail.then(() => {
+        response: queue.tail.then(async () => {
           // Only the latest queued request should start. A request already on
           // the server can still be reused when returning to the same chapter.
           const isCurrent = () => queued.requestId === evaluationRequestId.current && !signal?.aborted && (!followsLiveDraft || (
             draftVersion.current === currentSource.version && liveDraft.current?.id === sourceId))
+          if (!saved && refill && liveDraft.current?.id === sourceId && !liveDraft.current?.cloudRevision) await syncCloudDraft()
           if (!isCurrent()) return null
           return requestChapterReview(body, signal)
         }).finally(() => {
@@ -1277,12 +1353,16 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
         }
       } else {
         const code = response.error
+        if (code === 'REFILL_TARGET_CHANGED' && refill) setRefillClosed(true)
         if (code === 'INVALID_REQUIREMENT_CONFIRMATION' && sourceId &&
           requirementSupplements.current.get(sourceId) === supplement) requirementSupplements.current.delete(sourceId)
         const message = code === 'AI_CONCURRENCY_LIMITED' ? t('evaluateConcurrent')
           : code === 'RATE_LIMITED' || code === '429' ? t('evaluateRateLimited')
           : code === 'REVIEW_TIMEOUT' ? t('evaluateTimeout')
           : code === '401' ? t('evaluateSessionExpired')
+          : code === 'REFILL_TARGET_CHANGED' ? t('refillTargetChanged')
+          : code === 'SAVE_DRAFT_CONFLICT' ? t('cloudDraftChanged')
+          : code === 'CONTINUITY_CONTEXT_PENDING' ? t('contextPending')
           : code === 'SOURCE_CHANGED' || code === 'SEGMENT_NOT_FOUND' || code === 'INVALID_REQUIREMENT_CONFIRMATION' ? t('sourceChanged')
           : t('evaluateUnavailable')
         result = { ...incompleteReview(message), errorCode: code }
@@ -1303,7 +1383,7 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
     } finally {
       if (publish && requestId === evaluationRequestId.current) setIsEvaluating(false)
     }
-  }, [storyId, draft?.id, draft?.sequence, draft?.prompt, getDraftSource, allocatedSequence, locale, t, updateCriticHistory, syncReviewPreferencesVersion])
+  }, [storyId, draft?.id, draft?.sequence, draft?.prompt, getDraftSource, allocatedSequence, locale, t, updateCriticHistory, syncReviewPreferencesVersion, activeWritingSequence, refill, syncCloudDraft])
 
   const handleRefine = useCallback(async () => {
     if (!draft || refinementController.current || isRefining || isEvaluating || isSaving || generating.current || rewriteBusy || reviewAndSaveInFlight.current || evalResult?.reviewStatus !== 'complete' || evalResult.rubricVersion !== CRITIC_RUBRIC_VERSION || evaluatedSourceId !== draft.id || evaluatedContent !== draftText) return
@@ -1341,7 +1421,7 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
               signal: AbortSignal.any([controller.signal, AbortSignal.timeout(130000)]),
               body: JSON.stringify({ scope: 'chapter', storyId, sequence: draft.sequence,
                 originalText: current.content, feedback: refinementFeedback(current.review), premise: livePremise,
-                ...draftInstructionContext(liveDraft.current, current.content), locale }),
+                ...draftInstructionContext(liveDraft.current, current.content), refill, locale }),
             })
           } catch (e) {
             if (controller.signal.aborted) throw e
@@ -1414,7 +1494,7 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
       refinementController.current = null
       setIsRefining(false)
     }
-  }, [commitDraftPatch, draft, draftText, evalResult, evaluatedContent, evaluatedSourceId, getDraftSource, isEvaluating, isRefining, isSaving, rewriteBusy, runEvaluation, t, locale, livePremise, storyId, readCriticHistory, updateCriticHistory])
+  }, [commitDraftPatch, draft, draftText, evalResult, evaluatedContent, evaluatedSourceId, getDraftSource, isEvaluating, isRefining, isSaving, rewriteBusy, runEvaluation, t, locale, livePremise, storyId, readCriticHistory, updateCriticHistory, refill])
 
 
   const handleExportCritic = async () => {
@@ -1426,7 +1506,7 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
   }
 
   const handleAcceptAndSave = useCallback(async () => {
-    if (!draft || isEvaluating || isSaving || isRefining || isGenerating || refinementController.current || reviewAndSaveInFlight.current) return
+    if (refillClosed || !draft || isEvaluating || isSaving || isRefining || isGenerating || refinementController.current || reviewAndSaveInFlight.current) return
     if (chapterHeadings.length) { setNotice(t('chapterBoundaryNotice')); return }
     if (memoryUpdate && memoryUpdate.status !== 'complete') { setNotice(t('contextPending')); return }
     if (draftText.length > MAX_CHAPTER_LENGTH) {
@@ -1438,8 +1518,10 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
     const current = { ...draft, content: draftText }
     const version = draftVersion.current
     try {
-      const review = saveReviewedVersion.current === version && evaluatedContent === draftText && evaluatedSourceId === draft.id && evalResult?.saveReviewReady === true
-        ? evalResult : await runEvaluation(draftText, undefined, current, undefined, 'save')
+      const reviewed = saveReviewedVersion.current === version && evaluatedContent === draftText &&
+        evaluatedSourceId === draft.id && evalResult?.saveReviewReady === true
+      const review = reviewed ? evalResult : await runEvaluation(draftText, undefined, current, undefined, 'save')
+      if (refill && !reviewed) return
       const latest = liveDraft.current
       if (draftVersion.current !== version || !latest || latest.id !== current.id || latest.sequence !== current.sequence || latest.content !== current.content) {
         setNotice(t('draftChangedDuringReview'))
@@ -1454,15 +1536,15 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
     } finally {
       reviewAndSaveInFlight.current = false
     }
-  }, [chapterHeadings, draft, draftText, evalResult, evaluatedContent, evaluatedSourceId, isEvaluating, isGenerating, isRefining, isSaving, memoryUpdate, persistDraft, runEvaluation, t])
+  }, [chapterHeadings, draft, draftText, evalResult, evaluatedContent, evaluatedSourceId, isEvaluating, isGenerating, isRefining, isSaving, memoryUpdate, persistDraft, runEvaluation, t, refill, refillClosed])
 
   const handleDirectSave = useCallback(() => {
-    if (isSaving || isGenerating || refinementController.current || reviewAndSaveInFlight.current) return
+    if (refillClosed || isSaving || isGenerating || refinementController.current || reviewAndSaveInFlight.current) return
     if (chapterHeadings.length) { setNotice(t('chapterBoundaryNotice')); return }
     if (memoryUpdate && memoryUpdate.status !== 'complete') { setNotice(t('contextPending')); return }
     const current = getDraftSource()
     if (current?.content.trim()) setConfirmUnreviewed(current)
-  }, [chapterHeadings, getDraftSource, isGenerating, isSaving, memoryUpdate, t])
+  }, [chapterHeadings, getDraftSource, isGenerating, isSaving, memoryUpdate, t, refillClosed])
 
   const confirmDirectSave = () => {
     const current = liveDraft.current
@@ -1549,7 +1631,7 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
   }
 
   const handleGenerate = useCallback(async (resume = false, customInstruction?: string, overrideGoal = false) => {
-    if (!generation.canGenerate() || generating.current || pendingConflict.current || refinementController.current || reviewAndSaveInFlight.current || isSaving || saveError || chapterHeadings.length || memoryUpdate?.status === 'pending' || memoryUpdate?.status === 'failed' || (draft && !resume)) return
+    if (refillClosed || !generation.canGenerate() || generating.current || pendingConflict.current || refinementController.current || reviewAndSaveInFlight.current || isSaving || saveError || chapterHeadings.length || memoryUpdate?.status === 'pending' || memoryUpdate?.status === 'failed' || (draft && !resume)) return
     if (resume && draft && draft.content.length >= MAX_CHAPTER_LENGTH) {
       setNotice(t(draft.content.length > MAX_CHAPTER_LENGTH ? 'draftOverLengthLimit' : 'chapterLengthLimit'))
       return
@@ -1576,7 +1658,7 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
     const effectiveGoal = goalCleared ? '' : basePrompt
     const prompt = supplementalInstruction || effectiveGoal || defaultInstruction
     const requestDraft: Draft = draft ? { ...draft, prompt: basePrompt, localDirty: draft.localDirty || basePrompt !== draft.prompt } : {
-      id: crypto.randomUUID(), sequence: allocatedSequence + 1, prompt: basePrompt, content: '',
+      id: crypto.randomUUID(), sequence: activeWritingSequence ?? allocatedSequence + 1, prompt: basePrompt, content: '',
       prompt_request_ids: [], cloudRevision: 0, deviceId: deviceId.current || crypto.randomUUID(), localDirty: true,
     }
     let nextInstructionState = requestDraft.instruction_state
@@ -1590,6 +1672,19 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
       nextInstructionState = { ...nextInstructionState, chapterGoalCleared: true, planRefreshPending: true }
     }
     installDraft(requestDraft)
+    if (refill) {
+      checkpointLocal()
+      await syncCloudDraft()
+      const synced = liveDraft.current
+      if (!synced?.cloudRevision || synced.id !== requestDraft.id || pendingConflict.current) {
+        generating.current = false
+        setIsGenerating(false)
+        setNotice(t('autoSaveFailed'))
+        return
+      }
+      requestDraft.cloudRevision = synced.cloudRevision
+      requestDraft.localDirty = synced.localDirty
+    }
     const requestId = crypto.randomUUID()
     if (supplementalInstruction) {
       setContinuationTextByRequestId(current => ({ ...current, [requestId]: supplementalInstruction }))
@@ -1601,7 +1696,7 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
     notifyCredits('reserved')
     try {
       const finished = await requestChapter({
-        requestId, storyId, draftId: requestDraft.id, previousRequestId, instruction: prompt,
+        requestId, storyId, draftId: requestDraft.id, previousRequestId, instruction: prompt, refill,
         isDefaultInstruction: !supplementalInstruction && !effectiveGoal,
         supplementalInstruction: supplementalInstruction || undefined,
         referenceIds: nextWritingReferences.map(item => item.id),
@@ -1645,6 +1740,7 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
       generation.fail(requestId, 'GENERATION_CONNECTION_INTERRUPTED', false, 'browser_disconnected')
     } catch (error) {
       const failure = error instanceof ChapterGenerationError ? error : null
+      if (failure?.code === 'REFILL_TARGET_CHANGED' && refill) setRefillClosed(true)
       if (!paused.current) {
         reportClientError({
           source: 'chapter_generation',
@@ -1667,7 +1763,7 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
       generating.current = false
       setIsGenerating(false)
     }
-  }, [advanced, chapterHeadings, continueThroughEnd, commitDraftPatch, draft, generation, getDraftSource, installDraft, instruction, isSaving, length, memoryUpdate?.status, nextWritingReferences, runEvaluation, saveError, allocatedSequence, storyId, t])
+  }, [advanced, chapterHeadings, continueThroughEnd, commitDraftPatch, draft, generation, getDraftSource, installDraft, instruction, isSaving, length, memoryUpdate?.status, nextWritingReferences, runEvaluation, saveError, allocatedSequence, storyId, t, activeWritingSequence, checkpointLocal, refill, refillClosed, syncCloudDraft])
 
   const handleMultiStage = useCallback(async (resume?: Draft, overrideGoal = false) => {
     if (!generation.canGenerate() || generating.current || pendingConflict.current || reviewAndSaveInFlight.current || isSaving || saveError || chapterHeadings.length) return
@@ -1908,7 +2004,7 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
     resolutionAttempt.current = { conflict: conflictDialog, draft: local, keepLocal, id: operationId }
     try {
       const result = await resolveDraftConflict(storyId, conflictDialog.server.id, conflictDialog.server.revision,
-        operationId, local, keepLocal ? local.cleanupPending ? 'clear' : 'local' : 'cloud')
+        operationId, local, keepLocal ? local.cleanupPending ? 'clear' : 'local' : 'cloud', refill)
       if (result.success) {
         const next = result.draft ? cloudAsDraft(result.draft) : null
         if (next && (!keepLocal || conflictDialog.restoreFromArchive)) invalidateDraftReview()
@@ -1937,16 +2033,16 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
     } finally {
       setConflictSaving(false)
     }
-  }, [checkpointLocal, conflictDialog, conflictSaving, installDraft, invalidateDraftReview, setConflictDialog, storyId, t, updateLiveDraft])
+  }, [checkpointLocal, conflictDialog, conflictSaving, installDraft, invalidateDraftReview, setConflictDialog, storyId, t, updateLiveDraft, refill])
 
   const resaveCloudDraft = async () => {
     const current = liveDraft.current || draft
     if (!current) return
     try {
-      const cloud = await getCloudDraft(storyId)
+      const cloud = await getCloudDraft(storyId, refill)
       if (cloud) {
         if (current.cleanupPending && sameDraftContent(current, cloud)) {
-          if (!await deleteCloudDraft(storyId, cloud.id, cloud.revision)) throw new Error('cloud draft changed')
+          if (!await deleteCloudDraft(storyId, cloud.id, cloud.revision, refill)) throw new Error('cloud draft changed')
           setDraft(null); updateLiveDraft(null); setNotice('')
           try { localStorage.removeItem(storageKey) } catch { /* Keep saved chapter. */ }
         } else {
@@ -1960,7 +2056,7 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
         try { localStorage.removeItem(storageKey) } catch { /* Keep saved chapter. */ }
         return
       }
-      const result = await saveDraftToCloud(storyId, { ...current, cloudRevision: 0 })
+      const result = await saveDraftToCloud(storyId, { ...current, cloudRevision: 0 }, refill)
       if (result.success) {
         const latest = liveDraft.current
         if (latest?.id === current.id) {
@@ -1977,10 +2073,10 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
 
   const restoreConflictVersion = async (version: CloudDraft) => {
     const current = liveDraft.current
-    if (version.sequence !== allocatedSequence + 1 || current?.localDirty || current?.syncChoiceRequired ||
+    if (version.sequence !== targetChapterSequence || refillClosed || current?.localDirty || current?.syncChoiceRequired ||
       generating.current || committingDraft.current || pendingConflict.current) return false
     const baseVersion = draftVersion.current
-    const cloud = await getCloudDraft(storyId)
+    const cloud = await getCloudDraft(storyId, refill)
     if (draftVersion.current !== baseVersion || generating.current || committingDraft.current || pendingConflict.current) return false
     const candidate = { ...cloudAsDraft(version), localDirty: true, deviceId: deviceId.current, cloudRevision: 0 }
     if (cloud) {
@@ -2081,7 +2177,7 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
   }, [advanced, draftReady, draft, generationBlocked, generationStatus.notice, initAutoStart, initMultiStage, allocatedSequence, handleGenerate, handleMultiStage])
 
   const busy = isGenerating || isSaving || isSplitting
-  const nextSequence = allocatedSequence + 1
+  const nextSequence = activeWritingSequence ?? allocatedSequence + 1
   const selectedIndex = segments.findIndex(segment => segment.id === selectedId)
   const selectedChapter = segments[selectedIndex]
   useEffect(() => {
@@ -2223,7 +2319,7 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       signal: AbortSignal.any([signal, AbortSignal.timeout(80000)]),
       body: JSON.stringify({ purpose: 'paragraph', text: target.content, storyId, sequence: target.sequence, locale,
-        ...(target.draft ? target.draftContext : { replacementSegmentId: target.id }),
+        ...(target.draft ? { ...target.draftContext, refill } : { replacementSegmentId: target.id }),
         paragraph: { number: target.number, replacement, revisionInstruction: prompt || undefined },
       }),
     }).catch(() => null)
@@ -2339,7 +2435,7 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         signal: AbortSignal.any([signal, AbortSignal.timeout(90000)]),
         body: JSON.stringify({ scope: 'passage', originalText: target.content, paragraph: number, locale, premise: livePremise,
-          storyId, sequence: target.sequence, ...(target.draft ? target.draftContext : { replacementSegmentId: target.id }),
+          storyId, sequence: target.sequence, ...(target.draft ? { ...target.draftContext, refill } : { replacementSegmentId: target.id }),
           revisionInstruction: instruction,
           feedback: comment ? paragraphRefinementFeedback(comment) : matchedAssessment?.feedback || tCritic('paragraphEdit'),
         }),
@@ -2438,7 +2534,7 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
 
   const proseParagraphs = useMemo(() => proseMarkdownParagraphs(visibleText), [visibleText])
   const paragraphSpans = useMemo(() => proseParagraphSpans(visibleText), [visibleText])
-  const memoryReady = !memoryUpdate || memoryUpdate.status === 'complete'
+  const memoryReady = !refillClosed && (!memoryUpdate || memoryUpdate.status === 'complete')
   const hasDraftProse = !!draftText.trim()
   const writingContinuation = hasDraftProse && !draftStage
   const writingActionLabel = (() => {
@@ -2446,11 +2542,12 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
     if (saveError) return t(retryNeedsReview ? 'reviewAndSave' : 'retrySave')
     if (memoryUpdate?.status === 'pending') return t(memoryStuck ? 'memoryStuck' : 'memoryUpdating')
     if (memoryUpdate?.status === 'failed') return t('memoryUpdateFailed')
+    if (refill && !draftText.trim()) return t('refillAiDraft', { chapter: refill.sequence })
     if (!draft) return chapterCount ? t('createChapter', { sequence: nextSequence.toLocaleString(locale) }) : t('startFirst')
     if (draftStage) return t(advanced ? 'continueChapter' : 'resumeStage')
     return hasDraftProse ? t('continueNumberedChapter', { sequence: draft.sequence.toLocaleString(locale) }) : t('retryChapterAction')
   })()
-  const draftCanSplit = !!draft && !selectedChapter && !draft.syncChoiceRequired && !draft.cleanupPending &&
+  const draftCanSplit = !refill && !!draft && !selectedChapter && !draft.syncChoiceRequired && !draft.cleanupPending &&
     draft.sequence === nextSequence && draft.sequence < 1000000 && memoryReady
 
   const openDraftPatch = (patch: DraftPatch, source = getDraftSource()) => {
@@ -2656,12 +2753,12 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
         body: JSON.stringify(wholeChapter ? {
           storyId, sequence: selectedChapter?.sequence || draft?.sequence, replacementSegmentId: selection.segmentId || undefined, scope: 'chapter',
           originalText: selection.source, feedback: '无额外质检建议',
-          ...(!selection.segmentId && draftInstructionContext(draft)),
+          ...(!selection.segmentId && { ...draftInstructionContext(draft), refill }),
           revisionInstruction, locale,
         } : {
           storyId, mode, instruction: revisionInstruction, selectedText: selection.text,
           sequence: selectedChapter?.sequence || draft?.sequence, replacementSegmentId: selection.segmentId || undefined,
-          ...(!selection.segmentId && { ...draftInstructionContext(draft), content: selection.source }),
+          ...(!selection.segmentId && { ...draftInstructionContext(draft), refill, content: selection.source }),
           selectionStart: selection.span.start, selectionEnd: selection.span.end,
           before: selection.source.slice(Math.max(0, selection.span.start - 300), selection.span.start),
           after: selection.source.slice(selection.span.end, selection.span.end + 300),
@@ -2773,7 +2870,7 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
         requirementConfirmation: requirementSupplements.current.get(chapter.id),
         instruction, revisionId: preview.revisionId, restoreVersionId: preview.restoreVersionId,
         ...(selection.segmentId ? { replacementSegmentId: selection.segmentId } : {
-          revisionOriginal: selection.source, ...draftInstructionContext(draft, updated),
+          revisionOriginal: selection.source, refill, ...draftInstructionContext(draft, updated),
         }),
         revisionScope: 'chapter',
       }), controller.signal)
@@ -2865,7 +2962,7 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
         body: JSON.stringify({
           storyId, sequence: chapter.sequence, scope: span ? 'passage' : 'chapter', originalText: content, singleIssue: true,
           ...(selection.segmentId ? { replacementSegmentId: selection.segmentId, revisionBase: preview && selection.source }
-            : draftInstructionContext(draft, content)),
+            : { ...draftInstructionContext(draft, content), refill }),
           feedback: repair.feedback.slice(0, 100000), paragraph, issueCode: repair.issueCode,
           evidence: repair.evidence?.slice(0, 300), revisionInstruction: preview?.instruction || undefined, locale,
         }),
@@ -3017,7 +3114,7 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
       if (cloudSyncInFlight.current) await cloudSyncInFlight.current
       const current = liveDraft.current || draft
       if (current?.cloudRevision) {
-        const deleted = await deleteCloudDraft(storyId, current.id, current.cloudRevision)
+        const deleted = await deleteCloudDraft(storyId, current.id, current.cloudRevision, refill)
         if (!deleted && !current.syncChoiceRequired) {
           setNotice(t('cloudDraftChangedAfterSave'))
           discardingDraft.current = false
@@ -3034,7 +3131,7 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
     setContinueThroughEnd(null)
     setDraft(null); setNotice(''); setSaveError('')
     updateLiveDraft(null)
-    void openChapter(latestSequence)
+    if (!refill) void openChapter(latestSequence)
     try { localStorage.removeItem(storageKey) } catch { /* No stored draft. */ }
     discardingDraft.current = false
   }
@@ -3268,12 +3365,25 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
         </div>
       </div>
 
-      {!chapterCount && !draft && (
+      {refill && <section className="flex flex-wrap items-center gap-2 rounded-xl border bg-white p-3" aria-label={t('refillChapter', { chapter: refill.sequence })}>
+        <h2 className="w-full text-base font-semibold sm:w-auto sm:mr-auto">{t('refillChapter', { chapter: refill.sequence })}</h2>
+        <Button variant="outline" size="sm" disabled={!draftReady || busy || isEvaluating || isRefining}
+          onClick={() => void switchWritingTarget().then(ok => { if (!ok) setNotice(t('refreshSaveFailed')) })}>{t('refillBackToEnd')}</Button>
+        <Button variant="outline" size="sm" disabled={!draftReady || busy || isEvaluating || isRefining}
+          onClick={() => setWithdrawnOpen(true)}>{t('withdrawnChapters')}</Button>
+        {draftReady && !draft && !refillClosed && <Button variant="outline" size="sm" disabled={busy}
+          onClick={beginRefillByHand}>{t('refillByHand')}</Button>}
+        {draft && <ChapterPromptPanel key={storyId} storyId={storyId} chapters={segments} selectedChapterId={null}
+          chapterCount={chapterCount} latestSequence={latestSequence} theme={theme}
+          draft={{ id: draft.id, sequence: draft.sequence, requestIds: draft.prompt_request_ids, legacyPrompt: draft.prompt }} />}
+        {refillClosed && <p role="alert" className="w-full text-sm text-amber-800">{t('refillTargetChanged')}</p>}
+      </section>}
+      {!refill && !chapterCount && !draft && (
         <ChapterPromptPanel key={storyId} storyId={storyId} chapters={segments} selectedChapterId={null}
           chapterCount={chapterCount} latestSequence={latestSequence} theme={theme} draft={null}
           referencePicker={{ sequence: nextSequence, selected: nextWritingReferences, onSelect: setNextWritingReferences, disabled: busy }} />
       )}
-      {(chapterCount > 0 || draft) && (
+      {!refill && (chapterCount > 0 || draft) && (
         <div className="flex flex-wrap items-center gap-3 rounded-xl border border-stone-200 bg-white p-3">
           {segments.length > 0 && segments.length < chapterCount && segments[0].sequence > 1 && <Button variant="outline" size="sm" disabled={directoryBusy || busy} onClick={() => void loadDirectory('older')}>{t('loadOlder')}</Button>}
           <label htmlFor="chapter-select" className="shrink-0 text-sm font-medium">{t('chapterDirectory')}</label>
@@ -3297,10 +3407,10 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
         </div>
       )}
 
-      {!chapterCount && !draft && memoryRevision > 0 && <Button variant="outline" size="sm" disabled={!draftReady || busy} onClick={() => setWithdrawnOpen(true)}>{t('withdrawnChapters')}</Button>}
+      {!refill && !chapterCount && !draft && memoryRevision > 0 && <Button variant="outline" size="sm" disabled={!draftReady || busy} onClick={() => setWithdrawnOpen(true)}>{t('withdrawnChapters')}</Button>}
       {withdrawalTarget && <WithdrawChapterDialog storyId={storyId} chapter={withdrawalTarget}
         saveLocalDraft={preserveWithdrawalDraft} onChanged={reloadAfterWithdrawal} onClose={() => setWithdrawalTarget(null)} />}
-      {withdrawnOpen && <WithdrawnChaptersDialog storyId={storyId}
+      {withdrawnOpen && <WithdrawnChaptersDialog storyId={storyId} onRefill={switchWritingTarget}
         saveLocalDraft={preserveWithdrawalDraft} onChanged={reloadAfterWithdrawal} onClose={() => setWithdrawnOpen(false)} />}
       {isSplitting && <p role="status" className="text-sm">{t('reviewingSplit')}</p>}
       {busy && !isSplitting && <ProgressStatus compact label={statusLabel} activeText={!!draftText && !isSaving}
@@ -3359,7 +3469,7 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
       {!busy && memoryUpdate && (
         <div role="status" className={`flex flex-wrap items-center gap-2 text-sm ${memoryUpdate.status === 'complete' ? 'text-emerald-700' : 'text-amber-800'}`}>
           {memoryUpdate.status === 'complete' ? <Check aria-hidden="true" className="h-4 w-4" /> : <Loader2 aria-hidden="true" className={`h-4 w-4 ${memoryUpdate.status === 'pending' ? 'animate-spin' : ''}`} />}
-          <span>{memoryUpdate.status === 'complete' ? t('memorySaved') : memoryUpdate.status === 'failed' ? t('memoryFailed') : memoryStuck ? t('memoryStuck') : memoryUpdate.rebuilding ? t('withdrawalRebuilding') : t('memoryPending')}</span>
+          <span>{memoryUpdate.status === 'complete' ? t('memorySaved') : memoryUpdate.status === 'failed' ? t('memoryFailed') : memoryStuck ? t('memoryStuck') : memoryUpdate.rebuilding ? t(refill ? 'refillMemoryRebuilding' : 'withdrawalRebuilding') : t('memoryPending')}</span>
           {memoryUpdate.pendingSequence && !memoryStuck && (
             <span>{t(memoryUpdate.jobStatus === 'running' ? 'memoryProcessingChapter'
               : memoryUpdate.jobStatus === 'retry' ? 'memoryRetryingChapter' : 'memoryQueuedChapter',
@@ -3753,7 +3863,7 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
         <span className="text-sm text-stone-500">{selectedChapter.sequence} / {latestSequence}</span>
         <Button variant="outline" disabled={busy || directoryBusy || selectedChapter.sequence >= latestSequence} onClick={() => void moveChapter('next', selectedChapter.sequence)}>{t('next')}<ChevronRight aria-hidden="true" className="h-4 w-4" /></Button>
       </nav>}
-      {draftReady && !chapterCount && !draft && !busy && <div className="rounded-2xl border border-dashed border-stone-300 p-12 text-center text-stone-500">{t('emptyStory')}</div>}
+      {!refill && draftReady && !chapterCount && !draft && !busy && <div className="rounded-2xl border border-dashed border-stone-300 p-12 text-center text-stone-500">{t('emptyStory')}</div>}
 
       {/* 历史章节阅读提示 */}
       {!isLatestChapter && !draft && !showStudioForPast && (
@@ -3788,7 +3898,7 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
       )}
 
       {/* 沉浸式文末创作区 (Inline Studio Section) */}
-      {(isLatestChapter || draft || showStudioForPast || !chapterCount) && (
+      {!refillClosed && (isLatestChapter || draft || showStudioForPast || !chapterCount) && (
         <div className={`mt-8 rounded-2xl border p-4 sm:p-6 shadow-xs transition-colors ${
           theme === 'night'
             ? 'border-stone-800 bg-[#1c1917] text-stone-200'
@@ -3819,8 +3929,8 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
               reviewComplete: currentEvalResult?.reviewStatus === 'complete',
               saveReviewReady: Boolean(currentEvalResult?.saveReviewReady),
             })
-            const primaryDisabled = busy || Boolean(conflictDialog) || !draftReady || !!chapterHeadings.length || (!saveError && (generationBlocked || !memoryReady))
-            const runWritingAction = () => draft ? (saveError ? void retryDraftSave() : hasStagedProgress ? void handleMultiStage(draft) : void handleGenerate(true)) : !allocatedSequence && !advanced ? void handleMultiStage() : void handleGenerate()
+            const primaryDisabled = (!!refill && !memoryReady) || busy || Boolean(conflictDialog) || !draftReady || !!chapterHeadings.length || (!saveError && (generationBlocked || !memoryReady))
+            const runWritingAction = () => draft ? (saveError ? void retryDraftSave() : hasStagedProgress ? void handleMultiStage(draft) : void handleGenerate(true)) : !refill && !allocatedSequence && !advanced ? void handleMultiStage() : void handleGenerate()
             return (
           <div className="space-y-3">
             <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
@@ -4030,7 +4140,8 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
                             {isEvaluating ? t('evaluating') : t('saveLoading')}
                           </>
                         ) : (
-                          t('completeNumberedChapter', { sequence: draft.sequence.toLocaleString(locale) })
+                          refill ? t(currentEvalResult?.saveReviewReady ? 'refillSaveChapter' : 'refillReviewChapter', { chapter: refill.sequence })
+                            : t('completeNumberedChapter', { sequence: draft.sequence.toLocaleString(locale) })
                         )}
                       </Button>
                     ) : primaryStudioAction === 'reviewChapter' ? (
@@ -4095,7 +4206,8 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
                                   {isEvaluating ? t('evaluating') : t('saveLoading')}
                                 </>
                               ) : (
-                                t('completeNumberedChapter', { sequence: draft.sequence.toLocaleString(locale) })
+                                refill ? t(currentEvalResult?.saveReviewReady ? 'refillSaveChapter' : 'refillReviewChapter', { chapter: refill.sequence })
+                            : t('completeNumberedChapter', { sequence: draft.sequence.toLocaleString(locale) })
                               )}
                             </Button>
                           )}
@@ -4131,7 +4243,7 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
                           {isSaving ? t('saving') : t('directSave')}
                         </Button>
                       )}
-                      {!draft && !saveError && (
+                      {!refill && !draft && !saveError && (
                         <>
                           <Button onClick={handleFetchSuggestions} variant="outline" size="sm" disabled={fetchingSuggestions || !draftReady} className="h-8 border-blue-200 bg-blue-50/50 px-2 text-xs text-blue-700 hover:bg-blue-100/50">
                             {fetchingSuggestions ? <Loader2 aria-hidden="true" className="mr-1 h-3 w-3 animate-spin" /> : <Sparkles aria-hidden="true" className="mr-1 h-3 w-3" />}
@@ -4211,6 +4323,10 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
               </div>
               {comparing && <div className="rounded-lg border border-stone-200 bg-stone-50/70 p-3">
                 <ChapterRevisionDiff before={selectedChapter.content} after={version.content} />
+                <details className="mt-3 space-y-2">
+                  <summary className="cursor-pointer">{t('withdrawalPromptHistory')}</summary>
+                  <PromptHistory endpoint={`/api/stories/${storyId}/chapters/${selectedChapter.id}/prompts?versionId=${version.id}`} draftInstruction={null} />
+                </details>
               </div>}
             </div>
           })}
@@ -4232,10 +4348,12 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
       isOpen={isCriticOpen}
       onClose={() => setIsCriticOpen(false)}
       onRefine={() => void handleRefine()}
+      refillStoryId={refill ? storyId : undefined}
+      refillChapter={refill?.sequence}
       onReEvaluate={() => {
         setRefineMessage('')
         setRefineFailed(false)
-        const purpose = selectedChapter || !currentEvalResult || currentEvalResult.errorCode === 'CHAPTER_PLAN_MISSING' ? 'critique' : 'save'
+        const purpose = !refill && (selectedChapter || !currentEvalResult || currentEvalResult.errorCode === 'CHAPTER_PLAN_MISSING') ? 'critique' : 'save'
         void runEvaluation(visibleText, selectedChapter, undefined, undefined, purpose)
       }}
       onEditRequirements={currentEvalResult?.requirementSources && visibleSourceId ? () => {
@@ -4266,8 +4384,8 @@ ${quote}` : quote
         void wakeMemory()
       } : undefined}
       onLocateRequirement={draft && !selectedChapter ? locateRequirement : undefined}
-      onAcceptAndSave={draft && !selectedChapter ? () => void handleAcceptAndSave() : undefined}
-      onDirectSave={draft && !selectedChapter ? () => void handleDirectSave() : undefined}
+      onAcceptAndSave={draft && !selectedChapter && (!refill || memoryReady) ? () => void handleAcceptAndSave() : undefined}
+      onDirectSave={draft && !selectedChapter && (!refill || memoryReady) ? () => void handleDirectSave() : undefined}
       isSaving={isSaving}
       theme={theme}
       bestScore={chapterBest?.score}
@@ -4419,8 +4537,8 @@ ${quote}` : quote
       )}
 
     {/* Draft version conflict dialog — shown instead of window.confirm */}
-    {conflictHistoryOpen && <DraftConflictHistory storyId={storyId}
-      canRestore={sequence => sequence === allocatedSequence + 1 && !draft?.localDirty && !draft?.syncChoiceRequired && !busy}
+    {conflictHistoryOpen && <DraftConflictHistory storyId={storyId} refill={refill}
+      canRestore={sequence => sequence === targetChapterSequence && !refillClosed && !draft?.localDirty && !draft?.syncChoiceRequired && !busy}
       onRestore={restoreConflictVersion} onClose={() => setConflictHistoryOpen(false)} />}
     {conflictDialog && !conflictDismissed && !isGenerating && (
       <DraftConflictDialog

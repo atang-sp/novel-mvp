@@ -90,7 +90,7 @@ export interface EvalResult {
   rubricVersion?: number
   reviewPreferencesVersion?: number
   paragraphScores?: ParagraphScore[]
-  continuityIssues?: { code: string; detail: string; evidence?: string; blocking: boolean }[]
+  continuityIssues?: { code: string; detail: string; evidence?: string; downstream?: { sequence: number; quote: string }; blocking: boolean }[]
   plotEvidence?: { quote: string; resolvedPromises: { id: string; quote: string }[]; localArcPayoffQuote?: string }
   requirementFindings?: RequirementFinding[]
   requirementSources?: RequirementChecklist

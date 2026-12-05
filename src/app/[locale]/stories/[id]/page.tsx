@@ -1,3 +1,6 @@
+import { parseRefillQuery } from '@/lib/refill-target'
+import { readRefillTarget, refillDraftQuery } from '@/lib/refill-context'
+import { continuationPlanSchema } from '@/lib/generation-writing-context'
 import { createClient } from '@/utils/supabase/server'
 import { notFound } from 'next/navigation'
 import ReaderClient from './ReaderClient'
@@ -14,7 +17,7 @@ export default async function StoryReaderPage({
   searchParams
 }: {
   params: Promise<{ id: string; locale: string }>
-  searchParams: Promise<{ init?: string; chapter?: string; view?: string }>
+  searchParams: Promise<{ init?: string; chapter?: string; view?: string; refill?: string; visibilityVersion?: string }>
 }) {
   const [{ id, locale }, query] = await Promise.all([params, searchParams])
   const t = await getTranslations({ locale, namespace: 'StoryReaderPage' })
@@ -23,13 +26,23 @@ export default async function StoryReaderPage({
   // Fetch story
   const { data: story, error: storyError } = await supabase
     .from('stories')
-    .select('id, title, premise, settings, is_public, long_term_outline, last_memory_sequence, last_allocated_sequence, memory_rebuild_from, chapter_visibility_revision, review_preferences_version')
+    .select('id, title, premise, settings, is_public, long_term_outline, last_memory_sequence, last_allocated_sequence, memory_rebuild_from, chapter_visibility_revision, review_preferences_version, review_context_version')
     .eq('id', id)
     .single()
 
   if (storyError || !story) {
     notFound()
   }
+
+  const refillParams = new URLSearchParams()
+  if (query.refill !== undefined) refillParams.set('refill', query.refill)
+  if (query.visibilityVersion !== undefined) refillParams.set('visibilityVersion', query.visibilityVersion)
+  const scope = parseRefillQuery(refillParams)
+  if (!scope.success) notFound()
+  const refillRow = scope.data ? await readRefillTarget(supabase, id, scope.data) : null
+  if (refillRow?.error) return <div role="alert" className="p-8 text-red-500">{t('loadSegmentsFailed')}</div>
+  if (scope.data && !refillRow?.data) notFound()
+  const refill = scope.data && refillRow?.data ? { ...scope.data, ...refillRow.data } : undefined
 
   const [{ data: latest, error: latestError }, { count: chapterCount, error: countError }] = await Promise.all([
     supabase.from('story_segments').select('sequence').eq('story_id', id).order('sequence', { ascending: false }).limit(1).maybeSingle(),
@@ -38,7 +51,7 @@ export default async function StoryReaderPage({
   if (latestError || countError || chapterCount === null) return <div className="p-8 text-red-500">{t('loadSegmentsFailed')}</div>
   const latestSequence = latest?.sequence || 0
   const requestedChapter = Number(query.chapter)
-  const explicitChapter = query.chapter !== undefined
+  const explicitChapter = !refill && query.chapter !== undefined
   if (explicitChapter && (!Number.isSafeInteger(requestedChapter) || requestedChapter < 1 || requestedChapter > latestSequence)) notFound()
   const target = explicitChapter ? requestedChapter : latestSequence
   // Fetch one bounded directory window around the requested chapter.
@@ -48,7 +61,7 @@ export default async function StoryReaderPage({
   catch {
     return <div className="p-8 text-red-500">{t('loadSegmentsFailed')}</div>
   }
-  const selected = directory.find(segment => segment.sequence === target)
+  const selected = !refill ? directory.find(segment => segment.sequence === target) : undefined
   if (explicitChapter && !selected) notFound()
   const { data: body, error: bodyError } = selected
     ? await supabase.from('story_segments').select('id, sequence, title, content, review_status, visibility_version').eq('story_id', id).eq('id', selected.id).single()
@@ -61,7 +74,7 @@ export default async function StoryReaderPage({
   const hasSerialState = serialParsed.success
   const lastAllocated = story.last_allocated_sequence ?? latestSequence
   const rebuilding = story.memory_rebuild_from != null
-  const initialChapterPlan = !advanced && !rebuilding && serialParsed.success
+  const tailPlan = !advanced && !rebuilding && serialParsed.success
     ? serialParsed.data.chapterPlans.find(plan => plan.chapter === lastAllocated + 1) ?? null
     : null
   const memoryPending = rebuilding || (hasSerialState && latestSequence > Number(story.last_memory_sequence || 0))
@@ -70,11 +83,16 @@ export default async function StoryReaderPage({
     : { data: null }
 
   // Fetch cloud draft
-  const { data: cloudDraft } = await supabase
+  const refillDraft = refill ? await refillDraftQuery(supabase, id, refill).maybeSingle() : null
+  if (refillDraft?.error) return <div role="alert" className="p-8 text-red-500">{t('loadSegmentsFailed')}</div>
+  const { data: cloudDraft } = refill ? (refillDraft ?? { data: null }) : await supabase
     .from('story_drafts')
     .select('id, sequence, prompt, content, revision, device_id, updated_at, prompt_request_ids, instruction_state')
     .eq('story_id', id)
     .single()
+
+  const refillPlan = refillDraft?.data?.plan_context_version === story.review_context_version
+    ? continuationPlanSchema.safeParse(refillDraft?.data?.plan).data ?? null : null
 
   return (
     <div className="max-w-6xl mx-auto px-3 sm:px-4 pt-4 relative">
@@ -91,7 +109,8 @@ export default async function StoryReaderPage({
         )}
       </div>
       <ReaderClient
-        key={`${story.id}:${story.chapter_visibility_revision ?? 0}`}
+        key={`${story.id}:${story.chapter_visibility_revision ?? 0}:${refill?.segmentId ?? ""}:${refill?.visibilityVersion ?? ""}`}
+        refill={refill}
         storyId={story.id}
         title={story.title}
         initialSegments={segments || []}
@@ -102,14 +121,14 @@ export default async function StoryReaderPage({
         initialCloudDraft={cloudDraft || null}
         premise={story.premise || ''}
         initialOutline={authorOutline(story.settings || {}, story.long_term_outline)}
-        initialChapterPlan={initialChapterPlan}
+        initialChapterPlan={refill ? refillPlan : tailPlan}
         initialReviewPreferencesVersion={story.review_preferences_version}
         initialChapter={Number(query.chapter) || undefined}
         preferInitialChapter={query.view === 'chapter'}
         advanced={advanced}
         initialLength={advanced && settings?.storyLength === 'short' ? 'short' : undefined}
-        initAutoStart={query.init === 'true'}
-        initMultiStage={query.init === 'multi' || query.init === 'true'}
+        initAutoStart={!refill && query.init === 'true'}
+        initMultiStage={!refill && (query.init === 'multi' || query.init === 'true')}
         initialIsPublic={!!story.is_public}
         initialMemoryUpdate={memoryPending ? { sequence: latestSequence, rebuilding, status: failedMemory ? 'failed' : 'pending', failedSequence: failedMemory?.sequence } : null}
       />

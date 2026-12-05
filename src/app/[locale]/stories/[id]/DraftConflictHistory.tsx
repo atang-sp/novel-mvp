@@ -1,5 +1,6 @@
 'use client'
 
+import type { RefillTarget } from '@/lib/refill-target'
 import { useEffect, useState } from 'react'
 import { useLocale, useTranslations } from 'next-intl'
 import { Button } from '@/components/ui/button'
@@ -7,8 +8,9 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/compone
 import { Textarea } from '@/components/ui/textarea'
 import { listDraftConflicts, readDraftConflict, type CloudDraft, type DraftConflictArchive } from './actions'
 
-export default function DraftConflictHistory({ storyId, canRestore, onRestore, onClose }: {
+export default function DraftConflictHistory({ storyId, refill, canRestore, onRestore, onClose }: {
   storyId: string
+  refill?: RefillTarget
   canRestore: (sequence: number) => boolean
   onRestore: (version: CloudDraft) => Promise<boolean>
   onClose: () => void
@@ -26,20 +28,20 @@ export default function DraftConflictHistory({ storyId, canRestore, onRestore, o
 
   useEffect(() => {
     let active = true
-    listDraftConflicts(storyId).then(result => {
+    listDraftConflicts(storyId, 0, refill).then(result => {
       if (!active) return
       setEntries(result)
       setNextOffset(result.length === 20 ? 20 : null)
     }).catch(() => { if (active) setError('load') }).finally(() => { if (active) setLoaded(true) })
     return () => { active = false }
-  }, [storyId])
+  }, [storyId, refill])
 
   const loadMore = async () => {
     if (nextOffset === null) return
     setBusy(true)
     setError(null)
     try {
-      const result = await listDraftConflicts(storyId, nextOffset)
+      const result = await listDraftConflicts(storyId, nextOffset, refill)
       setEntries(previous => [...previous, ...result.filter(entry => !previous.some(prior => prior.id === entry.id))])
       setNextOffset(result.length === 20 ? nextOffset + result.length : null)
     } catch { setError('load') }

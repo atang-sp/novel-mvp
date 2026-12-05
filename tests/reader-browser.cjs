@@ -79,7 +79,7 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
   await archiveDialog.getByText('历史生成指令').waitFor();
   const archiveBox = await archiveDialog.boundingBox();
   assert(archiveBox && archiveBox.x >= 0 && archiveBox.x + archiveBox.width <= 390);
-  await archiveDialog.getByRole('button', { name: '恢复此章' }).click();
+  await archiveDialog.getByRole('button', { name: '恢复原稿' }).click();
   await archiveDialog.getByRole('button', { name: '确认恢复' }).click();
   await withdrawalPage.waitForURL(url => url.searchParams.get('chapter') === '6');
   await withdrawalPage.locator('article').getByText(retained[1].content).waitFor();

@@ -1,3 +1,5 @@
+import { readRefillContext, refillHandoffPrompt, refillLore } from '@/lib/refill-context'
+import { refillSchema } from '@/lib/refill-target'
 import { promptRequestIdsSchema } from '@/lib/generation-prompt'
 import { instructionStateSchema, mergeChapterInstructionsText, relocateInstructionState } from '@/lib/chapter-instructions'
 import { resolveChapterInstructions } from '@/lib/resolve-chapter-instructions'
@@ -36,6 +38,7 @@ const requestSchema = z.object({
   sequence: z.number().int().positive().optional(),
   premise: z.string().max(40000).optional(),
   draftId: z.string().uuid().optional(),
+  refill: refillSchema.optional(),
   chapterInstruction: z.string().max(4000).optional(),
   promptRequestIds: promptRequestIdsSchema.optional(),
   instructionState: instructionStateSchema.optional(),
@@ -46,7 +49,8 @@ const requestSchema = z.object({
   singleIssue: z.boolean().optional(),
   evidence: z.string().max(300).optional(),
   paragraph: z.number().int().positive().optional(),
-}).refine(data => data.originalText.length >= (data.scope === 'chapter' && (data.revisionInstruction || data.singleIssue) ? 10 : 20) ||
+}).refine(data => !data.refill || (!!data.storyId && !!data.sequence && !!data.draftId && !data.replacementSegmentId))
+.refine(data => data.originalText.length >= (data.scope === 'chapter' && (data.revisionInstruction || data.singleIssue) ? 10 : 20) ||
   (data.scope === 'passage' && data.paragraph !== undefined))
   .refine(data => data.revisionBase === undefined || (!!data.replacementSegmentId && !!data.storyId && !!data.sequence &&
     (data.scope === 'chapter' ? data.singleIssue === true : !!data.paragraph)))
@@ -235,31 +239,43 @@ async function refine(
     let background: string | undefined
     let outline = ''
     let ignoreOldPlan = false
+    let refillContext: Extract<Awaited<ReturnType<typeof readRefillContext>>, { ok: true }> | null = null
+    let refillGuidance = ''
     if (input.storyId && input.sequence) {
-      const { data: story, error } = await supabase.from('stories').select('premise, settings, review_preferences, long_term_outline, memory_rebuild_from').eq('id', input.storyId).eq('user_id', userId).single()
+      const { data: story, error } = await supabase.from('stories').select('premise, settings, review_preferences, long_term_outline, memory_rebuild_from, last_memory_sequence, review_context_version').eq('id', input.storyId).eq('user_id', userId).single()
       if (error || !story) return Response.json({ error: 'STORY_NOT_FOUND' }, { status: 404 })
       if (!input.replacementSegmentId && story.memory_rebuild_from != null) return Response.json({ error: 'REFINE_CONTEXT_PENDING' }, { status: 409 })
+      if (input.refill) {
+        const { getSupabaseAdmin } = await import('@/lib/supabase-admin')
+        const context = await readRefillContext(supabase, getSupabaseAdmin(), input.storyId, input.refill, story, input.draftId)
+        if (!context.ok) return errorJson(context.code === 'CONTINUITY_CONTEXT_PENDING' ? 'REFINE_CONTEXT_PENDING' : context.code, context.status)
+        refillContext = context
+        input.sequence = context.sequence
+        refillGuidance = refillHandoffPrompt(context.sequence, context.handoff, input.locale || String(context.settings.language || 'zh'))
+      }
       reviewPreferences = (story.review_preferences || '').trim()
+      let promptDraftId = input.replacementSegmentId ?? input.draftId
       let prompt = input.chapterInstruction ?? input.instruction ?? ''
       let requestIds = input.promptRequestIds
       let instructionState = input.instructionState
       if (input.replacementSegmentId) {
-        const { data: segment } = await supabase.from('story_segments').select('content, prompt_used, prompt_request_ids, instruction_state')
+        const { data: segment } = await supabase.from('story_segments').select('content, prompt_used, prompt_request_ids, instruction_state, prompt_draft_id')
           .eq('id', input.replacementSegmentId).eq('story_id', input.storyId).eq('sequence', input.sequence).maybeSingle()
         if (!segment) return Response.json({ error: 'SEGMENT_NOT_FOUND' }, { status: 404 })
         if (segment.content !== undefined && segment.content !== expectedSavedText) return Response.json({ error: 'SOURCE_CHANGED' }, { status: 409 })
+        promptDraftId = segment.prompt_draft_id ?? promptDraftId
         prompt = segment.prompt_used || ''
         requestIds = segment.prompt_request_ids
         instructionState = relocateInstructionState(segment.instruction_state, expectedSavedText, originalText)
       }
       const { sources } = await resolveChapterInstructions(supabase, {
-        storyId: input.storyId, chapterId: input.replacementSegmentId ?? input.draftId, sequence: input.sequence,
-        premise: story.premise || '', settings: story.settings || {}, content: originalText, prompt,
+        storyId: input.storyId, chapterId: promptDraftId, sequence: input.sequence,
+        premise: story.premise || '', settings: refillContext?.settings ?? story.settings ?? {}, content: originalText, prompt,
         prompt_request_ids: requestIds, instruction_state: instructionState,
         preferences: reviewPreferences,
       })
       background = sources.find(source => source.kind === 'premise')?.text ?? ''
-      outline = writingOutline(story.settings || {}, input.replacementSegmentId ? undefined : story.long_term_outline)
+      outline = writingOutline(story.settings || {}, input.refill || input.replacementSegmentId ? undefined : story.long_term_outline)
       ignoreOldPlan = !!instructionState?.planRefreshPending
       const relevant = sources.filter(source => !target || source.range === 'chapter' ||
         (source.range && source.range.start < target.end && target.start < source.range.end))
@@ -277,6 +293,7 @@ async function refine(
         if (storyError || !story) return Response.json({ error: 'STORY_NOT_FOUND' }, { status: 404 })
         reviewPreferences = (story.review_preferences || '').trim() || reviewPreferences
         const [prior, lore] = await Promise.all([
+          refillContext ? { data: [{ sequence: refillContext.previousSequence, content: refillContext.previousContent }], error: null } :
           supabase.from('story_segments').select('sequence, content').eq('story_id', input.storyId)
             .lt('sequence', input.sequence).order('sequence', { ascending: false }).limit(1),
           supabase.from('lore_cards').select('name, aliases, category, content, entity_state, pinned, archived').eq('story_id', input.storyId),
@@ -287,7 +304,7 @@ async function refine(
         }
         const authorInstruction = advancedStoryInstruction(story.settings || {}, story.premise || '')
         const advanced = authorInstruction !== undefined
-        let stateSource: unknown = (story.settings as Record<string, unknown>)?.serialState
+        let stateSource: unknown = refillContext?.state ?? (story.settings as Record<string, unknown>)?.serialState
         if (input.replacementSegmentId) {
           const { getSupabaseAdmin } = await import('@/lib/supabase-admin')
           const { data: snapshot, error: snapshotError } = await getSupabaseAdmin().from('serial_state_snapshots').select('state')
@@ -306,15 +323,17 @@ async function refine(
             ...state.data, themeDirectives: [], chapterPlans: ignoreOldPlan ? [] : state.data.chapterPlans,
           }, input.sequence, 6000))
         }
-        const reviewLore = input.replacementSegmentId
-          ? [...(lore.data || []).filter(card => card.entity_state?.source !== 'memory-worker' && card.name !== '全书连续性档案'),
+        const reviewLore = refillContext || input.replacementSegmentId
+          ? [...refillLore(lore.data || []),
             ...(state.success ? serialMemoryCards(state.data).map(card => ({ ...card, pinned: false })) : [])]
           : lore.data || []
         const cards = activeLorePrompt(reviewLore, originalText + (input.instruction || '') + (input.revisionInstruction || ''), card => {
           const stateText = formatLoreEntityState(card.entity_state)
           return `${card.name}（${card.category}）：${card.content}${stateText ? `\n当前状态：${stateText}` : ''}`
         }, 4000)
-        context = `[已确立的故事事实${advanced ? '' : '，其中本章计划仅作参考，服从适用的作者指令'}]\n${continuity}\n[相关设定卡]\n${cards}${chapterHandoffPrompt(chapterEnding(prior.data?.[0]?.content))}`
+        context = `[已确立的故事事实${advanced ? '' : '，其中本章计划仅作参考，服从适用的作者指令'}]\n${continuity}\n[相关设定卡]\n${cards}${chapterHandoffPrompt(chapterEnding(prior.data?.[0]?.content))}
+
+${refillGuidance}`
       }
       const numberedProse = mergedChapterInstructions.includes('[P')
         ? proseParagraphSpans(originalText).map((span, index) => `[P${index + 1}] ${originalText.slice(span.start, span.end)}`).join('\n\n')
@@ -344,7 +363,10 @@ async function refine(
     }
     const { storyId, replacementSegmentId, sequence } = input
     let premise = background ?? input.premise
-    let handoff = ''
+    let handoff = refillContext ? [
+      chapterHandoffPrompt(refillContext.priorEnding), refillGuidance,
+      JSON.stringify(serialPromptState(refillContext.state, refillContext.sequence, 4000)), outline,
+    ].filter(Boolean).join('\n\n') + '\n\n' : ''
     if (replacementSegmentId) {
       if (!storyId || !sequence || !target) return Response.json({ error: 'INVALID_REQUEST' }, { status: 400 })
       const [story, segment, prior] = await Promise.all([

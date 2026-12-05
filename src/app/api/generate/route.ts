@@ -1,3 +1,5 @@
+import { readRefillContext, refillHandoffPrompt, refillLore, storeRefillPlan } from '@/lib/refill-context'
+import { refillSchema } from '@/lib/refill-target'
 import { classifyAiProviderError } from '@/lib/app-error-log'
 import { applyRetiredPlanDirections, planAtBreakpoint } from '@/lib/scoped-chapter-plan'
 import { activeBreakpointDirections, finishContinuation, formatWritingDirections, instructionStateSchema, requestsChapterPlanChange } from '@/lib/chapter-instructions'
@@ -37,6 +39,7 @@ export const runtime = 'nodejs'
 const requestSchema = z.object({
   requestId: z.string().uuid(), storyId: z.string().uuid(),
   ...generationPromptReference,
+  refill: refillSchema.optional(),
   instruction: z.string().trim().max(4000),
   isDefaultInstruction: z.boolean().default(false),
   supplementalInstruction: z.string().trim().max(4000).optional(),
@@ -53,6 +56,7 @@ const requestSchema = z.object({
   refreshPlan: z.boolean().optional(),
   clearChapterGoal: z.boolean().optional(),
 }).superRefine((value, context) => {
+  if (value.refill && (!value.draftId || value.reservationId || value.variant)) context.addIssue({ code: 'custom', message: 'Refill requires a chapter draft' })
   if (Boolean(value.reservationId) !== Boolean(value.variant)) context.addIssue({ code: 'custom', message: 'reservationId and variant must be supplied together' })
 })
 
@@ -100,7 +104,7 @@ export async function POST(request: Request) {
   const parsed = requestSchema.safeParse(raw)
   const { storyId } = identity.data
   const { data: story, error: storyError } = await supabase.from('stories')
-    .select('id, premise, long_term_outline, settings, last_memory_sequence, last_allocated_sequence, review_preferences, chapter_visibility_revision, memory_rebuild_from')
+    .select('id, premise, long_term_outline, settings, last_memory_sequence, last_allocated_sequence, review_preferences, chapter_visibility_revision, memory_rebuild_from, review_context_version')
     .eq('id', storyId).eq('user_id', user.id).single()
   if (storyError && storyError.code !== 'PGRST116') return unassociatedGenerationRejection(requestId, 'CONTINUITY_CONTEXT_UNAVAILABLE', 503)
   if (!story) return unassociatedGenerationRejection(requestId, 'STORY_NOT_FOUND', 404)
@@ -108,12 +112,13 @@ export async function POST(request: Request) {
   const { reject } = diagnostics
   if (!parsed.success) return reject('INVALID_REQUEST', 400)
   const input = parsed.data
+  const { refill } = input
   const existingLength = input.continuation?.length ?? 0
   if (existingLength >= MAX_CHAPTER_LENGTH) return reject(chapterLengthLimit, 409)
   const tailGap = story.chapter_visibility_revision > 0 && story.last_allocated_sequence > story.last_memory_sequence
   const segments = supabase.from('story_segments')
   const latestChapter = tailGap ? segments.select('sequence, content') : segments.select('sequence')
-  const [{ data: latestSegment, error: segmentsError }, { data: loreCards, error: loreError }] = await Promise.all([
+  const [{ data: latestSegment, error: segmentsError }, { data: allLoreCards, error: loreError }] = await Promise.all([
     latestChapter.eq('story_id', storyId).order('sequence', { ascending: false }).limit(1),
     supabase.from('lore_cards').select('id, name, aliases, category, content, entity_state, pinned, archived').eq('story_id', storyId),
   ])
@@ -122,9 +127,9 @@ export async function POST(request: Request) {
 
   const latestRetained = latestSegment?.[0]?.sequence ?? 0
   const lastChapter = latestSegment?.[0]
-  const priorEnding = tailGap && lastChapter && 'content' in lastChapter ? chapterEnding(lastChapter.content) : ''
-  const settings = (story.settings || {}) as Record<string, unknown>
-  if (!input.instruction && (!input.isDefaultInstruction || !isAdvancedStory(settings))) {
+  const tailEnding = tailGap && lastChapter && 'content' in lastChapter ? chapterEnding(lastChapter.content) : ''
+  const liveSettings = (story.settings || {}) as Record<string, unknown>
+  if (!input.instruction && (!input.isDefaultInstruction || !isAdvancedStory(liveSettings))) {
     return reject('INVALID_REQUEST', 400)
   }
 
@@ -156,9 +161,17 @@ export async function POST(request: Request) {
     return reject(failure.code, failure.status, { retryable: failure.retryable, cause: error, upstreamStatus: failure.upstreamStatus })
   }
 
+  const context = refill ? await readRefillContext(supabase, admin, storyId, refill, story, input.draftId) : null
+  if (context && !context.ok) return reject(context.code, context.status)
+  if (context) input.sequence = context.sequence
+  const settings = context?.settings ?? liveSettings
+  const outlineSource = refill ? undefined : story.long_term_outline
+  const loreCards = refill ? refillLore(allLoreCards || []) : allLoreCards
+  const priorEnding = context?.priorEnding ?? tailEnding
+  const refillGuidance = context ? refillHandoffPrompt(context.sequence, context.handoff, String(settings.language || 'zh')) : undefined
   const initialState = SerialStateSchema.safeParse(settings.serialState)
   if (!initialState.success || story.memory_rebuild_from != null || story.last_memory_sequence !== latestRetained ||
-    input.sequence !== (story.last_allocated_sequence ?? latestRetained) + 1) {
+    (!refill && input.sequence !== (story.last_allocated_sequence ?? latestRetained) + 1)) {
     return reject('CONTINUITY_CONTEXT_PENDING', 409)
   }
 
@@ -189,8 +202,9 @@ export async function POST(request: Request) {
     // The reservation serializes with withdrawals. Check that the context read
     // before the reservation still belongs to the same memory revision.
     if (story.chapter_visibility_revision != null) {
-      const current = await supabase.from('stories').select('chapter_visibility_revision').eq('id', storyId).single()
-      if (current.error || current.data?.chapter_visibility_revision !== story.chapter_visibility_revision) {
+      const current = await supabase.from('stories').select('chapter_visibility_revision, review_context_version').eq('id', storyId).single()
+      if (current.error || current.data?.chapter_visibility_revision !== story.chapter_visibility_revision ||
+        (refill && current.data?.review_context_version !== story.review_context_version)) {
         return run.reject('CONTINUITY_CONTEXT_PENDING', 409)
       }
     }
@@ -211,7 +225,7 @@ export async function POST(request: Request) {
         prompt_request_ids: promptRequestIds, instruction_state: instructionState,
         preferences: reviewPreferences, memoryRevision: story.chapter_visibility_revision,
       })
-      inheritedPlan = planAtBreakpoint(writingContexts, instructionState, existingLength, existingPlan)
+      inheritedPlan = !refill || existingPlan ? planAtBreakpoint(writingContexts, instructionState, existingLength, existingPlan) : undefined
       if (!latestDirection) resumedReferences = writingContexts.find(context =>
         context.requestId === instructionState?.unfinishedContinuation)?.manualReferenceIds
       background = sources.find(source => source.key === 'premise')?.text || ''
@@ -266,7 +280,9 @@ export async function POST(request: Request) {
             refresh: refreshPlan, scopedRefresh, continuationPlan: inheritedPlan?.plan, referencePrompt, references,
             inheritedPlanChanges: inheritedPlan?.planChanges, directionSources: planSources,
             reviewPreferences,
-            premise: background, outline: story.long_term_outline, settings, priorEnding,
+            premise: background, outline: outlineSource, settings, priorEnding, refillGuidance,
+            saveRefillPlan: refill && context ? plan => storeRefillPlan(admin, storyId, refill, input.draftId!,
+              context.draft?.plan_version ?? null, story.review_context_version, plan) : undefined,
             lengthRange, loreCards: loreCards || [], signal, beforeModel: run.beforeModel,
           })
     } catch { ensuredPlan = { ok: false, error: 'CHAPTER_PLAN_UNAVAILABLE' } }
@@ -328,6 +344,7 @@ export async function POST(request: Request) {
       referencePrompt,
       formattedMemory,
       priorEnding && chapterHandoffPrompt(priorEnding),
+      refillGuidance,
       !hasProse && memory.handoff ? localizedHandoffReminder(locale).trim() : '',
     ].filter(Boolean).join('\n\n')
     const existingProseText = hasProse ? chapterContextWindow(input.continuation, { locale, focusText }) : ''
@@ -352,7 +369,7 @@ export async function POST(request: Request) {
     undefined, sceneFocus)
 
     const variantInstruction = prompts.getVariantInstruction(input.variant)
-    const outline = writingOutline(settings, story.long_term_outline, locale)
+    const outline = writingOutline(settings, outlineSource, locale)
     const chapterPlanText = authorInstruction === undefined
       ? formatChapterPlanForWriting(serialState.data, input.sequence, {
           isWeakReference: hasExplicitInstruction,
