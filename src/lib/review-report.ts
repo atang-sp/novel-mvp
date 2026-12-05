@@ -44,7 +44,7 @@ export function reviewReportText(report: EvalResult, locale = 'zh'): string {
   }
   if (report.continuityIssues?.length) {
     lines.push(`## ${labels[6]}`)
-    for (const issue of report.continuityIssues) lines.push(`- [${issue.code}${issue.blocking ? ' / blocking' : ''}] ${issue.detail}${issue.evidence ? `\n  > ${issue.evidence}` : ''}`)
+    for (const issue of report.continuityIssues) lines.push(`- [${issue.code}${issue.blocking ? ' / blocking' : ''}] ${issue.detail}${issue.evidence ? `\n  > ${issue.evidence}` : ''}${issue.downstream ? `\n  > [${issue.downstream.sequence}] ${issue.downstream.quote}` : ''}`)
     lines.push('')
   }
   const violations = report.evaluations.filter(item => item.violated)

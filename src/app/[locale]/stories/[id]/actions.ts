@@ -19,6 +19,8 @@ import { refineParagraphSpan } from '@/lib/refine-patch'
 import { promptRequestIdsSchema } from '@/lib/generation-prompt'
 import { samePromptRequests, type CloudDraftVersion, type DraftVersion } from '@/lib/draft-sync'
 import { logAppError } from '@/lib/app-error-log'
+import { readRefillContext, readRefillTarget, refillDraftQuery, refillLore } from '@/lib/refill-context'
+import { refillParams, refillSchema, type RefillTarget } from '@/lib/refill-target'
 
 const supportedLocales = new Set(['zh', 'zh-TW', 'en', 'ja'])
 const localized = (locale: string) => supportedLocales.has(locale) ? locale : 'zh'
@@ -94,7 +96,7 @@ const splitInputSchema = z.object({
 
 export type ChapterSplitInput = z.infer<typeof splitInputSchema>
 
-export async function saveSegment(storyId: string, content: string, promptUsed: string, sequence: number, segmentId?: string, skipRevalidate?: boolean, confirmation?: 'confirmed-unreviewed', promptRequestIds: string[] = [], instructionState?: InstructionState, expectedCloudRevision?: number, splitInput?: ChapterSplitInput): Promise<CommittedChapter & { nextDraft?: CloudDraft }> {
+export async function saveSegment(storyId: string, content: string, promptUsed: string, sequence: number, segmentId?: string, skipRevalidate?: boolean, confirmation?: 'confirmed-unreviewed', promptRequestIds: string[] = [], instructionState?: InstructionState, expectedCloudRevision?: number, splitInput?: ChapterSplitInput, refill?: RefillTarget): Promise<CommittedChapter & { nextDraft?: CloudDraft }> {
   const supabase = await createClient()
   const normalizedContent = content.trim()
   const stateInput = instructionStateSchema.optional().safeParse(instructionState)
@@ -110,6 +112,15 @@ export async function saveSegment(storyId: string, content: string, promptUsed: 
   if (promptUsed.length > 4000 || !uuidSchema.safeParse(storyId).success) throw new Error('Invalid segment')
   if (!uuidSchema.safeParse(segmentId).success) throw new Error('Invalid segment ID')
   if (!promptRequestIdsSchema.safeParse(promptRequestIds).success) throw new Error('Invalid segment')
+  if (refill) {
+    const target = refillSchema.safeParse(refill)
+    if (!target.success || splitInput || !expectedCloudRevision) throw new Error('Invalid segment')
+    return saveRefilledSegment(supabase, {
+      storyId, userId: user.id, target: target.data, id: segmentId, revision: expectedCloudRevision,
+      content: normalizedContent, prompt: promptUsed, requests: promptRequestIds, state: reviewedState,
+      status: reviewStatus,
+    })
+  }
   if (nextChapterHeadings(normalizedContent, sequence).length) throw new Error('CHAPTER_BOUNDARY_REQUIRED')
 
   const split = splitInputSchema.optional().safeParse(splitInput)
@@ -253,13 +264,89 @@ export async function saveSegment(storyId: string, content: string, promptUsed: 
   return { ...committedChapter(data as CommittedChapter), ...(nextDraft && { nextDraft }) }
 }
 
+async function saveRefilledSegment(supabase: Awaited<ReturnType<typeof createClient>>, input: {
+  storyId: string; userId: string; target: RefillTarget; id: string; revision: number;
+  content: string; prompt: string; requests: string[]; state: InstructionState; status: 'passed' | 'skipped';
+}): Promise<CommittedChapter> {
+  const { storyId, userId, target, id, revision, content, prompt, requests, state, status } = input
+  const params = refillParams(storyId, target)
+  const chapter = await readRefillTarget(supabase, storyId, target)
+  if (chapter.error) throw new Error('SAVE_SERVICE_UNAVAILABLE')
+  if (!chapter.data) throw new Error('REFILL_TARGET_CHANGED')
+  if (nextChapterHeadings(content, chapter.data.sequence).length) throw new Error('CHAPTER_BOUNDARY_REQUIRED')
+
+  // An already-committed retry goes straight to the transaction's confirmation record.
+  if (status === 'skipped' && chapter.data.active) {
+    try {
+      const { data: story, error } = await supabase.from('stories')
+        .select('premise, settings, last_memory_sequence, memory_rebuild_from, review_context_version, chapter_visibility_revision, review_preferences')
+        .eq('id', storyId).eq('user_id', userId).maybeSingle()
+      if (error || !story) throw new Error('SAVE_SERVICE_UNAVAILABLE')
+      const admin = getSupabaseAdmin()
+      const context = await readRefillContext(supabase, admin, storyId, target, story, id)
+      if (!context.ok) throw new Error(context.code === 'CONTINUITY_CONTEXT_UNAVAILABLE' ? 'SAVE_SERVICE_UNAVAILABLE' : context.code)
+      if (context.draft?.revision !== revision) throw new Error('SAVE_DRAFT_CONFLICT')
+      const advanced = isAdvancedStory(context.settings)
+      const issues = inspectChapter(content, context.state, context.sequence, [context.previousContent], advanced)
+      if (issues.some(issue => issue.blocking)) throw new Error(`CONTINUITY_BLOCKED:${issues.filter(issue => issue.blocking).map(issue => issue.code).join(',')}`)
+      if (await hasEarlierParagraph(admin, storyId, context.sequence, content)) throw new Error('CONTINUITY_BLOCKED:REPEATED_PARAGRAPH')
+      let planVersion = context.draft?.plan_version ?? null
+      const instructions = { prompt, prompt_request_ids: requests, instruction_state: state }
+      if (!advanced && !context.savedPlan) {
+        const lore = await supabase.from('lore_cards').select('id, name, aliases, category, content, entity_state, pinned, archived').eq('story_id', storyId)
+        if (lore.error) throw new Error('SAVE_SERVICE_UNAVAILABLE')
+        const { prepareRefillPlan } = await import('@/lib/refill-planning')
+        const plan = await prepareRefillPlan(admin, target, context, {
+          ...instructions, storyId, userId, draftId: id, content, premise: story.premise || '',
+          reviewPreferences: story.review_preferences || '', memoryRevision: story.chapter_visibility_revision,
+          contextVersion: story.review_context_version, loreCards: refillLore(lore.data || []),
+        })
+        if (!plan.ok) throw new Error(plan.error === 'CONTINUITY_CONTEXT_PENDING' ? plan.error : 'SAVE_SERVICE_UNAVAILABLE')
+        planVersion = plan.refillPlanVersion ?? null
+      }
+      const issued = await issueChapterReceipt(admin, {
+        storyId, userId, chapterId: id, sequence: context.sequence, content, memorySequence: context.previousSequence,
+        contextVersion: story.review_context_version, input: instructions, decision: 'skipped', refill: { ...target, planVersion },
+      })
+      if (issued.error) throw new Error('SAVE_SERVICE_UNAVAILABLE')
+      if (!issued.data) throw new Error('CONTINUITY_CONTEXT_PENDING')
+    } catch (error) {
+      // A concurrent identical save may finish while the bypass is preparing.
+      // Let the transaction distinguish confirmation from another change.
+      const current = await readRefillTarget(supabase, storyId, target)
+      if (!current.data || current.data.active) throw error
+    }
+  }
+
+  const { data, error } = await supabase.rpc('commit_story_refill', {
+    ...params, p_draft_id: id, p_draft_revision: revision, p_content: content, p_prompt: prompt, p_requests: requests,
+    p_state: state, p_review_status: status, p_model: aiModel,
+  })
+  if (error || !data) {
+    const codes: Record<string, string> = {
+      'refill target changed': 'REFILL_TARGET_CHANGED', 'cloud draft changed': 'SAVE_DRAFT_CONFLICT',
+      'continuity context pending': 'CONTINUITY_CONTEXT_PENDING', 'review receipt required': 'REVIEW_REQUIRED',
+      'chapter generation already running': 'GENERATION_IN_PROGRESS',
+    }
+    const code = codes[error?.message || '']
+    if (code) throw new Error(code)
+    await logAppError({ source: 'save_refill', route: 'actions/saveSegment', errorCode: 'SAVE_UNCONFIRMED', userId, storyId, error })
+    throw new Error(error?.code === '42501' ? 'SAVE_PERMISSION_DENIED' : 'SAVE_UNCONFIRMED')
+  }
+  refreshSavedStory(storyId)
+  try { revalidatePath('/[locale]/share/[id]', 'page') }
+  catch (error) { console.error('[chapter.refill.revalidate]', error instanceof Error ? error.message : error) }
+  await wakeMemoryWorker()
+  return committedChapter(data as CommittedChapter)
+}
+
 export async function trySaveSegment(...args: Parameters<typeof saveSegment>): Promise<
   { ok: true; chapter: Awaited<ReturnType<typeof saveSegment>> } | { ok: false; error: string }
 > {
   try { return { ok: true, chapter: await saveSegment(...args) } }
   catch (cause) {
     const reason = cause instanceof Error ? cause.message : ''
-    const known = /^(?:REVIEW_REQUIRED|SAVE_DRAFT_CONFLICT|CONTINUITY_CONTEXT_PENDING|SAVE_SERVICE_UNAVAILABLE|SAVE_PERMISSION_DENIED|STORY_NOT_FOUND|Invalid segment|SAVE_WRITE_FAILED|SAVE_UNCONFIRMED|CHAPTER_BOUNDARY_REQUIRED|SPLIT_REFRESH_REQUIRED|SPLIT_INSTRUCTION_LIMIT|CONTINUITY_BLOCKED:[A-Z_,]+|CHAPTER_SEQUENCE_CONFLICT:[0-9]+)$/
+    const known = /^(?:REFILL_TARGET_CHANGED|GENERATION_IN_PROGRESS|REVIEW_REQUIRED|SAVE_DRAFT_CONFLICT|CONTINUITY_CONTEXT_PENDING|SAVE_SERVICE_UNAVAILABLE|SAVE_PERMISSION_DENIED|STORY_NOT_FOUND|Invalid segment|SAVE_WRITE_FAILED|SAVE_UNCONFIRMED|CHAPTER_BOUNDARY_REQUIRED|SPLIT_REFRESH_REQUIRED|SPLIT_INSTRUCTION_LIMIT|CONTINUITY_BLOCKED:[A-Z_,]+|CHAPTER_SEQUENCE_CONFLICT:[0-9]+)$/
     return { ok: false, error: known.test(reason) ? reason : 'SAVE_UNCONFIRMED' }
   }
 }
@@ -560,13 +647,28 @@ const cloudDraftSchema = z.object({
   content: z.string().max(50000), deviceId: z.string().min(1).max(200), instruction_state: instructionStateSchema.nullish(), prompt_request_ids: promptRequestIdsSchema.optional(),
 })
 
-export async function saveDraftToCloud(storyId: string, draft: CloudDraftInput) {
+function refillDraftPayload(draft: Omit<CloudDraftInput, 'cloudRevision'> & { cloudRevision?: number }) {
+  return {
+    id: draft.id, prompt: draft.prompt, content: draft.content, device_id: draft.deviceId, revision: draft.cloudRevision ?? 0,
+    prompt_request_ids: draft.prompt_request_ids ?? [], instruction_state: draft.instruction_state ?? {},
+  }
+}
+
+export async function saveDraftToCloud(storyId: string, draft: CloudDraftInput, refill?: RefillTarget) {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return { success: false as const, conflict: false as const }
 
   const parsed = cloudDraftSchema.extend({ storyId: uuidSchema, cloudRevision: z.number().int().nonnegative() }).safeParse({ storyId, ...draft })
   if (!parsed.success) return { success: false as const, conflict: false as const }
+  if (refill) {
+    if (!refillSchema.safeParse(refill).success) return { success: false as const, conflict: false as const }
+    const { data, error } = await supabase.rpc('mutate_story_refill_draft', {
+      ...refillParams(storyId, refill), p_action: 'save', p_expected_id: draft.id, p_expected_revision: draft.cloudRevision,
+      p_local: refillDraftPayload(draft),
+    })
+    return refillDraftSaveResult(data, error?.message)
+  }
   const { data, error } = await supabase.rpc('save_story_draft', {
     p_story_id: storyId, p_id: draft.id, p_sequence: draft.sequence, p_prompt: draft.prompt,
     p_content: draft.content, p_device_id: draft.deviceId, p_expected_revision: draft.cloudRevision,
@@ -583,13 +685,27 @@ export async function saveDraftToCloud(storyId: string, draft: CloudDraftInput) 
   return { success: true as const, conflict: false as const, revision: Number(result?.revision || draft.cloudRevision + 1) }
 }
 
-export async function replaceConflictedDraft(storyId: string, expectedCloudId: string, expectedRevision: number, draft: Omit<CloudDraftInput, 'cloudRevision'>) {
+function refillDraftSaveResult(data: { success: boolean; draft: CloudDraft | null } | null, error?: string) {
+  if (data?.success && data.draft) return { success: true as const, conflict: false as const, revision: data.draft.revision }
+  if (data?.draft) return { success: false as const, conflict: true as const, serverDraft: data.draft }
+  return { success: false as const, conflict: false as const, missing: Boolean(data), targetChanged: error === 'refill target changed' }
+}
+
+export async function replaceConflictedDraft(storyId: string, expectedCloudId: string, expectedRevision: number, draft: Omit<CloudDraftInput, 'cloudRevision'>, refill?: RefillTarget) {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return { success: false as const, conflict: false as const }
   const parsed = cloudDraftSchema.extend({ storyId: uuidSchema, expectedCloudId: uuidSchema, expectedRevision: z.number().int().positive() })
     .safeParse({ storyId, expectedCloudId, expectedRevision, ...draft })
   if (!parsed.success) return { success: false as const, conflict: false as const }
+  if (refill) {
+    if (!refillSchema.safeParse(refill).success) return { success: false as const, conflict: false as const }
+    const { data, error } = await supabase.rpc('mutate_story_refill_draft', {
+      ...refillParams(storyId, refill), p_action: 'replace', p_expected_id: expectedCloudId, p_expected_revision: expectedRevision,
+      p_local: refillDraftPayload(draft),
+    })
+    return refillDraftSaveResult(data, error?.message)
+  }
   const { data, error } = await supabase.rpc('replace_conflicted_story_draft', {
     p_story_id: storyId, p_expected_cloud_id: expectedCloudId, p_expected_revision: expectedRevision,
     p_id: draft.id, p_sequence: draft.sequence, p_prompt: draft.prompt, p_content: draft.content, p_device_id: draft.deviceId,
@@ -609,7 +725,7 @@ export type DraftConflictArchive = { id: string; created_at: string; local_draft
 export type DraftConflictResolution = 'local' | 'cloud' | 'clear'
 
 export async function resolveDraftConflict(storyId: string, expectedId: string, expectedRevision: number,
-  operationId: string, draft: CloudDraftInput, resolution: DraftConflictResolution) {
+  operationId: string, draft: CloudDraftInput, resolution: DraftConflictResolution, refill?: RefillTarget) {
   const parsed = cloudDraftSchema.extend({
     storyId: uuidSchema, expectedId: uuidSchema, expectedRevision: z.number().int().positive(),
     operationId: uuidSchema, cloudRevision: z.number().int().nonnegative(), resolution: z.enum(['local', 'cloud', 'clear']),
@@ -617,6 +733,15 @@ export async function resolveDraftConflict(storyId: string, expectedId: string, 
   if (!parsed.success) throw new Error('DRAFT_CONFLICT_INVALID')
   const value = parsed.data
   const supabase = await createClient()
+  if (refill) {
+    if (!refillSchema.safeParse(refill).success) throw new Error('INVALID_DRAFT_CONFLICT')
+    const { data, error } = await supabase.rpc('mutate_story_refill_draft', {
+      ...refillParams(storyId, refill), p_action: resolution, p_expected_id: expectedId, p_expected_revision: expectedRevision,
+      p_local: refillDraftPayload(value), p_operation_id: operationId,
+    })
+    if (error || !data) throw new Error('DRAFT_CONFLICT_ARCHIVE_FAILED')
+    return data as { success: boolean; draft: CloudDraft | null }
+  }
   const { data, error } = await supabase.rpc('resolve_story_draft_conflict', {
     p_story_id: storyId, p_expected_id: expectedId, p_expected_revision: expectedRevision, p_operation_id: operationId,
     p_resolution: resolution,
@@ -629,11 +754,13 @@ export async function resolveDraftConflict(storyId: string, expectedId: string, 
   return data as { success: boolean; draft: CloudDraft | null }
 }
 
-export async function listDraftConflicts(storyId: string, offset = 0) {
+export async function listDraftConflicts(storyId: string, offset = 0, refill?: RefillTarget) {
   if (!uuidSchema.safeParse(storyId).success || !Number.isSafeInteger(offset) || offset < 0) throw new Error('INVALID_DRAFT_CONFLICT')
   const supabase = await createClient()
-  const { data, error } = await supabase.from('story_draft_conflicts').select('id, created_at').eq('story_id', storyId)
-    .order('created_at', { ascending: false }).order('id', { ascending: false }).range(offset, offset + 19)
+  const query = supabase.from('story_draft_conflicts').select('id, created_at').eq('story_id', storyId)
+  const scoped = refill ? query.eq('refill_segment_id', refill.segmentId).eq('refill_visibility_version', refill.visibilityVersion)
+    : query.is('refill_segment_id', null)
+  const { data, error } = await scoped.order('created_at', { ascending: false }).order('id', { ascending: false }).range(offset, offset + 19)
   if (error) throw new Error('DRAFT_CONFLICT_ARCHIVE_FAILED')
   return data as Pick<DraftConflictArchive, 'id' | 'created_at'>[]
 }
@@ -647,8 +774,16 @@ export async function readDraftConflict(storyId: string, id: string) {
   return data as DraftConflictArchive
 }
 
-export async function getCloudDraft(storyId: string) {
+export async function getCloudDraft(storyId: string, refill?: RefillTarget) {
   const supabase = await createClient()
+  if (refill) {
+    if (!uuidSchema.safeParse(storyId).success || !refillSchema.safeParse(refill).success) throw new Error('INVALID_REQUEST')
+    const { data, error } = await refillDraftQuery(supabase, storyId, refill).maybeSingle()
+    if (error) throw new Error('DRAFT_UNAVAILABLE')
+    if (!data) return null
+    const { id, sequence, prompt, content, revision, device_id, updated_at, prompt_request_ids, instruction_state } = data
+    return { id, sequence, prompt, content, revision, device_id, updated_at, prompt_request_ids, instruction_state }
+  }
   const { data, error } = await supabase
     .from('story_drafts')
     .select('id, sequence, prompt, content, revision, device_id, updated_at, prompt_request_ids, instruction_state')
@@ -660,9 +795,17 @@ export async function getCloudDraft(storyId: string) {
   return data
 }
 
-export async function deleteCloudDraft(storyId: string, draftId: string, revision: number) {
+export async function deleteCloudDraft(storyId: string, draftId: string, revision: number, refill?: RefillTarget) {
   if (!uuidSchema.safeParse(storyId).success || !uuidSchema.safeParse(draftId).success || !Number.isSafeInteger(revision) || revision < 1) throw new Error('删除云草稿失败')
   const supabase = await createClient()
+  if (refill) {
+    if (!refillSchema.safeParse(refill).success) throw new Error('INVALID_REQUEST')
+    const { data, error } = await supabase.rpc('mutate_story_refill_draft', {
+      ...refillParams(storyId, refill), p_action: 'delete', p_expected_id: draftId, p_expected_revision: revision,
+    })
+    if (error) throw new Error('DRAFT_UNAVAILABLE')
+    return data?.success === true
+  }
   const { data, error } = await supabase.rpc('delete_story_draft', { p_story_id: storyId, p_id: draftId, p_revision: revision })
   if (error) throw new Error('删除云草稿失败')
   return data === true

@@ -34,13 +34,15 @@ type PlanInput = {
   references?: WritingReference[]
   settings: Record<string, unknown>
   priorEnding?: string
+  refillGuidance?: string
+  saveRefillPlan?: (plan: SerialState['chapterPlans'][number]) => Promise<string | null>
   lengthRange?: string
   loreCards?: (ActivatableLoreCard & { category: string; content: string; entity_state: unknown })[]
   signal?: AbortSignal
   beforeModel?: () => Promise<void>
 }
 
-type PlanResult = { ok: true; state: SerialState; continuationPlan?: SerialState['chapterPlans'][number]; planChanges?: GenerationWritingContext['planChanges'] } | { ok: false; error: 'CHAPTER_PLAN_UNAVAILABLE' | 'CONTINUITY_CONTEXT_PENDING' | 'GENERATION_TIMEOUT' }
+type PlanResult = { ok: true; state: SerialState; continuationPlan?: SerialState['chapterPlans'][number]; refillPlanVersion?: string; planChanges?: GenerationWritingContext['planChanges'] } | { ok: false; error: 'CHAPTER_PLAN_UNAVAILABLE' | 'CONTINUITY_CONTEXT_PENDING' | 'GENERATION_TIMEOUT' }
 
 export async function checkChapterPlanLimit(admin: AdminClient, userId: string): Promise<{ ok: boolean; status: number }> {
   const minute = await admin.rpc('check_rate_limit', { p_scope: 'chapter-plan:minute', p_subject_hash: userId, p_window_seconds: 60, p_limit: 5 })
@@ -135,6 +137,7 @@ ${JSON.stringify(input.directionSources)}
       lore !== '无' && `[相关设定卡]\n${lore}`,
       memoryText && `[剧情进度与既定事实]\n${memoryText}`,
       input.priorEnding && chapterHandoffPrompt(input.priorEnding),
+      input.refillGuidance,
       prose && `[本章已有草稿]\n${prose.length <= 8000 ? prose : `${prose.slice(0, 4000)}\n…\n${prose.slice(-4000)}`}\n从断点规划剩余篇幅，承接本章已发生的事。`,
     ].filter(Boolean).join('\n\n').toWellFormed()
 
@@ -189,7 +192,20 @@ ${JSON.stringify(input.directionSources)}
       (parsed as { retiredDirections?: unknown }).retiredDirections ?? []).filter(item =>
       input.directionSources?.some(source => source.key === item.key && source.text.includes(item.quote))) : []
     const mergedRetired = [...input.inheritedPlanChanges?.retiredDirections ?? [], ...retiredDirections].slice(-30)
+    const saveRefill = async (plan: SerialState['chapterPlans'][number]) => {
+      const version = await input.saveRefillPlan?.(plan)
+      if (!version) return { ok: false as const, error: 'CONTINUITY_CONTEXT_PENDING' as const }
+      return { ok: true as const, state: { ...current, chapterPlans: [
+        ...current.chapterPlans.filter(item => item.chapter !== input.sequence), plan,
+      ] }, refillPlanVersion: version }
+    }
     if (input.scopedRefresh && !scopedPrior) {
+      if (input.saveRefillPlan) {
+        const saved = await saveRefill(generatedPlan)
+        return saved.ok ? { ...saved, continuationPlan: generatedPlan, planChanges: {
+          baseVersion: chapterPlanVersion(generatedPlan), newBeats: generatedPlan.beats, newPayoffs: generatedPlan.requiredPayoffs, retiredDirections: mergedRetired,
+        } } : saved
+      }
       return { ok: true, state: current, continuationPlan: generatedPlan,
         planChanges: { baseVersion: chapterPlanVersion(basePlan), newBeats: generatedPlan.beats, newPayoffs: generatedPlan.requiredPayoffs, retiredDirections: mergedRetired } }
     }
@@ -203,13 +219,17 @@ ${JSON.stringify(input.directionSources)}
         beats: merge(scopedPrior.beats, changes.replacedBeats, generatedPlan.beats),
         requiredPayoffs: merge(scopedPrior.requiredPayoffs, changes.replacedPayoffs, generatedPlan.requiredPayoffs),
       }
-      return { ok: true, state: current, continuationPlan: continuationPlanSchema.parse(reconciled), planChanges: {
-        baseVersion: chapterPlanVersion(basePlan),
+      const continuationPlan = continuationPlanSchema.parse(reconciled)
+      const saved = input.saveRefillPlan ? await saveRefill(continuationPlan) : { ok: true as const, state: current }
+      if (!saved.ok) return saved
+      return { ...saved, continuationPlan, planChanges: {
+        baseVersion: chapterPlanVersion(input.saveRefillPlan ? continuationPlan : basePlan),
         newBeats: generatedPlan.beats.filter(item => !scopedPrior.beats.includes(item)),
         newPayoffs: generatedPlan.requiredPayoffs.filter(item => !scopedPrior.requiredPayoffs.includes(item)),
         retiredDirections: mergedRetired,
       } }
     }
+    if (input.saveRefillPlan) return await saveRefill(generatedPlan)
   } catch (error) {
     const timedOut = timeoutController.signal.aborted
     const classified = error instanceof AiThrottleTimeoutError ? null : classifyAiProviderError(error, { fallbackCode: 'CHAPTER_PLAN_UNAVAILABLE' })

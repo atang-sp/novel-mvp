@@ -6,6 +6,7 @@ import ReactMarkdown from 'react-markdown'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } from '@/components/ui/dialog'
 import { AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogTitle } from '@/components/ui/alert-dialog'
+import type { RefillTarget } from '@/lib/refill-target'
 import { CHAPTER_BATCH_SIZE } from '@/lib/chapter-pages'
 import RevisionImpact from './RevisionImpact'
 import { PromptHistory } from './ChapterPromptPanel'
@@ -77,7 +78,9 @@ export function WithdrawChapterDialog({ storyId, chapter, saveLocalDraft, onChan
   </AlertDialog>
 }
 
-export function WithdrawnChaptersDialog({ storyId, saveLocalDraft, onChanged, onClose }: ChangeProps & { onClose: () => void }) {
+export function WithdrawnChaptersDialog({ storyId, saveLocalDraft, onChanged, onClose, onRefill }: ChangeProps & {
+  onClose: () => void; onRefill: (target: RefillTarget) => Promise<boolean>;
+}) {
   const t = useTranslations('Reader')
   const endpoint = `/api/stories/${storyId}/chapter-withdrawals`
   const [page, setPage] = useState<ArchivePage | null>(null)
@@ -123,6 +126,16 @@ export function WithdrawnChaptersDialog({ storyId, saveLocalDraft, onChanged, on
     finally { setLoading(false) }
   }
 
+  const startRefill = async (chapter: ArchivedChapter) => {
+    if (!chapter.visibility_version || saving) return
+    setSaving(true)
+    setError('')
+    if (!await onRefill({ segmentId: chapter.id, visibilityVersion: chapter.visibility_version })) {
+      setError(t('refreshSaveFailed'))
+      setSaving(false)
+    }
+  }
+
   const restore = async () => {
     if (!preview || saving) return
     if (!saveLocalDraft()) { setError(t('refreshSaveFailed')); return }
@@ -155,9 +168,12 @@ export function WithdrawnChaptersDialog({ storyId, saveLocalDraft, onChanged, on
       </> : <>
         {page?.chapters.length === 0 && <p>{t('withdrawalEmpty')}</p>}
         {!!page?.chapters.length && <ul className="divide-y">
-          {page.chapters.map(chapter => <li key={chapter.id} className="flex items-center justify-between gap-3 py-2">
+          {page.chapters.map(chapter => <li key={chapter.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
             <span>{t('chapterSequence', { sequence: chapter.sequence })} {chapter.title}</span>
-            <Button variant="outline" size="sm" disabled={loading} onClick={() => void openPreview(chapter)}>{t('withdrawalPreview')}</Button>
+            <div className="flex flex-wrap gap-2">
+              <Button variant="outline" size="sm" disabled={loading || saving} onClick={() => void openPreview(chapter)}>{t('withdrawalPreview')}</Button>
+              <Button size="sm" disabled={loading || saving} onClick={() => void startRefill(chapter)}>{t('refillChapter', { chapter: chapter.sequence })}</Button>
+            </div>
           </li>)}
         </ul>}
         {hasMore && <Button variant="outline" disabled={loading} onClick={() => void loadMore()}>{t('loadNewer')}</Button>}
@@ -170,6 +186,9 @@ export function WithdrawnChaptersDialog({ storyId, saveLocalDraft, onChanged, on
       <DialogFooter>
         {preview && <Button variant="outline" disabled={saving} onClick={() => { setPreview(null); setConfirmRestore(false); setError('') }}>{t('withdrawalBack')}</Button>}
         <Button variant="outline" disabled={saving} onClick={onClose}>{t('withdrawalClose')}</Button>
+        {preview && !confirmRestore && <Button variant="outline" disabled={saving} onClick={() => void startRefill(preview)}>
+          {t('refillChapter', { chapter: preview.sequence })}
+        </Button>}
         {preview && <Button disabled={saving} onClick={() => confirmRestore ? void restore() : setConfirmRestore(true)}>
           {t(confirmRestore ? 'withdrawalConfirmRestore' : 'withdrawalRestore')}
         </Button>}

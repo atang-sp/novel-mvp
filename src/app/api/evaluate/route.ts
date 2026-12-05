@@ -1,3 +1,5 @@
+import { readRefillContext, refillHandoffPrompt, refillLore, type RefillHandoff } from '@/lib/refill-context'
+import { refillSchema, type RefillTarget } from '@/lib/refill-target'
 import { applyRetiredPlanDirections, planForSaveReview } from '@/lib/scoped-chapter-plan'
 import { advancedStoryInstruction } from '@/lib/prompts/advanced'
 import { APICallError, generateText, Output, streamText } from 'ai'
@@ -53,6 +55,7 @@ const requestSchema = z.object({
   storyId: z.string().uuid().optional(),
   sequence: z.number().int().positive().optional(),
   draftId: z.string().uuid().optional(),
+  refill: refillSchema.optional(),
   promptRequestIds: promptRequestIdsSchema.optional(),
   instructionState: instructionStateSchema.optional(),
   revisionId: z.string().uuid().optional(),
@@ -79,7 +82,8 @@ const requestSchema = z.object({
     replacement: z.string().min(1).max(50000).optional(),
     revisionInstruction: z.string().trim().max(4000).optional(),
   }).optional(),
-}).refine(data => !!(data.content?.trim() || data.text?.trim()), {
+}).refine(data => !data.refill || (!!data.storyId && !!data.draftId && !data.replacementSegmentId))
+.refine(data => !!(data.content?.trim() || data.text?.trim()), {
   message: 'content or text must be provided'
 }).refine(data => !!data.storyId === !!data.sequence && (!data.replacementSegmentId || !!data.storyId), {
   message: 'storyId and sequence must be supplied together; replacement requires story context'
@@ -201,6 +205,10 @@ export async function POST(request: Request) {
   let effective: Awaited<ReturnType<typeof resolveChapterInstructions>> = {
     sources: [chapterDirection('chapter', 'chapter', instructionInput.prompt)].filter(source => source !== undefined), historyIncomplete: false, writingContexts: [],
   }
+  let promptDraftId = chapterId
+  let refillHandoff: RefillHandoff | null = null
+  let refillGuidance = ''
+  let receiptRefill: (RefillTarget & { planVersion: string | null }) | undefined
   let savedChapterInstruction = ''
   let reviewPreferences = ''
   let priorChapterExcerpt = ''
@@ -219,7 +227,7 @@ export async function POST(request: Request) {
       .eq('id', parsed.data.storyId).eq('user_id', user.id).maybeSingle()
     let storyResult = await loadStory()
     const { splitFromChapterId } = instructionInput.instruction_state ?? {}
-    if (savePreflight && storyResult.data && !parsed.data.replacementSegmentId && parsed.data.draftId &&
+    if (savePreflight && !parsed.data.refill && storyResult.data && !parsed.data.replacementSegmentId && parsed.data.draftId &&
       (splitFromChapterId || storyResult.data.chapter_visibility_revision > 0) &&
       advancedStoryInstruction(storyResult.data.settings, storyResult.data.premise ?? '') === undefined) {
       const state = SerialStateSchema.safeParse(storyResult.data.settings?.serialState)
@@ -254,7 +262,13 @@ export async function POST(request: Request) {
     reviewedContextVersion = story.review_context_version
     reviewPreferences = story.review_preferences || ''
     reviewPreferencesVersion = story.review_preferences_version ?? 0
+    const refill = parsed.data.refill
+    const context = refill ? await readRefillContext(supabase, getSupabaseAdmin(), parsed.data.storyId, refill, story, parsed.data.draftId) : null
+    if (context && !context.ok) return savePreflight && context.code === 'CONTINUITY_CONTEXT_PENDING'
+      ? preflightFailure('PREVIOUS_MEMORY_PENDING') : apiJsonError(context.code, context.status, requestId)
+    if (context) parsed.data.sequence = context.sequence
     const [priorResult, loreResult] = await Promise.all([
+      context ? { data: context.previousSequence ? [{ sequence: context.previousSequence, content: context.previousContent }] : [], error: null } :
       supabase.from('story_segments').select('sequence, content').eq('story_id', parsed.data.storyId)
         .lt('sequence', parsed.data.sequence).order('sequence', { ascending: false }).limit(1),
       supabase.from('lore_cards')
@@ -263,18 +277,36 @@ export async function POST(request: Request) {
     const { data: prior, error: priorError } = priorResult
     const previousSequence = prior?.[0]?.sequence ?? 0
     const nextAllocated = (story.last_allocated_sequence ?? story.last_memory_sequence) + 1
-    const settings = story.settings || {}
-    longTermDirection = writingOutline(settings, parsed.data.replacementSegmentId ? undefined : story.long_term_outline)
+    const settings = context?.settings ?? story.settings ?? {}
+    longTermDirection = writingOutline(settings, refill || parsed.data.replacementSegmentId ? undefined : story.long_term_outline)
     const authorInstruction = advancedStoryInstruction(story.settings || {}, story.premise || '')
     advanced = authorInstruction !== undefined
     if (!parsed.data.locale) {
       const savedLocale = (story.settings as Record<string, unknown>)?.language
       if (savedLocale === 'zh' || savedLocale === 'zh-TW' || savedLocale === 'en' || savedLocale === 'ja') outputLocale = savedLocale
     }
-    let rawState: unknown = (story.settings as Record<string, unknown>)?.serialState
+    let rawState: unknown = settings.serialState
+    if (refill && context) {
+      refillHandoff = context.handoff
+      refillGuidance = refillHandoffPrompt(context.sequence, context.handoff, outputLocale)
+      receiptRefill = { ...refill, planVersion: context.draft?.plan_version ?? null }
+      if (savePreflight && !advanced && !context.savedPlan) {
+        if (loreResult.error) return preflightFailure('CONTINUITY_CONTEXT_PENDING')
+        const { prepareRefillPlan } = await import('@/lib/refill-planning')
+        const plan = await prepareRefillPlan(getSupabaseAdmin(), refill, context, {
+          ...instructionInput, storyId: parsed.data.storyId, userId: user.id, draftId: parsed.data.draftId!,
+          premise: story.premise || '', content: rawText, reviewPreferences, memoryRevision: story.chapter_visibility_revision,
+          contextVersion: reviewedContextVersion, loreCards: refillLore(loreResult.data || []), signal: request.signal,
+        })
+        if (!plan.ok) return preflightFailure(plan.error === 'CONTINUITY_CONTEXT_PENDING' ? 'PREVIOUS_MEMORY_PENDING' : 'CHAPTER_PLAN_MISSING')
+        rawState = plan.state
+        receiptRefill.planVersion = plan.refillPlanVersion ?? receiptRefill.planVersion
+      }
+    }
     if (parsed.data.replacementSegmentId) {
-      const { data: segment } = await supabase.from('story_segments').select('id, content, prompt_used, prompt_request_ids, instruction_state').eq('id', parsed.data.replacementSegmentId).eq('story_id', parsed.data.storyId).eq('sequence', parsed.data.sequence).single()
+      const { data: segment } = await supabase.from('story_segments').select('id, content, prompt_used, prompt_request_ids, instruction_state, prompt_draft_id').eq('id', parsed.data.replacementSegmentId).eq('story_id', parsed.data.storyId).eq('sequence', parsed.data.sequence).single()
       if (!segment) return Response.json({ error: 'SEGMENT_NOT_FOUND' }, { status: 404 })
+      promptDraftId = segment.prompt_draft_id ?? chapterId
       revisionOriginal = segment.content
       instructionInput = {
         prompt: segment.prompt_used || '', prompt_request_ids: segment.prompt_request_ids ?? [],
@@ -318,7 +350,7 @@ export async function POST(request: Request) {
     }
     try {
       effective = await resolveChapterInstructions(supabase, {
-        ...instructionInput, storyId: parsed.data.storyId, chapterId, sequence: parsed.data.sequence,
+        ...instructionInput, storyId: parsed.data.storyId, chapterId: promptDraftId, sequence: parsed.data.sequence,
         premise: story.premise || '', settings, content: rawText, preferences: reviewPreferences,
         memoryRevision: story.chapter_visibility_revision,
       })
@@ -331,13 +363,13 @@ export async function POST(request: Request) {
     priorChapterExcerpt = chapterEnding(prior?.[0]?.content)
     if (stateResult.success && !advanced) {
       const base = stateResult.data.chapterPlans.find(plan => plan.chapter === parsed.data.sequence)
-      scopedReviewPlan = planForSaveReview(effective.writingContexts, instructionInput.instruction_state, rawText.length, base)
+      scopedReviewPlan = planForSaveReview(refill && !context?.savedPlan ? [] : effective.writingContexts, instructionInput.instruction_state, rawText.length, base)
       effective.sources = applyRetiredPlanDirections(effective.sources, scopedReviewPlan?.retiredDirections)
     }
     savedChapterInstruction = effective.sources.find(source => source.kind === 'chapter')?.text || ''
     if (savePreflight) {
       if (priorError) return preflightFailure('CONTINUITY_CONTEXT_PENDING')
-      if (parsed.data.sequence !== nextAllocated || !stateResult.success || story.last_memory_sequence !== previousSequence ||
+      if ((!refill && (parsed.data.sequence !== nextAllocated || story.last_memory_sequence !== previousSequence)) || !stateResult.success ||
         stateResult.data.lastReviewedChapter !== previousSequence ||
         (previousSequence > 0 && !prior?.[0]?.content?.trim())) return preflightFailure('PREVIOUS_MEMORY_PENDING')
       if (!advanced && !scopedReviewPlan) return preflightFailure('CHAPTER_PLAN_MISSING')
@@ -345,12 +377,12 @@ export async function POST(request: Request) {
     const { data: loreCards, error: loreError } = loreResult
     if (loreError && !savePreflight) return Response.json({ error: 'LORE_CONTEXT_PENDING' }, { status: 503 })
     // A saved chapter is reviewed against its prior snapshot, never future memory cards.
-    const reviewLore = parsed.data.replacementSegmentId
-      ? [...(loreCards || []).filter(card => card.entity_state?.source !== 'memory-worker' && card.name !== '全书连续性档案'),
+    const reviewLore = refill || parsed.data.replacementSegmentId
+      ? [...refillLore(loreCards || []),
         ...(stateResult.success ? serialMemoryCards(stateResult.data).map(card => ({ ...card, pinned: false })) : [])]
       : (loreCards || []).filter(card => card.name !== '全书连续性档案')
     if (!priorError && stateResult.success) {
-      reviewedMemorySequence = parsed.data.replacementSegmentId ? previousSequence : story.last_memory_sequence
+      reviewedMemorySequence = refill || parsed.data.replacementSegmentId ? previousSequence : story.last_memory_sequence
       serialState = stateResult.data
       // Legacy directives were inferred from keywords, not explicit user requirements.
       serialState.themeDirectives = []
@@ -384,8 +416,8 @@ export async function POST(request: Request) {
       }
       const hasHandoff = previousSequence === 0 || Boolean(priorChapterExcerpt) && (!advanced || prior?.[0]?.sequence === previousSequence)
       const reviewedThroughPrevious = serialState.lastReviewedChapter === previousSequence
-      contextComplete = hasHandoff && reviewedThroughPrevious && (advanced || !!chapterPlan || reviewingSavedText) &&
-        (!!parsed.data.replacementSegmentId || (story.last_memory_sequence === previousSequence && parsed.data.sequence === nextAllocated))
+      contextComplete = hasHandoff && reviewedThroughPrevious && (advanced || !!chapterPlan || reviewingSavedText || (!!refill && !savePreflight)) &&
+        (!!refill || !!parsed.data.replacementSegmentId || (story.last_memory_sequence === previousSequence && parsed.data.sequence === nextAllocated))
     }
     if (loreError) {
       await logAppError({ requestId, source: 'eval_context', route: '/api/evaluate', errorCode: 'LORE_CONTEXT_PENDING', httpStatus: 503, userId: user.id, storyId: parsed.data.storyId, error: loreError })
@@ -494,7 +526,8 @@ export async function POST(request: Request) {
     })
     const canSupplementRequirements = effective.sources.length > 0 && !paragraph
     const checklistVersion = canSupplementRequirements ? requirementChecklistVersion(effective.sources,
-      [user.id, parsed.data.storyId, chapterId, parsed.data.sequence, reviewedContextVersion, reviewPreferencesVersion]) : undefined
+      [user.id, parsed.data.storyId, chapterId, parsed.data.sequence, reviewedContextVersion, reviewPreferencesVersion,
+        ...(receiptRefill ? [receiptRefill.segmentId, receiptRefill.visibilityVersion, receiptRefill.planVersion] : [])]) : undefined
     const confirmation = parsed.data.requirementConfirmation
     phase = 'requirements'
     let requirements = await extractRequirements(effective.sources)
@@ -625,6 +658,7 @@ Return beforeRequirementFindings and afterRequirementFindings (when a replacemen
           prompt: JSON.stringify({
             premise: savedPremise, chapterInstruction, reviewPreferences, lore: relevantLore,
             plan, priorChapter: priorChapterExcerpt, precedingText, followingText,
+            ...(refillGuidance && { refillTransition: refillGuidance }),
             ...(needsFactEvidence && { serialFactQuotes: factQuotes, referencedFacts: formatWritingReferences(focusedReferences, true) }),
             paragraph: paragraph.number, before, after: paragraph.replacement,
             revisionInstruction: paragraph.revisionInstruction,
@@ -742,6 +776,7 @@ ${JSON.stringify(scopedReviewPlan.promptScopes)}
 计划节拍：${JSON.stringify(chapterPlan.beats)}
 必需回收点：${JSON.stringify(chapterPlan.requiredPayoffs)}` : ''}`
     let reported: { requirementFindings?: unknown; unlistedRequirements?: unknown; requirementConflict?: unknown; planOverrides?: unknown; revisionGoal?: unknown } = {}
+    let refillHandoffIssues: ContinuityIssue[] = []
     let modelReview: ReturnType<typeof validateCriticChapter> | undefined
     const reviewScopedRequirements = savePreflight && effective.sources.length > 0 &&
       (scopedReviewPlan?.hasScopedPlan || focusedReferences.some(item => item.kind !== 'promise'))
@@ -786,7 +821,9 @@ ${JSON.stringify(scopedReviewPlan.promptScopes)}
           model: ai.model,
           output: Output.json(),
           system: `${checklistOutput}${CRITIC_CHAPTER_PROMPT}\n\n${languageInstruction}${factOutputGuidance}${sourceReviewOutput}`,
-          prompt: reviewPrompt + correction,
+          prompt: [reviewPrompt, refillGuidance, refillHandoff && (outputLocale === 'en'
+            ? 'Return refillHandoffIssues (an array, empty if consistent). For each definite transition conflict give detail, draftQuote copied verbatim from this chapter, and nextQuote copied verbatim from the transition target. Allow an explained transition.'
+            : '返回 refillHandoffIssues 数组，无衔接冲突则为空。每个明确冲突包括 detail、逐字引用本章的 draftQuote、逐字引用后章衔接目标的 nextQuote。允许正文明确交代过渡。'), correction].filter(Boolean).join('\n\n'),
           temperature: 0.1,
           maxOutputTokens: 8000,
           abortSignal: AbortSignal.any([request.signal, attemptAbort.signal]),
@@ -842,6 +879,23 @@ ${JSON.stringify(scopedReviewPlan.promptScopes)}
         if (reviewScopedRequirements && (!Array.isArray(reported.requirementFindings) || !Array.isArray(reported.unlistedRequirements))) {
           throw new Error('Missing requirement findings or unlisted requirements')
         }
+        if (refillHandoff) {
+          const issues = z.array(z.object({
+            detail: z.string().trim().min(1).max(800),
+            draftQuote: z.string().trim().min(3).max(300),
+            nextQuote: z.string().trim().min(3).max(300),
+          })).max(10).parse((parsedReview as { refillHandoffIssues?: unknown }).refillHandoffIssues)
+          const next = refillHandoff
+          refillHandoffIssues = issues.map(issue => {
+            if (!rawText.includes(issue.draftQuote) || !next.excerpt.includes(issue.nextQuote)) {
+              throw new Error('Invalid refill transition evidence')
+            }
+            return {
+              code: 'REFILL_HANDOFF_CONFLICT', detail: issue.detail, evidence: issue.draftQuote,
+              downstream: { sequence: next.sequence, quote: issue.nextQuote }, blocking: true,
+            }
+          })
+        }
         modelReview = reviewed
         break
       } catch (error) {
@@ -870,6 +924,7 @@ ${JSON.stringify(scopedReviewPlan.promptScopes)}
       }
     }
     phase = 'validation'
+    if (refillHandoff && modelReview) continuityIssues.push(...refillHandoffIssues)
     if (!modelReview) throw new Error('Review validation failed')
     const evalResult = modelReview
     if (evalResult.planEvidence && scopedReviewPlan?.hasScopedPlan) {
@@ -964,7 +1019,7 @@ ${JSON.stringify(scopedReviewPlan.promptScopes)}
       const { data: issued, error: receiptError } = await issueChapterReceipt(getSupabaseAdmin(), {
         storyId: parsed.data.storyId, userId: user.id, chapterId, sequence: parsed.data.sequence, content: rawText,
         memorySequence: reviewedMemorySequence, contextVersion: reviewedContextVersion, input: instructionInput,
-        sources: effective.sources, decision: canSave ? 'passed' : 'adopted',
+        sources: effective.sources, decision: canSave ? 'passed' : 'adopted', refill: receiptRefill,
       })
       if (receiptError) throw new Error(`Review receipt failed: ${receiptError.message}`)
       if (issued !== true) {

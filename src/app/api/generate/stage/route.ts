@@ -35,6 +35,7 @@ export const maxDuration = 120
 export const runtime = 'nodejs'
 
 const schema = z.object({
+  refill: z.never().optional(),
   requestId: z.string().uuid(),
   storyId: z.string().uuid(),
   ...generationPromptReference,
