@@ -605,6 +605,48 @@ export async function replaceConflictedDraft(storyId: string, expectedCloudId: s
   return { success: true as const, conflict: false as const, revision: Number(result?.revision || expectedRevision + 1) }
 }
 
+export type DraftConflictArchive = { id: string; created_at: string; local_draft: CloudDraft; cloud_draft: CloudDraft }
+export type DraftConflictResolution = 'local' | 'cloud' | 'clear'
+
+export async function resolveDraftConflict(storyId: string, expectedId: string, expectedRevision: number,
+  operationId: string, draft: CloudDraftInput, resolution: DraftConflictResolution) {
+  const parsed = cloudDraftSchema.extend({
+    storyId: uuidSchema, expectedId: uuidSchema, expectedRevision: z.number().int().positive(),
+    operationId: uuidSchema, cloudRevision: z.number().int().nonnegative(), resolution: z.enum(['local', 'cloud', 'clear']),
+  }).safeParse({ ...draft, storyId, expectedId, expectedRevision, operationId, resolution })
+  if (!parsed.success) throw new Error('DRAFT_CONFLICT_INVALID')
+  const value = parsed.data
+  const supabase = await createClient()
+  const { data, error } = await supabase.rpc('resolve_story_draft_conflict', {
+    p_story_id: storyId, p_expected_id: expectedId, p_expected_revision: expectedRevision, p_operation_id: operationId,
+    p_resolution: resolution,
+    p_local: {
+      id: value.id, sequence: value.sequence, prompt: value.prompt, content: value.content, revision: value.cloudRevision,
+      device_id: value.deviceId, prompt_request_ids: value.prompt_request_ids ?? [], instruction_state: value.instruction_state ?? {},
+    },
+  })
+  if (error || !data) throw new Error('DRAFT_CONFLICT_ARCHIVE_FAILED')
+  return data as { success: boolean; draft: CloudDraft | null }
+}
+
+export async function listDraftConflicts(storyId: string, offset = 0) {
+  if (!uuidSchema.safeParse(storyId).success || !Number.isSafeInteger(offset) || offset < 0) throw new Error('INVALID_DRAFT_CONFLICT')
+  const supabase = await createClient()
+  const { data, error } = await supabase.from('story_draft_conflicts').select('id, created_at').eq('story_id', storyId)
+    .order('created_at', { ascending: false }).order('id', { ascending: false }).range(offset, offset + 19)
+  if (error) throw new Error('DRAFT_CONFLICT_ARCHIVE_FAILED')
+  return data as Pick<DraftConflictArchive, 'id' | 'created_at'>[]
+}
+
+export async function readDraftConflict(storyId: string, id: string) {
+  if (!uuidSchema.safeParse(storyId).success || !uuidSchema.safeParse(id).success) throw new Error('INVALID_DRAFT_CONFLICT')
+  const supabase = await createClient()
+  const { data, error } = await supabase.from('story_draft_conflicts').select('id, created_at, local_draft, cloud_draft')
+    .eq('story_id', storyId).eq('id', id).single()
+  if (error || !data) throw new Error('DRAFT_CONFLICT_ARCHIVE_FAILED')
+  return data as DraftConflictArchive
+}
+
 export async function getCloudDraft(storyId: string) {
   const supabase = await createClient()
   const { data, error } = await supabase

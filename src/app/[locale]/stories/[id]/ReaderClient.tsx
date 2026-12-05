@@ -4,7 +4,7 @@ import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { Button } from '@/components/ui/button'
 import { AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogTitle } from '@/components/ui/alert-dialog'
 import { Textarea } from '@/components/ui/textarea'
-import { trySaveSegment, submitFeedback, saveDraftToCloud, replaceConflictedDraft, deleteCloudDraft, getCloudDraft, tryReplaceSavedSegment, retryMemoryUpdate, forceSkipMemory, wakeStuckMemoryJob, getCommittedChapter, getStoryShareStatus, getChapterVersions } from './actions'
+import { trySaveSegment, submitFeedback, saveDraftToCloud, resolveDraftConflict, deleteCloudDraft, getCloudDraft, tryReplaceSavedSegment, retryMemoryUpdate, forceSkipMemory, wakeStuckMemoryJob, getCommittedChapter, getStoryShareStatus, getChapterVersions } from './actions'
 import ReactMarkdown from 'react-markdown'
 import { BookOpen, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Loader2, Square, RotateCcw, Check, Copy, Share2, Download, Dices, Sparkles, MessageSquare, MessageSquareQuote, Ellipsis, ThumbsUp, ThumbsDown, Flame, FoldVertical, UnfoldVertical, Save } from 'lucide-react'
 import ProgressStatus from '@/components/ProgressStatus'
@@ -19,6 +19,7 @@ import StoryShareModal from '@/components/StoryShareModal'
 import GachaPanel from './GachaPanel'
 import LorebookPanel from './LorebookPanel'
 import DraftConflictDialog from './DraftConflictDialog'
+import DraftConflictHistory from './DraftConflictHistory'
 import CriticPanel from './CriticPanel'
 import StorySettingsPanel from './StorySettingsPanel'
 import InlineReviewCard from './InlineReviewCard'
@@ -268,11 +269,23 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const [plotSuggestions, setPlotSuggestions] = useState<string[]>([])
   const [fetchingSuggestions, setFetchingSuggestions] = useState(false)
   // Draft conflict dialog state
-  const [conflictDialog, setConflictDialog] = useState<{
+  type PendingConflict = {
     local: ConflictDraftInfo
     server: CloudDraft
     pendingLocal: Draft
-  } | null>(null)
+    restoreFromArchive?: boolean
+  }
+  const [conflictDialog, setConflictDialogState] = useState<PendingConflict | null>(null)
+  const pendingConflict = useRef<PendingConflict | null>(null)
+  const [conflictDismissed, setConflictDismissed] = useState(false)
+  const [conflictSaveError, setConflictSaveError] = useState(false)
+  const [conflictHistoryOpen, setConflictHistoryOpen] = useState(false)
+  const setConflictDialog = useCallback((next: PendingConflict | null) => {
+    pendingConflict.current = next
+    setConflictDialogState(next)
+    setConflictDismissed(false)
+    setConflictSaveError(false)
+  }, [])
   const [conflictSaving, setConflictSaving] = useState(false)
   // Sequence conflict dialog state
   const [seqConflict, setSeqConflict] = useState<{ latest: number; draft: Draft } | null>(null)
@@ -588,6 +601,9 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
     if (current?.id === next.id && current.cloudRevision > next.cloudRevision) {
       next = { ...next, cloudRevision: current.cloudRevision }
     }
+    if (next.localDirty && deviceId.current && next.deviceId !== deviceId.current) {
+      next = { ...next, deviceId: deviceId.current }
+    }
     updateLiveDraft(next)
     setDraft(previous => previous?.id === next.id
       ? { ...next, cloudRevision: Math.max(previous.cloudRevision, next.cloudRevision) } : next)
@@ -729,7 +745,7 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
           setConflictDialog({
             local: conflictLocalInfo(normalizedLocal),
             server: cloud,
-            pendingLocal: { ...normalizedLocal, cloudRevision: cloud.revision },
+            pendingLocal: normalizedLocal,
           })
         }
         updateLiveDraft(restoredDraft.draft)
@@ -741,76 +757,139 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
       setDraftReady(true)
     }
     void restoreDraft()
-  }, [storageKey, initialSegments, initialCloudDraft, preferInitialChapter, storyId, latestSequence, t, updateLiveDraft])
+  }, [storageKey, initialSegments, initialCloudDraft, preferInitialChapter, storyId, latestSequence, t, updateLiveDraft, setConflictDialog])
+
+  const [localCheckpoint, setLocalCheckpoint] = useState<number | 'failed' | null>(null)
+  const [cloudSaveFailed, setCloudSaveFailed] = useState(false)
+  const [cloudSaving, setCloudSaving] = useState(false)
+  const checkpointLocal = useCallback(() => {
+    try {
+      if (liveDraft.current) localStorage.setItem(storageKey, JSON.stringify(liveDraft.current))
+      else localStorage.removeItem(storageKey)
+      setLocalCheckpoint(liveDraft.current ? draftVersion.current : null)
+    } catch {
+      setLocalCheckpoint('failed')
+    }
+  }, [storageKey])
+
+  const syncCloudDraft = useCallback(async () => {
+    if (cloudSyncInFlight.current) await cloudSyncInFlight.current
+    if (cloudSyncInFlight.current) return cloudSyncInFlight.current
+    const pending = liveDraft.current
+    if (!pending?.localDirty || pending.syncChoiceRequired || pending.cleanupPending ||
+      (!pending.cloudRevision && !pending.content.trim()) || discardingDraft.current || committingDraft.current || pendingConflict.current) return false
+
+    setCloudSaving(true)
+    const upload = saveDraftToCloud(storyId, pending).then(result => {
+      const latest = liveDraft.current
+      if (!latest || latest.id !== pending.id) return false
+      if (result.success) {
+        installDraft(applyCloudSave(latest, pending, result.revision)!)
+        setCloudSaveFailed(false)
+      } else if (result.conflict && result.serverDraft) {
+        const server = result.serverDraft
+        setCloudSaveFailed(false)
+        if (sameDraftContent(latest, server)) {
+          installDraft(applyCloudSave(latest, latest, server.revision)!)
+        } else if (canFastForwardDraft(latest, server)) {
+          installDraft({ ...latest, cloudRevision: server.revision, localDirty: true })
+        } else {
+          setConflictDialog({
+            local: conflictLocalInfo(latest),
+            server,
+            pendingLocal: latest,
+          })
+        }
+      } else if ('missing' in result && result.missing) {
+        installDraft({ ...latest, syncChoiceRequired: true })
+        setNotice(t('cloudDraftMissing'))
+      } else {
+        setCloudSaveFailed(true)
+        return true
+      }
+      return false
+    }).catch(() => {
+      if (liveDraft.current?.id !== pending.id) return false
+      setCloudSaveFailed(true)
+      return true
+    }).finally(() => {
+      cloudSyncInFlight.current = null
+      setCloudSaving(false)
+    })
+    cloudSyncInFlight.current = upload
+    return upload
+  }, [installDraft, storyId, t, setConflictDialog])
+
+  const idleDraft = isGenerating ? null : draft
+  useEffect(() => {
+    if (!draftReady || isGenerating) return
+    const timer = window.setTimeout(checkpointLocal, 200)
+    return () => window.clearTimeout(timer)
+  }, [draftReady, idleDraft, isGenerating, checkpointLocal])
 
   useEffect(() => {
     if (!draftReady) return
-    const checkpoint = () => {
-      try {
-        if (liveDraft.current) localStorage.setItem(storageKey, JSON.stringify(liveDraft.current))
-        else localStorage.removeItem(storageKey)
-      } catch { /* Keep the draft in memory when browser storage is unavailable. */ }
-    }
-    const timer = window.setTimeout(checkpoint, 200)
-    window.addEventListener('pagehide', checkpoint)
+    const checkpointWhenHidden = () => { if (document.hidden) checkpointLocal() }
+    window.addEventListener('pagehide', checkpointLocal)
+    document.addEventListener('visibilitychange', checkpointWhenHidden)
     return () => {
-      window.clearTimeout(timer)
-      window.removeEventListener('pagehide', checkpoint)
+      window.removeEventListener('pagehide', checkpointLocal)
+      document.removeEventListener('visibilitychange', checkpointWhenHidden)
     }
-  }, [storageKey, draftReady, draft])
+  }, [draftReady, checkpointLocal])
 
   useEffect(() => {
-    if (!draftReady || !draft?.localDirty || conflictDialog || isSaving) return
+    if (!draftReady || !idleDraft?.localDirty || conflictDialog || isSaving) return
     let stopped = false
     let timer: ReturnType<typeof setTimeout>
     const sync = async (attempt: number) => {
-      // A previous version may still be uploading when this draft's debounce expires.
-      await cloudSyncInFlight.current
-      const pending = liveDraft.current
-      if (stopped || !pending?.localDirty || pending.syncChoiceRequired || pending.cleanupPending ||
-        discardingDraft.current || committingDraft.current) return
-      const failedNotice = t('autoSaveFailed')
-      const upload = saveDraftToCloud(storyId, pending).then(result => {
-        const latest = liveDraft.current
-        if (!latest || latest.id !== pending.id) return false
-        if (result.success) {
-          installDraft(applyCloudSave(latest, pending, result.revision)!)
-          setNotice(current => current === failedNotice ? '' : current)
-        } else if (result.conflict && result.serverDraft) {
-          const server = result.serverDraft as CloudDraft
-          if (sameDraftContent(latest, server)) {
-            installDraft(applyCloudSave(latest, latest, server.revision)!)
-            setNotice(current => current === failedNotice ? '' : current)
-          } else if (canFastForwardDraft(latest, server)) {
-            installDraft({ ...latest, cloudRevision: server.revision, localDirty: true })
-          } else {
-            setConflictDialog({
-              local: conflictLocalInfo(latest),
-              server,
-              pendingLocal: { ...latest, cloudRevision: server.revision },
-            })
-          }
-        } else if ('missing' in result && result.missing) {
-          installDraft({ ...latest, syncChoiceRequired: true })
-          setNotice(t('cloudDraftMissing'))
-        } else {
-          setNotice(failedNotice)
-          return true
-        }
-        return false
-      }).catch(() => {
-        if (liveDraft.current?.id !== pending.id) return false
-        setNotice(failedNotice)
-        return true
-      }).finally(() => { cloudSyncInFlight.current = null })
-      cloudSyncInFlight.current = upload
-      if (await upload && !stopped && attempt < 3) {
+      if (await syncCloudDraft() && !stopped && attempt < 3) {
         timer = setTimeout(() => void sync(attempt + 1), 2000 * 2 ** (attempt - 1))
       }
     }
     timer = setTimeout(() => void sync(1), 3000)
     return () => { stopped = true; clearTimeout(timer) }
-  }, [draftReady, draft, storyId, conflictDialog, isSaving, installDraft, t])
+  }, [draftReady, idleDraft, conflictDialog, isSaving, syncCloudDraft])
+
+  useEffect(() => {
+    if (!draftReady || !isGenerating) return
+    const localTimer = window.setInterval(checkpointLocal, 1000)
+    const cloudTimer = window.setInterval(() => {
+      if (!cloudSyncInFlight.current) void syncCloudDraft()
+    }, 3000)
+    return () => {
+      window.clearInterval(localTimer)
+      window.clearInterval(cloudTimer)
+    }
+  }, [draftReady, isGenerating, checkpointLocal, syncCloudDraft])
+
+  const wasGenerating = useRef(false)
+  useEffect(() => {
+    const ended = wasGenerating.current && !isGenerating
+    wasGenerating.current = isGenerating
+    if (!ended) return
+    checkpointLocal()
+    void syncCloudDraft()
+  }, [isGenerating, checkpointLocal, syncCloudDraft])
+
+  useEffect(() => {
+    if (!draftReady) return
+    const retry = () => { void syncCloudDraft() }
+    window.addEventListener('online', retry)
+    return () => window.removeEventListener('online', retry)
+  }, [draftReady, syncCloudDraft])
+
+  const draftCheckpointStatus = draft && (
+    <p role="status" data-draft-checkpoint className={`text-xs text-stone-600 dark:text-stone-400 ${editingDraft ? 'not-prose sticky top-2 z-10 rounded-md bg-background px-2 py-1' : ''}`}>
+      {t(localCheckpoint === 'failed' ? 'draftLocalFailed' : localCheckpoint === draftVersion.current
+        ? 'draftLocalSaved' : localCheckpoint !== null ? 'draftLocalCheckpoint' : 'draftLocalPending')}
+      {' · '}
+      {t(conflictDialog || draft.syncChoiceRequired ? 'draftCloudConflict' : !draft.localDirty
+        ? 'draftCloudSaved' : cloudSaveFailed ? 'draftCloudFailed' : cloudSaving
+          ? 'draftCloudSaving' : draft.cloudRevision > 0 ? 'draftCloudCheckpoint'
+            : draft.content.trim() ? 'draftCloudPending' : 'draftCloudWaitingForProse')}
+    </p>
+  )
 
   const memorySequence = memoryUpdate?.sequence
   const memoryStatus = memoryUpdate?.status
@@ -985,7 +1064,7 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
   }, [storyId, t])
 
   const persistDraft = useCallback(async (finished: Draft, skipReview?: boolean, split?: ChapterSplitInput): Promise<boolean> => {
-    if (!finished.content.trim() || committingDraft.current) return false
+    if (!finished.content.trim() || committingDraft.current || pendingConflict.current) return false
     if (finished.content.trim().length > MAX_CHAPTER_LENGTH) {
       setNotice(t('draftOverLengthLimit'))
       return false
@@ -1124,7 +1203,7 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
     setIsSaving(false)
     if (!nextDraft) void fetchSuggestions(saved.id)
     return true
-  }, [installDraft, storyId, storageKey, selectChapter, fetchSuggestions, isPublic, latestSequence, t, updateLiveDraft])
+  }, [installDraft, storyId, storageKey, selectChapter, fetchSuggestions, isPublic, latestSequence, t, updateLiveDraft, setConflictDialog])
 
   const runEvaluation = useCallback(async (text: string, saved?: { id: string; sequence: number }, draftTarget?: Pick<Draft, 'id' | 'sequence' | 'content' | 'prompt' | 'prompt_request_ids' | 'instruction_state'>, signal?: AbortSignal, purpose: EvaluationPurpose = 'critique', publish = true): Promise<EvalResult | null> => {
     const requestId = publish ? ++evaluationRequestId.current : evaluationRequestId.current
@@ -1470,7 +1549,7 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
   }
 
   const handleGenerate = useCallback(async (resume = false, customInstruction?: string, overrideGoal = false) => {
-    if (!generation.canGenerate() || generating.current || refinementController.current || reviewAndSaveInFlight.current || isSaving || saveError || chapterHeadings.length || memoryUpdate?.status === 'pending' || memoryUpdate?.status === 'failed' || (draft && !resume)) return
+    if (!generation.canGenerate() || generating.current || pendingConflict.current || refinementController.current || reviewAndSaveInFlight.current || isSaving || saveError || chapterHeadings.length || memoryUpdate?.status === 'pending' || memoryUpdate?.status === 'failed' || (draft && !resume)) return
     if (resume && draft && draft.content.length >= MAX_CHAPTER_LENGTH) {
       setNotice(t(draft.content.length > MAX_CHAPTER_LENGTH ? 'draftOverLengthLimit' : 'chapterLengthLimit'))
       return
@@ -1591,7 +1670,7 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
   }, [advanced, chapterHeadings, continueThroughEnd, commitDraftPatch, draft, generation, getDraftSource, installDraft, instruction, isSaving, length, memoryUpdate?.status, nextWritingReferences, runEvaluation, saveError, allocatedSequence, storyId, t])
 
   const handleMultiStage = useCallback(async (resume?: Draft, overrideGoal = false) => {
-    if (!generation.canGenerate() || generating.current || reviewAndSaveInFlight.current || isSaving || saveError || chapterHeadings.length) return
+    if (!generation.canGenerate() || generating.current || pendingConflict.current || reviewAndSaveInFlight.current || isSaving || saveError || chapterHeadings.length) return
     const marker = resume && stageProgress(resume.prompt, resume.instruction_state)
     if (resume && !marker) return
     if (allocatedSequence > 0 || (memoryUpdate && memoryUpdate.status !== 'complete')) return
@@ -1815,49 +1894,50 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
       .catch(() => setNotice(t('directoryLoadFailed')))
   }, [segments, fetchSuggestions, fetchingSuggestions, latestSequence, storyId, t])
 
-  // "保留本地" handler: do explicit CAS save using server revision so we overwrite cloud with local
-  const handleKeepLocal = useCallback(async () => {
-    if (!conflictDialog) return
+  const resolutionAttempt = useRef<{ conflict: PendingConflict; draft: Draft; keepLocal: boolean; id: string }>()
+  const handleResolveConflict = useCallback(async (keepLocal: boolean) => {
+    if (!conflictDialog || conflictSaving || generating.current) return
     setConflictSaving(true)
+    setConflictSaveError(false)
+    const latest = liveDraft.current
+    const local = !conflictDialog.restoreFromArchive && latest?.id === conflictDialog.pendingLocal.id
+      ? latest : conflictDialog.pendingLocal
+    const previous = resolutionAttempt.current
+    const operationId = previous?.conflict === conflictDialog && previous.draft === local &&
+      previous.keepLocal === keepLocal ? previous.id : crypto.randomUUID()
+    resolutionAttempt.current = { conflict: conflictDialog, draft: local, keepLocal, id: operationId }
     try {
-      const latest = liveDraft.current
-      const draftToSave = { ...(latest?.id === conflictDialog.pendingLocal.id ? latest : conflictDialog.pendingLocal), cloudRevision: conflictDialog.server.revision }
-      const result = await replaceConflictedDraft(storyId, conflictDialog.server.id, conflictDialog.server.revision, draftToSave)
+      const result = await resolveDraftConflict(storyId, conflictDialog.server.id, conflictDialog.server.revision,
+        operationId, local, keepLocal ? local.cleanupPending ? 'clear' : 'local' : 'cloud')
       if (result.success) {
-        if (draftToSave.cleanupPending) {
-          const removed = await deleteCloudDraft(storyId, draftToSave.id, result.revision)
-          if (!removed) throw new Error('cloud draft changed again')
-          setDraft(null)
-          updateLiveDraft(null)
-          try { localStorage.removeItem(storageKey) } catch { /* Keep saved chapter. */ }
-          setNotice('')
-        } else setDraft(current => ({ ...applyCloudSave(current, draftToSave, result.revision, liveDraft.current)!, syncChoiceRequired: false }))
+        const next = result.draft ? cloudAsDraft(result.draft) : null
+        if (next && (!keepLocal || conflictDialog.restoreFromArchive)) invalidateDraftReview()
+        updateLiveDraft(next)
+        setDraft(next)
+        if (next && (!keepLocal || conflictDialog.restoreFromArchive)) setSelectedId(null)
         setConflictDialog(null)
-      } else if (result.conflict && result.serverDraft) {
-        // CAS failed again — refresh dialog with latest server state
+        resolutionAttempt.current = undefined
+        setCloudSaveFailed(false)
+        setNotice(t('draftConflictArchived'))
+        checkpointLocal()
+      } else if (result.draft) {
         setConflictDialog({
-          local: conflictLocalInfo(draftToSave),
-          server: result.serverDraft as CloudDraft,
-          pendingLocal: { ...draftToSave, cloudRevision: result.serverDraft.revision },
+          local: conflictLocalInfo(local), server: result.draft, pendingLocal: local,
+          restoreFromArchive: conflictDialog.restoreFromArchive,
         })
-      } else if ('missing' in result && result.missing) {
-        installDraft({ ...draftToSave, syncChoiceRequired: true })
+      } else {
+        if (!conflictDialog.restoreFromArchive) installDraft({ ...local, syncChoiceRequired: true })
         setConflictDialog(null)
         setNotice(t('cloudDraftMissing'))
-      } else {
-        // Network/server error — keep local draft, dismiss dialog, show notice
-        installDraft(conflictDialog.pendingLocal)
-        setConflictDialog(null)
-        setNotice(t('autoSaveFailed'))
+        checkpointLocal()
       }
     } catch {
-      installDraft(conflictDialog.pendingLocal)
-      setConflictDialog(null)
-      setNotice(t('autoSaveFailed'))
+      setConflictSaveError(true)
+      checkpointLocal()
     } finally {
       setConflictSaving(false)
     }
-  }, [conflictDialog, installDraft, storyId, storageKey, t, updateLiveDraft])
+  }, [checkpointLocal, conflictDialog, conflictSaving, installDraft, invalidateDraftReview, setConflictDialog, storyId, t, updateLiveDraft])
 
   const resaveCloudDraft = async () => {
     const current = liveDraft.current || draft
@@ -1871,7 +1951,7 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
           try { localStorage.removeItem(storageKey) } catch { /* Keep saved chapter. */ }
         } else {
           setConflictDialog({ local: conflictLocalInfo(current), server: cloud,
-            pendingLocal: { ...current, cloudRevision: cloud.revision } })
+            pendingLocal: current })
         }
         return
       }
@@ -1882,23 +1962,40 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
       }
       const result = await saveDraftToCloud(storyId, { ...current, cloudRevision: 0 })
       if (result.success) {
-        setDraft(previous => previous?.id === current.id ? { ...previous, cloudRevision: result.revision, syncChoiceRequired: false, localDirty: false } : previous)
-        setNotice('')
+        const latest = liveDraft.current
+        if (latest?.id === current.id) {
+          installDraft({ ...applyCloudSave(latest, current, result.revision)!, syncChoiceRequired: false })
+          setCloudSaveFailed(false)
+          setNotice('')
+        }
       } else if (result.conflict && result.serverDraft) {
         setConflictDialog({ local: conflictLocalInfo(current), server: result.serverDraft,
-          pendingLocal: { ...current, cloudRevision: result.serverDraft.revision } })
+          pendingLocal: current })
       } else setNotice(t('autoSaveFailed'))
     } catch { setNotice(t('autoSaveFailed')) }
   }
 
-  // "使用云端" handler: switch draft to cloud version; local draft will be overwritten on next sync
-  const handleUseCloud = useCallback(() => {
-    if (!conflictDialog) return
-    const cloud = conflictDialog.server
-    invalidateDraftReview()
-    installDraft(cloudAsDraft(cloud))
-    setConflictDialog(null)
-  }, [conflictDialog, installDraft, invalidateDraftReview])
+  const restoreConflictVersion = async (version: CloudDraft) => {
+    const current = liveDraft.current
+    if (version.sequence !== allocatedSequence + 1 || current?.localDirty || current?.syncChoiceRequired ||
+      generating.current || committingDraft.current || pendingConflict.current) return false
+    const baseVersion = draftVersion.current
+    const cloud = await getCloudDraft(storyId)
+    if (draftVersion.current !== baseVersion || generating.current || committingDraft.current || pendingConflict.current) return false
+    const candidate = { ...cloudAsDraft(version), localDirty: true, deviceId: deviceId.current, cloudRevision: 0 }
+    if (cloud) {
+      if (cloud.sequence !== version.sequence) return false
+      setConflictDialog({ local: conflictLocalInfo(candidate), server: cloud, pendingLocal: candidate, restoreFromArchive: true })
+    } else {
+      if (current) return false
+      invalidateDraftReview()
+      installDraft(candidate)
+      checkpointLocal()
+      setSelectedId(null)
+    }
+    setConflictHistoryOpen(false)
+    return true
+  }
 
   const handleGachaMode = useCallback(async () => {
     if (!generation.canGenerate() || gachaStartInFlight.current || gachaMode || generating.current || isSaving || saveError || draft || memoryUpdate?.status === 'pending' || memoryUpdate?.status === 'failed') return
@@ -2933,6 +3030,7 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
       return
     }
     autoStarted.current = true
+    setConflictDialog(null)
     setContinueThroughEnd(null)
     setDraft(null); setNotice(''); setSaveError('')
     updateLiveDraft(null)
@@ -3434,7 +3532,7 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
                 <span>{t('chapterLoadFailed')}</span>
                 <Button type="button" size="sm" variant="outline" onClick={() => setChapterRetryNonce(n => n + 1)}>{t('retryLoadChapter')}</Button>
               </div>
-            ) : <p role="status">…</p>) : !selectedChapter && draft && editingDraft ? <Textarea
+            ) : <p role="status">…</p>) : !selectedChapter && draft && editingDraft ? <>{draftCheckpointStatus}<Textarea
               id="draft-editor"
               aria-label={t('editDraftAria')}
               value={draftText}
@@ -3452,7 +3550,7 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
                 setNotice(t('draftEdited'))
               }}
               rows={18} maxLength={MAX_CHAPTER_LENGTH} className="min-h-96 w-full bg-white text-base leading-relaxed text-stone-900"
-            /> : proseParagraphs.length === 0 ? (
+            /></> : proseParagraphs.length === 0 ? (
               <ReactMarkdown>{visibleText}</ReactMarkdown>
             ) : (
               proseParagraphs.map((paragraph, index) => {
@@ -3721,7 +3819,7 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
               reviewComplete: currentEvalResult?.reviewStatus === 'complete',
               saveReviewReady: Boolean(currentEvalResult?.saveReviewReady),
             })
-            const primaryDisabled = busy || !draftReady || !!chapterHeadings.length || (!saveError && (generationBlocked || !memoryReady))
+            const primaryDisabled = busy || Boolean(conflictDialog) || !draftReady || !!chapterHeadings.length || (!saveError && (generationBlocked || !memoryReady))
             const runWritingAction = () => draft ? (saveError ? void retryDraftSave() : hasStagedProgress ? void handleMultiStage(draft) : void handleGenerate(true)) : !allocatedSequence && !advanced ? void handleMultiStage() : void handleGenerate()
             return (
           <div className="space-y-3">
@@ -3896,6 +3994,19 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
                   {t('continuationThroughEnd')}
                 </label>
               )}
+              {!editingDraft && draftCheckpointStatus}
+              {conflictDialog && conflictDismissed && !isGenerating && (
+                <Button type="button" variant="outline" size="sm" onClick={() => setConflictDismissed(false)}>
+                  {t('draftResolveConflict')}
+                </Button>
+              )}
+              <Button type="button" variant="ghost" size="sm" disabled={busy || Boolean(conflictDialog)}
+                onClick={() => setConflictHistoryOpen(true)}>{t('draftConflictHistory')}</Button>
+              {draft?.localDirty && cloudSaveFailed && !draft.syncChoiceRequired && !conflictDialog && !isGenerating && (
+                <Button type="button" variant="outline" size="sm" disabled={cloudSaving || busy} onClick={() => void syncCloudDraft()}>
+                  {t('draftRetryCloud')}
+                </Button>
+              )}
               {isGenerating ? (
                 <div id="writing-actions" data-studio-primary-action="stop">
                   <Button variant="outline" onClick={cancelGeneration} disabled={cancellingGeneration} className="h-10 w-full sm:w-auto">
@@ -3910,7 +4021,7 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
                       <Button
                         title={t('criticSave')}
                         onClick={() => void handleAcceptAndSave()}
-                        disabled={isEvaluating || isRefining || busy || !memoryReady || !!chapterHeadings.length}
+                        disabled={isEvaluating || isRefining || busy || Boolean(conflictDialog) || !memoryReady || !!chapterHeadings.length}
                         className="h-10 w-full bg-emerald-700 text-white shadow-xs hover:bg-emerald-800 sm:w-auto"
                       >
                         {isEvaluating || isSaving ? (
@@ -3975,7 +4086,7 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
                               size="sm"
                               title={t('criticSave')}
                               onClick={() => void handleAcceptAndSave()}
-                              disabled={isEvaluating || isRefining || busy || !memoryReady || !!chapterHeadings.length}
+                              disabled={isEvaluating || isRefining || busy || Boolean(conflictDialog) || !memoryReady || !!chapterHeadings.length}
                               className="h-8 border-emerald-300 text-xs text-emerald-800 hover:bg-emerald-50"
                             >
                               {isEvaluating || isSaving ? (
@@ -4308,12 +4419,22 @@ ${quote}` : quote
       )}
 
     {/* Draft version conflict dialog — shown instead of window.confirm */}
-    {conflictDialog && !isGenerating && (
+    {conflictHistoryOpen && <DraftConflictHistory storyId={storyId}
+      canRestore={sequence => sequence === allocatedSequence + 1 && !draft?.localDirty && !draft?.syncChoiceRequired && !busy}
+      onRestore={restoreConflictVersion} onClose={() => setConflictHistoryOpen(false)} />}
+    {conflictDialog && !conflictDismissed && !isGenerating && (
       <DraftConflictDialog
-        local={conflictDialog.local}
+        local={!conflictDialog.restoreFromArchive && draft?.id === conflictDialog.pendingLocal.id
+          ? conflictLocalInfo(draft) : conflictDialog.local}
         server={conflictDialog.server}
-        onKeepLocal={() => void handleKeepLocal()}
-        onUseCloud={handleUseCloud}
+        onKeepLocal={() => void handleResolveConflict(true)}
+        onUseCloud={() => void handleResolveConflict(false)}
+        onLater={() => {
+          if (conflictDialog.restoreFromArchive) setConflictDialog(null)
+          else setConflictDismissed(true)
+        }}
+        saveError={conflictSaveError}
+        fromArchive={conflictDialog.restoreFromArchive}
         isSaving={conflictSaving}
       />
     )}

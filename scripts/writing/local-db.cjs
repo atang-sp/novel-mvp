@@ -54,6 +54,7 @@ function clientFor(db, role) {
       let selected = false
       let countOnly = false
       let limit = ''
+      let offset = ''
       let write
       const param = (value, key) => '$' + values.push(json(key, value))
       const query = {
@@ -61,7 +62,7 @@ function clientFor(db, role) {
           const response = await execute(
           (write ? write : `select ${countOnly ? 'count(*)::integer as count' : columns} from ${table}`) +
           (filters.length ? ' where ' + filters.join(' and ') : '') +
-          (ordering.length ? ' order by ' + ordering.join(', ') : '') + limit +
+          (ordering.length ? ' order by ' + ordering.join(', ') : '') + limit + offset +
           (write && selected ? ' returning ' + columns : ''), values, countOnly ? readOne : format)
           return countOnly ? { ...response, data: null, count: response.data?.count ?? null } : response
         }),
@@ -89,6 +90,11 @@ function clientFor(db, role) {
           return this
         },
         limit(count) { assert(Number.isSafeInteger(count) && count >= 0); limit = ` limit ${count}`; return this },
+        range(from, to) {
+          assert(Number.isSafeInteger(from) && from >= 0)
+          offset = ` offset ${from}`
+          return this.limit(to - from + 1)
+        },
         update(fields) {
           write = `update ${table} set ` + Object.entries(fields).map(([key, value]) => `${safeIdent(key)} = ${param(value, key)}`).join(', ')
           return this
