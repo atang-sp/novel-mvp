@@ -96,6 +96,30 @@ export default function CriticPanel({
   const [issueDetailsExpanded, setIssueDetailsExpanded] = useState<Set<string>>(new Set())
   const isNight = theme === 'night'
   
+  const finalScore = evalReport?.final_score ?? 0
+  const literaryScores = evalReport?.literaryScores
+  const isIncomplete = evalReport?.reviewStatus !== 'complete'
+  const rubricIncomplete = evalReport?.rubricIncomplete === true
+  const scorePending = evalReport?.scorePending === true || rubricIncomplete
+  const isLegacy = !!evalReport && evalReport.rubricVersion !== CRITIC_RUBRIC_VERSION
+  const isPassing = evalReport?.reviewStatus === 'complete' &&
+    !(evalReport.needsRevision ?? checkNeedsRevision(evalReport))
+  const violations = (evalReport?.evaluations || []).filter(e => e.violated)
+  const passings = (evalReport?.evaluations || []).filter(e => !e.violated)
+
+  const issueCount = useMemo(() => {
+    if (!evalReport) return { blocking: 0, major: 0, minor: 0, total: 0 }
+    const comments = evalReport.paragraphComments ?? []
+    const blocking = comments.filter(c => c.severity === 'blocking').length +
+      (evalReport.continuityIssues?.filter(i => i.blocking)?.length ?? 0) +
+      (evalReport.requirementFindings?.filter(f => f.status === 'unmet')?.length ?? 0) +
+      (evalReport.requestAdherence?.followed === false ? 1 : 0)
+    const major = comments.filter(c => c.severity === 'major').length +
+      violations.length
+    const minor = comments.filter(c => c.severity === 'minor').length
+    return { blocking, major, minor, total: blocking + major + minor }
+  }, [evalReport, violations])
+
   React.useEffect(() => {
     if (isOpen) setIsMinimized(false)
   }, [isOpen])
@@ -115,31 +139,6 @@ export default function CriticPanel({
       </button>
     )
   }
-
-  const finalScore = evalReport?.final_score ?? 0
-  const literaryScores = evalReport?.literaryScores
-  const isIncomplete = evalReport?.reviewStatus !== 'complete'
-  const rubricIncomplete = evalReport?.rubricIncomplete === true
-  const scorePending = evalReport?.scorePending === true || rubricIncomplete
-  const isLegacy = !!evalReport && evalReport.rubricVersion !== CRITIC_RUBRIC_VERSION
-  const paragraphScores = new Map(evalReport?.paragraphScores?.map(row => [row.paragraph, row.score]))
-  const isPassing = evalReport?.reviewStatus === 'complete' &&
-    !(evalReport.needsRevision ?? checkNeedsRevision(evalReport))
-  const violations = (evalReport?.evaluations || []).filter(e => e.violated)
-  const passings = (evalReport?.evaluations || []).filter(e => !e.violated)
-
-  const issueCount = useMemo(() => {
-    if (!evalReport) return { blocking: 0, major: 0, minor: 0, total: 0 }
-    const comments = evalReport.paragraphComments ?? []
-    const blocking = comments.filter(c => c.severity === 'blocking').length +
-      (evalReport.continuityIssues?.filter(i => i.blocking)?.length ?? 0) +
-      (evalReport.requirementFindings?.filter(f => f.status === 'unmet')?.length ?? 0) +
-      (evalReport.requestAdherence?.followed === false ? 1 : 0)
-    const major = comments.filter(c => c.severity === 'major').length +
-      violations.length
-    const minor = comments.filter(c => c.severity === 'minor').length
-    return { blocking, major, minor, total: blocking + major + minor }
-  }, [evalReport, violations])
 
   const toggleIssueDetail = (key: string) => {
     setIssueDetailsExpanded(prev => {
@@ -373,7 +372,7 @@ export default function CriticPanel({
             <section aria-label={t('requirementConflict')} className="space-y-2 rounded-lg border border-amber-400 p-3 text-xs">
               <strong>{t('requirementConflict')}</strong>
               <p>{evalReport.requirementConflict.question}</p>
-              {evalReport.requirementConflict.quotes.map(quote => <blockquote key={quote} className="border-l-2 pl-2">"{quote}"</blockquote>)}
+              {evalReport.requirementConflict.quotes.map(quote => <blockquote key={quote} className="border-l-2 pl-2">&quot;{quote}&quot;</blockquote>)}
               {onOpenRevision && <Button type="button" size="sm" variant="outline" disabled={actionsDisabled}
                 onClick={() => onOpenRevision()}>{t('resolveRequirementConflict')}</Button>}
             </section>
@@ -402,7 +401,7 @@ export default function CriticPanel({
             <div className={`rounded-lg border p-3 text-xs ${evalReport.requestAdherence.followed ? 'border-emerald-300 bg-emerald-50 text-emerald-950 dark:bg-emerald-950/30 dark:text-emerald-100' : 'border-rose-300 bg-rose-50 text-rose-950 dark:bg-rose-950/30 dark:text-rose-100'}`}>
               <strong>{t('requestAdherence')}: {evalReport.requestAdherence.followed ? t('requestFollowed') : t('requestMissed')}</strong>
               <p className="mt-1 leading-relaxed">{evalReport.requestAdherence.detail}</p>
-              {evalReport.requestAdherence.basis && <blockquote className="mt-2 border-l-2 border-current pl-2">"{evalReport.requestAdherence.basis.quote}"</blockquote>}
+              {evalReport.requestAdherence.basis && <blockquote className="mt-2 border-l-2 border-current pl-2">&quot;{evalReport.requestAdherence.basis.quote}&quot;</blockquote>}
               {!evalReport.requestAdherence.followed && repairButton({
                 feedback: [evalReport.requestAdherence.detail, evalReport.requestAdherence.basis?.quote].filter(Boolean).join('\n'),
               })}
@@ -422,11 +421,11 @@ export default function CriticPanel({
                     <button type="button" className="w-full text-left flex items-center gap-2" onClick={() => toggleIssueDetail(key)}>
                       {expanded ? <ChevronDown className="w-3 h-3 shrink-0" /> : <ChevronRight className="w-3 h-3 shrink-0" />}
                       <strong>{t(`requirement.${finding.status}`)}</strong>
-                      <span className="truncate text-stone-600 dark:text-stone-400">"{finding.quote}"</span>
+                      <span className="truncate text-stone-600 dark:text-stone-400">&quot;{finding.quote}&quot;</span>
                     </button>
                     {expanded && <div className="mt-2 space-y-1 pl-5">
                       {finding.range && finding.range !== 'chapter' && <span className="text-stone-500">{t('scopeOffsets', finding.range)}</span>}
-                      <blockquote className="border-l-2 pl-2">"{finding.quote}"</blockquote>
+                      <blockquote className="border-l-2 pl-2">&quot;{finding.quote}&quot;</blockquote>
                       {onLocateRequirement && finding.sourceKey && finding.range === null &&
                         <Button type="button" variant="outline" size="sm" disabled={isSaving || isRefining}
                           onClick={() => onLocateRequirement(finding)}>{tChecklist('locateScope')}</Button>}
@@ -434,8 +433,8 @@ export default function CriticPanel({
                       {finding.status === 'unmet' && onOpenRevision && <Button type="button" variant="outline" size="sm"
                         className="mt-2" disabled={actionsDisabled} onClick={() => onOpenRevision(finding.quote)}>{t('reviseForRequirement')}</Button>}
                       {finding.status === 'unmet' && repairButton({ feedback: requirementRepairFeedback(finding), evidence: finding.evidence })}
-                      {finding.evidence && <blockquote className="mt-1 border-l-2 pl-2">"{finding.evidence}"</blockquote>}
-                      {finding.override && <p className="mt-1">{t('overriddenBy')} "{finding.override.quote}"</p>}
+                      {finding.evidence && <blockquote className="mt-1 border-l-2 pl-2">&quot;{finding.evidence}&quot;</blockquote>}
+                      {finding.override && <p className="mt-1">{t('overriddenBy')} &quot;{finding.override.quote}&quot;</p>}
                     </div>}
                   </div>
                 )
@@ -445,9 +444,9 @@ export default function CriticPanel({
 
           {evalReport.planOverrides?.map(item => (
             <div key={item.item} className="rounded-lg border p-2 text-xs">
-              <p>{item.item} · {t('overriddenBy')} "{item.quote}"</p>
+              <p>{item.item} · {t('overriddenBy')} &quot;{item.quote}&quot;</p>
               <p>{item.detail}</p>
-              <blockquote className="mt-1 border-l-2 pl-2">"{item.replacementQuote}"</blockquote>
+              <blockquote className="mt-1 border-l-2 pl-2">&quot;{item.replacementQuote}&quot;</blockquote>
             </div>
           ))}
 
@@ -515,8 +514,8 @@ export default function CriticPanel({
                       </button>
                       <p className="mt-1 text-stone-800 dark:text-stone-100">{comment.issue}</p>
                       {expanded && <div className="mt-2 space-y-2">
-                        <blockquote className="border-l-2 border-stone-400 pl-2 text-stone-600 dark:text-stone-300">"{comment.quote}"</blockquote>
-                        {comment.basis && <blockquote className="border-l-2 border-stone-400 pl-2 text-stone-600 dark:text-stone-300">"{comment.basis.quote}"</blockquote>}
+                        <blockquote className="border-l-2 border-stone-400 pl-2 text-stone-600 dark:text-stone-300">&quot;{comment.quote}&quot;</blockquote>
+                        {comment.basis && <blockquote className="border-l-2 border-stone-400 pl-2 text-stone-600 dark:text-stone-300">&quot;{comment.basis.quote}&quot;</blockquote>}
                         <p className="text-stone-600 dark:text-stone-300"><span className="font-semibold">{t('suggestion')} </span>{comment.suggestion}</p>
                         <div className="flex flex-wrap gap-2">
                           {onEditParagraph && <button type="button" disabled={isEvaluating || isRefining || isSaving} onClick={() => onEditParagraph(comment.paragraph, comment)} className="underline underline-offset-2 disabled:opacity-50">{t('paragraphEdit')}</button>}
@@ -575,7 +574,7 @@ export default function CriticPanel({
                             <dt className="font-medium">{label} {evalReport.pendingLiteraryDimensions?.includes(dimension) ? t('scorePending') : `${literaryScores[dimension]}/100`}</dt>
                             <dd className="mt-1 space-y-1">
                               {evidence && <>
-                                <blockquote className="border-l-2 border-stone-300 pl-2 dark:border-stone-600">"{evidence.quote}"</blockquote>
+                                <blockquote className="border-l-2 border-stone-300 pl-2 dark:border-stone-600">&quot;{evidence.quote}&quot;</blockquote>
                                 <p>{evidence.detail}</p>
                               </>}
                               {evalReport.unverifiedHighScores?.includes(dimension) && <p className="text-stone-600 dark:text-stone-400">{t('highScoreWithoutEvidence')}</p>}
@@ -588,12 +587,12 @@ export default function CriticPanel({
                   {evalReport.planEvidence && (
                     <div className="rounded-lg border border-emerald-300 bg-emerald-50 p-3 text-xs text-emerald-950 dark:border-emerald-900 dark:bg-emerald-950/30 dark:text-emerald-100">
                       <strong>{t('planEvidence')}</strong>
-                      <p className="mt-2"><span className="font-semibold">{t('planObjective')}:</span> "{evalReport.planEvidence.objectiveQuote}"</p>
+                      <p className="mt-2"><span className="font-semibold">{t('planObjective')}:</span> &quot;{evalReport.planEvidence.objectiveQuote}&quot;</p>
                       {!!evalReport.planEvidence.beats.length && (
-                        <ul className="mt-2 space-y-1 list-disc pl-4">{evalReport.planEvidence.beats.map((item, index) => <li key={`beat-${index}`}><span className="font-semibold">{item.beat}</span>: "{item.quote}"</li>)}</ul>
+                        <ul className="mt-2 space-y-1 list-disc pl-4">{evalReport.planEvidence.beats.map((item, index) => <li key={`beat-${index}`}><span className="font-semibold">{item.beat}</span>: &quot;{item.quote}&quot;</li>)}</ul>
                       )}
                       {!!evalReport.planEvidence.requiredPayoffs.length && (
-                        <ul className="mt-2 space-y-1 list-disc pl-4">{evalReport.planEvidence.requiredPayoffs.map((item, index) => <li key={`payoff-${index}`}><span className="font-semibold">{item.payoff}</span>: "{item.quote}"</li>)}</ul>
+                        <ul className="mt-2 space-y-1 list-disc pl-4">{evalReport.planEvidence.requiredPayoffs.map((item, index) => <li key={`payoff-${index}`}><span className="font-semibold">{item.payoff}</span>: &quot;{item.quote}&quot;</li>)}</ul>
                       )}
                     </div>
                   )}
