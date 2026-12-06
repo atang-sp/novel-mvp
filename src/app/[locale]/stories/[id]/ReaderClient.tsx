@@ -1862,7 +1862,8 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
         let stageOutput = ''
         const consumeLine = (line: string) => {
           if (!line.trim()) return
-          const event = JSON.parse(line) as { type: 'delta' | 'finish' | 'error'; text?: string; code?: string; message?: string }
+          const event = JSON.parse(line) as { type: 'delta' | 'finish' | 'error' | 'ping'; text?: string; code?: string; message?: string }
+          if (event.type === 'ping') return
           if (event.type === 'delta' && event.text) {
             let requests = workingDraft.prompt_request_ids
             stageOutput += event.text
@@ -2267,6 +2268,7 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
       case 'RATE_LIMITED': case 'AI_CONCURRENCY_LIMITED': return t('refineRateLimited')
       case 'SERVER_BUSY': case 'RATE_LIMIT_UNAVAILABLE': return t('refineServerBusy')
       case 'NO_CHANGE': return t('refineNoChange')
+      case 'REVIEW_TIMEOUT': return t('evaluateTimeout')
       case 'REVIEW_INCOMPLETE': return t('suggestionReviewIncomplete')
       case 'REVIEW_REQUIRED': return t('reviewRequired')
       case 'CONTINUITY_CONTEXT_PENDING': return t('contextPending')
@@ -2317,7 +2319,7 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
   const requestParagraphReview = async (target: ParagraphTarget, signal: AbortSignal, replacement?: string, prompt?: string) => {
     const response = await fetch('/api/evaluate', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      signal: AbortSignal.any([signal, AbortSignal.timeout(80000)]),
+      signal: AbortSignal.any([signal, AbortSignal.timeout(140000)]),
       body: JSON.stringify({ purpose: 'paragraph', text: target.content, storyId, sequence: target.sequence, locale,
         ...(target.draft ? { ...target.draftContext, refill } : { replacementSegmentId: target.id }),
         paragraph: { number: target.number, replacement, revisionInstruction: prompt || undefined },

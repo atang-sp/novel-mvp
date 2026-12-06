@@ -31,7 +31,7 @@ import { generationDiagnostics, reservationRejection, unassociatedGenerationReje
 
 const requestIdentity = z.object({ requestId: z.string().uuid(), storyId: z.string().uuid() })
 
-export const maxDuration = 120
+export const maxDuration = 240
 export const runtime = 'nodejs'
 
 const schema = z.object({
@@ -69,7 +69,7 @@ function localizedStageContinuationPriorityNote(locale: string): string {
 
 export async function POST(request: Request) {
   const startedAt = Date.now()
-  const deadline = AbortSignal.timeout((maxDuration - 10) * 1000)
+  const deadline = AbortSignal.timeout((maxDuration - 15) * 1000)
   const baseSignal = AbortSignal.any([deadline, request.signal])
   const supabase = await createClient()
   const { data: { user }, error: authError } = await supabase.auth.getUser()
@@ -427,10 +427,15 @@ export async function POST(request: Request) {
 
     return new Response(new ReadableStream({
       async start(controller) {
-        const write = (event: { type: 'delta'; text: string } | { type: 'finish' } | { type: 'error'; code: string; message: string }) => {
+        let streamOpen = true
+        const write = (event: { type: 'delta'; text: string } | { type: 'finish' } | { type: 'ping' } | { type: 'error'; code: string; message: string }) => {
+          if (!streamOpen) return
           try { controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`)) }
-          catch { /* The reader disconnected; settlement still runs below. */ }
+          catch { streamOpen = false /* The reader disconnected; settlement still runs below. */ }
         }
+        const keepaliveMs = Number(process.env.STAGE_STREAM_KEEPALIVE_MS) || 15_000
+        const keepalive = keepaliveMs > 0 ? setInterval(() => write({ type: 'ping' }), keepaliveMs) : undefined
+        if (keepalive && typeof keepalive === 'object' && 'unref' in keepalive) keepalive.unref()
         try {
           const modelAbort = new AbortController()
           const result = streamText({
@@ -489,16 +494,20 @@ export async function POST(request: Request) {
             diagnostics.streamFailure(failure.code, provider.provider, failure.status, run.characters, error, failure.upstreamStatus, failureDetails())
             throw new GenerationMessage(failure.code)
           } finally {
+            clearInterval(keepalive)
             diagnostics.modelEnd(outcome)
             if (await run.settle(outcome)) throw new GenerationMessage(generationCancelled)
           }
           write({ type: 'finish' })
         } catch (error) {
+          clearInterval(keepalive)
           await run.settle('stage_stream_error')
           const code = run.cancelled ? generationCancelled : generationInterruption(error, request, deadline)[0]
           console.info('[ai.stage.end]', { requestId: input.requestId, code })
           write({ type: 'error', code, message: code })
         } finally {
+          clearInterval(keepalive)
+          streamOpen = false
           try { controller.close() } catch { /* The reader disconnected. */ }
         }
       },

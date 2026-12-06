@@ -17,7 +17,28 @@ export const maxDuration = 120
 const EXTRACTION_DEADLINE_MS = 105_000
 const MIN_NEXT_JOB_MS = 75_000
 const MIN_REPAIR_MS = 25_000
-const WORKER_RPC_TIMEOUT_MS = 3000
+const WORKER_RPC_TIMEOUT_MS = 8000
+
+function isTransientClaimTimeout(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false
+  const record = error as { name?: unknown; message?: unknown }
+  if (record.name === 'TimeoutError') return true
+  return typeof record.message === 'string' && /timed out|timeout|aborted due to timeout/i.test(record.message)
+}
+
+async function claimNextMemoryJob(admin: ReturnType<typeof getSupabaseAdmin>) {
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      const result = await admin.rpc('claim_memory_job').abortSignal(AbortSignal.timeout(WORKER_RPC_TIMEOUT_MS))
+      if (!result.error || !isTransientClaimTimeout(result.error) || attempt === 2) return result
+    } catch (error) {
+      if (!isTransientClaimTimeout(error) || attempt === 2) {
+        return { data: null, error: error instanceof Error ? error : new Error(String(error)) }
+      }
+    }
+  }
+  return { data: null, error: null }
+}
 
 async function wakeWorkerForNextJob(admin: ReturnType<typeof getSupabaseAdmin>) {
   try {
@@ -243,7 +264,7 @@ export async function POST(request: Request) {
 
   // Run credit reconciliation in parallel with the first job claim
   const reconcilePromise = reconcileCredits(admin)
-  const { data: firstJobs, error: claimError } = await admin.rpc('claim_memory_job').abortSignal(AbortSignal.timeout(WORKER_RPC_TIMEOUT_MS))
+  const { data: firstJobs, error: claimError } = await claimNextMemoryJob(admin)
   if (claimError) {
     await logAppError({
       source: 'memory_worker_claim',
@@ -267,7 +288,7 @@ export async function POST(request: Request) {
     if (!ok) failed++
 
     if (startedAt + EXTRACTION_DEADLINE_MS - Date.now() < MIN_NEXT_JOB_MS + WORKER_RPC_TIMEOUT_MS) break
-    const { data: nextJobs, error: nextError } = await admin.rpc('claim_memory_job').abortSignal(AbortSignal.timeout(WORKER_RPC_TIMEOUT_MS))
+    const { data: nextJobs, error: nextError } = await claimNextMemoryJob(admin)
     if (nextError) console.error('[memory.claim.failed]', nextError.message)
     job = nextJobs?.[0]
   }

@@ -21,7 +21,7 @@ export default function RevisionImpact({ storyId, segmentId, expectedContent, te
 
   useEffect(() => {
     const controller = new AbortController()
-    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(60_000)])
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(110_000)])
     setState({ status: 'pending' })
     async function check() {
       try {

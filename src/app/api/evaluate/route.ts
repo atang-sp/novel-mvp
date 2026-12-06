@@ -40,6 +40,7 @@ export const runtime = 'nodejs'
 // full review, so it fails fast with REVIEW_TIMEOUT instead of truncating.
 // Timings are env-overridable so tests can shrink the clock.
 const REVIEW_BUDGET_MS = Number(process.env.REVIEW_BUDGET_MS) || 220_000
+const PARAGRAPH_REVIEW_BUDGET_MS = Number(process.env.PARAGRAPH_REVIEW_BUDGET_MS) || 120_000
 const MIN_GENERATION_MS = Number(process.env.MIN_GENERATION_MS) || 45_000
 const STREAM_IDLE_MS = Number(process.env.REVIEW_STREAM_IDLE_MS) || 45_000
 const MAX_QUEUE_WAIT_MS = 15_000
@@ -598,7 +599,7 @@ export async function POST(request: Request) {
       return factCount ? { factCount, referenceIds: referenceTargetsForRequirement(item).map(target => target.id) } : {}
     }
     const supplementFactEvidence = async (prompt: string) => {
-      const deadline = paragraph ? Math.min(reviewDeadline, routeStartedAt + 76_000) : reviewDeadline
+      const deadline = paragraph ? Math.min(reviewDeadline, routeStartedAt + PARAGRAPH_REVIEW_BUDGET_MS + 15_000) : reviewDeadline
       const remaining = Math.min(20_000, deadline - Date.now() - 2000)
       if (request.signal.aborted || remaining < 1000) return null
       const signal = AbortSignal.any([request.signal, AbortSignal.timeout(remaining)])
@@ -621,6 +622,101 @@ export async function POST(request: Request) {
         release?.()
       }
     }
+    async function runStreamWithRetry<T>(
+      budgetDeadline: number,
+      runAttempt: (ctx: {
+        attempt: number
+        abortSignal: AbortSignal
+        attemptStartedAt: number
+        getFirstTextMs: () => number | undefined
+        markRetryable: (retryable: boolean) => void
+        setCode: (code: string) => void
+        onChunk: NonNullable<Parameters<typeof streamText>[0]['onChunk']>
+        onError: NonNullable<Parameters<typeof streamText>[0]['onError']>
+        throwIfAborted: () => void
+      }) => Promise<T>,
+      onRetry?: (failedCode: string) => void,
+    ): Promise<T> {
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        const queueBudget = budgetDeadline - Date.now() - MIN_GENERATION_MS
+        if (queueBudget <= 0) {
+          failureCode = 'REVIEW_TIMEOUT'
+          throw new Error('Review budget exhausted before generation')
+        }
+        const releaseSlot = await acquireAiSlot(queueBudget, request.signal)
+        const remaining = budgetDeadline - Date.now()
+        if (remaining < MIN_GENERATION_MS) {
+          releaseSlot()
+          failureCode = 'REVIEW_TIMEOUT'
+          throw new Error('Review budget exhausted before generation')
+        }
+        const attemptAbort = new AbortController()
+        const idleTimeout = new DOMException('Review stream stopped making progress', 'TimeoutError')
+        const totalTimeout = new DOMException('Review deadline exceeded', 'TimeoutError')
+        const attemptStartedAt = Date.now()
+        let firstTextMs: number | undefined
+        let streamError: unknown
+        let retryable = false
+        let idleTimer: ReturnType<typeof setTimeout> | undefined
+        const startIdleTimer = () => {
+          clearTimeout(idleTimer)
+          idleTimer = setTimeout(() => attemptAbort.abort(idleTimeout), STREAM_IDLE_MS)
+        }
+        startIdleTimer()
+        const deadlineTimer = setTimeout(() => attemptAbort.abort(totalTimeout), remaining)
+        failureCode = 'REVIEW_PROVIDER_ERROR'
+
+        try {
+          request.signal.throwIfAborted()
+          return await runAttempt({
+            attempt,
+            abortSignal: AbortSignal.any([request.signal, attemptAbort.signal]),
+            attemptStartedAt,
+            getFirstTextMs: () => firstTextMs,
+            markRetryable: value => { retryable = value },
+            setCode: code => { failureCode = code },
+            onChunk: ({ chunk }) => {
+              if ((chunk.type === 'text-delta' || chunk.type === 'reasoning-delta') && chunk.text.trim()) {
+                if (chunk.type === 'text-delta') firstTextMs ??= Date.now() - attemptStartedAt
+                startIdleTimer()
+              }
+            },
+            onError: ({ error }) => { streamError = error },
+            throwIfAborted: () => {
+              request.signal.throwIfAborted()
+              attemptAbort.signal.throwIfAborted()
+              if (streamError) {
+                retryable = false
+                throw streamError
+              }
+            },
+          })
+        } catch (error) {
+          const cause = streamError ?? error
+          const providerError = APICallError.isInstance(cause) ? cause : undefined
+          const abortReason = attemptAbort.signal.reason
+          if (abortReason === idleTimeout || abortReason === totalTimeout) {
+            failureCode = 'REVIEW_TIMEOUT'
+            retryable = abortReason === idleTimeout
+          } else if (providerError) {
+            failureCode = 'REVIEW_PROVIDER_ERROR'
+            retryable = providerError.isRetryable && providerError.statusCode !== 429
+          }
+          console.warn('[ai.evaluate.attempt_failed]', {
+            attempt, code: failureCode, providerStatus: providerError?.statusCode, firstTextMs,
+            elapsedMs: Date.now() - attemptStartedAt, budgetLeftMs: budgetDeadline - Date.now(),
+          })
+          if (!retryable || attempt === 2 || request.signal.aborted || budgetDeadline - Date.now() <= MIN_GENERATION_MS) throw error
+          onRetry?.(failureCode)
+        } finally {
+          clearTimeout(idleTimer)
+          clearTimeout(deadlineTimer)
+          releaseSlot()
+        }
+      }
+      throw new Error('Review failed after retry')
+    }
+
     if (paragraph && targetSpan) {
       // Later scoped requirements may cite the paragraph being rewritten as their historical evidence.
       const applicable = requirements.filter(item => intersectsReviewedParagraph(item.source.range) ||
@@ -640,14 +736,12 @@ export async function POST(request: Request) {
         id: item.id, quote: item.quote, range: item.source.range, ...factChecklistFields(item),
       }))
       phase = 'paragraph'
-      const releaseSlot = await acquireAiSlot(MAX_QUEUE_WAIT_MS, request.signal)
-      let result: ReturnType<typeof validateParagraphReview>
-      let reported: { beforeRequirementFindings?: unknown; afterRequirementFindings?: unknown }
       const before = rawText.slice(targetSpan.start, targetSpan.end)
       const precedingText = rawText.slice(Math.max(0, targetSpan.start - 2500), targetSpan.start)
       const followingText = rawText.slice(targetSpan.end, targetSpan.end + 2500)
       const chapterInstruction = savedChapterInstruction || reviewInstruction
-      try {
+      const paragraphDeadline = Math.min(reviewDeadline, routeStartedAt + PARAGRAPH_REVIEW_BUDGET_MS)
+      const { result, reported } = await runStreamWithRetry(paragraphDeadline, async ({ abortSignal, markRetryable, setCode, onChunk, onError, throwIfAborted }) => {
         modelCalls++
         const response = streamText({
           model: ai.model,
@@ -670,15 +764,32 @@ Return beforeRequirementFindings and afterRequirementFindings (when a replacemen
             } : {}),
           }),
           temperature: 0.1, maxOutputTokens: 6000, maxRetries: 0,
-          abortSignal: AbortSignal.any([request.signal, AbortSignal.timeout(55000)]),
+          abortSignal,
+          onChunk,
+          onError,
         })
         const responseText = await response.text
-        if (await response.finishReason !== 'stop') throw new Error('Paragraph review incomplete')
-        reported = parseJsonObject(responseText) as typeof reported
-        result = validateParagraphReview(reported, before, paragraph.replacement, {
+        const finishReason = await response.finishReason
+        throwIfAborted()
+        if (finishReason === 'length') {
+          setCode('REVIEW_OUTPUT_TRUNCATED')
+          markRetryable(true)
+          throw new Error('Paragraph review output token limit reached')
+        }
+        if (finishReason !== 'stop' || !responseText.trim()) {
+          setCode(finishReason === 'content-filter' || !responseText.trim() ? 'REVIEW_EMPTY_OUTPUT' : 'REVIEW_PROVIDER_ERROR')
+          markRetryable(finishReason !== 'content-filter')
+          throw new Error('Paragraph review incomplete')
+        }
+        markRetryable(true)
+        setCode('REVIEW_INVALID_JSON')
+        const parsedReport = parseJsonObject(responseText) as { beforeRequirementFindings?: unknown; afterRequirementFindings?: unknown }
+        setCode('REVIEW_INVALID_EVIDENCE')
+        const validated = validateParagraphReview(parsedReport, before, paragraph.replacement, {
           ...reviewSources, chapterInstruction: [chapterInstruction], instruction: [], surroundingText: [precedingText, followingText],
         })
-      } finally { releaseSlot() }
+        return { result: validated, reported: parsedReport }
+      })
       const [previous, revised] = await assessFactEvidence([
         { version: 'before', requirements: applicable, reported: reported.beforeRequirementFindings, content: rawText },
         ...(edited ? [{ version: 'after' as const, requirements: afterRequirements, reported: reported.afterRequirementFindings, content: edited.content }] : []),
@@ -777,152 +888,93 @@ ${JSON.stringify(scopedReviewPlan.promptScopes)}
 必需回收点：${JSON.stringify(chapterPlan.requiredPayoffs)}` : ''}`
     let reported: { requirementFindings?: unknown; unlistedRequirements?: unknown; requirementConflict?: unknown; planOverrides?: unknown; revisionGoal?: unknown } = {}
     let refillHandoffIssues: ContinuityIssue[] = []
-    let modelReview: ReturnType<typeof validateCriticChapter> | undefined
     const reviewScopedRequirements = savePreflight && effective.sources.length > 0 &&
       (scopedReviewPlan?.hasScopedPlan || focusedReferences.some(item => item.kind !== 'promise'))
     const checklistOutput = reviewScopedRequirements
       ? '先完整输出 requirementFindings（逐个填写清单 ID）及 unlistedRequirements（无漏项用 []），再输出评分、计划和批注。两数组是必填字段。\n' : ''
     let correction = ''
     phase = 'review'
-    for (let attempt = 1; attempt <= 2; attempt++) {
-      const queueBudget = reviewDeadline - Date.now() - MIN_GENERATION_MS
-      if (queueBudget <= 0) {
-        failureCode = 'REVIEW_TIMEOUT'
-        throw new Error('Review budget exhausted before generation')
+    const modelReview = await runStreamWithRetry(reviewDeadline, async ({ attempt, abortSignal, attemptStartedAt, getFirstTextMs, markRetryable, setCode, onChunk, onError, throwIfAborted }) => {
+      modelCalls++
+      const response = streamText({
+        model: ai.model,
+        output: Output.json(),
+        system: `${checklistOutput}${CRITIC_CHAPTER_PROMPT}\n\n${languageInstruction}${factOutputGuidance}${sourceReviewOutput}`,
+        prompt: [reviewPrompt, refillGuidance, refillHandoff && (outputLocale === 'en'
+          ? 'Return refillHandoffIssues (an array, empty if consistent). For each definite transition conflict give detail, draftQuote copied verbatim from this chapter, and nextQuote copied verbatim from the transition target. Allow an explained transition.'
+          : '返回 refillHandoffIssues 数组，无衔接冲突则为空。每个明确冲突包括 detail、逐字引用本章的 draftQuote、逐字引用后章衔接目标的 nextQuote。允许正文明确交代过渡。'), correction].filter(Boolean).join('\n\n'),
+        temperature: 0.1,
+        maxOutputTokens: 8000,
+        abortSignal,
+        maxRetries: 0,
+        onChunk,
+        onError,
+      })
+      const fullText = await response.text
+      const finishReason = await response.finishReason
+      const usage = await response.usage
+      throwIfAborted()
+      console.info('[ai.evaluate.finish]', { storyId: parsed.data.storyId, sequence: parsed.data.sequence, contentHash: createHash('sha256').update(rawText).digest('hex').slice(0, 16), provider: ai.provider, model: ai.modelName, attempt, finishReason, usage, firstTextMs: getFirstTextMs(), attemptMs: Date.now() - attemptStartedAt, elapsedMs: Date.now() - startedAt })
+      if (finishReason === 'length') {
+        setCode('REVIEW_OUTPUT_TRUNCATED')
+        markRetryable(true)
+        throw new Error('Review output token limit reached')
       }
-      const releaseSlot = await acquireAiSlot(queueBudget, request.signal)
-      const remaining = reviewDeadline - Date.now()
-      if (remaining < MIN_GENERATION_MS) {
-        releaseSlot()
-        failureCode = 'REVIEW_TIMEOUT'
-        throw new Error('Review budget exhausted before generation')
+      if (finishReason === 'content-filter' || !fullText.trim()) {
+        setCode('REVIEW_EMPTY_OUTPUT')
+        markRetryable(finishReason !== 'content-filter')
+        throw new Error('No review output returned')
       }
+      if (finishReason !== 'stop') {
+        markRetryable(true)
+        throw new Error('Review stream ended before successful completion')
+      }
+      // Only parse and validate a complete model response.
+      markRetryable(true)
+      let clean = fullText.trim()
+      if (clean.startsWith('```json')) clean = clean.substring(7)
+      if (clean.startsWith('```')) clean = clean.substring(3)
+      if (clean.endsWith('```')) clean = clean.substring(0, clean.length - 3)
 
-      const attemptAbort = new AbortController()
-      const idleTimeout = new DOMException('Review stream stopped making progress', 'TimeoutError')
-      const totalTimeout = new DOMException('Review deadline exceeded', 'TimeoutError')
-      const attemptStartedAt = Date.now()
-      let firstTextMs: number | undefined
-      let streamError: unknown
-      let retryable = false
-      let idleTimer: ReturnType<typeof setTimeout> | undefined
-      const startIdleTimer = () => {
-        clearTimeout(idleTimer)
-        idleTimer = setTimeout(() => attemptAbort.abort(idleTimeout), STREAM_IDLE_MS)
+      setCode('REVIEW_INVALID_JSON')
+      const parsedReview: unknown = JSON.parse(clean.trim())
+      setCode('REVIEW_INVALID_EVIDENCE')
+      const reviewed = validateCriticChapter(parsedReview, rawText, chapterPlan, reviewSources, reviewingSavedText)
+      const adherence = reviewed.requestAdherence
+      if (manualRevisionInstruction && !parsed.data.revisionId && (!adherence || (!adherence.followed && adherence.basis?.source !== 'instruction'))) {
+        throw new Error('Missing verified adherence verdict for the requested revision')
       }
-      startIdleTimer()
-      const deadlineTimer = setTimeout(() => attemptAbort.abort(totalTimeout), remaining)
-      failureCode = 'REVIEW_PROVIDER_ERROR'
-
-      try {
-        request.signal.throwIfAborted()
-        modelCalls++
-        const response = streamText({
-          model: ai.model,
-          output: Output.json(),
-          system: `${checklistOutput}${CRITIC_CHAPTER_PROMPT}\n\n${languageInstruction}${factOutputGuidance}${sourceReviewOutput}`,
-          prompt: [reviewPrompt, refillGuidance, refillHandoff && (outputLocale === 'en'
-            ? 'Return refillHandoffIssues (an array, empty if consistent). For each definite transition conflict give detail, draftQuote copied verbatim from this chapter, and nextQuote copied verbatim from the transition target. Allow an explained transition.'
-            : '返回 refillHandoffIssues 数组，无衔接冲突则为空。每个明确冲突包括 detail、逐字引用本章的 draftQuote、逐字引用后章衔接目标的 nextQuote。允许正文明确交代过渡。'), correction].filter(Boolean).join('\n\n'),
-          temperature: 0.1,
-          maxOutputTokens: 8000,
-          abortSignal: AbortSignal.any([request.signal, attemptAbort.signal]),
-          maxRetries: 0,
-          onChunk: ({ chunk }) => {
-            if ((chunk.type === 'text-delta' || chunk.type === 'reasoning-delta') && chunk.text.trim()) {
-              if (chunk.type === 'text-delta') firstTextMs ??= Date.now() - attemptStartedAt
-              startIdleTimer()
-            }
-          },
-          onError: ({ error }) => { streamError = error },
+      if (manualRevisionInstruction && adherence?.followed) {
+        const conflict = reviewed.paragraphComments?.find(comment => comment.severity === 'blocking' && comment.basis?.source === 'instruction')
+        if (conflict) reviewed.requestAdherence = { followed: false, detail: conflict.issue, basis: conflict.basis }
+      }
+      reported = parsedReview as typeof reported
+      if (reviewScopedRequirements && (!Array.isArray(reported.requirementFindings) || !Array.isArray(reported.unlistedRequirements))) {
+        throw new Error('Missing requirement findings or unlisted requirements')
+      }
+      if (refillHandoff) {
+        const issues = z.array(z.object({
+          detail: z.string().trim().min(1).max(800),
+          draftQuote: z.string().trim().min(3).max(300),
+          nextQuote: z.string().trim().min(3).max(300),
+        })).max(10).parse((parsedReview as { refillHandoffIssues?: unknown }).refillHandoffIssues)
+        const next = refillHandoff
+        refillHandoffIssues = issues.map(issue => {
+          if (!rawText.includes(issue.draftQuote) || !next.excerpt.includes(issue.nextQuote)) {
+            throw new Error('Invalid refill transition evidence')
+          }
+          return {
+            code: 'REFILL_HANDOFF_CONFLICT', detail: issue.detail, evidence: issue.draftQuote,
+            downstream: { sequence: next.sequence, quote: issue.nextQuote }, blocking: true,
+          }
         })
-        const fullText = await response.text
-        const finishReason = await response.finishReason
-        const usage = await response.usage
-        request.signal.throwIfAborted()
-        attemptAbort.signal.throwIfAborted()
-        console.info('[ai.evaluate.finish]', { storyId: parsed.data.storyId, sequence: parsed.data.sequence, contentHash: createHash('sha256').update(rawText).digest('hex').slice(0, 16), provider: ai.provider, model: ai.modelName, attempt, finishReason, usage, firstTextMs, attemptMs: Date.now() - attemptStartedAt, elapsedMs: Date.now() - startedAt })
-        if (finishReason === 'length') {
-          failureCode = 'REVIEW_OUTPUT_TRUNCATED'
-          retryable = true
-          throw new Error('Review output token limit reached')
-        }
-        if (finishReason === 'content-filter' || !fullText.trim()) {
-          failureCode = 'REVIEW_EMPTY_OUTPUT'
-          retryable = finishReason !== 'content-filter' && !streamError
-          throw new Error('No review output returned')
-        }
-        if (finishReason !== 'stop' || streamError) {
-          retryable = !streamError
-          throw new Error('Review stream ended before successful completion')
-        }
-        // Only parse and validate a complete model response.
-        retryable = true
-        let clean = fullText.trim()
-        if (clean.startsWith('```json')) clean = clean.substring(7)
-        if (clean.startsWith('```')) clean = clean.substring(3)
-        if (clean.endsWith('```')) clean = clean.substring(0, clean.length - 3)
-
-        failureCode = 'REVIEW_INVALID_JSON'
-        const parsedReview: unknown = JSON.parse(clean.trim())
-        failureCode = 'REVIEW_INVALID_EVIDENCE'
-        const reviewed = validateCriticChapter(parsedReview, rawText, chapterPlan, reviewSources, reviewingSavedText)
-        const adherence = reviewed.requestAdherence
-        if (manualRevisionInstruction && !parsed.data.revisionId && (!adherence || (!adherence.followed && adherence.basis?.source !== 'instruction'))) {
-          throw new Error('Missing verified adherence verdict for the requested revision')
-        }
-        if (manualRevisionInstruction && adherence?.followed) {
-          const conflict = reviewed.paragraphComments?.find(comment => comment.severity === 'blocking' && comment.basis?.source === 'instruction')
-          if (conflict) reviewed.requestAdherence = { followed: false, detail: conflict.issue, basis: conflict.basis }
-        }
-        reported = parsedReview as typeof reported
-        if (reviewScopedRequirements && (!Array.isArray(reported.requirementFindings) || !Array.isArray(reported.unlistedRequirements))) {
-          throw new Error('Missing requirement findings or unlisted requirements')
-        }
-        if (refillHandoff) {
-          const issues = z.array(z.object({
-            detail: z.string().trim().min(1).max(800),
-            draftQuote: z.string().trim().min(3).max(300),
-            nextQuote: z.string().trim().min(3).max(300),
-          })).max(10).parse((parsedReview as { refillHandoffIssues?: unknown }).refillHandoffIssues)
-          const next = refillHandoff
-          refillHandoffIssues = issues.map(issue => {
-            if (!rawText.includes(issue.draftQuote) || !next.excerpt.includes(issue.nextQuote)) {
-              throw new Error('Invalid refill transition evidence')
-            }
-            return {
-              code: 'REFILL_HANDOFF_CONFLICT', detail: issue.detail, evidence: issue.draftQuote,
-              downstream: { sequence: next.sequence, quote: issue.nextQuote }, blocking: true,
-            }
-          })
-        }
-        modelReview = reviewed
-        break
-      } catch (error) {
-        const cause = streamError ?? error
-        const providerError = APICallError.isInstance(cause) ? cause : undefined
-        const abortReason = attemptAbort.signal.reason
-        if (abortReason === idleTimeout || abortReason === totalTimeout) {
-          failureCode = 'REVIEW_TIMEOUT'
-          retryable = abortReason === idleTimeout
-        } else if (providerError) {
-          failureCode = 'REVIEW_PROVIDER_ERROR'
-          retryable = providerError.isRetryable && providerError.statusCode !== 429
-        }
-        console.warn('[ai.evaluate.attempt_failed]', {
-          attempt, code: failureCode, providerStatus: providerError?.statusCode, firstTextMs,
-          elapsedMs: Date.now() - attemptStartedAt, budgetLeftMs: reviewDeadline - Date.now(),
-        })
-        if (!retryable || attempt === 2 || request.signal.aborted || reviewDeadline - Date.now() <= MIN_GENERATION_MS) throw error
-        if (failureCode === 'REVIEW_OUTPUT_TRUNCATED' || failureCode === 'REVIEW_INVALID_JSON' || failureCode === 'REVIEW_INVALID_EVIDENCE') {
-          correction = `\n\n[重试提醒] 返回完整 JSON。literaryScores 包含三个 0–100 整数。${chapterPlan ? 'planEvidence 按计划原文逐项列出节拍与回收点，缺少证据时填空字符串。' : ''}${reviewScopedRequirements ? '必须填写 requirementFindings 及 unlistedRequirements 数组。' : ''}所有引用逐字复制原文，resolvedPromises 只列可核证的已兑现承诺。${isChapterRevision ? '返回 revisionGoal，判定为 met 时逐字引用改稿。' : manualRevisionInstruction ? '返回 requestAdherence，未落实时逐字引用本次要求并使用 basis.source="instruction"。' : ''}解释和引文保持简短，批注只列最重要的问题。`
-        }
-      } finally {
-        clearTimeout(idleTimer)
-        clearTimeout(deadlineTimer)
-        releaseSlot()
       }
-    }
+      return reviewed
+    }, failedCode => {
+      if (failedCode === 'REVIEW_OUTPUT_TRUNCATED' || failedCode === 'REVIEW_INVALID_JSON' || failedCode === 'REVIEW_INVALID_EVIDENCE') {
+        correction = `\n\n[重试提醒] 返回完整 JSON。literaryScores 包含三个 0–100 整数。${chapterPlan ? 'planEvidence 按计划原文逐项列出节拍与回收点，缺少证据时填空字符串。' : ''}${reviewScopedRequirements ? '必须填写 requirementFindings 及 unlistedRequirements 数组。' : ''}所有引用逐字复制原文，resolvedPromises 只列可核证的已兑现承诺。${isChapterRevision ? '返回 revisionGoal，判定为 met 时逐字引用改稿。' : manualRevisionInstruction ? '返回 requestAdherence，未落实时逐字引用本次要求并使用 basis.source="instruction"。' : ''}解释和引文保持简短，批注只列最重要的问题。`
+      }
+    })
     phase = 'validation'
     if (refillHandoff && modelReview) continuityIssues.push(...refillHandoffIssues)
     if (!modelReview) throw new Error('Review validation failed')
@@ -1048,7 +1100,9 @@ ${JSON.stringify(scopedReviewPlan.promptScopes)}
     const classified = classifyAiProviderError(error, { fallbackCode: failureCode })
     resultCode = failureCode
     if (paragraph) {
-      resultCode = error instanceof AiThrottleTimeoutError ? 'SERVER_BUSY' : 'REVIEW_INCOMPLETE'
+      resultCode = error instanceof AiThrottleTimeoutError ? 'SERVER_BUSY'
+        : failureCode === 'REVIEW_TIMEOUT' ? 'REVIEW_TIMEOUT'
+        : 'REVIEW_INCOMPLETE'
       await logAppError({
         requestId,
         source: 'eval_paragraph',
