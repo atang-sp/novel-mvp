@@ -47,6 +47,7 @@ const requestSchema = z.object({
   instructionState: instructionStateSchema.optional(),
   instruction: z.string().max(4000).optional(),
   revisionInstruction: z.string().trim().max(4000).optional(),
+  storyRevisionContext: z.string().trim().max(2000).optional(),
   locale: z.enum(['zh', 'zh-TW', 'en', 'ja']).optional(),
   issueCode: z.string().max(100).optional(),
   singleIssue: z.boolean().optional(),
@@ -362,7 +363,8 @@ ${refillGuidance}`
         ? proseParagraphSpans(originalText).map((span, index) => `[P${index + 1}] ${originalText.slice(span.start, span.end)}`).join('\n\n')
         : originalText
       const issueEvidence = input.singleIssue && evidence ? `\n[定位证据]\n${evidence}` : ''
-      const basePrompt = `[原始设定]\n${premise}\n${outline ? outline + '\n' : ''}[作品创作与质检偏好]\n${reviewPreferences || '无'}\n[本章创作指令]\n${chapterInstruction || '无'}\n仅在标示的原文范围内执行局部要求。同一范围的冲突按较新的要求处理。段落标记仅供定位，输出时省略。\n${context}\n[质检意见（仅供参考）]\n${feedback}${issueEvidence}\n${input.revisionInstruction ? '注意：本章原文后方有本次必须遵循的修改要求。\n' : ''}[本章原文]\n${numberedProse}\n\n${'='.repeat(20)}\n[本次修改要求及需保留内容（必须逐条落实）]\n${input.revisionInstruction || '未提供；参考适用的创作指令和评审建议'}\n${'='.repeat(20)}\n\n严格遵循上述每一条要求，输出完整修订正文。输出语言：${input.locale === 'ja' ? '日本語' : input.locale === 'en' ? 'English' : input.locale === 'zh-TW' ? '繁體中文' : '简体中文'}。`
+      const storyRevisionBlock = input.storyRevisionContext ? `[全书修订背景（本次修订属于跨章节统一调整，以下是本章的具体扫描结果）]\n${input.storyRevisionContext}\n` : ''
+      const basePrompt = `[原始设定]\n${premise}\n${outline ? outline + '\n' : ''}[作品创作与质检偏好]\n${reviewPreferences || '无'}\n[本章创作指令]\n${chapterInstruction || '无'}\n仅在标示的原文范围内执行局部要求。同一范围的冲突按较新的要求处理。段落标记仅供定位，输出时省略。\n${context}\n[质检意见（仅供参考）]\n${feedback}${issueEvidence}\n${storyRevisionBlock}${input.revisionInstruction ? '注意：本章原文后方有本次必须遵循的修改要求。\n' : ''}[本章原文]\n${numberedProse}\n\n${'='.repeat(20)}\n[本次修改要求及需保留内容（必须逐条落实）]\n${input.revisionInstruction || '未提供；参考适用的创作指令和评审建议'}\n${'='.repeat(20)}\n\n严格遵循上述每一条要求，输出完整修订正文。输出语言：${input.locale === 'ja' ? '日本語' : input.locale === 'en' ? 'English' : input.locale === 'zh-TW' ? '繁體中文' : '简体中文'}。`
       diag?.modelStarted()
       let correction = ''
       let content = ''
