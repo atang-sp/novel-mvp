@@ -4,7 +4,7 @@ import { getLocale, getTranslations } from 'next-intl/server'
 import { Link } from '@/i18n/routing'
 import { createClient } from '@/utils/supabase/server'
 import { isAdminUser } from '@/lib/admin-auth'
-import { readGenerationDiagnostics, readRecentAppErrors, type AppErrorLogRow } from '@/lib/read-generation-diagnostics'
+import { readGenerationDiagnostics, readRecentAppErrors, readRecentAlerts, readLatencyPercentiles, type AppErrorLogRow, type AppAlertRow } from '@/lib/read-generation-diagnostics'
 
 export const dynamic = 'force-dynamic'
 
@@ -95,9 +95,11 @@ export default async function GenerationDiagnosticsPage({ searchParams }: {
   const level = levelRaw === 'warn' || levelRaw === 'error' ? levelRaw : undefined
   const storyId = paramString(params.storyId)
   const validId = z.string().uuid().safeParse(requestId).success
-  const [results, recentErrors] = await Promise.all([
+  const [results, recentErrors, recentAlerts, latency] = await Promise.all([
     validId ? readGenerationDiagnostics(user, requestId) : Promise.resolve(null),
     readRecentAppErrors(user, { errorCode, source, level, storyId, limit: 30 }),
+    readRecentAlerts(user, 20),
+    readLatencyPercentiles(user),
   ])
   const date = new Intl.DateTimeFormat(locale, { dateStyle: 'short', timeStyle: 'medium', timeZone: 'UTC' })
   const timestamp = (value: string | null) => value ? date.format(new Date(value)) : '—'
@@ -163,6 +165,75 @@ export default async function GenerationDiagnosticsPage({ searchParams }: {
             </section>
           </>
         )}
+        {latency && (
+          <section className="space-y-3 border-t border-blue-200 pt-6">
+            <h2 className="text-lg font-semibold text-blue-900">Latency (last 60 min)</h2>
+            <div className="grid gap-4 sm:grid-cols-3">
+              {(['generate', 'evaluate', 'refine'] as const).map(op => {
+                const d = latency[op]
+                return (
+                  <div key={op} className="rounded-lg border border-blue-200 bg-white p-4 text-sm">
+                    <h3 className="mb-2 font-semibold capitalize">{op}</h3>
+                    {d ? (
+                      <dl className="grid grid-cols-2 gap-1 text-xs">
+                        <dt>Samples</dt><dd className="font-mono">{d.sample_count}</dd>
+                        <dt>P50</dt><dd className="font-mono">{d.p50_total_ms != null ? `${Math.round(d.p50_total_ms)}ms` : '—'}</dd>
+                        <dt>P95</dt><dd className="font-mono">{d.p95_total_ms != null ? `${Math.round(d.p95_total_ms)}ms` : '—'}</dd>
+                        <dt>P99</dt><dd className="font-mono">{d.p99_total_ms != null ? `${Math.round(d.p99_total_ms)}ms` : '—'}</dd>
+                        {op === 'generate' && d.p50_first_text_ms != null && (
+                          <><dt>First text P50</dt><dd className="font-mono">{Math.round(d.p50_first_text_ms)}ms</dd></>
+                        )}
+                        {d.p50_model_ms != null && (
+                          <><dt>Model P50</dt><dd className="font-mono">{Math.round(d.p50_model_ms)}ms</dd></>
+                        )}
+                      </dl>
+                    ) : <p className="text-xs text-stone-500">No data</p>}
+                  </div>
+                )
+              })}
+            </div>
+          </section>
+        )}
+        {recentAlerts && recentAlerts.rows.length > 0 && (
+          <section className="space-y-3 border-t border-red-200 pt-6">
+            <h2 className="text-lg font-semibold text-red-900">Alerts</h2>
+            <div className="overflow-x-auto rounded-lg border border-red-200 bg-white">
+              <table className="w-full text-left text-xs sm:text-sm">
+                <thead className="border-b bg-red-50">
+                  <tr>
+                    <th className="whitespace-nowrap px-3 py-2" scope="col">{t('time')}</th>
+                    <th className="whitespace-nowrap px-3 py-2" scope="col">Type</th>
+                    <th className="whitespace-nowrap px-3 py-2" scope="col">{t('code')}</th>
+                    <th className="whitespace-nowrap px-3 py-2" scope="col">{t('source')}</th>
+                    <th className="whitespace-nowrap px-3 py-2" scope="col">Count</th>
+                    <th className="whitespace-nowrap px-3 py-2" scope="col">Threshold</th>
+                    <th className="whitespace-nowrap px-3 py-2" scope="col">{t('requestId')}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {recentAlerts.rows.map((row: AppAlertRow) => (
+                    <tr key={row.id} className="border-b align-top last:border-0">
+                      <td className="whitespace-nowrap px-3 py-2" title={row.created_at}>{timestamp(row.created_at)}</td>
+                      <td className="px-3 py-2 font-mono">{row.alert_type}</td>
+                      <td className="px-3 py-2 font-mono">{row.error_code ?? '—'}</td>
+                      <td className="px-3 py-2 font-mono">{row.source ?? '—'}</td>
+                      <td className="px-3 py-2 font-semibold text-red-700">{row.hit_count}</td>
+                      <td className="px-3 py-2">{row.threshold} / {row.window_minutes}min</td>
+                      <td className="px-3 py-2 font-mono text-[11px]">
+                        {row.sample_request_id ? (
+                          <Link href={`/admin/generation-diagnostics?requestId=${encodeURIComponent(row.sample_request_id)}`} className="underline">
+                            {row.sample_request_id.slice(0, 12)}...
+                          </Link>
+                        ) : '—'}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        )}
+
         <section className="space-y-3 border-t border-stone-200 pt-6">
           <h2 className="text-lg font-semibold">{t('recentErrors')}</h2>
           <form className="flex flex-wrap items-end gap-3" method="get">

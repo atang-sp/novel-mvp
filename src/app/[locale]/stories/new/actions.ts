@@ -7,6 +7,7 @@ import { buildQuickStory } from '@/lib/quick-story-presets'
 import { z } from 'zod'
 import { defaultSerialState } from '@/lib/serial-continuity'
 import { seedLoreFromPremise } from '@/lib/premise-seed'
+import { extractWorldRules } from '@/lib/world-rules-extraction'
 
 import { getTranslations } from 'next-intl/server'
 import { logAppError } from '@/lib/app-error-log'
@@ -68,11 +69,15 @@ async function createStoryRecord(formData: FormData): Promise<{ id: string } | {
   if (!title || !premise) return { error: t('missingFields') }
   if ([...premise].length > 40000) return { error: t('premiseTooLong') }
 
+  const rulesPromise = extractWorldRules(premise, background, language)
+
   const { error: termsError } = await supabase.from('adult_terms_acceptances').upsert({ user_id: user.id, terms_version: '2026-09-21', accepted_at: new Date().toISOString() })
   if (termsError) {
     await logAppError({ source: 'create_story', route: 'actions/createStoryRecord', errorCode: 'TERMS_UPSERT_FAILED', userId: user.id, error: termsError })
     return { error: t('termsSaveFailed') }
   }
+
+  const worldRules = await rulesPromise
 
   const { data, error } = await supabase
     .from('stories')
@@ -91,7 +96,7 @@ async function createStoryRecord(formData: FormData): Promise<{ id: string } | {
           opening,
           background,
           language,
-          serialState: defaultSerialState(opening, premise, mode === 'advanced'),
+          serialState: defaultSerialState(opening, premise, mode === 'advanced', { worldRules }),
         },
       }
     ])
@@ -116,7 +121,7 @@ async function createStoryRecord(formData: FormData): Promise<{ id: string } | {
     ...(mode === 'tag' ? { tagIds: formData.getAll('tagIds').map(String) } : {}),
     ...(mode === 'quick' ? { pairingId } : {}),
     notes,
-  }).catch((seedError) => {
+  }, worldRules).catch((seedError) => {
     void logAppError({ source: 'create_story_seed_lore', route: 'actions/createStoryRecord', level: 'warn', errorCode: 'SEED_LORE_FAILED', userId: user.id, storyId: data.id, error: seedError })
   })
 

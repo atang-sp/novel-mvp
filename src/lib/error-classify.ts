@@ -91,6 +91,9 @@ export function classifyAiProviderError(
   const info = extractErrorInfo(error)
   const msg = (info.message || '').toLowerCase()
 
+  if (info.name === 'CircuitBreakerOpenError' || msg.includes('circuit breaker is open')) {
+    return { code: 'AI_CIRCUIT_OPEN', status: 503, retryable: true }
+  }
   if (info.name === 'ServerConfigurationError' || msg.includes('api_key is not configured') || msg.includes('unsupported ai provider')) {
     return { code: 'AI_NOT_CONFIGURED', status: 503, retryable: false }
   }
@@ -118,5 +121,5 @@ export function classifyAiProviderError(
     return { code: 'PROVIDER_UNAVAILABLE', status: 503, retryable: true, upstreamStatus: upstream }
   }
 
-  return { code: fallbackCode, status: fallbackStatus, retryable: true, upstreamStatus: upstream }
+  return { code: fallbackCode, status: fallbackStatus, retryable: false, upstreamStatus: upstream }
 }

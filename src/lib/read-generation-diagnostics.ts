@@ -85,3 +85,41 @@ export async function readRecentAppErrors(user: { id: string } | null, filters: 
     unavailable: Boolean(error),
   }
 }
+
+export type AppAlertRow = {
+  id: string
+  alert_type: string
+  error_code: string | null
+  source: string | null
+  hit_count: number
+  window_minutes: number
+  threshold: number
+  sample_request_id: string | null
+  sample_story_id: string | null
+  created_at: string
+}
+
+export async function readLatencyPercentiles(user: { id: string } | null) {
+  if (!isAdminUser(user)) return null
+  const admin = getSupabaseAdmin()
+  const ops = ['generate', 'evaluate', 'refine'] as const
+  const results = await Promise.all(
+    ops.map(op => admin.rpc('latency_percentiles', { p_operation: op, p_window_minutes: 60 }))
+  )
+  return Object.fromEntries(
+    ops.map((op, i) => [op, results[i].data?.[0] ?? null])
+  ) as Record<string, { sample_count: number; p50_total_ms: number | null; p95_total_ms: number | null; p99_total_ms: number | null; p50_first_text_ms: number | null; p95_first_text_ms: number | null; p50_model_ms: number | null; p95_model_ms: number | null } | null>
+}
+
+export async function readRecentAlerts(user: { id: string } | null, limit = 20) {
+  if (!isAdminUser(user)) return null
+  const admin = getSupabaseAdmin()
+  const { data, error } = await admin.from('app_alerts')
+    .select('id,alert_type,error_code,source,hit_count,window_minutes,threshold,sample_request_id,sample_story_id,created_at')
+    .order('created_at', { ascending: false })
+    .limit(Math.min(Math.max(limit, 1), 100))
+  return {
+    rows: (data ?? []) as AppAlertRow[],
+    unavailable: Boolean(error),
+  }
+}

@@ -21,6 +21,14 @@ const themeDirective = z.object({
 })
 export type ThemeDirective = z.infer<typeof themeDirective>
 
+const worldRule = z.object({
+  id: z.string().min(1).max(80),
+  rule: z.string().min(1).max(500),
+  source: z.enum(['premise', 'author', 'chapter']),
+  evidence: evidence.optional(),
+})
+export type WorldRule = z.infer<typeof worldRule>
+
 export const SerialStateSchema = z.object({
   version: z.literal(1),
   pov: z.enum(['first', 'third']),
@@ -36,6 +44,7 @@ export const SerialStateSchema = z.object({
   lastReviewedChapter: z.number().int().nonnegative(),
   memorySkippedChapters: z.array(z.number().int().positive()).optional(),
   themeDirectives: z.array(themeDirective).max(8).default([]),
+  worldRules: z.array(worldRule).max(20).default([]),
   povConfirmed: z.boolean().optional(),
 })
 export type SerialState = z.infer<typeof SerialStateSchema>
@@ -52,6 +61,7 @@ export function serialPromptState(state: SerialState, chapter: number, maxChars 
     localArc: hasRequiredLocalArc(state) ? { ...state.localArc, goal: state.localArc.goal.slice(0, 500) } : undefined,
     chapterPlan: state.chapterPlans.find(item => item.chapter === chapter),
     themeDirectives: state.themeDirectives.map(d => ({ id: d.id, description: d.description, frequency: d.frequency })),
+    worldRules: state.worldRules.map(r => ({ id: r.id, rule: r.rule, source: r.source })),
     characters: [] as { id: string; name: string; aliases: string[]; role: string; physicalState?: string; mentalState?: string }[],
     facts: [] as { key: string; value: string }[],
     timeline: [] as { key: string; value: string }[],
@@ -99,6 +109,7 @@ export const SerialDeltaSchema = z.object({
   resolvedThreads: z.array(z.object({ key: z.string().min(1), resolvedBy: evidence })).default([]),
   localArcResolvedBy: evidence.nullable().optional(),
   futurePlans: z.array(ChapterPlanSchema).default([]),
+  worldRules: z.array(worldRule).max(20).default([]),
 })
 export type SerialDelta = z.infer<typeof SerialDeltaSchema>
 
@@ -143,6 +154,7 @@ export function canonicalizeSerialDelta(delta: SerialDelta, chapter: number, con
   }
   canonicalize(result.localArcResolvedBy || undefined)
   for (const item of result.resolvedThreads || []) canonicalize(item.resolvedBy)
+  for (const item of result.worldRules || []) canonicalize(item.evidence)
   return result
 }
 
@@ -151,6 +163,7 @@ export function canonicalizeSerialDelta(delta: SerialDelta, chapter: number, con
 export function discardUnsupportedDelta(delta: SerialDelta, previous: SerialState, chapter: number, content: string): SerialDelta {
   const supported = (source?: Evidence) => !!source && source.chapter === chapter && content.includes(source.quote)
   const oldPromises = new Set(previous.promises.map(item => item.id))
+  const oldRuleIds = new Set(previous.worldRules.map(r => r.id))
   return {
     ...delta,
     characters: delta.characters.filter(item => supported(item.evidence)),
@@ -161,6 +174,7 @@ export function discardUnsupportedDelta(delta: SerialDelta, previous: SerialStat
       (oldPromises.has(item.id) || supported(item.evidence)) && (!item.resolvedBy || supported(item.resolvedBy))),
     resolvedThreads: delta.resolvedThreads.filter(item => supported(item.resolvedBy)),
     localArcResolvedBy: delta.localArcResolvedBy && !supported(delta.localArcResolvedBy) ? null : delta.localArcResolvedBy,
+    worldRules: (delta.worldRules ?? []).filter(r => oldRuleIds.has(r.id) || r.source === 'premise' || supported(r.evidence)),
   }
 }
 
@@ -182,14 +196,25 @@ export function applySerialDelta(previous: SerialState, delta: SerialDelta): Ser
     chapterPlans: [...previous.chapterPlans, ...delta.futurePlans.filter(plan =>
       !previous.chapterPlans.some(existing => existing.chapter === plan.chapter))],
     localArc: { ...previous.localArc, ...(delta.localArcResolvedBy ? { resolvedBy: delta.localArcResolvedBy } : {}) },
+    worldRules: mergeWorldRules(previous.worldRules, delta.worldRules ?? []),
   }
+}
+
+function mergeWorldRules(existing: WorldRule[], incoming: WorldRule[]): WorldRule[] {
+  const map = new Map(existing.map(r => [r.id, r]))
+  for (const r of incoming) {
+    const old = map.get(r.id)
+    if (old && old.source === 'premise') continue
+    map.set(r.id, r)
+  }
+  return [...map.values()].slice(0, 20)
 }
 
 export function serialExtractionPrompt(previous: SerialState, chapter: number, content: string, advanced = false, rebuilding = false): string {
   const context = advanced ? advancedSerialPromptState(previous, chapter) : serialPromptState(previous, chapter)
   return `仅输出 JSON，不要 Markdown。提取本章新增/兑现的事实，旧条目由程序保留无需重复。角色无变化时不输出；只记录对后续剧情有持续影响的人物，忽略一次性路人；事实优先记录对后续有影响的变化，保留承诺和连续性所需的事件；value/description 尽量在80字符内；quote 选能证明变化的最短完整原句（最多300字符），不复制整段；同一事件不跨数组重复记录。把可能影响下一章开场承接的章末最后状态（包括角色所处空间位置与环境条件、身体姿态、衣物穿脱或暴露状态、关键物件的位置与持有人、尚未收尾的即时对话或动作悬停点，以及角色最新伤情/痛感与情绪心境）准确记录在 characters 的 physicalState/mentalState 或 facts 中。若同一状态在本章内有多次变化，优先记录最后有正文证据的状态。
-字段：characters[≤6] {id,name,aliases:[],role,physicalState?,mentalState?,evidence:{chapter,quote}}；facts[≤8]/timeline[≤6]/unresolved[≤6] {key,value,evidence}；promises[≤6] {id,dueChapter(正整数),description,evidence,resolvedBy?}；resolvedThreads {key,resolvedBy}${advanced ? '。不预测或规划后续情节。' : `；localArcResolvedBy: evidence|null${rebuilding ? '。不预测或规划后续情节。' : '；futurePlans[] {chapter,objective,beats,requiredPayoffs}。'}`}
-规则：evidence.chapter=${chapter}，quote 原样摘录本章正文。key/id 稳定。旧 facts/timeline 的 key 不得改写 value，新事件用新 key。旧承诺兑现时原样复制 id/dueChapter/description/evidence 仅加 resolvedBy，不得改 dueChapter。未来事不标完成。无法定期限的放 unresolved 不捏造 dueChapter。已完成即时行动提取为 facts 不新增过期承诺。resolvedThreads 的 key 只能原样来自[既有全书档案]中的 unresolved 数组，不能缩写或自造；该数组为空时必须[]。同一事项不可同时写入 unresolved 和 resolvedThreads。本章新出现又解决的只进 facts。
+字段：characters[≤6] {id,name,aliases:[],role,physicalState?,mentalState?,evidence:{chapter,quote}}；facts[≤8]/timeline[≤6]/unresolved[≤6] {key,value,evidence}；promises[≤6] {id,dueChapter(正整数),description,evidence,resolvedBy?}；resolvedThreads {key,resolvedBy}；worldRules[≤6] {id,rule,source:"chapter",evidence:{chapter,quote}}——本章正文中新确立、明示或强化的世界观规则/契约/禁忌/人际约束（如"管教关系是契约性的""家法不可违抗""组织绝不容许叛逃"等），仅记录对后续全书持续生效的规则，不记录单次事件；已存在于[既有全书档案].worldRules中的不重复；id 格式 rule:简短英文标识${advanced ? '。不预测或规划后续情节。' : `；localArcResolvedBy: evidence|null${rebuilding ? '。不预测或规划后续情节。' : '；futurePlans[] {chapter,objective,beats,requiredPayoffs}。'}`}
+规则：evidence.chapter=${chapter}，quote 原样摘录本章正文。key/id 稳定。旧 facts/timeline 的 key 不得改写 value，新事件用新 key。旧承诺兑现时原样复制 id/dueChapter/description/evidence 仅加 resolvedBy，不得改 dueChapter。未来事不标完成。无法定期限的放 unresolved 不捏造 dueChapter。已完成即时行动提取为 facts 不新增过期承诺。resolvedThreads 的 key 只能原样来自[既有全书档案]中的 unresolved 数组，不能缩写或自造；该数组为空时必须[]。同一事项不可同时写入 unresolved 和 resolvedThreads。本章新出现又解决的只进 facts。worldRules 的 source 固定为 "chapter"，不要使用 "premise" 或 "author"。
 [既有全书档案]\n${JSON.stringify(context)}\n[第${chapter}章正文]\n${content}`
 }
 
@@ -279,7 +304,7 @@ export function tryRepairJson(raw: string): unknown | null {
 export function normalizeSerialDeltaShape(raw: unknown, chapter: number): unknown {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw
   const result = { ...raw } as Record<string, unknown>
-  for (const key of ['characters', 'facts', 'timeline', 'promises', 'unresolved', 'resolvedThreads', 'futurePlans']) {
+  for (const key of ['characters', 'facts', 'timeline', 'promises', 'unresolved', 'resolvedThreads', 'futurePlans', 'worldRules']) {
     const value = result[key]
     if (value == null || (typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length === 0)) result[key] = []
     else if (!Array.isArray(value)) result[key] = [value]
@@ -429,7 +454,7 @@ export function defaultSerialState(
   opening: string,
   premise: string,
   advanced = false,
-  options?: { includeDefaultPlans?: boolean },
+  options?: { includeDefaultPlans?: boolean; worldRules?: WorldRule[] },
 ): SerialState {
   if (advanced) {
     const combined = `${opening}\n${premise}`
@@ -437,6 +462,7 @@ export function defaultSerialState(
     const protagonist = /(?:主角|主人公|姓名)[：:]\s*([^\s，,。；;\n]{2,16})/.exec(premise)?.[1] || '主角'
     const state = serialStateWithPlans(inferredPov ?? 'third', protagonist, '未指定', [])
     if (inferredPov) state.povConfirmed = true
+    if (options?.worldRules?.length) state.worldRules = options.worldRules.slice(0, 20)
     return state
   }
   const narration = narrative(opening)
@@ -446,6 +472,7 @@ export function defaultSerialState(
     ? initialSerialState(pov, protagonist, defaultArcGoal, defaultChapterPlans)
     : serialStateWithPlans(pov, protagonist, defaultArcGoal, [])
   state.themeDirectives = extractThemeDirectives(premise)
+  if (options?.worldRules?.length) state.worldRules = options.worldRules.slice(0, 20)
   return state
 }
 
@@ -593,6 +620,8 @@ export function mergeSerialState(previous: SerialState, proposed: SerialState, c
   if (next.themeDirectives.length === 0 && previous.themeDirectives.length > 0) {
     next.themeDirectives = previous.themeDirectives
   }
+  // World rules: merge by id, premise-sourced rules are immutable.
+  next.worldRules = mergeWorldRules(previous.worldRules, proposed.worldRules)
   if (!issues.some(item => item.blocking)) next.lastReviewedChapter = chapter
   return { state: next, issues }
 }

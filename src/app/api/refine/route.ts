@@ -17,11 +17,13 @@ import { advancedSerialPromptState, parseJsonObject, serialPromptState, SerialSt
 import { activeLorePrompt, formatLoreEntityState } from '@/lib/lore-activation'
 import { acquireAiRequestGuard } from '@/lib/ai-request-guard'
 import { REVISION_INSTRUCTION_PRIORITY, validateChapterRevision } from '@/lib/refine-review'
-import { acquireAiSlot, throttledGenerateText, AiThrottleTimeoutError } from '@/lib/ai-throttle'
+import { acquireAiSlot, throttledGenerateText, AiThrottleTimeoutError, recordCircuitSuccess, recordCircuitFailure, isProviderFailure } from '@/lib/ai-throttle'
 import { chapterEnding, chapterHandoffPrompt } from '@/lib/chapter-handoff'
 import { paragraphReplacement } from '@/lib/paragraph-review'
 import { apiJsonError, resolveRequestId, withRequestId } from '@/lib/api-error'
 import { classifyAiProviderError, logAppError } from '@/lib/app-error-log'
+import { operationDiagnostics } from '@/lib/operation-diagnostics'
+import { recordLatencyMetric } from '@/lib/latency-metrics'
 
 export const maxDuration = 180
 export const runtime = 'nodejs'
@@ -163,8 +165,10 @@ async function generateRequestedRevision(
         const finishReason = await output.finishReason
         attemptSignal.throwIfAborted()
         if (providerError) throw providerError
+        recordCircuitSuccess()
         return { text, finishReason, usage: await output.usage }
       } catch (error) {
+        if (isProviderFailure(providerError ?? error)) recordCircuitFailure()
         if (requestSignal.aborted) throw error
         const timedOut = stalled.signal.aborted || deadline.aborted
         const failure = providerError ?? error
@@ -220,6 +224,20 @@ async function refine(
   requestId: string,
 ) {
   const startedAt = Date.now()
+  const diag = input.storyId
+    ? operationDiagnostics({ requestId, storyId: input.storyId, userId }, 'refine', startedAt)
+    : null
+  const emitLatency = (resultCode: string, httpStatus: number) => {
+    void recordLatencyMetric({
+      requestId,
+      userId,
+      storyId: input.storyId,
+      operation: 'refine',
+      totalMs: Date.now() - startedAt,
+      resultCode,
+      httpStatus,
+    })
+  }
   let ai
   const errorJson = (code: string, status: number, extra?: Record<string, unknown>) =>
     apiJsonError(code, status, requestId, { includeRequestIdInBody: false, extra })
@@ -227,6 +245,8 @@ async function refine(
   try { ai = await getAiModel(reasoning === 'low' ? { reasoning } : undefined) }
   catch (configError) {
     await logAppError({ requestId, source: 'refine', route: '/api/refine', errorCode: 'AI_UNAVAILABLE', httpStatus: 503, userId, storyId: input.storyId, error: configError })
+    diag?.completed('AI_UNAVAILABLE', 503)
+    await diag?.flush()
     return errorJson('AI_UNAVAILABLE', 503)
   }
   const { originalText, feedback, issueCode, evidence, paragraph } = input
@@ -284,6 +304,7 @@ async function refine(
       mergedChapterInstructions = mergeChapterInstructionsText(sources, { prose: originalText })
       scopedDirections = mergeChapterInstructionsText(relevant, { prose: originalText })
     }
+    diag?.contextLoaded()
     if (input.scope === 'chapter') {
       const premise = (background ?? input.premise) || '无'
       const chapterInstruction = background !== undefined ? mergedChapterInstructions : (input.chapterInstruction || input.instruction || '')
@@ -342,6 +363,7 @@ ${refillGuidance}`
         : originalText
       const issueEvidence = input.singleIssue && evidence ? `\n[定位证据]\n${evidence}` : ''
       const basePrompt = `[原始设定]\n${premise}\n${outline ? outline + '\n' : ''}[作品创作与质检偏好]\n${reviewPreferences || '无'}\n[本章创作指令]\n${chapterInstruction || '无'}\n仅在标示的原文范围内执行局部要求。同一范围的冲突按较新的要求处理。段落标记仅供定位，输出时省略。\n${context}\n[质检意见（仅供参考）]\n${feedback}${issueEvidence}\n${input.revisionInstruction ? '注意：本章原文后方有本次必须遵循的修改要求。\n' : ''}[本章原文]\n${numberedProse}\n\n${'='.repeat(20)}\n[本次修改要求及需保留内容（必须逐条落实）]\n${input.revisionInstruction || '未提供；参考适用的创作指令和评审建议'}\n${'='.repeat(20)}\n\n严格遵循上述每一条要求，输出完整修订正文。输出语言：${input.locale === 'ja' ? '日本語' : input.locale === 'en' ? 'English' : input.locale === 'zh-TW' ? '繁體中文' : '简体中文'}。`
+      diag?.modelStarted()
       let correction = ''
       let content = ''
       for (let attempt = 0; attempt < 2; attempt++) {
@@ -381,6 +403,10 @@ ${refillGuidance}`
           throw error
         }
       }
+      diag?.modelCompleted(content ? 'ok' : 'empty')
+      diag?.completed('REFINE_OK', 200)
+      await diag?.flush()
+      emitLatency('REFINE_OK', 200)
       console.info('[ai.refine.generated]', { beforeCharacters: originalText.length, afterCharacters: content.length })
       return withRequestId(Response.json({ content }), requestId)
     }
@@ -450,20 +476,46 @@ ${refillGuidance}`
       if (issueCode !== 'POV_SWITCH' && refineChangeLength(fix) > Math.max(1000, originalText.length * 0.45)) {
         return errorJson('PATCH_TOO_LARGE', 422)
       }
+      diag?.validated('ok')
+      diag?.completed('REFINE_OK', 200)
+      await diag?.flush()
+      emitLatency('REFINE_OK', 200)
       return withRequestId(Response.json(fix), requestId)
     }
+    diag?.completed('TARGET_NOT_UNIQUE', 422)
+    await diag?.flush()
+    emitLatency('TARGET_NOT_UNIQUE', 422)
     return errorJson('TARGET_NOT_UNIQUE', 422)
   } catch (error) {
-    if (signal.aborted) return Response.json({ error: 'REFINE_CANCELLED' }, { status: 499 })
+    if (signal.aborted) {
+      diag?.completed('REFINE_CANCELLED', 499)
+      await diag?.flush()
+      emitLatency('REFINE_CANCELLED', 499)
+      return Response.json({ error: 'REFINE_CANCELLED' }, { status: 499 })
+    }
     if (error instanceof AiThrottleTimeoutError) {
       await logAppError({ requestId, source: 'refine', route: '/api/refine', level: 'warn', errorCode: 'SERVER_BUSY', httpStatus: 503, userId, storyId: input.storyId, provider: ai.provider, error, details: { scope: input.scope } })
+      diag?.completed('SERVER_BUSY', 503)
+      await diag?.flush()
+      emitLatency('SERVER_BUSY', 503)
       return errorJson('SERVER_BUSY', 503, { retryable: true })
     }
-    if (error instanceof Error && error.message === 'NO_CHANGE') return errorJson('NO_CHANGE', 422)
+    if (error instanceof Error && error.message === 'NO_CHANGE') {
+      diag?.completed('NO_CHANGE', 422)
+      await diag?.flush()
+      emitLatency('NO_CHANGE', 422)
+      return errorJson('NO_CHANGE', 422)
+    }
     if (error instanceof Error && (error.message === 'REFINE_TIMEOUT' || error.name === 'TimeoutError')) {
+      diag?.completed('REFINE_TIMEOUT', 504)
+      await diag?.flush()
+      emitLatency('REFINE_TIMEOUT', 504)
       return errorJson('REFINE_TIMEOUT', 504)
     }
     if (error instanceof Error && error.message === 'REFINE_PROVIDER_FAILED') {
+      diag?.completed('REFINE_PROVIDER_FAILED', 502)
+      await diag?.flush()
+      emitLatency('REFINE_PROVIDER_FAILED', 502)
       return errorJson('REFINE_PROVIDER_FAILED', 502)
     }
     const classified = classifyAiProviderError(error, { fallbackCode: 'REFINE_INCOMPLETE' })
@@ -480,6 +532,9 @@ ${refillGuidance}`
       error,
       details: { scope: input.scope, issueCode: input.issueCode, classifiedCode: classified.code },
     })
+    diag?.completed('REFINE_INCOMPLETE', 503)
+    await diag?.flush()
+    emitLatency('REFINE_INCOMPLETE', 503)
     return errorJson('REFINE_INCOMPLETE', 503)
   }
 }

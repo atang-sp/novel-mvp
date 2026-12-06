@@ -71,7 +71,14 @@ function createReviewFixture(options, load = loadTS) {
     } },
     '@/lib/ai-provider': { getAiModel: async () => { stats.providerLoads++; return { model: {} } } },
     '@/lib/ai-request-guard': { acquireAiRequestGuard: async () => { stats.guardCalls++; return { ok: true, release: async () => {} } } },
-    '@/lib/ai-throttle': { acquireAiSlot: async () => () => {}, AiThrottleTimeoutError: class extends Error {} },
+    '@/lib/ai-throttle': {
+      acquireAiSlot: async () => () => {},
+      AiThrottleTimeoutError: class extends Error {},
+      recordCircuitSuccess: () => {},
+      recordCircuitFailure: () => {},
+      isProviderFailure: () => false,
+      CircuitBreakerOpenError: class extends Error {},
+    },
   })
   const storyId = '00000000-0000-4000-8000-000000000001'
   return {

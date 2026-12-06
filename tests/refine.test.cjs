@@ -12,6 +12,8 @@ function setup(results) {
     '@/utils/supabase/server': { createClient: async () => ({ auth: { getUser: async () => ({ data: { user: { id: 'owner' } } }) } }) },
     '@/lib/ai-provider': { getAiModel: async () => ({ model: {}, provider: 'fixture', modelName: 'fixture' }) },
     '@/lib/ai-request-guard': { acquireAiRequestGuard: async () => ({ ok: true, release: async () => { releases++ } }) },
+    '@/lib/operation-diagnostics': { operationDiagnostics: () => null },
+    '@/lib/latency-metrics': { recordLatencyMetric: async () => {} },
     ai: { generateText: async input => {
       calls.push(input)
       const result = results[Math.min(calls.length - 1, results.length - 1)]
@@ -150,12 +152,18 @@ test('refine injects consensual adult non-sexual and direct vernacular preservat
     },
     '@/lib/ai-provider': { getAiModel: async () => ({ model: {}, provider: 'fixture', modelName: 'fixture' }) },
     '@/lib/ai-request-guard': { acquireAiRequestGuard: async () => ({ ok: true, release: async () => {} }) },
+    '@/lib/operation-diagnostics': { operationDiagnostics: () => null },
+    '@/lib/latency-metrics': { recordLatencyMetric: async () => {} },
     '@/lib/ai-throttle': {
       throttledGenerateText: async input => {
         chapterCall = input
         return { text: '完整修订后的一章足够长正文，她依旧脱了裤子光着屁股站在木尺前忍耐着冷意，直到听见木尺落下的响动。', finishReason: 'stop' }
       },
       AiThrottleTimeoutError: class extends Error {},
+      recordCircuitSuccess: () => {},
+      recordCircuitFailure: () => {},
+      isProviderFailure: () => false,
+      CircuitBreakerOpenError: class extends Error {},
     },
   })
   const res = await route.POST(new Request('http://localhost/api/refine', {

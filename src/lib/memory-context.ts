@@ -127,8 +127,11 @@ export function writingMemory(state: SerialState, sequence: number, focusText: s
     .sort((left, right) => left.dueChapter - right.dueChapter)
     .map(item => ({ dueChapter: item.dueChapter, description: item.description.slice(0, 280) }))
 
+  const worldRules = state.worldRules.map(r => ({ id: r.id, rule: r.rule.slice(0, 300), source: r.source }))
+
   return {
     handoff,
+    worldRules,
     archive: {
       pov: advanced ? undefined : state.pov,
       protagonist: advanced ? undefined : state.protagonist.slice(0, 100),
@@ -198,6 +201,9 @@ const MEMORY_LABELS: Record<Locale, {
   promises: string
   dueNow: (chapter: number) => string
   dueLater: (chapter: number) => string
+  worldRules: string
+  worldRulePremise: string
+  worldRuleChapter: string
   facts: string
   unresolved: string
   chapterSuffix: (chapter: number) => string
@@ -220,6 +226,9 @@ const MEMORY_LABELS: Record<Locale, {
     promises: '[待兑现承诺]',
     dueNow: c => `【本轮已到期｜第${c}章】`,
     dueLater: c => `【后续待兑现｜第${c}章前】`,
+    worldRules: '[全书世界规则——创作中必须持续遵守]',
+    worldRulePremise: '设定',
+    worldRuleChapter: '正文确立',
     facts: '[已确立关键事实]',
     unresolved: '[未解线索]',
     chapterSuffix: c => `（第${c}章）`,
@@ -242,6 +251,9 @@ const MEMORY_LABELS: Record<Locale, {
     promises: '[待兌現承諾]',
     dueNow: c => `【本輪已到期｜第${c}章】`,
     dueLater: c => `【後續待兌現｜第${c}章前】`,
+    worldRules: '[全書世界規則——創作中必須持續遵守]',
+    worldRulePremise: '設定',
+    worldRuleChapter: '正文確立',
     facts: '[已確立關鍵事實]',
     unresolved: '[未解線索]',
     chapterSuffix: c => `（第${c}章）`,
@@ -264,6 +276,9 @@ const MEMORY_LABELS: Record<Locale, {
     promises: '[Pending Promises & Payoffs]',
     dueNow: c => `[Due now (Ch ${c})] `,
     dueLater: c => `[Upcoming (by Ch ${c})] `,
+    worldRules: '[World Rules — Must be followed consistently throughout writing]',
+    worldRulePremise: 'From premise',
+    worldRuleChapter: 'Established in prose',
     facts: '[Established Key Facts]',
     unresolved: '[Open Threads]',
     chapterSuffix: c => ` (Ch ${c})`,
@@ -286,6 +301,9 @@ const MEMORY_LABELS: Record<Locale, {
     promises: '【未回収の約束】',
     dueNow: c => `【今回期限｜第${c}章】`,
     dueLater: c => `【今後の期限｜第${c}章まで】`,
+    worldRules: '【全編の世界ルール——執筆中は常に厳守すること】',
+    worldRulePremise: '設定由来',
+    worldRuleChapter: '本文で確立',
     facts: '【確定済みの重要事実】',
     unresolved: '【未解決の伏線】',
     chapterSuffix: c => `（第${c}章）`,
@@ -306,7 +324,7 @@ export function formatWritingMemory(
   const openParen = locale === 'en' ? ' (' : '（'
   const closeParen = locale === 'en' ? ')' : '）'
   const sections: string[] = []
-  const { handoff, archive } = memory
+  const { handoff, worldRules, archive } = memory
 
   const pov = options?.establishedPov ?? archive.pov
   const identityLines = [
@@ -316,6 +334,14 @@ export function formatWritingMemory(
   ].filter(Boolean)
   if (identityLines.length > 0) {
     sections.push(`${L.identity}\n${identityLines.map(line => `- ${line}`).join('\n')}`)
+  }
+
+  if (worldRules && worldRules.length > 0) {
+    const ruleLines = worldRules.map(r => {
+      const tag = r.source === 'premise' ? L.worldRulePremise : L.worldRuleChapter
+      return `- ${r.rule}${openParen}${tag}${closeParen}`
+    })
+    sections.push(`${L.worldRules}\n${ruleLines.join('\n')}`)
   }
 
   if (handoff) {

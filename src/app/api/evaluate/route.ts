@@ -11,7 +11,7 @@ import { getAiModel } from '@/lib/ai-provider'
 import { CRITIC_CHAPTER_PROMPT, calibrateLiteraryScores, checkNeedsRevision, missingPlanEvidenceIssues, reviewParagraphs, validateCriticChapter, type ReviewSources } from '@/lib/eval-judge'
 import { hasRequiredLocalArc, inspectChapter, parseJsonObject, serialPromptState, advancedSerialPromptState, SerialStateSchema, type ContinuityIssue, type SerialState } from '@/lib/serial-continuity'
 import { acquireAiRequestGuard } from '@/lib/ai-request-guard'
-import { acquireAiSlot, AiThrottleTimeoutError } from '@/lib/ai-throttle'
+import { acquireAiSlot, AiThrottleTimeoutError, recordCircuitSuccess, recordCircuitFailure, isProviderFailure } from '@/lib/ai-throttle'
 import { hasEarlierParagraph } from '@/lib/paragraph-summary'
 import { activeLorePrompt } from '@/lib/lore-activation'
 import type { WritingReference } from '@/lib/generation-writing-context'
@@ -30,6 +30,8 @@ import { assessFactEvidence, FACT_EVIDENCE_SUPPLEMENT_PROMPT } from '@/lib/fact-
 import { issueChapterReceipt } from '@/lib/chapter-receipt'
 import { apiJsonError, resolveRequestId, withRequestId } from '@/lib/api-error'
 import { classifyAiProviderError, logAppError } from '@/lib/app-error-log'
+import { operationDiagnostics, type OperationScope } from '@/lib/operation-diagnostics'
+import { recordLatencyMetric } from '@/lib/latency-metrics'
 
 export const maxDuration = 240
 export const runtime = 'nodejs'
@@ -154,6 +156,10 @@ export async function POST(request: Request) {
   let resultCode = 'NOT_COMPLETED'
   let blockingRuleIds: string[] = []
   const startedAt = Date.now()
+  const diagScope: OperationScope | null = parsed.data.storyId
+    ? { requestId, storyId: parsed.data.storyId, userId: user.id }
+    : null
+  const diag = diagScope ? operationDiagnostics(diagScope, 'eval', startedAt) : null
   try {
   if (!savePreflight) {
     const acquired = await acquireAiRequestGuard(user.id, 'evaluate')
@@ -475,6 +481,8 @@ export async function POST(request: Request) {
     return apiJsonError('SOURCE_CHANGED', 409, requestId)
   }
 
+  diag?.contextLoaded()
+
   if (!guard) {
     const acquired = await acquireAiRequestGuard(user.id, 'evaluate')
     if (!acquired.ok) {
@@ -532,6 +540,7 @@ export async function POST(request: Request) {
     const confirmation = parsed.data.requirementConfirmation
     phase = 'requirements'
     let requirements = await extractRequirements(effective.sources)
+    diag?.requirementsExtracted()
     if (checklistVersion && confirmation?.version === checklistVersion) {
       const supplemented = addAuthorRequirements(effective.sources, requirements, confirmation.items)
       if (!supplemented) {
@@ -668,7 +677,7 @@ export async function POST(request: Request) {
 
         try {
           request.signal.throwIfAborted()
-          return await runAttempt({
+          const result = await runAttempt({
             attempt,
             abortSignal: AbortSignal.any([request.signal, attemptAbort.signal]),
             attemptStartedAt,
@@ -691,6 +700,8 @@ export async function POST(request: Request) {
               }
             },
           })
+          recordCircuitSuccess()
+          return result
         } catch (error) {
           const cause = streamError ?? error
           const providerError = APICallError.isInstance(cause) ? cause : undefined
@@ -702,6 +713,7 @@ export async function POST(request: Request) {
             failureCode = 'REVIEW_PROVIDER_ERROR'
             retryable = providerError.isRetryable && providerError.statusCode !== 429
           }
+          if (isProviderFailure(cause)) recordCircuitFailure()
           console.warn('[ai.evaluate.attempt_failed]', {
             attempt, code: failureCode, providerStatus: providerError?.statusCode, firstTextMs,
             elapsedMs: Date.now() - attemptStartedAt, budgetLeftMs: budgetDeadline - Date.now(),
@@ -894,6 +906,7 @@ ${JSON.stringify(scopedReviewPlan.promptScopes)}
       ? '先完整输出 requirementFindings（逐个填写清单 ID）及 unlistedRequirements（无漏项用 []），再输出评分、计划和批注。两数组是必填字段。\n' : ''
     let correction = ''
     phase = 'review'
+    diag?.modelStarted()
     const modelReview = await runStreamWithRetry(reviewDeadline, async ({ attempt, abortSignal, attemptStartedAt, getFirstTextMs, markRetryable, setCode, onChunk, onError, throwIfAborted }) => {
       modelCalls++
       const response = streamText({
@@ -976,6 +989,21 @@ ${JSON.stringify(scopedReviewPlan.promptScopes)}
       }
     })
     phase = 'validation'
+    diag?.modelCompleted(modelReview ? 'ok' : 'failed')
+    if (diag) {
+      const rawComments = Array.isArray((reported as { paragraphComments?: unknown })?.paragraphComments)
+        ? ((reported as { paragraphComments: unknown[] }).paragraphComments).length : 0
+      diag.reviewQuality({
+        jsonValid: !!reported,
+        evidenceValid: !!modelReview,
+        rubricIncomplete: modelReview?.rubricIncomplete === true,
+        scorePending: modelReview?.scorePending === true,
+        paragraphCommentsTotal: rawComments,
+        paragraphCommentsKept: modelReview?.paragraphComments?.length ?? 0,
+        paragraphCommentsDropped: Math.max(0, rawComments - (modelReview?.paragraphComments?.length ?? 0)),
+        highScoreUnverified: modelReview?.unverifiedHighScores?.length ?? 0,
+      })
+    }
     if (refillHandoff && modelReview) continuityIssues.push(...refillHandoffIssues)
     if (!modelReview) throw new Error('Review validation failed')
     const evalResult = modelReview
@@ -1170,6 +1198,18 @@ ${JSON.stringify(scopedReviewPlan.promptScopes)}
   }
   } finally {
     await guard?.release()
+    const evalHttpStatus = resultCode === 'NOT_COMPLETED' ? 500 : 200
+    diag?.completed(resultCode, evalHttpStatus)
+    await diag?.flush()
+    void recordLatencyMetric({
+      requestId,
+      userId: user.id,
+      storyId: parsed.data.storyId,
+      operation: 'evaluate',
+      totalMs: Date.now() - routeStartedAt,
+      resultCode,
+      httpStatus: evalHttpStatus,
+    })
     console.info('[eval.result]', { purpose: parsed.data.purpose || 'legacy', code: resultCode, phase, blockingRuleIds, modelCalls, elapsedMs: Date.now() - routeStartedAt })
   }
 }

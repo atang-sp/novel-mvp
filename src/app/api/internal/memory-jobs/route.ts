@@ -8,6 +8,7 @@ import { hasEarlierParagraph } from '@/lib/paragraph-summary'
 import { appendChapterOutline, memoryLoreContext, recentOutline, serialMemoryCards } from '@/lib/memory-context'
 import { ZodError } from 'zod'
 import { classifyAiProviderError, logAppError } from '@/lib/app-error-log'
+import { checkAndRecordAlerts } from '@/lib/error-rate-alert'
 
 export const runtime = 'nodejs'
 export const maxDuration = 120
@@ -224,10 +225,12 @@ async function processOneJob(admin: ReturnType<typeof getSupabaseAdmin>, job: an
     // the durable backoff queue.
     const irrecoverable = (phase === 'preflight' && message.startsWith('Continuity blocked:')) ||
       (phase === 'validation' && /^(Memory conflict:|Book audit blocked:)/.test(message))
-    const terminal = Number(job.attempts) >= 5 || irrecoverable
+    const exhausted = Number(job.attempts) >= 5
+    const terminal = exhausted || irrecoverable
+    const terminalStatus = irrecoverable ? 'permanently_failed' : 'failed'
     const delaySeconds = Math.min(3600, 10 * (2 ** Math.max(0, Number(job.attempts) - 1)))
     const { error: retryError } = await admin.from('memory_jobs').update({
-      status: terminal ? 'failed' : 'retry', locked_at: null, last_error: message,
+      status: terminal ? terminalStatus : 'retry', locked_at: null, last_error: message,
       next_attempt_at: new Date(Date.now() + delaySeconds * 1000).toISOString(), updated_at: new Date().toISOString(),
     }).eq('id', job.id).eq('status', 'running').eq('locked_at', job.locked_at)
       .abortSignal(AbortSignal.timeout(5000))
@@ -294,8 +297,9 @@ export async function POST(request: Request) {
   }
 
   await Promise.all([reconcilePromise, wakeWorkerForNextJob(admin)])
+  const alertCount = await checkAndRecordAlerts()
   const status = failed > 0 && failed === processed ? 500 : 200
-  return Response.json({ processed, failed: failed || undefined, totalMs: Date.now() - startedAt }, { status })
+  return Response.json({ processed, failed: failed || undefined, alerts: alertCount || undefined, totalMs: Date.now() - startedAt }, { status })
 }
 
 export const GET = POST
