@@ -38,7 +38,6 @@ export default function StoryRevisionPanel({ storyId, open, onOpenChange }: {
 
   const [phase, setPhase] = useState<Phase>('input')
   const [directive, setDirective] = useState('')
-  const [findings, setFindings] = useState<ScanFinding[]>([])
   const [scanProgress, setScanProgress] = useState({ scanned: 0, total: 0 })
   const [scanError, setScanError] = useState('')
   const [items, setItems] = useState<RevisionItem[]>([])
@@ -52,7 +51,6 @@ export default function StoryRevisionPanel({ storyId, open, onOpenChange }: {
 
   const resetState = useCallback(() => {
     setPhase('input')
-    setFindings([])
     setScanProgress({ scanned: 0, total: 0 })
     setScanError('')
     setItems([])
@@ -72,7 +70,6 @@ export default function StoryRevisionPanel({ storyId, open, onOpenChange }: {
   const startScan = useCallback(async () => {
     if (!directive.trim()) return
     setScanError('')
-    setFindings([])
     setScanProgress({ scanned: 0, total: 0 })
     setPhase('scan')
 
@@ -128,7 +125,6 @@ export default function StoryRevisionPanel({ storyId, open, onOpenChange }: {
                 detail: event.detail,
                 quotes: event.quotes,
               })
-              setFindings([...collected])
             } else if (event.type === 'progress') {
               setScanProgress({ scanned: event.scanned, total: event.total })
             } else if (event.type === 'error') {
