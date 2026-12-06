@@ -33,7 +33,7 @@ import { generationDiagnostics, reservationRejection, unassociatedGenerationReje
 
 const requestIdentity = z.object({ requestId: z.string().uuid(), storyId: z.string().uuid() })
 
-export const maxDuration = 120
+export const maxDuration = 240
 export const runtime = 'nodejs'
 
 const requestSchema = z.object({
@@ -89,7 +89,7 @@ function localizedContinuationPriorityNote(locale: string): string {
 export async function POST(request: Request) {
   const startedAt = Date.now()
   // Count planning and queue time against the same deadline and leave time to settle credits.
-  const deadline = AbortSignal.timeout((maxDuration - 10) * 1000)
+  const deadline = AbortSignal.timeout((maxDuration - 15) * 1000)
   const baseSignal = AbortSignal.any([request.signal, deadline])
   const supabase = await createClient()
   const { data: { user }, error: authError } = await supabase.auth.getUser()

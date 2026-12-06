@@ -15,7 +15,11 @@ export function streamFinishErrorCode(hasProse: boolean, finishReason?: string):
 }
 
 // Forward text immediately; never turn an empty, truncated or failed stream into success.
-export function chapterStreamResponse(parts: AsyncIterable<StreamPart>, options: { requestId?: string } = {}) {
+export function chapterStreamResponse(
+  parts: AsyncIterable<StreamPart>,
+  options: { requestId?: string; keepaliveMs?: number } = {},
+) {
+  const keepaliveMs = options.keepaliveMs ?? (Number(process.env.CHAPTER_STREAM_KEEPALIVE_MS) || 15_000)
   return createUIMessageStreamResponse({
     headers: {
       'Cache-Control': 'no-cache, no-transform',
@@ -27,23 +31,40 @@ export function chapterStreamResponse(parts: AsyncIterable<StreamPart>, options:
         const id = crypto.randomUUID()
         let hasText = false
         let started = false
+        let active = true
         let finishReason: string | undefined
         writer.write({ type: 'start' })
-        for await (const part of parts) {
-          if (part.type === 'text-delta' && part.text) {
-            if (!started) {
-              writer.write({ type: 'text-start', id })
-              started = true
-            }
-            hasText ||= !!part.text.trim()
-            writer.write({ type: 'text-delta', id, delta: part.text })
-          } else if (part.type === 'error') {
-            throw part.error || new Error('Provider stream failed')
-          } else if (part.type === 'abort') {
-            throw new GenerationMessage('GENERATION_CONNECTION_INTERRUPTED')
-          } else if (part.type === 'finish') {
-            finishReason = part.finishReason
+        // Keep the SSE stream and client idle timer alive while reasoning models think before first prose.
+        const keepalive = keepaliveMs > 0 ? setInterval(() => {
+          if (!active) return
+          try {
+            writer.write({ type: 'data-keepalive', data: null, transient: true })
+          } catch {
+            active = false
+            clearInterval(keepalive)
           }
+        }, keepaliveMs) : undefined
+        if (keepalive && typeof keepalive === 'object' && 'unref' in keepalive) keepalive.unref()
+        try {
+          for await (const part of parts) {
+            if (part.type === 'text-delta' && part.text) {
+              if (!started) {
+                writer.write({ type: 'text-start', id })
+                started = true
+              }
+              hasText ||= !!part.text.trim()
+              writer.write({ type: 'text-delta', id, delta: part.text })
+            } else if (part.type === 'error') {
+              throw part.error || new Error('Provider stream failed')
+            } else if (part.type === 'abort') {
+              throw new GenerationMessage('GENERATION_CONNECTION_INTERRUPTED')
+            } else if (part.type === 'finish') {
+              finishReason = part.finishReason
+            }
+          }
+        } finally {
+          active = false
+          clearInterval(keepalive)
         }
         if (started) writer.write({ type: 'text-end', id })
         const finishError = streamFinishErrorCode(hasText, finishReason)
