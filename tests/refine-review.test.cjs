@@ -20,6 +20,8 @@ async function refine(input, modelResponse, records = {}) {
     '@/lib/ai-provider': { getAiModel: async () => ({model:{}}) },
     '@/lib/supabase-admin': { getSupabaseAdmin: () => ({ from: () => { const q = { select: () => q, eq: () => q, maybeSingle: async () => ({ data: records.snapshot ? {state:records.snapshot} : null }) }; return q } }) },
     '@/lib/ai-request-guard': { acquireAiRequestGuard: async () => ({ok:true,release:async()=>{released++}}) },
+    '@/lib/operation-diagnostics': { operationDiagnostics: () => null },
+    '@/lib/latency-metrics': { recordLatencyMetric: async () => {} },
   })
   const response = await route.POST(new Request('http://localhost/api/refine', {method:'POST',body:JSON.stringify({originalText:original, feedback:'修复全部问题', ...input})}))
   assert.equal(released, 1)
@@ -54,7 +56,15 @@ test('manual chapter revision starts the response while the model is pending and
     '@/utils/supabase/server': { createClient: async () => ({ auth: { getUser: async () => ({ data: { user: { id: 'owner' } } }) } }) },
     '@/lib/ai-provider': { getAiModel: async () => ({ model: {} }) },
     '@/lib/ai-request-guard': { acquireAiRequestGuard: async () => ({ ok: true, release: async () => { released = true } }) },
-    '@/lib/ai-throttle': { throttledGenerateText: () => pending },
+    '@/lib/operation-diagnostics': { operationDiagnostics: () => null },
+    '@/lib/latency-metrics': { recordLatencyMetric: async () => {} },
+    '@/lib/ai-throttle': {
+      throttledGenerateText: () => pending,
+      recordCircuitSuccess: () => {},
+      recordCircuitFailure: () => {},
+      isProviderFailure: () => false,
+      CircuitBreakerOpenError: class extends Error {},
+    },
   })
   const response = await POST(new Request('http://localhost/api/refine', {
     method: 'POST', headers: { 'X-Refine-Keepalive': '1' },

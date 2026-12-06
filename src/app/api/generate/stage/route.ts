@@ -495,6 +495,11 @@ export async function POST(request: Request) {
             throw new GenerationMessage(failure.code)
           } finally {
             clearInterval(keepalive)
+            if (outcome.startsWith('finish') || outcome === chapterLengthLimit) {
+              run.recordStreamSuccess()
+            } else if (outcome === 'provider_error') {
+              run.recordStreamFailure(new Error(outcome))
+            }
             diagnostics.modelEnd(outcome)
             if (await run.settle(outcome)) throw new GenerationMessage(generationCancelled)
           }

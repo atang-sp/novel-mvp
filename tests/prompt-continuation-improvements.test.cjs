@@ -547,12 +547,18 @@ test('P1: Stage route injects supplementalInstruction & review_preferences, and 
     },
     '@/lib/ai-provider': { getAiModel: async () => ({ model: {}, provider: 'test', modelName: 'test-model' }) },
     '@/lib/ai-request-guard': { acquireAiRequestGuard: async () => ({ ok: true, release: () => {} }) },
+    '@/lib/operation-diagnostics': { operationDiagnostics: () => null },
+    '@/lib/latency-metrics': { recordLatencyMetric: async () => {} },
     '@/lib/ai-throttle': {
       throttledGenerateText: async input => {
         refineCaptured.push(input)
         return { text: '这是一段完整且经过修订的正文内容，保留了寒风与争吵细节，足够通过长度校验。', finishReason: 'stop', usage: {} }
       },
       AiThrottleTimeoutError: class extends Error {},
+      recordCircuitSuccess: () => {},
+      recordCircuitFailure: () => {},
+      isProviderFailure: () => false,
+      CircuitBreakerOpenError: class extends Error {},
     },
   })
   const refineRes = await refineRoute.POST(new Request('http://localhost/api/refine', {

@@ -1,4 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
+import type { WorldRule } from '@/lib/serial-continuity'
 
 type SeedCard = {
   story_id: string
@@ -56,6 +57,7 @@ export function buildSeedCards(
     pairingId?: string
     notes?: string
   },
+  extractedRules?: WorldRule[],
 ): SeedCard[] {
   const cards: SeedCard[] = []
   const mode = settings.creationMode
@@ -90,20 +92,29 @@ export function buildSeedCards(
     }
   }
 
-  if (settings.background && settings.background.trim().length > 30) {
-    const bgName = mode === 'tag' ? '标签设定' : '世界观设定'
-    const alreadyCoveredByChars = cards.length > 0 && mode !== 'tag'
-    if (!alreadyCoveredByChars) {
+  if (extractedRules && extractedRules.length > 0) {
+    for (const rule of extractedRules) {
       cards.push({
         story_id: storyId,
-        name: bgName,
+        name: rule.rule.slice(0, 100),
         aliases: [],
         category: 'rule',
-        content: settings.background.slice(0, 5000),
-        pinned: false,
+        content: rule.rule.slice(0, 5000),
+        pinned: true,
         entity_state: PREMISE_SEED,
       })
     }
+  } else if (settings.background && settings.background.trim().length > 30) {
+    const bgName = mode === 'tag' ? '标签设定' : '世界观设定'
+    cards.push({
+      story_id: storyId,
+      name: bgName,
+      aliases: [],
+      category: 'rule',
+      content: settings.background.slice(0, 5000),
+      pinned: true,
+      entity_state: PREMISE_SEED,
+    })
   }
 
   return cards
@@ -120,8 +131,9 @@ export async function seedLoreFromPremise(
     pairingId?: string
     notes?: string
   },
+  extractedRules?: WorldRule[],
 ): Promise<void> {
-  const cards = buildSeedCards(storyId, settings)
+  const cards = buildSeedCards(storyId, settings, extractedRules)
   if (cards.length === 0) return
   const { error } = await supabase.from('lore_cards').insert(cards)
   if (error) {

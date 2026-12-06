@@ -330,6 +330,8 @@ test('/api/refine expands paragraph maxOutputTokens when revisionInstruction ena
     '@/utils/supabase/server': { createClient: async () => ({ auth: { getUser: async () => ({ data: { user: { id: userId } } }) } }) },
     '@/lib/ai-provider': { getAiModel: async () => ({ model: {}, provider: 'fixture', modelName: 'fixture' }) },
     '@/lib/ai-request-guard': { acquireAiRequestGuard: async () => ({ ok: true, release: async () => {} }) },
+    '@/lib/operation-diagnostics': { operationDiagnostics: () => null },
+    '@/lib/latency-metrics': { recordLatencyMetric: async () => {} },
     ai: {
       generateText: async input => {
         calls.push(input)

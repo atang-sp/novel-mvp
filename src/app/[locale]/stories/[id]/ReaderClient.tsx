@@ -199,6 +199,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   useEffect(() => { setLiveOutline(initialOutline) }, [initialOutline])
   const [showInlineComments, setShowInlineComments] = useState(true)
   const [inlineCommentsCollapsed, setInlineCommentsCollapsed] = useState(false)
+  const [batchApplyProgress, setBatchApplyProgress] = useState<{ current: number; total: number; applied: number } | null>(null)
   const [showParagraphTools, setShowParagraphTools] = useState(false)
   const [segments, setSegments] = useState<Segment[]>(initialSegments)
   const [chapterCount, setChapterCount] = useState(initialChapterCount ?? initialSegments.length)
@@ -2483,6 +2484,31 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
     })
   }
 
+  const batchApplyAllSuggestions = async (onlyImportant: boolean) => {
+    const comments = currentEvalResult?.paragraphComments
+    if (!comments?.length || batchApplyProgress || isRefining || busy || rewriteBusy) return
+    const eligible = [...comments]
+      .filter(c => onlyImportant ? c.severity !== 'minor' : true)
+      .sort((a, b) => a.paragraph - b.paragraph)
+    if (!eligible.length) return
+    const total = eligible.length
+    let applied = 0
+    setBatchApplyProgress({ current: 0, total, applied: 0 })
+    for (let i = 0; i < eligible.length; i++) {
+      const comment = eligible[i]
+      setBatchApplyProgress({ current: i + 1, total, applied })
+      try {
+        await refineParagraph(comment.paragraph, '', comment, true)
+        applied++
+      } catch {
+        // skip failed items, continue batch
+      }
+      setBatchApplyProgress({ current: i + 1, total, applied })
+    }
+    setBatchApplyProgress(null)
+    setSuggestionStatus(tCritic('applyAllDone', { applied, total }))
+  }
+
   const chapterBest = activeCriticHistory?.chapter
   const canPreviewBestChapter = !!chapterBest && (selectedChapter ? chapterBest.content.trim() !== visibleText.trim() : chapterBest.content !== visibleText)
   const activeChapterCandidate = chapterCandidate && !selectedChapter && chapterCandidate.source.id === draft?.id &&
@@ -3336,6 +3362,26 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
               {inlineCommentsCollapsed ? <UnfoldVertical className="h-3.5 w-3.5" /> : <FoldVertical className="h-3.5 w-3.5" />}
               {inlineCommentsCollapsed ? "展开所有" : "一键折叠"}
             </Button>
+          )}
+          {paragraphCommentsList.length > 0 && showInlineComments && !batchApplyProgress && (
+            <DropdownMenu>
+              <DropdownMenuTrigger
+                disabled={busy || isRefining || rewriteBusy || !!batchApplyProgress}
+                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-amber-200 bg-amber-50 px-3 text-xs font-medium text-amber-700 hover:text-amber-900 disabled:opacity-50 dark:bg-amber-950/30 dark:border-amber-800 dark:text-amber-300"
+              >
+                <Sparkles className="h-3.5 w-3.5" /> {tCritic('applyAllSuggestions')}
+              </DropdownMenuTrigger>
+              <DropdownMenuContent>
+                <DropdownMenuItem onClick={() => void batchApplyAllSuggestions(false)}>{tCritic('applyAllSuggestions')}</DropdownMenuItem>
+                <DropdownMenuItem onClick={() => void batchApplyAllSuggestions(true)}>{tCritic('applyAllOnlyImportant')}</DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )}
+          {batchApplyProgress && (
+            <span className="text-xs text-amber-700 dark:text-amber-300 flex items-center gap-1.5">
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              {tCritic('applyingAll', batchApplyProgress)}
+            </span>
           )}
           {currentEvalResult && (
             <Button

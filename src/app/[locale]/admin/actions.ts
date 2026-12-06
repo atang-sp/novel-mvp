@@ -243,7 +243,7 @@ export async function deleteAdminUser(userId: string, locale: string) {
   revalidatePath('/admin/users')
 }
 
-export async function batchBanUsers(userIds: string[], duration: string, locale: string) {
+export async function batchBanUsers(userIds: string[], duration: string, reason: string, locale: string) {
   const t = (key: string) => getLocalizedMessage(locale, 'AdminActions', key)
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
@@ -256,6 +256,8 @@ export async function batchBanUsers(userIds: string[], duration: string, locale:
     throw new Error(t('invalidBatchSize'))
   }
 
+  const banReason = (reason || '').trim() || 'batch_ban'
+
   const adminSupabase = getSupabaseAdmin()
   const errors: string[] = []
 
@@ -263,7 +265,7 @@ export async function batchBanUsers(userIds: string[], duration: string, locale:
     if (!UUID_RE.test(uid)) { errors.push(uid); continue }
     const { error } = await adminSupabase.auth.admin.updateUserById(uid, {
       ban_duration: duration,
-      user_metadata: { banned_by: user!.id },
+      user_metadata: { ban_reason: banReason, banned_by: user!.id },
     })
     if (error) { console.error(`Failed to ban ${uid}`, error); errors.push(uid) }
   }
@@ -347,4 +349,28 @@ export async function batchGrantCredits(userIds: string[], amount: number, local
   if (errors.length > 0) {
     throw new Error(t('batchPartialFail') + ': ' + errors.length)
   }
+}
+
+export async function retryFailedMemoryJob(jobId: string, locale: string) {
+  const t = (key: string) => getLocalizedMessage(locale, 'AdminActions', key)
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+
+  if (!isAdminUser(user)) {
+    throw new Error(t('permissionDenied'))
+  }
+
+  if (!UUID_RE.test(jobId)) {
+    throw new Error('Invalid job ID')
+  }
+
+  const adminSupabase = getSupabaseAdmin()
+  const { error } = await adminSupabase.rpc('retry_failed_memory_job', { p_job_id: jobId })
+
+  if (error) {
+    console.error('Failed to retry memory job', error)
+    throw new Error('Retry failed: ' + error.message)
+  }
+
+  revalidatePath('/admin')
 }

@@ -62,7 +62,7 @@ function initialState(): SerialState {
     { chapter: 9, objective: '回到工位：隐瞒伤痛与工作', beats: ['林晚带伤工作', '同事的异样眼光与掩饰'], requiredPayoffs: [] },
     { chapter: 10, objective: '阶段性落幕：心疼与和解', beats: ['沈知秋递上一杯温水', '递交更正数据', '确认教训已被永远铭记'], requiredPayoffs: ['更正失真的项目数据向相关方说明责任并形成书面处理结果'] },
   ];
-  return { version: 1, pov: 'first', protagonist: '林晚', characters: [], facts: [], timeline: [], promises: [], unresolved: [], resolvedThreads: [], chapterPlans: plans, localArc: { goal: '处理数据事故并重塑两人关系', dueChapter: 10 }, lastReviewedChapter: 0, themeDirectives: [] };
+  return { version: 1, pov: 'first', protagonist: '林晚', characters: [], facts: [], timeline: [], promises: [], unresolved: [], resolvedThreads: [], chapterPlans: plans, localArc: { goal: '处理数据事故并重塑两人关系', dueChapter: 10 }, lastReviewedChapter: 0, themeDirectives: [], worldRules: [] };
 }
 
 async function main() {

@@ -4,6 +4,7 @@ import { GenerationMessage } from './chapter-stream'
 import { generationCancelled, watchGenerationCancellation } from './generation-cancellation'
 import type { generationDiagnostics } from './generation-diagnostics'
 import { finalizeGenerationPromptScope } from './record-generation-prompt'
+import { recordCircuitSuccess, recordCircuitFailure, isProviderFailure } from './ai-throttle'
 
 export function chapterGenerationRun({
   admin, requestId, baseSignal, diagnostics, cancellable, existingLength, supplementalInstruction,
@@ -23,6 +24,7 @@ export function chapterGenerationRun({
   let characters = 0
   let releaseSlot: (() => void) | undefined
   let settlement: Promise<boolean> | undefined
+  let circuitRecorded = false
 
   const settle = (reason: string) => settlement ??= (async () => {
     releaseSlot?.()
@@ -76,6 +78,16 @@ export function chapterGenerationRun({
       }
       characters += accepted.length
       return { text, truncated }
+    },
+    recordStreamSuccess() {
+      if (circuitRecorded) return
+      circuitRecorded = true
+      recordCircuitSuccess()
+    },
+    recordStreamFailure(error: unknown) {
+      if (circuitRecorded) return
+      circuitRecorded = true
+      if (isProviderFailure(error)) recordCircuitFailure()
     },
     settle,
     async reject(reason: string, status: number, extra?: Parameters<typeof diagnostics.reject>[2]) {

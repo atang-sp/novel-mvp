@@ -5,7 +5,7 @@ import { Link } from '@/i18n/routing'
 import { InviteCodeManager } from './InviteCodeManager'
 import { isAdminUser } from '@/lib/admin-auth'
 import { getSupabaseAdmin } from '@/lib/supabase-admin'
-import { unpublishReportedStory } from './actions'
+import { unpublishReportedStory, retryFailedMemoryJob } from './actions'
 import { getLocale, getTranslations } from 'next-intl/server'
 
 export const dynamic = 'force-dynamic'
@@ -38,7 +38,7 @@ export default async function AdminDashboard() {
   }
 
   const { data: reports } = await adminSupabase.from('public_story_reports').select('id, story_id, reason, details, status, created_at').eq('status', 'open').order('created_at', { ascending: false }).limit(50)
-  const { data: failedMemoryJobs } = await adminSupabase.from('memory_jobs').select('id, story_id, segment_id, attempts, last_error, updated_at').eq('status', 'failed').order('updated_at', { ascending: false }).limit(20)
+  const { data: failedMemoryJobs } = await adminSupabase.from('memory_jobs').select('id, story_id, segment_id, status, attempts, last_error, updated_at').in('status', ['failed', 'permanently_failed']).order('updated_at', { ascending: false }).limit(20)
 
   // 2. Total API consumed
   let totalConsumed = 0
@@ -147,7 +147,7 @@ export default async function AdminDashboard() {
         <InviteCodeManager />
 
         <section className="rounded-2xl border border-stone-200 bg-white p-6 shadow-sm"><h2 className="mb-4 text-lg font-medium">{t('reports')}</h2>{!reports?.length ? <p className="text-sm text-stone-500">{t('noReports')}</p> : <div className="space-y-3">{reports.map(report => <div key={report.id} className="flex items-start justify-between gap-4 rounded-lg border p-3 text-sm"><div><p className="font-medium">{report.reason}</p><p className="text-stone-600">{report.details || t('reportDetailsMissing')}</p><p className="text-xs text-stone-400">{t('storyLabel')} {report.story_id}</p></div><form action={unpublishReportedStory.bind(null, report.story_id, report.id, locale)}><button className="rounded bg-red-700 px-3 py-1.5 text-white">{t('unpublish')}</button></form></div>)}</div>}</section>
-        <section className="rounded-2xl border border-stone-200 bg-white p-6 shadow-sm"><h2 className="mb-4 text-lg font-medium">{t('failedMemoryJobs')}</h2>{!failedMemoryJobs?.length ? <p className="text-sm text-stone-500">{t('noFailedMemoryJobs')}</p> : <div className="space-y-2">{failedMemoryJobs.map(job => <div key={job.id} className="rounded-lg border p-3 text-xs"><p>{t('storyLabel')} {job.story_id} · {t('segmentLabel')} {job.segment_id} · {t('attemptCount', { count: job.attempts.toLocaleString(locale) })}</p><p className="mt-1 text-red-700">{job.last_error}</p></div>)}</div>}</section>
+        <section className="rounded-2xl border border-stone-200 bg-white p-6 shadow-sm"><h2 className="mb-4 text-lg font-medium">{t('failedMemoryJobs')}</h2>{!failedMemoryJobs?.length ? <p className="text-sm text-stone-500">{t('noFailedMemoryJobs')}</p> : <div className="space-y-2">{failedMemoryJobs.map(job => <div key={job.id} className="rounded-lg border p-3 text-xs"><div className="flex items-start justify-between gap-2"><div><p>{t('storyLabel')} {job.story_id} · {t('segmentLabel')} {job.segment_id} · {t('attemptCount', { count: job.attempts.toLocaleString(locale) })}{job.status === 'permanently_failed' ? <span className="ml-2 rounded bg-red-100 px-1.5 py-0.5 text-red-800 font-medium">dead letter</span> : null}</p><p className="mt-1 text-red-700">{job.last_error}</p></div><form action={retryFailedMemoryJob.bind(null, job.id, locale)}><button className="rounded bg-stone-700 px-2.5 py-1 text-white text-xs hover:bg-stone-600">Retry</button></form></div></div>)}</div>}</section>
 
         {/* Feedbacks */}
         <div className="bg-white rounded-2xl border border-stone-200 shadow-sm overflow-hidden">

@@ -42,6 +42,7 @@ export function BatchOperationsBar({
   const [grantError, setGrantError] = useState('')
 
   const [banDuration, setBanDuration] = useState('24h')
+  const [banReason, setBanReason] = useState('')
   const [banOpen, setBanOpen] = useState(false)
   const [banBusy, setBanBusy] = useState(false)
   const [banResult, setBanResult] = useState<'success' | 'error' | null>(null)
@@ -77,9 +78,9 @@ export function BatchOperationsBar({
     setBanResult(null)
     setBanError('')
     try {
-      await batchBanUsers(selectedUserIds, banDuration, locale)
+      await batchBanUsers(selectedUserIds, banDuration, banReason, locale)
       setBanResult('success')
-      setTimeout(() => { setBanResult(null); setBanOpen(false); onClear(); router.refresh() }, 1200)
+      setTimeout(() => { setBanResult(null); setBanOpen(false); setBanReason(''); onClear(); router.refresh() }, 1200)
     } catch (e) {
       setBanResult('error')
       setBanError(e instanceof Error ? e.message : t('batchBanFailed'))
@@ -181,6 +182,14 @@ export function BatchOperationsBar({
                 ))}
               </SelectContent>
             </Select>
+            <label className="text-xs font-medium text-muted-foreground">{t('banReasonLabel')}</label>
+            <Input
+              value={banReason}
+              onChange={e => setBanReason(e.target.value)}
+              placeholder={t('banReasonPlaceholder')}
+              disabled={banBusy}
+              className="text-sm"
+            />
             {banResult === 'success' && <p className="text-sm text-emerald-600">{t('batchBanSuccess', { count: selectedCount })}</p>}
             {banResult === 'error' && <p className="text-sm text-destructive">{banError}</p>}
           </div>

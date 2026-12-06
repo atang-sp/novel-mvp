@@ -4,8 +4,10 @@
       "command": "npx",
       "args": [
         "-y",
+        "--quiet",
         "@modelcontextprotocol/server-postgres",
-        "postgresql://postgres:HvVq6KewYxN8iTIV@db.hwsrthsfgmmpqsgrzsnq.supabase.co:5432/postgres"
-      ]     }
+        "postgresql://postgres.hwsrthsfgmmpqsgrzsnq:HvVq6KewYxN8iTIV@aws-0-ap-northeast-2.pooler.supabase.com:5432/postgres?uselibpqcompat=true&sslmode=require"
+      ]
+    }
   }
 }

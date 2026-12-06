@@ -422,12 +422,18 @@ test('/api/refine retries once when chapter revision returns unchanged text', as
     '@/utils/supabase/server': { createClient: async () => ({ auth: { getUser: async () => ({ data: { user: { id: userId } } }) } }) },
     '@/lib/ai-provider': { getAiModel: async () => ({ model: {}, provider: 'opencode', modelName: 'deepseek-v4.1-flash' }) },
     '@/lib/ai-request-guard': { acquireAiRequestGuard: async () => ({ ok: true, release: async () => {} }) },
+    '@/lib/operation-diagnostics': { operationDiagnostics: () => null },
+    '@/lib/latency-metrics': { recordLatencyMetric: async () => {} },
     '@/lib/ai-throttle': {
       throttledGenerateText: async opts => {
         prompts.push(opts.prompt)
         return { text: prompts.length === 1 ? originalText : revisedText, finishReason: 'stop', usage: {} }
       },
       AiThrottleTimeoutError: class extends Error {},
+      recordCircuitSuccess: () => {},
+      recordCircuitFailure: () => {},
+      isProviderFailure: () => false,
+      CircuitBreakerOpenError: class extends Error {},
     },
   })
 

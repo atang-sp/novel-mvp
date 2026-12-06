@@ -30,6 +30,7 @@ import { sameChapterContinuationTask } from '@/lib/chapter-boundary'
 import { chapterGenerationRun, generationInterruption } from '@/lib/chapter-generation-run'
 import { generationCancelled } from '@/lib/generation-cancellation'
 import { generationDiagnostics, reservationRejection, unassociatedGenerationRejection } from '@/lib/generation-diagnostics'
+import { recordLatencyMetric } from '@/lib/latency-metrics'
 
 const requestIdentity = z.object({ requestId: z.string().uuid(), storyId: z.string().uuid() })
 
@@ -567,7 +568,21 @@ export async function POST(request: Request) {
         if (reason === 'aborted' || reason === 'timeout') {
           console.info('[ai.generate.interrupted]', { requestId: input.requestId, provider: provider.provider, reason, characters: run.characters, elapsedMs: Date.now() - startedAt })
         }
+        if (reason.startsWith('finish') || reason === chapterLengthLimit) {
+          run.recordStreamSuccess()
+        } else if (reason === 'provider_error') {
+          run.recordStreamFailure(new Error(reason))
+        }
         diagnostics.modelEnd(reason)
+        void recordLatencyMetric({
+          requestId: input.requestId,
+          userId: user!.id,
+          storyId,
+          operation: 'generate',
+          totalMs: Date.now() - startedAt,
+          resultCode: reason,
+          httpStatus: reason.startsWith('finish') ? 200 : 500,
+        })
         if (await run.settle(reason)) throw new GenerationMessage(generationCancelled)
       }
     }
