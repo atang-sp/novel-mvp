@@ -1,5 +1,5 @@
 import { classifyAiProviderError } from '@/lib/app-error-log'
-import { GenerationMessage } from '@/lib/chapter-stream'
+import { GenerationMessage, streamFinishErrorCode } from '@/lib/chapter-stream'
 import { applyRetiredPlanDirections, planAtBreakpoint } from '@/lib/scoped-chapter-plan'
 import { resolveChapterInstructions } from '@/lib/resolve-chapter-instructions'
 import { activeBreakpointDirections, finishContinuation, formatWritingDirections, instructionStateSchema, requestsChapterPlanChange } from '@/lib/chapter-instructions'
@@ -21,7 +21,7 @@ import { acquireAiSlot, AiThrottleTimeoutError } from '@/lib/ai-throttle'
 import { generationPromptReference, promptRequestIdsSchema, promptSnapshotUnavailable } from '@/lib/generation-prompt'
 import { recordGenerationPrompt } from '@/lib/record-generation-prompt'
 import { MAX_CHAPTER_LENGTH, chapterLengthLimit } from '@/lib/chapter-limits'
-import { stageLengthTarget } from '@/lib/chapter-lengths'
+import { outputTokenBudget, stageLengthTarget } from '@/lib/chapter-lengths'
 import { formatWritingMemory, resolveEstablishedPov, writingMemory, writingOutline } from '@/lib/memory-context'
 import { factSelectionSchema } from '@/lib/generation-writing-context'
 import { formatWritingReferences, withoutReferencedFacts, writingContextForSnapshot, writingReferenceCatalog, writingReferencesForRequest } from '@/lib/writing-references'
@@ -115,12 +115,14 @@ export async function POST(request: Request) {
     ? finishContinuation(input.instructionState)
     : input.instructionState
 
+  const continuingDirection = input.supplementalInstruction || effectiveInstructionState?.unfinishedContinuation ||
+    effectiveInstructionState?.continuationThroughEnd?.length
+  const reasoning: 'off' | 'low' = continuingDirection ? 'low' : 'off'
+
   let provider
   let admin
   try {
-    const continuingDirection = input.supplementalInstruction || effectiveInstructionState?.unfinishedContinuation ||
-      effectiveInstructionState?.continuationThroughEnd?.length
-    provider = await getAiModel(continuingDirection ? { reasoning: 'low' } : undefined)
+    provider = await getAiModel(reasoning === 'low' ? { reasoning } : undefined)
     admin = getSupabaseAdmin()
   }
   catch (error) {
@@ -420,6 +422,7 @@ export async function POST(request: Request) {
       system, prompt,
     })
     if (!recorded) return run.reject(promptSnapshotUnavailable, 503, { retryable: true })
+    const maxOutputTokens = outputTokenBudget(stageLength ? stageLength.tokens : 8192, reasoning)
     await run.beforeModel()
 
     return new Response(new ReadableStream({
@@ -433,13 +436,22 @@ export async function POST(request: Request) {
           const result = streamText({
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
             model: provider.model as any, system, prompt,
-            temperature: DEFAULT_GENERATION_TEMPERATURE, maxOutputTokens: stageLength ? stageLength.tokens : 8192,
+            temperature: DEFAULT_GENERATION_TEMPERATURE, maxOutputTokens,
             maxRetries: 1,
             abortSignal: AbortSignal.any([signal, modelAbort.signal]),
             onError: () => { /* The stream loop handles provider errors. */ },
           })
           let finishReason: string | undefined
+          let totalUsage: unknown
           let outcome = 'stream_incomplete'
+          const failureDetails = () => ({
+            finishReason: finishReason ?? null,
+            model: provider.modelName,
+            reasoning,
+            maxOutputTokens,
+            stage: input.stage,
+            ...(totalUsage ? { usage: totalUsage } : {}),
+          })
           try {
             for await (const part of result.fullStream) {
               if (part.type === 'text-delta' && part.text) {
@@ -449,15 +461,17 @@ export async function POST(request: Request) {
                   modelAbort.abort()
                   throw new GenerationMessage(chapterLengthLimit)
                 }
-              } else if (part.type === 'finish') finishReason = part.finishReason
+              } else if (part.type === 'finish') {
+                finishReason = part.finishReason
+                totalUsage = part.totalUsage
+                console.info('[ai.stage.finish]', { requestId: input.requestId, stage: input.stage, provider: provider.provider, finishReason: part.finishReason, characters: run.characters, elapsedMs: Date.now() - startedAt, usage: part.totalUsage })
+              }
               else if (part.type === 'error') throw part.error
               else if (part.type === 'abort') signal.throwIfAborted()
             }
             outcome = `finish:${finishReason || 'incomplete'}`
-            if (!run.hasProse) throw new GenerationMessage('GENERATION_NO_PROSE')
-            if (finishReason !== 'stop') {
-              throw new GenerationMessage(finishReason === 'length' ? 'GENERATION_OUTPUT_LIMIT' : 'GENERATION_INCOMPLETE')
-            }
+            const finishError = streamFinishErrorCode(run.hasProse, finishReason)
+            if (finishError) throw new GenerationMessage(finishError)
           } catch (error) {
             modelAbort.abort()
             if (!outcome.startsWith('finish:')) {
@@ -467,11 +481,12 @@ export async function POST(request: Request) {
             if (run.cancelled || outcome === chapterLengthLimit) throw error
             if (error instanceof GenerationMessage || signal.aborted) {
               const [code, status] = generationInterruption(error, request, deadline)
-              diagnostics.streamFailure(code, provider.provider, status, run.characters, error)
+              const finishFailure = outcome.startsWith('finish:')
+              diagnostics.streamFailure(code, provider.provider, finishFailure ? 200 : status, run.characters, finishFailure ? undefined : error, null, failureDetails())
               throw error
             }
             const failure = classifyAiProviderError(error, { fallbackCode: 'PROVIDER_UNAVAILABLE' })
-            diagnostics.streamFailure(failure.code, provider.provider, failure.status, run.characters, error, failure.upstreamStatus)
+            diagnostics.streamFailure(failure.code, provider.provider, failure.status, run.characters, error, failure.upstreamStatus, failureDetails())
             throw new GenerationMessage(failure.code)
           } finally {
             diagnostics.modelEnd(outcome)

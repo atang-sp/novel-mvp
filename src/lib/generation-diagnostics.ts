@@ -105,7 +105,15 @@ export function generationDiagnostics(scope: DiagnosticsScope, mode: string, sta
           error, details: { reason } }))
       }
     },
-    streamFailure: (code: string, provider: string, status: number, characters: number, error?: unknown, upstreamStatus?: number | null) => {
+    streamFailure: (
+      code: string,
+      provider: string,
+      status: number,
+      characters: number,
+      error?: unknown,
+      upstreamStatus?: number | null,
+      details?: Record<string, unknown>,
+    ) => {
       pending.push(logAppError({
         ...scope,
         source: staged ? 'stage_stream' : 'generate_stream',
@@ -116,7 +124,7 @@ export function generationDiagnostics(scope: DiagnosticsScope, mode: string, sta
         provider,
         upstreamStatus,
         error,
-        details: { characters, elapsedMs: Date.now() - startedAt },
+        details: { characters, elapsedMs: Date.now() - startedAt, ...(details ?? {}) },
       }))
     },
     modelEnd: (outcome: string) => record('model_end', { outcome }),
