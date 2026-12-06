@@ -15,7 +15,7 @@ export default async function StoriesPage() {
   const [{ data: stories, error }, { data: balance }] = await Promise.all([
     supabase
       .from('stories')
-      .select('id, title, premise, long_term_outline, is_public, updated_at, story_segments(sequence)')
+      .select('id, title, premise, long_term_outline, is_public, updated_at, story_segments!story_segments_story_id_fkey(sequence)')
       .eq('user_id', user.id)
       .order('updated_at', { ascending: false }),
     supabase

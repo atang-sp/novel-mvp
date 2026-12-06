@@ -22,7 +22,7 @@ export async function POST(request: Request) {
   const parsed = schema.safeParse(await request.json().catch(() => null))
   if (!parsed.success) return apiJsonError('INVALID_REQUEST', 400, requestId)
 
-  const { data: segment, error: segmentError } = await supabase.from('story_segments').select('id, content, story_id, stories!inner(settings,premise,chapter_visibility_revision)').eq('id', parsed.data.segmentId).eq('story_id', parsed.data.storyId).single()
+  const { data: segment, error: segmentError } = await supabase.from('story_segments').select('id, content, story_id, stories!story_segments_story_id_fkey!inner(settings,premise,chapter_visibility_revision)').eq('id', parsed.data.segmentId).eq('story_id', parsed.data.storyId).single()
   if (segmentError && segmentError.code !== 'PGRST116') {
     await logAppError({
       requestId,
