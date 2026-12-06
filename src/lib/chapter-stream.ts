@@ -5,6 +5,15 @@ export class GenerationMessage extends Error {}
 
 type StreamPart = { type: string; text?: string; finishReason?: string; error?: unknown }
 
+/** Maps a completed model stream to a public error code when prose is missing or incomplete. */
+export function streamFinishErrorCode(hasProse: boolean, finishReason?: string): string | null {
+  if (finishReason === 'content-filter') return 'GENERATION_CONTENT_FILTERED'
+  if (!hasProse) return 'GENERATION_NO_PROSE'
+  if (finishReason === 'length') return 'GENERATION_OUTPUT_LIMIT'
+  if (finishReason !== 'stop') return 'GENERATION_INCOMPLETE'
+  return null
+}
+
 // Forward text immediately; never turn an empty, truncated or failed stream into success.
 export function chapterStreamResponse(parts: AsyncIterable<StreamPart>, options: { requestId?: string } = {}) {
   return createUIMessageStreamResponse({
@@ -37,9 +46,8 @@ export function chapterStreamResponse(parts: AsyncIterable<StreamPart>, options:
           }
         }
         if (started) writer.write({ type: 'text-end', id })
-        if (!hasText) throw new GenerationMessage('GENERATION_NO_PROSE')
-        if (finishReason === 'length') throw new GenerationMessage('GENERATION_OUTPUT_LIMIT')
-        if (finishReason !== 'stop') throw new GenerationMessage('GENERATION_INCOMPLETE')
+        const finishError = streamFinishErrorCode(hasText, finishReason)
+        if (finishError) throw new GenerationMessage(finishError)
         writer.write({ type: 'finish', finishReason: 'stop' })
       },
       onError: error => {

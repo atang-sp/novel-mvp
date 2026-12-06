@@ -10,6 +10,7 @@ import { z } from 'zod'
 import { APICallError, streamText } from 'ai'
 import { createClient } from '@/utils/supabase/server'
 import { getAiModel } from '@/lib/ai-provider'
+import { outputTokenBudget } from '@/lib/chapter-lengths'
 import { serialMemoryCards, writingOutline } from '@/lib/memory-context'
 import { proseParagraphSpans } from '@/lib/prose-paragraphs'
 import { advancedSerialPromptState, parseJsonObject, serialPromptState, SerialStateSchema } from '@/lib/serial-continuity'
@@ -222,7 +223,8 @@ async function refine(
   let ai
   const errorJson = (code: string, status: number, extra?: Record<string, unknown>) =>
     apiJsonError(code, status, requestId, { includeRequestIdInBody: false, extra })
-  try { ai = await getAiModel(input.revisionInstruction ? { reasoning: 'low' } : undefined) }
+  const reasoning: 'off' | 'low' = input.revisionInstruction ? 'low' : 'off'
+  try { ai = await getAiModel(reasoning === 'low' ? { reasoning } : undefined) }
   catch (configError) {
     await logAppError({ requestId, source: 'refine', route: '/api/refine', errorCode: 'AI_UNAVAILABLE', httpStatus: 503, userId, storyId: input.storyId, error: configError })
     return errorJson('AI_UNAVAILABLE', 503)
@@ -399,7 +401,7 @@ ${refillGuidance}`
         prompt: prompt + correction,
         temperature: 0.2,
         abortSignal,
-        maxOutputTokens: 5000,
+        maxOutputTokens: outputTokenBudget(5000, reasoning),
         maxRetries: 0,
       })
       console.info('[ai.refine.finish]', { provider: ai.provider, model: ai.modelName, finishReason: response.finishReason, usage: response.usage })

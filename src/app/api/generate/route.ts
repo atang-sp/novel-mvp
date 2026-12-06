@@ -11,8 +11,8 @@ import { getSupabaseAdmin } from '@/lib/supabase-admin'
 import { getAiModel } from '@/lib/ai-provider'
 import { DEFAULT_GENERATION_TEMPERATURE } from '@/lib/ai-config'
 import { acquireAiSlot, AiThrottleTimeoutError } from '@/lib/ai-throttle'
-import { chapterStreamResponse, GenerationMessage } from '@/lib/chapter-stream'
-import { chapterLengths } from '@/lib/chapter-lengths'
+import { chapterStreamResponse, GenerationMessage, streamFinishErrorCode } from '@/lib/chapter-stream'
+import { chapterLengths, outputTokenBudget } from '@/lib/chapter-lengths'
 import { MAX_CHAPTER_LENGTH, chapterLengthLimit } from '@/lib/chapter-limits'
 import { getPromptProvider } from '@/lib/prompts'
 import { activeLorePrompt, formatPinnedLorePrefix } from '@/lib/lore-activation'
@@ -149,10 +149,12 @@ export async function POST(request: Request) {
     (hasExplicitInstruction && /不要|不得|禁止|排除|只写|转向|改|暂不|跳过|取消|免去|不写|except|never|must not|skip|cancel/i.test(latestDirection || input.instruction)),
   )
 
+  const reasoning: 'off' | 'low' = needsCarefulReasoning ? 'low' : 'off'
+
   let provider: Awaited<ReturnType<typeof getAiModel>>
   let admin: ReturnType<typeof getSupabaseAdmin>
   try {
-    provider = await getAiModel(needsCarefulReasoning ? { reasoning: 'low' } : undefined)
+    provider = await getAiModel(reasoning === 'low' ? { reasoning } : undefined)
     admin = getSupabaseAdmin()
   }
   catch (error) {
@@ -488,19 +490,29 @@ export async function POST(request: Request) {
       system, prompt,
     })
     if (!recorded) return run.reject(promptSnapshotUnavailable, 503, { retryable: true })
+    const maxOutputTokens = outputTokenBudget(chapterLength.tokens, reasoning)
     await run.beforeModel()
     const modelAbort = new AbortController()
     const result = streamText({
       model: provider.model, system, prompt,
       temperature: input.temperature ?? DEFAULT_GENERATION_TEMPERATURE, headers: { 'x-opencode-session': `novel-mvp-story-${story.id}` },
       abortSignal: AbortSignal.any([signal, modelAbort.signal]),
-      maxOutputTokens: chapterLength.tokens,
+      maxOutputTokens,
       maxRetries: 1,
       onError: () => { /* Stream errors are handled and logged while consuming the result. */ },
     })
     async function* settledStream() {
       let reason = 'stream_incomplete'
       let finishReason: string | undefined
+      let totalUsage: unknown
+      const failureDetails = () => ({
+        finishReason: finishReason ?? null,
+        model: provider.modelName,
+        reasoning,
+        maxOutputTokens,
+        sequence: input.sequence,
+        ...(totalUsage ? { usage: totalUsage } : {}),
+      })
       try {
         for await (const part of result.fullStream) {
           if (part.type === 'text-delta') {
@@ -520,16 +532,16 @@ export async function POST(request: Request) {
             }
             if (part.type === 'finish') {
               finishReason = part.finishReason
+              totalUsage = part.totalUsage
               reason = `finish:${finishReason}`
               console.info('[ai.generate.finish]', { requestId: input.requestId, provider: provider.provider, finishReason: part.finishReason, characters: run.characters, elapsedMs: Date.now() - startedAt, usage: part.totalUsage })
             }
             yield part
           }
         }
-        if (!run.hasProse || finishReason !== 'stop') {
-          const code = !run.hasProse ? 'GENERATION_NO_PROSE'
-            : finishReason === 'length' ? 'GENERATION_OUTPUT_LIMIT' : 'GENERATION_INCOMPLETE'
-          diagnostics.streamFailure(code, provider.provider, 200, run.characters)
+        const finishError = streamFinishErrorCode(run.hasProse, finishReason)
+        if (finishError) {
+          diagnostics.streamFailure(finishError, provider.provider, 200, run.characters, undefined, null, failureDetails())
         }
       } catch (error) {
         if (reason !== chapterLengthLimit) {
@@ -540,15 +552,15 @@ export async function POST(request: Request) {
         if (run.cancelled || reason === chapterLengthLimit) throw error
         if (signal.aborted) {
           const code = reason === 'timeout' ? 'GENERATION_TIMEOUT' : 'GENERATION_CONNECTION_INTERRUPTED'
-          diagnostics.streamFailure(code, provider.provider, 408, run.characters, error)
+          diagnostics.streamFailure(code, provider.provider, 408, run.characters, error, null, failureDetails())
           throw new GenerationMessage(code)
         }
         if (error instanceof GenerationMessage) {
-          diagnostics.streamFailure(error.message, provider.provider, 503, run.characters, error)
+          diagnostics.streamFailure(error.message, provider.provider, 503, run.characters, error, null, failureDetails())
           throw error
         }
         const failure = classifyAiProviderError(error, { fallbackCode: 'PROVIDER_UNAVAILABLE' })
-        diagnostics.streamFailure(failure.code, provider.provider, failure.status, run.characters, error, failure.upstreamStatus)
+        diagnostics.streamFailure(failure.code, provider.provider, failure.status, run.characters, error, failure.upstreamStatus, failureDetails())
         throw new GenerationMessage(failure.code)
       } finally {
         if (reason === 'stream_incomplete' && signal.aborted) reason = interrupted()
