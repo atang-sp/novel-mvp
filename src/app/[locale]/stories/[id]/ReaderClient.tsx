@@ -37,6 +37,7 @@ import ChapterRevisionReview from './ChapterRevisionReview'
 import { continuityRepairParagraph, revisionEvidenceParagraph } from '@/lib/chapter-revision-diff'
 import RequirementChecklistDialog from './RequirementChecklistDialog'
 import InstructionScopeDialog from './InstructionScopeDialog'
+import StoryRevisionPanel from './StoryRevisionPanel'
 import type { RequirementChecklist, RequirementConfirmation, RequirementFinding } from '@/lib/author-requirements'
 import { reviewReportText } from '@/lib/review-report'
 import { CRITIC_RUBRIC_VERSION, reviewParagraphs, type EvalResult, type EvaluationPurpose, type ParagraphComment } from '@/lib/eval-judge'
@@ -257,6 +258,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const [isExportOpen, setIsExportOpen] = useState(false)
   const [isLorebookOpen, setIsLorebookOpen] = useState(false)
   const [isSettingsOpen, setIsSettingsOpen] = useState(false)
+  const [isStoryRevisionOpen, setIsStoryRevisionOpen] = useState(false)
   const [isPublic, setIsPublic] = useState(initialIsPublic)
   const [theme, setTheme] = useState<'paper' | 'eye' | 'night'>('paper')
   const [fontSize, setFontSize] = useState<'sm' | 'base' | 'lg'>('base')
@@ -4337,6 +4339,7 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
             rewriteRequest.current?.abort()
             setRewriteError(t('revisionCancelled'))
           }}>{t('refineStop')}</Button>}
+          <Button type="button" variant="ghost" disabled={busy || rewriteBusy} onClick={() => setIsStoryRevisionOpen(true)}>{t('storyWideRevision')}</Button>
         </div>
         {parkedRevision && visibleText && parkedRevision.source !== visibleText && <details className="space-y-2 text-sm">
           <summary className="cursor-pointer">{t('revisionParkStale')}</summary>
@@ -4518,6 +4521,8 @@ ${quote}` : quote
           invalidateDraftReview()
         }}
         onClose={() => setIsSettingsOpen(false)} onLorebook={() => { setIsSettingsOpen(false); setIsLorebookOpen(true) }} />}
+
+      <StoryRevisionPanel storyId={storyId} open={isStoryRevisionOpen} onOpenChange={setIsStoryRevisionOpen} />
 
       {gachaMode && gachaReservation && (
         <GachaPanel
