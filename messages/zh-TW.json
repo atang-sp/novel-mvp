@@ -363,7 +363,7 @@
     "ctaTitle": "喜歡這部小說嗎？用 AI 創作屬於你的長篇故事",
     "ctaDescription": "輕鬆設定世界觀、人物個性與章節走向。不需要寫作經驗，一鍵展開你的網路小說創作旅程。",
     "ctaButton": "免費開始創作 →",
-    "chapterLabel": "CHAPTER {sequence}",
+    "chapterLabel": "章節 {sequence}",
     "chapterNavigation": "章節翻頁",
     "reportFailed": "檢舉送出失敗，請稍後再試。"
   },

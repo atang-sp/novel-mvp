@@ -363,7 +363,7 @@
     "ctaTitle": "喜欢这部小说？用 AI 创作属于你的故事",
     "ctaDescription": "零门槛设定世界观、定制人物性格与章节走向。无需写作经验，一键开启你的网文作家之旅。",
     "ctaButton": "免费开始创作 →",
-    "chapterLabel": "CHAPTER {sequence}",
+    "chapterLabel": "章节 {sequence}",
     "chapterNavigation": "章节翻页",
     "reportFailed": "举报提交失败，请稍后再试。"
   },
