@@ -15,6 +15,18 @@ const SOURCES = [
   'admin_deduct',
 ] as const
 
+const GENERATION_STATUSES = [
+  'all',
+  'reserved',
+  'running',
+  'succeeded',
+  'failed',
+  'refunded',
+  'refund_pending',
+] as const
+
+const HAS_ERROR_OPTIONS = ['all', 'error', 'no_error'] as const
+
 export function AuditFiltersBar() {
   const t = useTranslations('AdminAudit')
   const router = useRouter()
@@ -24,6 +36,9 @@ export function AuditFiltersBar() {
   const [userId, setUserId] = useState(searchParams.get('userId') || '')
   const [dateFrom, setDateFrom] = useState(searchParams.get('dateFrom') || '')
   const [dateTo, setDateTo] = useState(searchParams.get('dateTo') || '')
+  const [errorCode, setErrorCode] = useState(searchParams.get('errorCode') || '')
+  const [hasError, setHasError] = useState(searchParams.get('hasError') || 'all')
+  const [generationStatus, setGenerationStatus] = useState(searchParams.get('generationStatus') || 'all')
 
   const handleApply = useCallback(() => {
     const params = new URLSearchParams()
@@ -31,15 +46,21 @@ export function AuditFiltersBar() {
     if (userId.trim()) params.set('userId', userId.trim())
     if (dateFrom) params.set('dateFrom', dateFrom)
     if (dateTo) params.set('dateTo', dateTo)
+    if (errorCode.trim()) params.set('errorCode', errorCode.trim())
+    if (hasError && hasError !== 'all') params.set('hasError', hasError)
+    if (generationStatus && generationStatus !== 'all') params.set('generationStatus', generationStatus)
     params.delete('page')
     router.push(`?${params.toString()}`)
-  }, [source, userId, dateFrom, dateTo, router])
+  }, [source, userId, dateFrom, dateTo, errorCode, hasError, generationStatus, router])
 
   const handleClear = useCallback(() => {
     setSource('all')
     setUserId('')
     setDateFrom('')
     setDateTo('')
+    setErrorCode('')
+    setHasError('all')
+    setGenerationStatus('all')
     router.push('?')
   }, [router])
 
@@ -89,6 +110,40 @@ export function AuditFiltersBar() {
             onChange={e => setDateTo(e.target.value)}
             className="block px-2 py-1.5 border border-stone-200 rounded-lg text-xs bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20"
           />
+        </div>
+        <div className="space-y-1">
+          <label className="text-xs text-stone-500">{t('errorCodeFilter')}</label>
+          <input
+            type="text"
+            value={errorCode}
+            onChange={e => setErrorCode(e.target.value)}
+            placeholder={t('errorCodePlaceholder')}
+            className="block w-40 px-2 py-1.5 border border-stone-200 rounded-lg text-xs bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 font-mono"
+          />
+        </div>
+        <div className="space-y-1">
+          <label className="text-xs text-stone-500">{t('hasErrorFilter')}</label>
+          <select
+            value={hasError}
+            onChange={e => setHasError(e.target.value)}
+            className="block px-2 py-1.5 border border-stone-200 rounded-lg text-xs bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20"
+          >
+            {HAS_ERROR_OPTIONS.map(o => (
+              <option key={o} value={o}>{t(`hasError_${o}`)}</option>
+            ))}
+          </select>
+        </div>
+        <div className="space-y-1">
+          <label className="text-xs text-stone-500">{t('generationStatusFilter')}</label>
+          <select
+            value={generationStatus}
+            onChange={e => setGenerationStatus(e.target.value)}
+            className="block px-2 py-1.5 border border-stone-200 rounded-lg text-xs bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20"
+          >
+            {GENERATION_STATUSES.map(s => (
+              <option key={s} value={s}>{s === 'all' ? t('allStatuses') : s}</option>
+            ))}
+          </select>
         </div>
         <button
           onClick={handleApply}

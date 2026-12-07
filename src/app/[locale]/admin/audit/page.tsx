@@ -20,6 +20,15 @@ const SOURCE_COLORS: Record<string, string> = {
   admin_deduct: 'bg-amber-100 text-amber-700',
 }
 
+const STATUS_COLORS: Record<string, string> = {
+  reserved: 'bg-stone-100 text-stone-600',
+  running: 'bg-blue-100 text-blue-700',
+  succeeded: 'bg-emerald-100 text-emerald-700',
+  failed: 'bg-rose-100 text-rose-700',
+  refunded: 'bg-amber-100 text-amber-700',
+  refund_pending: 'bg-orange-100 text-orange-700',
+}
+
 function formatDate(value: string | null | undefined, locale: string) {
   if (!value) return '—'
   return new Intl.DateTimeFormat(locale, {
@@ -29,8 +38,13 @@ function formatDate(value: string | null | undefined, locale: string) {
   }).format(new Date(value))
 }
 
+type SearchParams = {
+  source?: string; userId?: string; dateFrom?: string; dateTo?: string
+  errorCode?: string; hasError?: string; generationStatus?: string; page?: string
+}
+
 export default async function AdminAuditPage({ searchParams }: {
-  searchParams: Promise<{ source?: string; userId?: string; dateFrom?: string; dateTo?: string; page?: string }>
+  searchParams: Promise<SearchParams>
 }) {
   const locale = await getLocale()
   const t = await getTranslations('AdminAudit')
@@ -44,19 +58,23 @@ export default async function AdminAuditPage({ searchParams }: {
   const sp = await searchParams
   const page = Math.max(1, parseInt(sp.page || '1', 10) || 1)
   const perPage = 50
+  const hasError = sp.hasError === 'error' || sp.hasError === 'no_error' ? sp.hasError : undefined
 
   const { entries, total, totalPages } = await getAuditLogs({
     source: sp.source,
     userId: sp.userId,
     dateFrom: sp.dateFrom,
     dateTo: sp.dateTo,
+    errorCode: sp.errorCode,
+    hasError: hasError as 'error' | 'no_error' | undefined,
+    generationStatus: sp.generationStatus,
     page,
     perPage,
   })
 
   return (
     <div className="min-h-screen bg-stone-50 py-12 px-4 sm:px-6">
-      <div className="max-w-6xl mx-auto space-y-6">
+      <div className="max-w-7xl mx-auto space-y-6">
         <div className="flex items-center gap-4">
           <Link
             href="/admin"
@@ -86,36 +104,69 @@ export default async function AdminAuditPage({ searchParams }: {
             <div className="px-6 py-10 text-center text-sm text-stone-500">{t('noEntries')}</div>
           ) : (
             <div className="overflow-x-auto">
-              <table className="w-full min-w-[900px] text-left text-sm border-collapse">
+              <table className="w-full min-w-[1100px] text-left text-sm border-collapse">
                 <thead className="bg-stone-50 text-xs font-medium text-stone-500 border-b border-stone-200">
                   <tr>
-                    <th className="px-5 py-3">{t('time')}</th>
-                    <th className="px-5 py-3">{t('userId')}</th>
-                    <th className="px-5 py-3">{t('amount')}</th>
-                    <th className="px-5 py-3">{t('source')}</th>
-                    <th className="px-5 py-3">{t('reference')}</th>
+                    <th className="px-4 py-3">{t('time')}</th>
+                    <th className="px-4 py-3">{t('userId')}</th>
+                    <th className="px-4 py-3">{t('amount')}</th>
+                    <th className="px-4 py-3">{t('source')}</th>
+                    <th className="px-4 py-3">{t('requestId')}</th>
+                    <th className="px-4 py-3">{t('generationStatusCol')}</th>
+                    <th className="px-4 py-3">{t('errorCodeCol')}</th>
+                    <th className="px-4 py-3">{t('reference')}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-stone-100">
                   {entries.map(entry => (
                     <tr key={entry.id} className="hover:bg-stone-50">
-                      <td className="px-5 py-3 text-xs text-stone-600 whitespace-nowrap">{formatDate(entry.created_at, locale)}</td>
-                      <td className="px-5 py-3">
+                      <td className="px-4 py-3 text-xs text-stone-600 whitespace-nowrap">{formatDate(entry.created_at, locale)}</td>
+                      <td className="px-4 py-3">
                         <Link href={`/admin/users/${entry.user_id}`} className="font-mono text-xs text-blue-700 hover:underline">
                           {entry.user_id.slice(0, 8)}...
                         </Link>
                       </td>
-                      <td className="px-5 py-3">
+                      <td className="px-4 py-3">
                         <span className={`font-semibold ${entry.amount > 0 ? 'text-emerald-700' : 'text-rose-700'}`}>
                           {entry.amount > 0 ? '+' : ''}{entry.amount}
                         </span>
                       </td>
-                      <td className="px-5 py-3">
+                      <td className="px-4 py-3">
                         <span className={`inline-flex rounded-full px-2 py-0.5 text-xs font-medium ${SOURCE_COLORS[entry.source] || 'bg-stone-100 text-stone-600'}`}>
                           {entry.source}
                         </span>
                       </td>
-                      <td className="px-5 py-3 text-xs text-stone-500 font-mono max-w-[250px] truncate">{entry.reference_key || '—'}</td>
+                      <td className="px-4 py-3 font-mono text-[11px]">
+                        {entry.request_id ? (
+                          <Link
+                            href={`/admin/generation-diagnostics?requestId=${encodeURIComponent(entry.request_id)}`}
+                            className="text-blue-700 hover:underline"
+                          >
+                            {entry.request_id.slice(0, 8)}...
+                          </Link>
+                        ) : (
+                          <span className="text-stone-400">—</span>
+                        )}
+                      </td>
+                      <td className="px-4 py-3">
+                        {entry.generation_status ? (
+                          <span className={`inline-flex rounded-full px-2 py-0.5 text-xs font-medium ${STATUS_COLORS[entry.generation_status] || 'bg-stone-100 text-stone-600'}`}>
+                            {entry.generation_status}
+                          </span>
+                        ) : (
+                          <span className="text-stone-400 text-xs">—</span>
+                        )}
+                      </td>
+                      <td className="px-4 py-3">
+                        {entry.error_code ? (
+                          <span className="inline-flex rounded-full px-2 py-0.5 text-xs font-medium bg-rose-100 text-rose-700 font-mono">
+                            {entry.error_code}
+                          </span>
+                        ) : (
+                          <span className="text-stone-400 text-xs">—</span>
+                        )}
+                      </td>
+                      <td className="px-4 py-3 text-xs text-stone-500 font-mono max-w-[200px] truncate">{entry.reference_key || '—'}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -158,6 +209,9 @@ function buildPageQuery(sp: Record<string, string | undefined>, page: number) {
   if (sp.userId) params.set('userId', sp.userId)
   if (sp.dateFrom) params.set('dateFrom', sp.dateFrom)
   if (sp.dateTo) params.set('dateTo', sp.dateTo)
+  if (sp.errorCode) params.set('errorCode', sp.errorCode)
+  if (sp.hasError) params.set('hasError', sp.hasError)
+  if (sp.generationStatus) params.set('generationStatus', sp.generationStatus)
   params.set('page', String(page))
   return params.toString()
 }
@@ -168,5 +222,8 @@ function buildExportQuery(sp: Record<string, string | undefined>) {
   if (sp.userId) params.set('userId', sp.userId)
   if (sp.dateFrom) params.set('dateFrom', sp.dateFrom)
   if (sp.dateTo) params.set('dateTo', sp.dateTo)
+  if (sp.errorCode) params.set('errorCode', sp.errorCode)
+  if (sp.hasError) params.set('hasError', sp.hasError)
+  if (sp.generationStatus) params.set('generationStatus', sp.generationStatus)
   return params.toString()
 }
