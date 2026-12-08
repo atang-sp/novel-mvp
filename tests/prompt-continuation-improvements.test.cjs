@@ -492,7 +492,7 @@ test('P1: Stage route injects supplementalInstruction & review_preferences, and 
   assert.match(nextPrompt.prompt, /从现在直到本章结束都不要引入新角色/)
   assert.doesNotMatch(nextPrompt.prompt, /旧指令/)
   assert.match(nextPrompt.prompt, /本阶段目标新增篇幅/)
-  assert.ok(nextPrompt.maxOutputTokens < 8192)
+  assert.ok(nextPrompt.maxOutputTokens <= 12288 + 4096)
 
   // Now check /api/refine receives review_preferences + merged chapter/continuation instructions when draft.prompt === ''
   const refineCaptured = []

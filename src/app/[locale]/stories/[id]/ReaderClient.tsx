@@ -156,7 +156,7 @@ type MemoryUpdate = {
   errorSummary?: string
 }
 
-export default function ReaderClient({ storyId, title, initialSegments, initialChapterCount, initialLatestSequence, initialAllocatedSequence, memoryRevision = 0, initialCloudDraft, premise, initialOutline = '', initialChapterPlan = null, initialReviewPreferencesVersion = 0, advanced = false, initialLength, initAutoStart, initMultiStage, initialChapter, preferInitialChapter = false, initialIsPublic = false, initialMemoryUpdate = null, refill }: {
+export default function ReaderClient({ storyId, title, initialSegments, initialChapterCount, initialLatestSequence, initialAllocatedSequence, memoryRevision = 0, initialCloudDraft, premise, initialOutline = '', initialChapterPlan = null, initialReviewPreferencesVersion = 0, advanced = false, initAutoStart, initMultiStage, initialChapter, preferInitialChapter = false, initialIsPublic = false, initialMemoryUpdate = null, refill }: {
   storyId: string
   refill?: RefillTarget & { sequence: number; active: boolean }
   title: string
@@ -171,7 +171,6 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   initialChapterPlan?: ChapterPlanSummary | null
   initialReviewPreferencesVersion?: number
   advanced?: boolean
-  initialLength?: ChapterLength
   initAutoStart?: boolean
   initMultiStage?: boolean
   initialChapter?: number
@@ -195,7 +194,6 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const [refreshingPlanBusy, setRefreshingPlanBusy] = useState(false)
   const [continuationTextByRequestId, setContinuationTextByRequestId] = useState<Record<string, string>>({})
   const [recoveredGoalByDraftId, setRecoveredGoalByDraftId] = useState<Record<string, string>>({})
-  const lengthManuallySelected = useRef(Boolean(initialLength))
   useEffect(() => { setLivePremise(premise) }, [premise])
   useEffect(() => { setLiveOutline(initialOutline) }, [initialOutline])
   const [showInlineComments, setShowInlineComments] = useState(true)
@@ -215,7 +213,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const [selectedId, setSelectedId] = useState<string | null>(() =>
     refill ? null : (initialSegments.find(segment => segment.sequence === initialChapter) || initialSegments.at(-1))?.id || null)
   const [instruction, setInstruction] = useState('')
-  const [length, setLength] = useState<ChapterLength>(initialLength ?? (initialSegments.length === 0 ? 'initial' : 'standard'))
+  const length: ChapterLength = 'initial'
   const [draft, setDraft] = useState<Draft | null>(null)
   const [confirmUnreviewed, setConfirmUnreviewed] = useState<DraftPatchSource | null>(null)
   const [splitPreview, setSplitPreview] = useState<SplitPreview | null>(null)
@@ -445,19 +443,6 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const draftStage = draft ? stageProgress(draft.prompt, draft.instruction_state) : undefined
   const targetChapterSequence = activeWritingSequence ?? draft?.sequence ?? (allocatedSequence + 1)
   const planEndpoint = `/api/stories/${storyId}/chapter-plan?${refill ? refillQuery(refill) : `sequence=${targetChapterSequence}`}`
-
-  useEffect(() => {
-    if (lengthManuallySelected.current || isGenerating) return
-    if (draft && draft.content.trim().length >= 2500) {
-      setLength(current => current === 'short' ? current : 'short')
-      return
-    }
-    if (allocatedSequence > 0 || (draft && draft.sequence > 1)) {
-      setLength(current => current === 'standard' ? current : 'standard')
-    } else if (!draft && allocatedSequence === 0) {
-      setLength(current => current === 'initial' ? current : 'initial')
-    }
-  }, [allocatedSequence, draft, isGenerating])
 
   useEffect(() => {
     if (activeChapterPlan && activeChapterPlan.chapter !== targetChapterSequence) {
@@ -3998,25 +3983,9 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
                   <BookOpen className="h-3.5 w-3.5" />
                   {t('memorySettings')}
                 </button>
-                <label className={`flex min-w-0 max-w-full items-center gap-1.5 text-xs ${theme === 'night' ? 'text-stone-400' : 'text-stone-500'}`}>
-                  <span className="shrink-0">{t(writingContinuation ? 'generationLength' : 'length')}</span>
-                  <select
-                    aria-label={t(writingContinuation ? 'generationLength' : 'lengthAria')}
-                    value={length}
-                    disabled={busy}
-                    onChange={event => {
-                      lengthManuallySelected.current = true
-                      setLength(event.target.value as ChapterLength)
-                    }}
-                    className={`min-w-0 max-w-full rounded-lg border px-2 py-1 text-xs ${
-                      theme === 'night'
-                        ? 'border-stone-700 bg-stone-900 text-stone-200'
-                        : 'border-stone-200 bg-stone-50 text-stone-700'
-                    }`}
-                  >
-                    {Object.entries(chapterLengths).map(([key, value]) => <option key={key} value={key}>{value.label} · {value.range}</option>)}
-                  </select>
-                </label>
+                <span className={`text-xs ${theme === 'night' ? 'text-stone-400' : 'text-stone-500'}`}>
+                  {t(writingContinuation ? 'generationLength' : 'length')}：{chapterLengths.initial.range}
+                </span>
               </div>
             </div>
             {(Boolean(draft) || Boolean(activeChapterPlan) || !advanced) && (

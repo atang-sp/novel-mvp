@@ -104,7 +104,7 @@ function createGenerateFixture({ parts, input = {} }) {
       requestId,
       storyId,
       instruction: '写第一章',
-      length: 'short',
+      length: 'initial',
       sequence: 1,
       ...input,
     }),
@@ -206,7 +206,7 @@ function createStageFixture({ parts, input = {} }) {
       stage: 1,
       context: '',
       partial: '',
-      length: 'short',
+      length: 'initial',
       instruction: '写第一章',
       ...input,
     }),
@@ -216,10 +216,8 @@ function createStageFixture({ parts, input = {} }) {
 
 test('outputTokenBudget reserves reasoning headroom only when low reasoning is enabled', () => {
   assert.equal(LOW_REASONING_TOKEN_RESERVE, 4096)
-  assert.equal(outputTokenBudget(chapterLengths.short.tokens, 'off'), 2048)
-  assert.equal(outputTokenBudget(chapterLengths.short.tokens, 'low'), 2048 + 4096)
-  assert.equal(outputTokenBudget(chapterLengths.standard.tokens, 'low'), 5120 + 4096)
-  assert.equal(outputTokenBudget(chapterLengths.initial.tokens, 'low'), 8192 + 4096)
+  assert.equal(outputTokenBudget(chapterLengths.initial.tokens, 'off'), 12288)
+  assert.equal(outputTokenBudget(chapterLengths.initial.tokens, 'low'), 12288 + 4096)
 })
 
 test('streamFinishErrorCode distinguishes content-filter from empty prose and length truncation', async () => {
@@ -245,7 +243,7 @@ test('/api/generate expands maxOutputTokens for reasoning continuations and logs
   const okResponse = await normalRes.route.POST(normalRes.request)
   assert.equal(okResponse.status, 200)
   await okResponse.text()
-  assert.equal(normalRes.streamCalls[0].maxOutputTokens, chapterLengths.short.tokens)
+  assert.equal(normalRes.streamCalls[0].maxOutputTokens, chapterLengths.initial.tokens)
 
   const usage = { inputTokens: 1200, outputTokens: 2048, reasoningTokens: 2048, totalTokens: 3248 }
   const continuation = createGenerateFixture({
@@ -263,7 +261,7 @@ test('/api/generate expands maxOutputTokens for reasoning continuations and logs
   assert.equal(response.status, 200)
   const body = await response.text()
   assert.match(body, /GENERATION_NO_PROSE/)
-  assert.equal(continuation.streamCalls[0].maxOutputTokens, chapterLengths.short.tokens + LOW_REASONING_TOKEN_RESERVE)
+  assert.equal(continuation.streamCalls[0].maxOutputTokens, chapterLengths.initial.tokens + LOW_REASONING_TOKEN_RESERVE)
 
   const settle = continuation.rpcCalls.find(c => c.name === 'settle_cancellable_generation')
   assert.equal(settle.args.p_error_code, 'finish:length')
@@ -273,7 +271,7 @@ test('/api/generate expands maxOutputTokens for reasoning continuations and logs
   assert.equal(streamErr.details.finishReason, 'length')
   assert.equal(streamErr.details.model, 'deepseek-v4.1-flash')
   assert.equal(streamErr.details.reasoning, 'low')
-  assert.equal(streamErr.details.maxOutputTokens, chapterLengths.short.tokens + LOW_REASONING_TOKEN_RESERVE)
+  assert.equal(streamErr.details.maxOutputTokens, chapterLengths.initial.tokens + LOW_REASONING_TOKEN_RESERVE)
   assert.deepEqual(streamErr.details.usage, usage)
 })
 
@@ -310,7 +308,7 @@ test('/api/generate/stage expands maxOutputTokens for reasoning continuations an
   assert.match(text, /GENERATION_NO_PROSE/)
   assert.equal(
     staged.streamCalls[0].maxOutputTokens,
-    stageLengthTarget('short', 2, existingLength).tokens + LOW_REASONING_TOKEN_RESERVE,
+    stageLengthTarget('initial', 2, existingLength).tokens + LOW_REASONING_TOKEN_RESERVE,
   )
 
   const streamErr = staged.errorLogs.find(e => e.source === 'stage_stream')

@@ -1,7 +1,5 @@
 export const chapterLengths = {
-  initial: { label: '首发/长章', range: '2500–3500 字', min: 2500, max: 3500, tokens: 8192 },
-  standard: { label: '续写/标准', range: '1200–2000 字', min: 1200, max: 2000, tokens: 5120 },
-  short: { label: '小步快走', range: '500–800 字', min: 500, max: 800, tokens: 2048 },
+  initial: { label: '长章', range: '4000–5000 字', min: 4000, max: 5000, tokens: 12288 },
 } as const
 export type ChapterLength = keyof typeof chapterLengths
 
