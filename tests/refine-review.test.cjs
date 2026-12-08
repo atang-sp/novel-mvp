@@ -266,18 +266,128 @@ test('a numbered replacement only touches the intended occurrence when paragraph
   assert.equal(paragraphReplacement(source, 2, '一段。\n \n另一段。'), null)
 })
 
-test('a 92-point repair beats a 94-point draft with a blocker for both chapter and paragraph', () => {
+test('a blocker fix must not regress score for chapter; paragraph review is independent', () => {
   const { isBetterRevision } = loadTS('src/lib/refine-review.ts')
   const { shouldApplyParagraphRevision } = loadTS('src/lib/paragraph-review.ts')
   const requirement = { id: 'author-specified-line', status: 'unmet' }
   const before = { final_score: 94, rubricVersion: CRITIC_RUBRIC_VERSION, reviewStatus: 'complete',
     requirementFindings: [requirement], needsRevision: true, evaluations: [] }
   const after = { ...before, final_score: 92, needsRevision: false, requirementFindings: [{ ...requirement, status: 'met' }] }
-  assert.equal(isBetterRevision(before, after, 94), true)
+  assert.equal(isBetterRevision(before, after, 94), false, 'score 92 < 94 so not better despite fewer blockers')
+  assert.equal(isBetterRevision(before, { ...after, final_score: 94 }, 94), true, 'same score + fewer blockers = better')
+  assert.equal(isBetterRevision(before, { ...after, final_score: 95 }, 94), true, 'higher score + fewer blockers = better')
   assert.equal(isBetterRevision(before, { ...after, continuityIssues: [{ code: 'TIME', detail: 'New timeline error', blocking: true }] }), false)
   const paragraph = { before: { score: 94, blocking: [{}] }, after: { score: 92, blocking: [] }, instructionMet: true, introducedBlocking: false }
   assert.equal(shouldApplyParagraphRevision(paragraph, 94), true)
   assert.equal(shouldApplyParagraphRevision({ ...paragraph, introducedBlocking: true }, 94), false)
+})
+
+test('stable finding keys: same issue with different wording produces the same key', () => {
+  const { hasNewBlockingFindings } = loadTS('src/lib/refine-review.ts')
+  const before = {
+    continuityIssues: [{ code: 'TIMELINE', detail: '日期从三月跳到一月', evidence: '三月初的会议', blocking: true }],
+    paragraphComments: [{ paragraph: 2, severity: 'blocking', quote: '她说了再见', basis: { kind: 'conflict', source: 'priorChapter', quote: '她从未告别' } }],
+    requestAdherence: { followed: false, detail: '没有保留承诺', basis: { kind: 'requirement', source: 'premise', quote: '必须保留对话' } },
+  }
+  const after = {
+    continuityIssues: [{ code: 'TIMELINE', detail: '完全不同的措辞描述同一问题', evidence: '不同的证据引文', blocking: true }],
+    paragraphComments: [{ paragraph: 2, severity: 'blocking', quote: '完全不同的引文', basis: { kind: 'conflict', source: 'chapter', quote: '不同来源' } }],
+    requestAdherence: { followed: false, detail: '换了说法', basis: { kind: 'requirement', source: 'instruction', quote: '不同引文' } },
+  }
+  assert.equal(hasNewBlockingFindings(before, after), false, 'same issues reworded should not count as new')
+})
+
+test('hasNewBlockingFindings uses count comparison, not set identity', () => {
+  const { hasNewBlockingFindings } = loadTS('src/lib/refine-review.ts')
+  const one = { continuityIssues: [{ code: 'TIMELINE', detail: 'A', blocking: true }] }
+  const two = { continuityIssues: [{ code: 'TIMELINE', detail: 'A', blocking: true }, { code: 'POV', detail: 'B', blocking: true }] }
+  assert.equal(hasNewBlockingFindings(one, two), true, 'more blockers = new findings')
+  assert.equal(hasNewBlockingFindings(two, one), false, 'fewer blockers = no new findings')
+  assert.equal(hasNewBlockingFindings(one, one), false, 'same count = no new findings')
+  assert.equal(hasNewBlockingFindings(null, one), true, 'any blockers from null baseline = new')
+  assert.equal(hasNewBlockingFindings(null, { continuityIssues: [] }), false, 'no blockers from null baseline = none')
+})
+
+test('isBetterRevision accepts candidates when blocking count decreases even with scorePending', () => {
+  const { isBetterRevision } = loadTS('src/lib/refine-review.ts')
+  const twoBlockers = {
+    final_score: 0, scorePending: true, rubricVersion: CRITIC_RUBRIC_VERSION, reviewStatus: 'complete', evaluations: [],
+    requirementFindings: [{ id: 'r1', status: 'unmet' }, { id: 'r2', status: 'unmet' }],
+  }
+  const oneBlocker = {
+    ...twoBlockers,
+    requirementFindings: [{ id: 'r1', status: 'met' }, { id: 'r2', status: 'unmet' }],
+  }
+  assert.equal(isBetterRevision(twoBlockers, oneBlocker), true, 'fewer blockers wins when both scorePending')
+  assert.equal(isBetterRevision(twoBlockers, twoBlockers), false, 'same blockers + both scorePending = not better')
+  const noBlockers = { ...twoBlockers, requirementFindings: [{ id: 'r1', status: 'met' }, { id: 'r2', status: 'met' }] }
+  assert.equal(isBetterRevision(twoBlockers, noBlockers), true, 'all blockers resolved wins')
+})
+
+test('isBetterRevision rejects blocker fix that regresses score', () => {
+  const { isBetterRevision } = loadTS('src/lib/refine-review.ts')
+  const best = {
+    final_score: 82, rubricVersion: CRITIC_RUBRIC_VERSION, reviewStatus: 'complete', evaluations: [],
+    requirementFindings: [{ id: 'r1', status: 'unmet' }],
+  }
+  const fixedButLower = {
+    ...best, final_score: 81,
+    requirementFindings: [{ id: 'r1', status: 'met' }],
+  }
+  assert.equal(isBetterRevision(best, fixedButLower), false, '81 < 82 so not better despite fewer blockers')
+  const fixedAndSame = { ...fixedButLower, final_score: 82 }
+  assert.equal(isBetterRevision(best, fixedAndSame), true, 'same score + fewer blockers = better')
+  const fixedAndHigher = { ...fixedButLower, final_score: 85 }
+  assert.equal(isBetterRevision(best, fixedAndHigher), true, 'higher score + fewer blockers = better')
+})
+
+test('isBetterRevision prefers resolved score over pending score at same blocking count', () => {
+  const { isBetterRevision } = loadTS('src/lib/refine-review.ts')
+  const pending = { final_score: 0, scorePending: true, rubricVersion: CRITIC_RUBRIC_VERSION, reviewStatus: 'complete', evaluations: [] }
+  const resolved = { ...pending, final_score: 80, scorePending: false }
+  assert.equal(isBetterRevision(pending, resolved), true, 'resolved score beats pending')
+  assert.equal(isBetterRevision(resolved, pending), false, 'pending does not beat resolved')
+})
+
+test('compareRefinementReviews detects progress when blocking count decreases despite scorePending', () => {
+  const { compareRefinementReviews } = loadTS('src/lib/refine-review.ts')
+  const before = {
+    final_score: 0, scorePending: true, rubricVersion: CRITIC_RUBRIC_VERSION, evaluations: [],
+    continuityIssues: [{ code: 'TIMELINE', detail: 'old', blocking: true }, { code: 'POV', detail: 'old', blocking: true }],
+  }
+  const after = {
+    ...before,
+    continuityIssues: [{ code: 'TIMELINE', detail: 'different wording', blocking: true }],
+  }
+  const result = compareRefinementReviews(before, after)
+  assert.equal(result.noProgress, false, 'blocking decrease should count as progress even with 0→0 score')
+  assert.ok(result.resolved >= 1, 'at least one finding should show as resolved')
+})
+
+test('refine loop makes progress when AI resolves blocking issues with different wording', async () => {
+  const { refineUntilStable } = loadTS('src/lib/refine-review.ts')
+  let round = 0
+  const reviews = [
+    { final_score: 0, scorePending: true, rubricVersion: CRITIC_RUBRIC_VERSION, reviewStatus: 'complete', needsRevision: true, evaluations: [],
+      requirementFindings: [{ id: 'r1', status: 'unmet' }, { id: 'r2', status: 'unmet' }],
+      continuityIssues: [{ code: 'TIMELINE', detail: 'wording A', evidence: 'evidence A', blocking: true }] },
+    { final_score: 0, scorePending: true, rubricVersion: CRITIC_RUBRIC_VERSION, reviewStatus: 'complete', needsRevision: true, evaluations: [],
+      requirementFindings: [{ id: 'r1', status: 'met' }, { id: 'r2', status: 'unmet' }],
+      continuityIssues: [{ code: 'TIMELINE', detail: 'completely different wording', evidence: 'different evidence', blocking: true }] },
+    { final_score: 0, scorePending: true, rubricVersion: CRITIC_RUBRIC_VERSION, reviewStatus: 'complete', needsRevision: false, evaluations: [],
+      requirementFindings: [{ id: 'r1', status: 'met' }, { id: 'r2', status: 'met' }],
+      continuityIssues: [] },
+  ]
+  const applied = []
+  const result = await refineUntilStable({ content: 'v0', review: reviews[0] }, {
+    revise: async () => `v${++round}`,
+    evaluate: async () => reviews[round],
+    onBest: best => applied.push(best.content),
+    checkActive() {},
+  })
+  assert.equal(result.best.content, 'v2', 'loop should reach the final version')
+  assert.deepEqual(applied, ['v1', 'v2'], 'both improvements should be accepted')
+  assert.equal(result.stalled, 0, 'no stalls should occur')
 })
 
 test('saved chapter candidate repair checks the saved base and can only patch the chosen candidate paragraph', async () => {
