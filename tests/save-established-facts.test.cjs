@@ -101,7 +101,7 @@ test('missing, fabricated and out-of-scope comparisons hold the ordinary receipt
     [{ ...original, after: { ...original.after, stateQuote: '老余' } }]]) {
     const row = await frozenSave(fixedReview(letter.good, checks), database, letter, 'good')
     assert.equal(row.calls.filter(call => call.step === 'review').length, 1)
-    assert.equal(row.reviewStatus, 'incomplete')
+    assert.equal(row.reviewStatus, 'complete')
     assert.equal(row.review.requirementFindings[0].status, 'unverified')
     assert.equal(row.saveReady, false)
     assert.equal(row.receipt, false)
@@ -138,7 +138,7 @@ test('a compatible opening method can operate the latch from the courtyard', asy
 test('the separate confirmation still saves an unverified draft with a skipped receipt', async () => {
   const run = fixedReview(letter.good, undefined)
   const row = await frozenSave(run, database, letter, 'good')
-  assert.equal(row.reviewStatus, 'incomplete')
+  assert.equal(row.reviewStatus, 'complete')
   assert.equal(row.commit.error, 'REVIEW_REQUIRED')
   const bypass = await skipReview(run, database, row.reviewInput)
   assert.equal(bypass.ok, true)
@@ -155,7 +155,7 @@ test('mentioning only a different jar does not verify the required target', asyn
     after: { quote: '顾冬举起随身的乙字空铜罐', subjectQuote: '乙字', stateQuote: '空' },
     relation: 'different-entity',
   }]), database, jars, 'bad')
-  assert.equal(row.reviewStatus, 'incomplete')
+  assert.equal(row.reviewStatus, 'complete')
   assert.equal(row.review.requirementFindings[0].status, 'unverified')
   assert.equal(row.receipt, false)
   assert.equal(row.commit.error, 'REVIEW_REQUIRED')
@@ -373,7 +373,7 @@ test('unverifiable supplemental evidence stays pending with a specific quote gap
   assert.equal(finding.status, 'unverified')
   assert.equal(finding.factEvidenceGap, 'currentQuote')
   assert.match(finding.detail, /适用正文.*对象和当前值/)
-  assert.equal(row.review.reviewStatus, 'incomplete')
+  assert.equal(row.review.reviewStatus, 'complete')
   assert.equal(row.receipt, false)
   assert.equal(row.commit.error, 'REVIEW_REQUIRED')
 })

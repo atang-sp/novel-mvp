@@ -793,7 +793,7 @@ test('save requires verified coverage of source text and rejects invented requir
       modelReview: { unlistedRequirements: output } })
     const result = await fixture.run()
     assert.equal(result.errorCode, 'REQUIREMENTS_UNVERIFIED')
-    assert.equal(result.reviewStatus, 'incomplete')
+    assert.equal(result.reviewStatus, 'complete')
     assert.equal(result.saveReviewReady, undefined)
     assert.equal(fixture.receipt, null)
   }

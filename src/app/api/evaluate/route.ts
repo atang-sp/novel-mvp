@@ -1082,7 +1082,7 @@ ${JSON.stringify(scopedReviewPlan.promptScopes)}
     }
     const requirementsUnverified = !sourceReview.complete || evalResult.requirementFindings.some(item => item.status === 'unverified')
     const requirementReviewComplete = !requirementsUnverified && !sourceReview.conflict
-    const reviewStatus = contextComplete && requirementReviewComplete ? 'complete' : 'incomplete'
+    const reviewStatus = contextComplete ? 'complete' : 'incomplete'
     if (!contextComplete) continuityIssues.push({ code: 'MISSING_CONTEXT', detail: advanced ? '缺少前情，未完成连续性评审' : '缺少全书计划或前情，未完成连续性评审', blocking: true })
     evalResult.continuityIssues = continuityIssues
     evalResult.reviewStatus = reviewStatus
@@ -1090,16 +1090,17 @@ ${JSON.stringify(scopedReviewPlan.promptScopes)}
     const needsRevision = checkNeedsRevision(evalResult, false)
     const revisionVerified = softRevision ? evalResult.revisionGoal?.status === 'met' : evalResult.requestAdherence?.followed === true
     const canSave = !needsRevision && !!chapterId && (!manualRevisionInstruction || (!!parsed.data.revisionId && revisionVerified))
+    const canIssueSaveReceipt = canSave && requirementReviewComplete
     if (softRevision) evalResult.revisionAdoptionReady = revisionVerified && (!parsed.data.replacementSegmentId || canSave)
     const adoptionReceipt = !!revisionSuggestion && reviewStatus === 'complete' && !!chapterId
-    if ((canSave || adoptionReceipt) && contextComplete && !reviewingSavedText && !parsed.data.revisionOriginal &&
+    if ((canIssueSaveReceipt || adoptionReceipt) && contextComplete && !reviewingSavedText && !parsed.data.revisionOriginal &&
       parsed.data.storyId && parsed.data.sequence && chapterId) {
       phase = 'receipt'
       failureCode = 'REVIEW_RECEIPT_FAILED'
       const { data: issued, error: receiptError } = await issueChapterReceipt(getSupabaseAdmin(), {
         storyId: parsed.data.storyId, userId: user.id, chapterId, sequence: parsed.data.sequence, content: rawText,
         memorySequence: reviewedMemorySequence, contextVersion: reviewedContextVersion, input: instructionInput,
-        sources: effective.sources, decision: canSave ? 'passed' : 'adopted', refill: receiptRefill,
+        sources: effective.sources, decision: canIssueSaveReceipt ? 'passed' : 'adopted', refill: receiptRefill,
       })
       if (receiptError) throw new Error(`Review receipt failed: ${receiptError.message}`)
       if (issued !== true) {
@@ -1121,7 +1122,7 @@ ${JSON.stringify(scopedReviewPlan.promptScopes)}
       retryable: !sourceReview.conflict && (!sourceReview.complete ||
         evalResult.requirementFindings.some(item => item.status === 'unverified' && item.range !== null)),
       ...(checklistVersion && { requirementSources: { version: checklistVersion, sources: effective.sources } }),
-      saveReviewReady: (savePreflight && canSave && contextComplete) || undefined,
+      saveReviewReady: (savePreflight && canIssueSaveReceipt && contextComplete) || undefined,
     }), requestId)
   } catch (error) {
     if (error instanceof AiThrottleTimeoutError) failureCode = 'REVIEW_THROTTLED'

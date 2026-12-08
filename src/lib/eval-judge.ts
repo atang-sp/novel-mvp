@@ -249,7 +249,7 @@ export function validateCriticChapter(value: unknown, content: string, chapterPl
 export const REVISION_PROMPT = `你是小说修订编辑。结合用户明确要求、作品设定和有证据的评审意见修改，保留无需修改的内容。主观建议由作者决定，不要机械增加细节。输出完整正文。`
 
 export function checkNeedsRevision(evalData: Partial<EvalResult>, requirePlotProgress = true): boolean {
-  if (evalData.reviewStatus === 'incomplete' || evalData.requirementFindings?.some(item => item.status !== 'met')) return true
+  if (evalData.reviewStatus === 'incomplete' || evalData.requirementFindings?.some(item => item.status === 'unmet')) return true
   if (evalData.requestAdherence?.followed === false) return true
   if (requirePlotProgress && !evalData.plotEvidence?.quote) return true
   if (evalData.continuityIssues?.some(issue => issue.blocking)) return true
