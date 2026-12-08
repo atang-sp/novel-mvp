@@ -63,27 +63,31 @@ function reviewFindings(review: EvalResult): Set<string> {
 function blockingReviewFindings(review?: EvalResult | null): Set<string> {
   const findings = new Set<string>()
   if (!review) return findings
-  for (const issue of review.continuityIssues || []) if (issue.blocking) findings.add(`continuity:${issue.code}:${issue.evidence || issue.detail}`)
-  if (review.requestAdherence?.followed === false) {
-    const basis = review.requestAdherence.basis
-    findings.add(basis ? `request-adherence:${basis.source}:${basis.quote}` : 'request-adherence')
+  const codeCounts = new Map<string, number>()
+  for (const issue of review.continuityIssues || []) {
+    if (!issue.blocking) continue
+    const index = codeCounts.get(issue.code) ?? 0
+    findings.add(`continuity:${issue.code}:${index}`)
+    codeCounts.set(issue.code, index + 1)
   }
+  if (review.requestAdherence?.followed === false) findings.add('request-adherence')
   for (const item of review.requirementFindings ?? []) if (item.status !== 'met') findings.add(`requirement:${item.id}`)
-  for (const comment of review.paragraphComments || []) if (comment.severity === 'blocking') findings.add(`paragraph:${comment.basis?.source || comment.paragraph}:${comment.basis?.quote || comment.quote}`)
+  for (const comment of review.paragraphComments || []) if (comment.severity === 'blocking') findings.add(`paragraph:${comment.paragraph}`)
   return findings
 }
 
 export function hasNewBlockingFindings(before: EvalResult | null, after: EvalResult): boolean {
-  const known = blockingReviewFindings(before)
-  return [...blockingReviewFindings(after)].some(issue => !known.has(issue))
+  if (!before) return blockingReviewFindings(after).size > 0
+  return blockingReviewFindings(after).size > blockingReviewFindings(before).size
 }
 
 export function compareRefinementReviews(before: EvalResult, after: EvalResult) {
   const previous = reviewFindings(before)
   const remaining = reviewFindings(after)
   const resolved = [...previous].filter(issue => !remaining.has(issue)).length
+  const blockingDecreased = blockingReviewFindings(after).size < blockingReviewFindings(before).size
   return { before: before.final_score, after: after.final_score, resolved, remaining: remaining.size,
-    noProgress: resolved === 0 && after.final_score <= before.final_score }
+    noProgress: resolved === 0 && after.final_score <= before.final_score && !blockingDecreased }
 }
 
 export type RefinementCandidate = { content: string; review: EvalResult }
@@ -92,8 +96,18 @@ export function isBetterRevision(best: EvalResult, candidate: EvalResult, minimu
   if (candidate.reviewStatus !== 'complete' || candidate.rubricVersion !== best.rubricVersion ||
     (candidate.reviewPreferencesVersion ?? 0) !== (best.reviewPreferencesVersion ?? 0) ||
     hasNewBlockingFindings(best, candidate)) return false
-  if (blockingReviewFindings(candidate).size < blockingReviewFindings(best).size) return true
-  return !candidate.scorePending && (best.scorePending || candidate.final_score > best.final_score) && candidate.final_score >= minimumScore
+  const bestBlocking = blockingReviewFindings(best).size
+  const candidateBlocking = blockingReviewFindings(candidate).size
+  if (candidateBlocking < bestBlocking) {
+    // Fewer blockers is better, but only when the score does not regress.
+    // When either score is pending, blocking count alone decides.
+    if (!candidate.scorePending && !best.scorePending && candidate.final_score < best.final_score) return false
+    return true
+  }
+  if (candidateBlocking > bestBlocking) return false
+  if (candidate.scorePending && best.scorePending) return false
+  if (!candidate.scorePending && best.scorePending) return true
+  return !candidate.scorePending && candidate.final_score > best.final_score && candidate.final_score >= minimumScore
 }
 
 // Errors from revise or evaluate that indicate a transient service issue; the loop

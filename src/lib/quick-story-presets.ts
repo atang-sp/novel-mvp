@@ -1,11 +1,18 @@
 // We export types and localized dictionaries
 
+export type NameSet = {
+  first: string
+  second: string
+  names: string
+}
+
 export type PairingPreset = {
   id: string
   label: string
   first: string
   second: string
   names: string
+  namePool: NameSet[]
 }
 
 export type StylePreset = {
@@ -28,6 +35,12 @@ const localizedPairings: Record<string, PairingPreset[]> = {
       first: '沈见微，女性，28 岁。清冷干练的部门总监，外表瘦削却极有威严，管纪律出身。凶是嘴硬，心疼全藏在细节里，相信“规矩是护人的铠甲”。',
       second: '周迟，男性，27 岁。工作能力强但爱报喜不报忧，遇到难处总想自己瞒着扛。看似天不怕地不怕，唯独怕学姐沉下脸叫全名。',
       names: '沈见微与周迟',
+      namePool: [
+        { first: '沈见微', second: '周迟', names: '沈见微与周迟' },
+        { first: '顾念卿', second: '林知远', names: '顾念卿与林知远' },
+        { first: '谢清宁', second: '陈时序', names: '谢清宁与陈时序' },
+        { first: '裴霜意', second: '叶长安', names: '裴霜意与叶长安' },
+      ],
     },
     {
       id: 'M/F',
@@ -35,6 +48,12 @@ const localizedPairings: Record<string, PairingPreset[]> = {
       first: '周砚，男性，32 岁。沉稳克制、做事极有分寸与界限的年长者。眼神深邃，手稳心定，不怒自威，定下的规矩绝无转圜余地。',
       second: '苏念，女性，24 岁。聪慧敏锐却任性冲动，习惯逞强嘴硬，不撞南墙不回头。每次做错事被抓现行，又怕又忍不住委屈。',
       names: '周砚与苏念',
+      namePool: [
+        { first: '周砚', second: '苏念', names: '周砚与苏念' },
+        { first: '陆骋', second: '温晚吟', names: '陆骋与温晚吟' },
+        { first: '傅衍之', second: '秦洛', names: '傅衍之与秦洛' },
+        { first: '霍行舟', second: '宋晴', names: '霍行舟与宋晴' },
+      ],
     },
     {
       id: 'M/M',
@@ -42,6 +61,12 @@ const localizedPairings: Record<string, PairingPreset[]> = {
       first: '陆沉，男性，30 岁。铁面无私的团队主心骨，赏罚分明，行事果决狠辣。立规矩不留情面，但任何危机都会挡在最前面。',
       second: '江言，男性，25 岁。锋芒毕露的刺头新秀，好胜心极强，易冲动冒险犯禁。唯有面对陆沉的戒尺与审视时，傲骨才会低头。',
       names: '陆沉与江言',
+      namePool: [
+        { first: '陆沉', second: '江言', names: '陆沉与江言' },
+        { first: '裴霄', second: '谢临风', names: '裴霄与谢临风' },
+        { first: '顾泽', second: '韩岁安', names: '顾泽与韩岁安' },
+        { first: '萧衍', second: '秦暮', names: '萧衍与秦暮' },
+      ],
     },
     {
       id: 'F/F',
@@ -49,6 +74,12 @@ const localizedPairings: Record<string, PairingPreset[]> = {
       first: '洛青，女性，31 岁。铁血无情的主教练，战术大师。私下极其护短，关起门来拿皮带教规矩绝不手软，惩后温热毛巾伺候。',
       second: '林逾静，女性，23 岁。极富天赋的队长，责任心极重，哪怕伤病加剧也咬牙硬撑。不怕千军万马，只怕教练更衣室里那句“去脱裤子”。',
       names: '洛青与林逾静',
+      namePool: [
+        { first: '洛青', second: '林逾静', names: '洛青与林逾静' },
+        { first: '顾冷霜', second: '宋知微', names: '顾冷霜与宋知微' },
+        { first: '裴清夜', second: '温晓棠', names: '裴清夜与温晓棠' },
+        { first: '谢长歌', second: '叶眠', names: '谢长歌与叶眠' },
+      ],
     }
   ],
   'zh-TW': [
@@ -58,6 +89,12 @@ const localizedPairings: Record<string, PairingPreset[]> = {
       first: '沈見微，女性，28 岁。清冷干練的部門總監，外表瘦削却極有威嚴，管纪律出身。凶是嘴硬，心疼全藏在細節里，相信“規矩是护人的铠甲”。',
       second: '周迟，男性，27 岁。工作能力強但爱報喜不報忧，遇到难處總想自己瞞著扛。看似天不怕地不怕，唯独怕學姐沉下脸叫全名。',
       names: '沈見微與周迟',
+      namePool: [
+        { first: '沈见微', second: '周迟', names: '沈見微與周迟' },
+        { first: '顾念卿', second: '林知远', names: '顧念卿與林知遠' },
+        { first: '谢清宁', second: '陈时序', names: '謝清寧與陳時序' },
+        { first: '裴霜意', second: '叶长安', names: '裴霜意與葉長安' },
+      ],
     },
     {
       id: 'M/F',
@@ -65,6 +102,12 @@ const localizedPairings: Record<string, PairingPreset[]> = {
       first: '周砚，男性，32 岁。沉稳克制、做事極有分寸與界限的年長者。眼神深邃，手稳心定，不怒自威，定下的規矩绝無转圜余地。',
       second: '苏念，女性，24 岁。聪慧敏锐却任性冲動，习惯逞強嘴硬，不撞南墙不回头。每次做錯事被抓現行，又怕又忍不住委屈。',
       names: '周砚與苏念',
+      namePool: [
+        { first: '周砚', second: '苏念', names: '周硯與蘇念' },
+        { first: '陆骋', second: '温晚吟', names: '陸騁與溫晚吟' },
+        { first: '傅衍之', second: '秦洛', names: '傅衍之與秦洛' },
+        { first: '霍行舟', second: '宋晴', names: '霍行舟與宋晴' },
+      ],
     },
     {
       id: 'M/M',
@@ -72,6 +115,12 @@ const localizedPairings: Record<string, PairingPreset[]> = {
       first: '陆沉，男性，30 岁。铁面無私的团队主心骨，赏罰分明，行事果决狠辣。立規矩不留情面，但任何危機都會挡在最前面。',
       second: '江言，男性，25 岁。锋芒毕露的刺头新秀，好胜心極強，易冲動冒险犯禁。唯有面對陆沉的戒尺與审视時，傲骨才會低头。',
       names: '陆沉與江言',
+      namePool: [
+        { first: '陆沉', second: '江言', names: '陸沉與江言' },
+        { first: '裴霄', second: '谢临风', names: '裴霄與謝臨風' },
+        { first: '顾泽', second: '韩岁安', names: '顧澤與韓歲安' },
+        { first: '萧衍', second: '秦暮', names: '蕭衍與秦暮' },
+      ],
     },
     {
       id: 'F/F',
@@ -79,6 +128,12 @@ const localizedPairings: Record<string, PairingPreset[]> = {
       first: '洛青，女性，31 岁。铁血無情的主教練，战术大师。私下極其护短，關起門來拿皮带教規矩绝不手軟，懲後溫热毛巾伺候。',
       second: '林逾静，女性，23 岁。極富天赋的队長，責任心極重，哪怕伤病加剧也咬牙硬撑。不怕千军万马，只怕教練更衣室里那句“去脱裤子”。',
       names: '洛青與林逾静',
+      namePool: [
+        { first: '洛青', second: '林逾静', names: '洛青與林逾靜' },
+        { first: '顾冷霜', second: '宋知微', names: '顧冷霜與宋知微' },
+        { first: '裴清夜', second: '温晓棠', names: '裴清夜與溫曉棠' },
+        { first: '谢长歌', second: '叶眠', names: '謝長歌與葉眠' },
+      ],
     }
   ],
   ja: [
@@ -88,6 +143,12 @@ const localizedPairings: Record<string, PairingPreset[]> = {
       first: '沈（シェン）、女性、28歳。冷徹で有能な部門ディレクター。規律を重んじ、「ルールは人を守る鎧」だと信じている。',
       second: '遅（チー）、男性、27歳。能力は高いが悪い報告を避けたがり、ミスを隠して一人で抱え込もうとする。先輩にフルネームで呼ばれることだけを恐れている。',
       names: '沈と遅',
+      namePool: [
+        { first: '沈（シェン）', second: '遅（チー）', names: '沈と遅' },
+        { first: '顧（グー）', second: '林（リン）', names: '顧と林' },
+        { first: '謝（シェ）', second: '陳（チェン）', names: '謝と陳' },
+        { first: '裴（ペイ）', second: '葉（イエ）', names: '裴と葉' },
+      ],
     },
     {
       id: 'M/F',
@@ -95,6 +156,12 @@ const localizedPairings: Record<string, PairingPreset[]> = {
       first: '周（ジョウ）、男性、32歳。落ち着きがあり自制心が強く、境界線を厳守する。その視線は深く、彼が定めた規律には一切の妥協が許されない。',
       second: '念（ニェン）、女性、24歳。聡明だが衝動的。非を認めるのが嫌いだが、現行犯で捕まるとすぐに崩れ落ちる。',
       names: '周と念',
+      namePool: [
+        { first: '周（ジョウ）', second: '念（ニェン）', names: '周と念' },
+        { first: '陸（ルー）', second: '温（ウェン）', names: '陸と温' },
+        { first: '傅（フー）', second: '秦（チン）', names: '傅と秦' },
+        { first: '霍（フォ）', second: '宋（ソン）', names: '霍と宋' },
+      ],
     },
     {
       id: 'M/M',
@@ -102,6 +169,12 @@ const localizedPairings: Record<string, PairingPreset[]> = {
       first: '陸（ルー）、男性、30歳。公平無私なチームリーダー。賞罰は明確で、処罰は容赦ないが、外部の脅威からは真っ先にチームを守る。',
       second: '江（ジアン）、男性、25歳。才能溢れる攻撃的なルーキー。よく一線を越えるが、陸の戒尺（定規）の前では頭を垂れる。',
       names: '陸と江',
+      namePool: [
+        { first: '陸（ルー）', second: '江（ジアン）', names: '陸と江' },
+        { first: '裴（ペイ）', second: '謝（シェ）', names: '裴と謝' },
+        { first: '顧（グー）', second: '韓（ハン）', names: '顧と韓' },
+        { first: '蕭（シャオ）', second: '秦（チン）', names: '蕭と秦' },
+      ],
     },
     {
       id: 'F/F',
@@ -109,6 +182,12 @@ const localizedPairings: Record<string, PairingPreset[]> = {
       first: '洛（ルオ）、女性、31歳。鉄の血を持つ無情なヘッドコーチ。非常に身内思い。ロッカールームでベルトを使ってお仕置きすることに躊躇はない。',
       second: '林（リン）、女性、23歳。天賦の才を持つキャプテン。怪我を隠してプレーする。コーチの「ズボンを脱げ」という言葉以外に恐れるものはない。',
       names: '洛と林',
+      namePool: [
+        { first: '洛（ルオ）', second: '林（リン）', names: '洛と林' },
+        { first: '顧（グー）', second: '宋（ソン）', names: '顧と宋' },
+        { first: '裴（ペイ）', second: '温（ウェン）', names: '裴と温' },
+        { first: '謝（シェ）', second: '葉（イエ）', names: '謝と葉' },
+      ],
     }
   ],
   en: [
@@ -117,28 +196,52 @@ const localizedPairings: Record<string, PairingPreset[]> = {
       label: 'Strict Female Mentor · Stubborn Male Junior (F/M)',
       first: 'Shen, Female, 28. Cold and efficient department director. Strict disciplinarian who believes rules are armor.',
       second: 'Chi, Male, 27. Capable but hides mistakes to avoid disappointing her. Only fears it when she calls his full name.',
-      names: 'Shen and Chi'
+      names: 'Shen and Chi',
+      namePool: [
+        { first: 'Shen', second: 'Chi', names: 'Shen and Chi' },
+        { first: 'Gu', second: 'Lin', names: 'Gu and Lin' },
+        { first: 'Xie', second: 'Chen', names: 'Xie and Chen' },
+        { first: 'Pei', second: 'Ye', names: 'Pei and Ye' },
+      ],
     },
     {
       id: 'M/F',
       label: 'Stern Guardian · Stubborn Girl (M/F)',
       first: 'Zhou, Male, 32. Calm, restrained, and deeply authoritative. His rules have absolutely no room for negotiation.',
       second: 'Nian, Female, 24. Brilliant but impulsive. Hates admitting fault, but quickly breaks down when caught red-handed.',
-      names: 'Zhou and Nian'
+      names: 'Zhou and Nian',
+      namePool: [
+        { first: 'Zhou', second: 'Nian', names: 'Zhou and Nian' },
+        { first: 'Lu', second: 'Wen', names: 'Lu and Wen' },
+        { first: 'Fu', second: 'Qin', names: 'Fu and Qin' },
+        { first: 'Huo', second: 'Song', names: 'Huo and Song' },
+      ],
     },
     {
       id: 'M/M',
       label: 'Iron Brother · Rebellious Rookie (M/M)',
       first: 'Lu, Male, 30. Impartial team leader. Punishes severely but is the first to shield his team from external harm.',
       second: 'Jiang, Male, 25. Talented and aggressive rookie. Frequently crosses the line but bows his head before Lu\'s ruler.',
-      names: 'Lu and Jiang'
+      names: 'Lu and Jiang',
+      namePool: [
+        { first: 'Lu', second: 'Jiang', names: 'Lu and Jiang' },
+        { first: 'Pei', second: 'Xie', names: 'Pei and Xie' },
+        { first: 'Gu', second: 'Han', names: 'Gu and Han' },
+        { first: 'Xiao', second: 'Qin', names: 'Xiao and Qin' },
+      ],
     },
     {
       id: 'F/F',
       label: 'Cold Coach · Enduring Captain (F/F)',
       first: 'Luo, Female, 31. Iron-blooded coach. Extremely protective. Uses the belt without hesitation in the locker room.',
       second: 'Lin, Female, 23. Gifted captain. Endures injuries silently. Fears nothing except the coach saying "Drop your pants."',
-      names: 'Luo and Lin'
+      names: 'Luo and Lin',
+      namePool: [
+        { first: 'Luo', second: 'Lin', names: 'Luo and Lin' },
+        { first: 'Gu', second: 'Song', names: 'Gu and Song' },
+        { first: 'Pei', second: 'Wen', names: 'Pei and Wen' },
+        { first: 'Xie', second: 'Ye', names: 'Xie and Ye' },
+      ],
     }
   ]
 }
@@ -286,6 +389,33 @@ export function getQuickStoryPresets(locale: string = 'zh') {
   }
 }
 
+function extractDefaultName(desc: string): string {
+  return desc.match(/^([^，、,]+)/)?.[1] || ''
+}
+
+function extractBaseName(fullName: string): string {
+  return fullName.replace(/[（(].+[）)]$/, '').trim()
+}
+
+function replaceAll(str: string, search: string, replacement: string): string {
+  return str.split(search).join(replacement)
+}
+
+function applyNameSet(pairing: PairingPreset, picked: NameSet): { first: string; second: string; names: string } {
+  const defaultFirst = extractDefaultName(pairing.first)
+  const defaultSecond = extractDefaultName(pairing.second)
+  const defaultFirstBase = extractBaseName(defaultFirst)
+  const pickedFirstBase = extractBaseName(picked.first)
+
+  return {
+    first: replaceAll(pairing.first, defaultFirst, picked.first),
+    second: replaceAll(
+      replaceAll(pairing.second, defaultSecond, picked.second),
+      defaultFirstBase, pickedFirstBase),
+    names: picked.names,
+  }
+}
+
 export function buildQuickStory(pairingId: string, styleId: string, elementIds: string[], locale: string = 'zh') {
   const { pairings, styles, elements } = getQuickStoryPresets(locale)
   const pairing = pairings.find(item => item.id === pairingId)
@@ -293,6 +423,9 @@ export function buildQuickStory(pairingId: string, styleId: string, elementIds: 
   const selectedElements = elements.filter(item => elementIds.includes(item.id))
   
   if (!pairing || !style) return null
+
+  const picked = pairing.namePool[Math.floor(Math.random() * pairing.namePool.length)]
+  const { first: firstDesc, second: secondDesc, names: pickedNames } = applyNameSet(pairing, picked)
 
   const isZh = locale.startsWith('zh')
   const isTraditional = locale === 'zh-TW'
@@ -305,8 +438,8 @@ export function buildQuickStory(pairingId: string, styleId: string, elementIds: 
     : (isJa ? `[関連する要素]\n- ${elementTexts}` : `[Elements Involved]\n- ${elementTexts}`)
 
   const title = isZh
-    ? (isTraditional ? `${pairing.names} 的故事` : `${pairing.names} 的故事`)
-    : (isJa ? `${pairing.names} の物語` : `Story of ${pairing.names}`)
+    ? `${pickedNames} 的故事`
+    : (isJa ? `${pickedNames} の物語` : `Story of ${pickedNames}`)
 
   const openingInstructions = isZh
     ? (isTraditional 
@@ -319,19 +452,19 @@ export function buildQuickStory(pairingId: string, styleId: string, elementIds: 
   let background = ''
   if (isZh) {
     background = isTraditional
-      ? `[角色組合：${pairing.id} · ${pairing.names}]\n第一位角色：${pairing.first}\n第二位角色：${pairing.second}\n關係模式：第一位掌握規矩與主導權，第二位雖有自己的驕傲，仍願意接受雙方約定的管教。\n\n${elementSection}\n\n[寫作風格要求：${style.label}]\n${style.prompt}`
-      : `[角色组合：${pairing.id} · ${pairing.names}]\n第一位角色：${pairing.first}\n第二位角色：${pairing.second}\n关系模式：第一位掌握规矩与主导权，第二位虽有独立骄傲但愿受约束管教。\n\n${elementSection}\n\n[写作风格要求：${style.label}]\n${style.prompt}`
+      ? `[角色組合：${pairing.id} · ${pickedNames}]\n第一位角色：${firstDesc}\n第二位角色：${secondDesc}\n關係模式：第一位掌握規矩與主導權，第二位雖有自己的驕傲，仍願意接受雙方約定的管教。\n\n${elementSection}\n\n[寫作風格要求：${style.label}]\n${style.prompt}`
+      : `[角色组合：${pairing.id} · ${pickedNames}]\n第一位角色：${firstDesc}\n第二位角色：${secondDesc}\n关系模式：第一位掌握规矩与主导权，第二位虽有独立骄傲但愿受约束管教。\n\n${elementSection}\n\n[写作风格要求：${style.label}]\n${style.prompt}`
   } else if (isJa) {
-    background = `[キャラクターペア：${pairing.id} · ${pairing.names}]\n第1キャラクター：${pairing.first}\n第2キャラクター：${pairing.second}\n関係性：第1キャラクターが規律と主導権を握り、第2キャラクターは独自のプライドを持ちつつも合意の上の管教を受け入れる。\n\n${elementSection}\n\n[執筆スタイルの要求：${style.label}]\n${style.prompt}`
+    background = `[キャラクターペア：${pairing.id} · ${pickedNames}]\n第1キャラクター：${firstDesc}\n第2キャラクター：${secondDesc}\n関係性：第1キャラクターが規律と主導権を握り、第2キャラクターは独自のプライドを持ちつつも合意の上の管教を受け入れる。\n\n${elementSection}\n\n[執筆スタイルの要求：${style.label}]\n${style.prompt}`
   } else {
-    background = `[Pairing: ${pairing.id} - ${pairing.names}]\nFirst Character: ${pairing.first}\nSecond Character: ${pairing.second}\nDynamic: The first holds absolute authority; the second, while proud, is bound by these rules.\n\n${elementSection}\n\n[Writing Style: ${style.label}]\n${style.prompt}`
+    background = `[Pairing: ${pairing.id} - ${pickedNames}]\nFirst Character: ${firstDesc}\nSecond Character: ${secondDesc}\nDynamic: The first holds absolute authority; the second, while proud, is bound by these rules.\n\n${elementSection}\n\n[Writing Style: ${style.label}]\n${style.prompt}`
   }
 
   return {
     title: title,
     background: background,
     opening: openingInstructions,
-    names: pairing.names,
+    names: pickedNames,
     hook: '',
   }
 }
