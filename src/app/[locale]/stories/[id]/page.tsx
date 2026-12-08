@@ -126,7 +126,6 @@ export default async function StoryReaderPage({
         initialChapter={Number(query.chapter) || undefined}
         preferInitialChapter={query.view === 'chapter'}
         advanced={advanced}
-        initialLength={advanced && settings?.storyLength === 'short' ? 'short' : undefined}
         initAutoStart={!refill && query.init === 'true'}
         initMultiStage={!refill && (query.init === 'multi' || query.init === 'true')}
         initialIsPublic={!!story.is_public}

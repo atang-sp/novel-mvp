@@ -19,7 +19,7 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
     const advanced=query.has('advanced');
     const manual=query.has('manual');
     const saved=query.has('split') && JSON.parse(localStorage.getItem('savedChapter') || 'null');
-    createRoot(document.getElementById('root')).render(<Reader storyId="00000000-0000-4000-8000-000000000001" title="三阶段测试" initialSegments={saved ? [saved] : []} initialCloudDraft={cloud} premise="成年人在办公室对峙。" initMultiStage={!library&&!manual} initAutoStart={library && !saved} advanced={advanced} initialLength={advanced ? 'short' : undefined} />);
+    createRoot(document.getElementById('root')).render(<Reader storyId="00000000-0000-4000-8000-000000000001" title="三阶段测试" initialSegments={saved ? [saved] : []} initialCloudDraft={cloud} premise="成年人在办公室对峙。" initMultiStage={!library&&!manual} initAutoStart={library && !saved} advanced={advanced} />);
   `, loader: 'tsx', resolveDir: root }, bundle: true, write: false, format: 'iife', jsx: 'automatic',
   alias: { '@': root + '/src' },
   define: { 'process.env.NEXT_PUBLIC_SUPABASE_URL': '"http://127.0.0.1:54321"', 'process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY': '"test-key"' },

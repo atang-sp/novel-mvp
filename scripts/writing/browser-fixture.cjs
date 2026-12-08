@@ -218,7 +218,7 @@ async function main() {
       }
       if (pathname !== `/zh/stories/${storyId}`) return json({}, 404)
       const state = JSON.stringify({ storyId, title: '渡口交接', premise, initialSegments: sandbox.segments,
-        initialCloudDraft: draft, initialLength: 'short' }).replace(/</g, '\\u003c')
+        initialCloudDraft: draft }).replace(/</g, '\\u003c')
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
       res.end(`<html lang="zh"><meta charset="utf-8"><style>[data-slot="dialog-content"],[data-slot="alert-dialog-content"]{position:fixed;top:8%;left:10%;width:80%;background:white;z-index:10}</style><div id="root"></div><script id="reader-state" type="application/json">${state}</script><script src="/bundle.js"></script></html>`)
     } catch (error) {
