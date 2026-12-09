@@ -1,9 +1,7 @@
 import { z } from 'zod'
-import { redirect } from 'next/navigation'
 import { getLocale, getTranslations } from 'next-intl/server'
 import { Link } from '@/i18n/routing'
 import { createClient } from '@/utils/supabase/server'
-import { isAdminUser } from '@/lib/admin-auth'
 import { readGenerationDiagnostics, readRecentAppErrors, readRecentAlerts, readLatencyPercentiles, type AppErrorLogRow, type AppAlertRow } from '@/lib/read-generation-diagnostics'
 
 export const dynamic = 'force-dynamic'
@@ -82,8 +80,7 @@ export default async function GenerationDiagnosticsPage({ searchParams }: {
   }>
 }) {
   const supabase = await createClient()
-  const { data: { user }, error } = await supabase.auth.getUser()
-  if (error || !isAdminUser(user)) redirect('/')
+  const { data: { user } } = await supabase.auth.getUser()
 
   const t = await getTranslations('GenerationDiagnostics')
   const locale = await getLocale()
@@ -105,9 +102,8 @@ export default async function GenerationDiagnosticsPage({ searchParams }: {
   const timestamp = (value: string | null) => value ? date.format(new Date(value)) : '—'
 
   return (
-    <main className="min-h-screen bg-stone-50 px-4 py-10 text-stone-900">
+    <main className="px-4 py-8 sm:px-6 text-stone-900">
       <div className="mx-auto max-w-6xl space-y-6">
-        <Link href="/admin" className="text-sm font-medium underline">{t('back')}</Link>
         <h1 className="text-2xl font-bold">{t('title')}</h1>
         <form className="flex flex-wrap items-end gap-2" method="get">
           <label className="grid w-full max-w-md gap-1 text-sm font-medium">

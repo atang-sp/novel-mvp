@@ -1,0 +1,83 @@
+- generic [active] [ref=f1e1]:
+  - banner [ref=f1e2]:
+    - generic [ref=f1e3]:
+      - link "窈歌AI 小说创作工坊" [ref=f1e4] [cursor=pointer]:
+        - /url: /zh
+        - generic [ref=f1e9]:
+          - generic [ref=f1e10]: 窈歌AI
+          - generic [ref=f1e11]: 小说创作工坊
+      - generic [ref=f1e12]:
+        - button "刷新" [ref=f1e13] [cursor=pointer]
+        - combobox "切换语言" [ref=f1e20] [cursor=pointer]:
+          - option "简体中文" [selected]
+          - option "繁體中文"
+          - option "English"
+          - option "日本語"
+        - generic [ref=f1e21]:
+          - link "登录" [ref=f1e22] [cursor=pointer]:
+            - /url: /zh/login
+          - link "免费开启创作" [ref=f1e23] [cursor=pointer]:
+            - /url: /zh/login
+  - main [ref=f1e27]:
+    - generic [ref=f1e28]:
+      - generic [ref=f1e29]:
+        - generic [ref=f1e30]: 窈歌AI · 沉浸式高质量长文创作工坊
+        - generic [ref=f1e35]:
+          - heading "为「痛」与「爱」而生 的沉浸式小说工坊" [level=1] [ref=f1e36]: 为「痛」与「爱」而生的沉浸式小说工坊
+          - paragraph [ref=f1e37]: 抛开束缚，专为特定偏好打造的创作引擎。毫秒级流式响应，多分支抽卡推演，让每一次心理博弈与互动都精准契合你的期待。
+        - generic [ref=f1e38]:
+          - link "开启创作" [ref=f1e39] [cursor=pointer]:
+            - /url: /zh/login
+          - link "了解核心功能" [ref=f1e45] [cursor=pointer]:
+            - /url: "#features"
+        - paragraph [ref=f1e46]: 内测阶段注册即送创作额度 · 懂你的题材痛点
+      - generic [ref=f1e49]:
+        - generic [ref=f1e52]:
+          - generic [ref=f1e53]: 产出示例 / EXCERPT
+          - generic [ref=f1e54]: 《无声的契约》
+        - generic [ref=f1e59]:
+          - paragraph [ref=f1e60]: 戒尺抵在下颌的触感冰冷而生硬，逼迫他不得不微微仰起头。视线被迫交汇，他清楚地看到那双向来深不可测的眼眸底处，正翻涌着不容抗拒的威压。
+          - paragraph [ref=f1e61]: “我给过你解释的机会，”男人的声音低沉，每一个字都像敲击在脆弱的琉璃上，“但看来，你更习惯用隐瞒来试探我的底线。”
+          - paragraph [ref=f1e62]: 空气仿佛在这一刻凝滞。他咽了一口唾沫，喉结微滚，却发不出半点声音。膝下的藤垫粗糙得有些硌人，却比不上此刻内心那种被完全看穿的战栗感。
+        - generic [ref=f1e63]:
+          - generic [ref=f1e64]: 专属语料微调，精准拿捏「规矩」与「痛感」的张力，拒绝生硬出戏
+          - generic [ref=f1e65]: 真实生成结果预览
+      - generic [ref=f1e66]:
+        - generic [ref=f1e67]:
+          - heading "解决创作痛点的核心利器" [level=2] [ref=f1e68]
+          - paragraph [ref=f1e69]: 从灵感枯竭到一键产出，我们为你铺平长篇连载的所有障碍。
+        - generic [ref=f1e70]:
+          - generic [ref=f1e71]:
+            - heading "🎲 抽卡式续写：一次生成 3 种走向" [level=3] [ref=f1e77]
+            - paragraph [ref=f1e78]: 还在纠结剧情该如何发展？只需点击生成，系统将一次性提供三种截然不同的后续剧情分支，如同抽卡般充满惊喜。选你最爱，无缝衔接。
+          - generic [ref=f1e79]:
+            - heading "💡 懂你的专属剧情顾问" [level=3] [ref=f1e83]
+            - paragraph [ref=f1e84]: 告别卡文与逻辑崩坏！模型深度学习特定圈层文化，实时为你推演下一步的心理博弈与惩戒互动方向，那些隐晦的圈内痛点，它一眼就懂。
+          - generic [ref=f1e85]:
+            - heading "极速流式沉浸续写" [level=3] [ref=f1e89]
+            - paragraph [ref=f1e90]: 毫秒级首字响应，文字如泉水般涌出屏幕。随时打断、随时接续，捕捉所有瞬间灵感。
+          - generic [ref=f1e91]:
+            - heading "🔒 私域创作，拒绝扫兴拦截" [level=3] [ref=f1e101]
+            - paragraph [ref=f1e102]: 把创作的自由完整交还给你。没有严苛的词汇屏蔽，告别动辄被“和谐”的尴尬。小圈子分享无压力，TXT与Markdown多格式导出，让你的灵感安全落地。
+      - generic [ref=f1e104]:
+        - generic [ref=f1e109]:
+          - heading "现在开启你的第一部绝妙好文" [level=3] [ref=f1e110]
+          - paragraph [ref=f1e111]: 沉浸式高质量长文创作，等待你的灵感点燃。
+        - link "立即注册创作" [ref=f1e113] [cursor=pointer]:
+          - /url: /zh/login
+  - contentinfo [ref=f1e119]:
+    - generic [ref=f1e120]:
+      - generic [ref=f1e121]:
+        - generic [ref=f1e123]: 创作引擎运行平稳
+        - generic [ref=f1e124]: ·
+        - generic [ref=f1e125]: 长篇多章连贯创作
+      - generic [ref=f1e126]:
+        - generic [ref=f1e127]: 原子级防丢稿
+        - generic [ref=f1e128]: ·
+        - generic [ref=f1e129]: 余额失败自动退还
+        - generic [ref=f1e130]: ·
+        - link "窈歌家园论坛" [ref=f1e131] [cursor=pointer]:
+          - /url: https://atang-sp.run.place
+        - generic [ref=f1e132]: ·
+        - generic [ref=f1e133]: © 2026 窈歌AI
+  - alert [ref=f1e134]

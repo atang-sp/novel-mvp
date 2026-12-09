@@ -13,7 +13,8 @@
     "logout": "Sign Out",
     "myAccount": "My Account",
     "login": "Login",
-    "startCreatingFree": "Start for Free"
+    "startCreatingFree": "Start for Free",
+    "adminPanel": "Admin"
   },
   "Metadata": {
     "title": "YaoGe AI · Immersive Novel Studio",
@@ -346,6 +347,9 @@
     "export": "Export full story",
     "copiedLink": "Link copied",
     "share": "Share",
+    "readingMode": "Reading Mode",
+    "enterReadingMode": "Enter reading mode",
+    "exitReadingMode": "Exit reading mode",
     "shareTwitter": "Twitter/X",
     "shareForum": "YaoGe Forum",
     "twitterText": "I just read \"{title}\" on YaoGe AI — check it out!",
@@ -583,6 +587,9 @@
     "export": "Export",
     "publicShared": "Shared publicly",
     "share": "Share",
+    "readingMode": "Reading Mode",
+    "enterReadingMode": "Enter reading mode",
+    "exitReadingMode": "Exit reading mode",
     "chapterDirectory": "Chapters",
     "loadOlder": "Load earlier chapters",
     "loadNewer": "Load newer chapters",
@@ -1147,6 +1154,15 @@
     "mismatch": "This link request does not match the signed-in account. Sign in with the matching email.",
     "failed": "Could not link the forum identity. It may already be linked to another account.",
     "success": "Forum account connected"
+  },
+  "AdminNav": {
+    "title": "Admin",
+    "dashboard": "Dashboard",
+    "users": "Users",
+    "analytics": "Analytics",
+    "audit": "Audit Log",
+    "generationDiagnostics": "Gen Diagnostics",
+    "settings": "Settings"
   },
   "AdminDashboard": {
     "generationDiagnostics": "Generation diagnostics",

@@ -1,9 +1,6 @@
-import { createClient } from '@/utils/supabase/server'
 import { getSupabaseAdmin } from '@/lib/supabase-admin'
-import { isAdminUser } from '@/lib/admin-auth'
-import { redirect } from 'next/navigation'
 import { Link } from '@/i18n/routing'
-import { ArrowLeft, Users } from 'lucide-react'
+import { Users } from 'lucide-react'
 import { getLocale, getTranslations } from 'next-intl/server'
 import { UserSearch } from './UserSearch'
 import { UserTable, type SerializedUser } from './UserTable'
@@ -22,12 +19,6 @@ type Balance = {
 export default async function AdminUsersPage({ searchParams }: { searchParams: Promise<{ q?: string; page?: string; status?: string }> }) {
   const locale = await getLocale()
   const t = await getTranslations('AdminUsers')
-  const supabase = await createClient()
-  const { data: { user } } = await supabase.auth.getUser()
-
-  if (!isAdminUser(user)) {
-    redirect('/')
-  }
 
   const params = await searchParams
   const searchQuery = (params.q || '').trim().toLowerCase()
@@ -100,16 +91,9 @@ export default async function AdminUsersPage({ searchParams }: { searchParams: P
   const statusParam = statusFilter ? `&status=${encodeURIComponent(statusFilter)}` : ''
 
   return (
-    <div className="min-h-screen bg-stone-50 dark:bg-stone-950 py-8 px-4 sm:px-6">
+    <div className="py-8 px-4 sm:px-6">
       <div className="max-w-6xl mx-auto space-y-6">
         <div className="flex items-center gap-4">
-          <Link
-            href="/admin"
-            className="p-2 rounded-lg border bg-background text-muted-foreground hover:bg-muted transition-colors"
-            title={t('back')}
-          >
-            <ArrowLeft className="w-5 h-5" />
-          </Link>
           <div className="flex-1">
             <h1 className="text-2xl font-bold text-foreground tracking-tight">{t('title')}</h1>
             <p className="mt-1 text-sm text-muted-foreground">{t('total', { count: totalUsers.toLocaleString(locale) })}</p>

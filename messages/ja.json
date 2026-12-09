@@ -13,7 +13,8 @@
     "logout": "ログアウト",
     "myAccount": "マイページ",
     "login": "ログイン",
-    "startCreatingFree": "無料で創作を始める"
+    "startCreatingFree": "無料で創作を始める",
+    "adminPanel": "管理"
   },
   "Metadata": {
     "title": "窈歌AI (Yōka AI) · 没入型小説創作スタジオ",
@@ -346,6 +347,9 @@
     "export": "全話をエクスポート",
     "copiedLink": "リンクをコピーしました",
     "share": "共有",
+    "readingMode": "読書モード",
+    "enterReadingMode": "読書モードに入る",
+    "exitReadingMode": "読書モードを終了",
     "shareTwitter": "Twitter/X",
     "shareForum": "窈歌フォーラム",
     "twitterText": "窈歌AIで『{title}』を読みました。おすすめです！",
@@ -583,6 +587,9 @@
     "export": "导出",
     "publicShared": "已公开分享",
     "share": "分享",
+    "readingMode": "読書モード",
+    "enterReadingMode": "読書モードに入る",
+    "exitReadingMode": "読書モードを終了",
     "chapterDirectory": "章节目录",
     "loadOlder": "加载更早章节",
     "loadNewer": "加载更新章节",
@@ -1147,6 +1154,15 @@
     "mismatch": "連携リクエストが現在ログイン中のアカウントと一致しません。該当するメールアドレスでログインしてください。",
     "failed": "フォーラムアカウントの連携に失敗しました。このフォーラムアカウントはすでに別のアカウントに連携されている可能性があります。",
     "success": "フォーラムアカウントの連携に成功しました"
+  },
+  "AdminNav": {
+    "title": "管理パネル",
+    "dashboard": "ダッシュボード",
+    "users": "ユーザー管理",
+    "analytics": "分析",
+    "audit": "監査ログ",
+    "generationDiagnostics": "生成診断",
+    "settings": "設定"
   },
   "AdminDashboard": {
     "generationDiagnostics": "生成診断",

@@ -8,7 +8,7 @@ import { AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFoo
 import { Textarea } from '@/components/ui/textarea'
 import { trySaveSegment, submitFeedback, saveDraftToCloud, resolveDraftConflict, deleteCloudDraft, getCloudDraft, tryReplaceSavedSegment, retryMemoryUpdate, forceSkipMemory, wakeStuckMemoryJob, getCommittedChapter, getStoryShareStatus, getChapterVersions } from './actions'
 import ReactMarkdown from 'react-markdown'
-import { BookOpen, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Loader2, Square, RotateCcw, Check, Copy, Share2, Download, Dices, Sparkles, MessageSquare, MessageSquareQuote, Ellipsis, ThumbsUp, ThumbsDown, Flame, FoldVertical, UnfoldVertical, Save } from 'lucide-react'
+import { BookOpen, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Loader2, Square, RotateCcw, Check, Copy, Share2, Download, Dices, Sparkles, MessageSquare, MessageSquareQuote, Ellipsis, ThumbsUp, ThumbsDown, Flame, FoldVertical, UnfoldVertical, Save, Maximize2 } from 'lucide-react'
 import ProgressStatus from '@/components/ProgressStatus'
 import { chapterLengths, type ChapterLength } from '@/lib/chapter-lengths'
 import { ChapterGenerationError, readWithIdleTimeout, requestChapter, requireGenerationResponse } from '@/lib/chapter-generation-client'
@@ -58,6 +58,7 @@ import { useLocale, useTranslations } from 'next-intl'
 import { fetchChapterBatch, fetchChapterDirectory } from '@/lib/chapter-client'
 import type { ConflictDraftInfo } from '@/lib/draft-conflict'
 import { selectPrimaryStudioAction } from '@/lib/reader-studio'
+import ReadingModeBar from '@/components/ReadingModeBar'
 
 interface Segment {
   id: string
@@ -260,6 +261,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const [isPublic, setIsPublic] = useState(initialIsPublic)
   const [theme, setTheme] = useState<'paper' | 'eye' | 'night'>('paper')
   const [fontSize, setFontSize] = useState<'sm' | 'base' | 'lg'>('base')
+  const [readingMode, setReadingMode] = useState(false)
   const [gachaMode, setGachaMode] = useState(false)
   const [gachaPrompt, setGachaPrompt] = useState('')
   const [gachaReservation, setGachaReservation] = useState<GachaRun | null>(null)
@@ -338,6 +340,26 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const [patchPreview, setPatchPreview] = useState<{ source: DraftPatchSource; patch: DraftPatch } | null>(null)
   const [patchUndo, setPatchUndo] = useState<DraftPatchUndo | null>(null)
   const [patchError, setPatchError] = useState('')
+  useEffect(() => {
+    const root = document.documentElement
+    if (readingMode) {
+      root.classList.add('reading-mode')
+      if (isCriticOpen) setIsCriticOpen(false)
+    } else {
+      root.classList.remove('reading-mode')
+    }
+    return () => { root.classList.remove('reading-mode') }
+  }, [readingMode]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (!readingMode) return
+    const handler = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') { e.preventDefault(); setReadingMode(false) }
+    }
+    window.addEventListener('keydown', handler)
+    return () => window.removeEventListener('keydown', handler)
+  }, [readingMode])
+
   const patchPreviewSource = patchPreview?.source
   useEffect(() => {
     if (patchPreviewSource) document.getElementById('draft-patch-replacement')?.focus()
@@ -3215,14 +3237,14 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
 
   return (
     <>
-    <button type="button" onClick={() => setIsSettingsOpen(true)}
+    {!readingMode && <button type="button" onClick={() => setIsSettingsOpen(true)}
       className="hidden sm:flex fixed bottom-4 left-4 z-40 items-center gap-1.5 rounded-full border border-amber-300 bg-white/95 px-3 py-2 text-xs font-semibold text-amber-900 shadow-lg backdrop-blur hover:bg-amber-50"
       aria-label={t('mySettings')}>
       <BookOpen className="h-3.5 w-3.5" />{t('mySettings')}
-    </button>
-    <div className={isCriticOpen ? 'grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,48rem)_21rem] xl:grid-cols-[minmax(0,48rem)_24rem] lg:items-start lg:justify-center lg:gap-6' : ''}>
+    </button>}
+    <div className={isCriticOpen && !readingMode ? 'grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,48rem)_21rem] xl:grid-cols-[minmax(0,48rem)_24rem] lg:items-start lg:justify-center lg:gap-6' : ''}>
     <div className={isCriticOpen ? 'mx-auto w-full max-w-3xl space-y-5 pb-6 lg:pb-24' : 'mx-auto w-full max-w-3xl space-y-5 pb-16 sm:pb-24'}>
-      <div className="flex flex-wrap items-center justify-between gap-3 text-sm text-stone-500">
+      {!readingMode && <div className="flex flex-wrap items-center justify-between gap-3 text-sm text-stone-500">
         <div className="flex items-center gap-2">
           <span className="flex items-center gap-1.5"><BookOpen aria-hidden="true" className="h-4 w-4" /> {t('savedCount', { count: chapterCount.toLocaleString(locale) })}</span>
           <span className="text-stone-300">·</span>
@@ -3397,10 +3419,19 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
           >
           <Share2 className="h-3.5 w-3.5" /> {isPublic ? t('publicShared') : t('share')}
           </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setReadingMode(true)}
+            className="h-8 gap-1.5 text-xs text-stone-700 hover:text-stone-900"
+            title={t('enterReadingMode')}
+          >
+            <Maximize2 className="h-3.5 w-3.5" /> {t('readingMode')}
+          </Button>
         </div>
-      </div>
+      </div>}
 
-      {refill && <section className="flex flex-wrap items-center gap-2 rounded-xl border bg-white p-3" aria-label={t('refillChapter', { chapter: refill.sequence })}>
+      {!readingMode && refill && <section className="flex flex-wrap items-center gap-2 rounded-xl border bg-white p-3" aria-label={t('refillChapter', { chapter: refill.sequence })}>
         <h2 className="w-full text-base font-semibold sm:w-auto sm:mr-auto">{t('refillChapter', { chapter: refill.sequence })}</h2>
         <Button variant="outline" size="sm" disabled={!draftReady || busy || isEvaluating || isRefining}
           onClick={() => void switchWritingTarget().then(ok => { if (!ok) setNotice(t('refreshSaveFailed')) })}>{t('refillBackToEnd')}</Button>
@@ -3413,12 +3444,12 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
           draft={{ id: draft.id, sequence: draft.sequence, requestIds: draft.prompt_request_ids, legacyPrompt: draft.prompt }} />}
         {refillClosed && <p role="alert" className="w-full text-sm text-amber-800">{t('refillTargetChanged')}</p>}
       </section>}
-      {!refill && !chapterCount && !draft && (
+      {!readingMode && !refill && !chapterCount && !draft && (
         <ChapterPromptPanel key={storyId} storyId={storyId} chapters={segments} selectedChapterId={null}
           chapterCount={chapterCount} latestSequence={latestSequence} theme={theme} draft={null}
           referencePicker={{ sequence: nextSequence, selected: nextWritingReferences, onSelect: setNextWritingReferences, disabled: busy }} />
       )}
-      {!refill && (chapterCount > 0 || draft) && (
+      {!readingMode && !refill && (chapterCount > 0 || draft) && (
         <div className="flex flex-wrap items-center gap-3 rounded-xl border border-stone-200 bg-white p-3">
           {segments.length > 0 && segments.length < chapterCount && segments[0].sequence > 1 && <Button variant="outline" size="sm" disabled={directoryBusy || busy} onClick={() => void loadDirectory('older')}>{t('loadOlder')}</Button>}
           <label htmlFor="chapter-select" className="shrink-0 text-sm font-medium">{t('chapterDirectory')}</label>
@@ -3442,13 +3473,13 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
         </div>
       )}
 
-      {!refill && !chapterCount && !draft && memoryRevision > 0 && <Button variant="outline" size="sm" disabled={!draftReady || busy} onClick={() => setWithdrawnOpen(true)}>{t('withdrawnChapters')}</Button>}
+      {!readingMode && !refill && !chapterCount && !draft && memoryRevision > 0 && <Button variant="outline" size="sm" disabled={!draftReady || busy} onClick={() => setWithdrawnOpen(true)}>{t('withdrawnChapters')}</Button>}
       {withdrawalTarget && <WithdrawChapterDialog storyId={storyId} chapter={withdrawalTarget}
         saveLocalDraft={preserveWithdrawalDraft} onChanged={reloadAfterWithdrawal} onClose={() => setWithdrawalTarget(null)} />}
       {withdrawnOpen && <WithdrawnChaptersDialog storyId={storyId} onRefill={switchWritingTarget}
         saveLocalDraft={preserveWithdrawalDraft} onChanged={reloadAfterWithdrawal} onClose={() => setWithdrawnOpen(false)} />}
-      {isSplitting && <p role="status" className="text-sm">{t('reviewingSplit')}</p>}
-      {busy && !isSplitting && <ProgressStatus compact label={statusLabel} activeText={!!draftText && !isSaving}
+      {!readingMode && isSplitting && <p role="status" className="text-sm">{t('reviewingSplit')}</p>}
+      {!readingMode && busy && !isSplitting && <ProgressStatus compact label={statusLabel} activeText={!!draftText && !isSaving}
         hint={isSaving ? t('savingCurrent') : draftText ? t('streamingHint') : t('connectingHint')} />}
       {(selectedChapter?.review_status === 'skipped' || selectedChapter?.review_status === 'unverified') &&
         <p role="status" className="py-2 text-sm text-amber-700 dark:text-amber-300">{t('savedWithoutReview')}</p>}
@@ -3830,8 +3861,8 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
         </article>
       )}
 
-      {!showRevisionForm && rewriteFeedback}
-      {rewritePreview && <section ref={rewritePreviewRef} tabIndex={-1} aria-label={t(rewritePreview.wholeChapter ? 'chapterRevisionPreview' : 'rewritePreview')} className="space-y-3 rounded-xl border border-amber-200 bg-amber-50 p-4">
+      {!readingMode && !showRevisionForm && rewriteFeedback}
+      {!readingMode && rewritePreview && <section ref={rewritePreviewRef} tabIndex={-1} aria-label={t(rewritePreview.wholeChapter ? 'chapterRevisionPreview' : 'rewritePreview')} className="space-y-3 rounded-xl border border-amber-200 bg-amber-50 p-4">
         <h3 className="text-sm font-semibold text-amber-950">{t(rewritePreview.wholeChapter ? 'chapterRevisionPreview' : 'rewritePreview')}</h3>
         {rewritePreview.wholeChapter ? <>
           <ChapterRevisionDiff before={rewritePreview.selection.text} after={rewritePreview.replacement} />
@@ -3893,7 +3924,7 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
         </div>
       </section>}
 
-      {selectedChapter && <nav aria-label={t('chapterNavigation')} className="flex items-center justify-between">
+      {!readingMode && selectedChapter && <nav aria-label={t('chapterNavigation')} className="flex items-center justify-between">
         <Button variant="outline" disabled={busy || directoryBusy || (selectedChapter.sequence <= 1 || (segments.length === chapterCount && selectedChapter.id === segments[0]?.id))} onClick={() => void moveChapter('previous', selectedChapter.sequence)}><ChevronLeft aria-hidden="true" className="h-4 w-4" />{t('previous')}</Button>
         <span className="text-sm text-stone-500">{selectedChapter.sequence} / {latestSequence}</span>
         <Button variant="outline" disabled={busy || directoryBusy || selectedChapter.sequence >= latestSequence} onClick={() => void moveChapter('next', selectedChapter.sequence)}>{t('next')}<ChevronRight aria-hidden="true" className="h-4 w-4" /></Button>
@@ -3901,7 +3932,7 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
       {!refill && draftReady && !chapterCount && !draft && !busy && <div className="rounded-2xl border border-dashed border-stone-300 p-12 text-center text-stone-500">{t('emptyStory')}</div>}
 
       {/* 历史章节阅读提示 */}
-      {!isLatestChapter && !draft && !showStudioForPast && (
+      {!readingMode && !isLatestChapter && !draft && !showStudioForPast && (
         <div className={`mt-6 rounded-2xl border p-5 text-center transition-colors ${
           theme === 'night'
             ? 'bg-[#181615] border-stone-800 text-stone-300'
@@ -3933,7 +3964,7 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
       )}
 
       {/* 沉浸式文末创作区 (Inline Studio Section) */}
-      {!refillClosed && (isLatestChapter || draft || showStudioForPast || !chapterCount) && (
+      {!readingMode && !refillClosed && (isLatestChapter || draft || showStudioForPast || !chapterCount) && (
         <div className={`mt-8 rounded-2xl border p-4 sm:p-6 shadow-xs transition-colors ${
           theme === 'night'
             ? 'border-stone-800 bg-[#1c1917] text-stone-200'
@@ -4288,10 +4319,10 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
         </div>
       )}
 
-      <GenerationNotice status={generationStatus} retryStatus={generation.check} cancel={cancelGeneration} isGenerating={isGenerating}
-        hasProse={Boolean(draft?.prompt_request_ids.includes(generationStatus.notice?.requestId ?? ''))} />
+      {!readingMode && <GenerationNotice status={generationStatus} retryStatus={generation.check} cancel={cancelGeneration} isGenerating={isGenerating}
+        hasProse={Boolean(draft?.prompt_request_ids.includes(generationStatus.notice?.requestId ?? ''))} />}
 
-      {showRevisionForm && <section className="space-y-2 rounded-xl border p-4">
+      {!readingMode && showRevisionForm && <section className="space-y-2 rounded-xl border p-4">
         <label htmlFor="revision-instruction" className="text-sm font-medium">{t('revisionInstruction')}</label>
         <Textarea id="revision-instruction" maxLength={4000} value={revisionInstruction} onChange={event => setRevisionInstruction(event.target.value)} placeholder={t('revisionPlaceholder')} />
         <p className="text-xs text-stone-500">{revisionInstruction.length}/4000</p>
@@ -4315,7 +4346,7 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
           <Textarea readOnly aria-label={t('revisionEditCandidate')} value={parkedRevision.replacement} rows={5} />
         </details>}
       </section>}
-      {selectedChapter && !rewritePreview && <section className="space-y-3">
+      {!readingMode && selectedChapter && !rewritePreview && <section className="space-y-3">
         <div className="flex flex-wrap gap-2">
           <Button type="button" variant="outline" disabled={rewriteBusy} onClick={() => {
             setRewriteBusy(true)
@@ -4353,7 +4384,7 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
         </div>}
       </section>}
     </div>
-    <CriticPanel
+    {!readingMode && <CriticPanel
       evalReport={currentEvalResult}
       isEvaluating={isEvaluating}
       isRefining={isRefining}
@@ -4448,7 +4479,7 @@ ${quote}` : quote
           if (textarea && start >= 0) { textarea.focus(); textarea.setSelectionRange(start, start + quote.length) }
         }
       }}
-    />
+    />}
     </div>
 
       <dialog ref={skipMemoryDialog} onClose={() => setSkipMemoryOpen(false)} aria-labelledby="skip-memory-title" aria-describedby="skip-memory-description"
@@ -4615,6 +4646,29 @@ ${quote}` : quote
           </div>
         </div>
       </div>
+    )}
+
+    {readingMode && (
+      <ReadingModeBar
+        chapter={selectedChapter?.sequence || draft?.sequence || 0}
+        total={latestSequence}
+        onExit={() => setReadingMode(false)}
+        onPrev={() => { if (selectedChapter) void moveChapter('previous', selectedChapter.sequence) }}
+        onNext={() => {
+          if (selectedChapter) void moveChapter('next', selectedChapter.sequence)
+          else if (draft && segments.length) {
+            const last = segments.at(-1)!
+            selectChapter(last)
+          }
+        }}
+        prevDisabled={busy || directoryBusy || !selectedChapter || selectedChapter.sequence <= 1}
+        nextDisabled={busy || directoryBusy || !selectedChapter || selectedChapter.sequence >= latestSequence}
+        theme={theme}
+        fontSize={fontSize}
+        onThemeChange={setTheme}
+        onFontSizeChange={setFontSize}
+        exitLabel={t('exitReadingMode')}
+      />
     )}
   </>
   )

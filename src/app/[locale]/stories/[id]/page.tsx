@@ -97,8 +97,8 @@ export default async function StoryReaderPage({
   return (
     <div className="max-w-6xl mx-auto px-3 sm:px-4 pt-4 relative">
       <div className="max-w-3xl mx-auto">
-        <Link href="/stories" className="mb-6 inline-block text-sm text-stone-500 hover:text-stone-900">← {t('myStories')}</Link>
-        <h1 className="text-3xl font-bold text-center mb-10 text-stone-900">
+        <Link href="/stories" data-reading-chrome="" className="mb-6 inline-block text-sm text-stone-500 hover:text-stone-900">← {t('myStories')}</Link>
+        <h1 data-reading-chrome="" className="text-3xl font-bold text-center mb-10 text-stone-900">
           {story.title}
         </h1>
         {!rebuilding && !hasSerialState && (

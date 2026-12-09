@@ -1,8 +1,4 @@
-import { createClient } from '@/utils/supabase/server'
-import { isAdminUser } from '@/lib/admin-auth'
-import { redirect } from 'next/navigation'
-import { Link } from '@/i18n/routing'
-import { ArrowLeft, Users, Zap, Activity, TrendingUp } from 'lucide-react'
+import { Users, Zap, Activity, TrendingUp } from 'lucide-react'
 import { getLocale, getTranslations } from 'next-intl/server'
 import { getAnalyticsData } from './actions'
 import { RegistrationChart, ConsumptionChart } from './Charts'
@@ -13,26 +9,13 @@ export const dynamic = 'force-dynamic'
 export default async function AdminAnalyticsPage() {
   const locale = await getLocale()
   const t = await getTranslations('AdminAnalytics')
-  const supabase = await createClient()
-  const { data: { user } } = await supabase.auth.getUser()
-
-  if (!isAdminUser(user)) {
-    redirect('/')
-  }
 
   const data = await getAnalyticsData()
 
   return (
-    <div className="min-h-screen bg-stone-50 py-12 px-4 sm:px-6">
+    <div className="py-8 px-4 sm:px-6">
       <div className="max-w-5xl mx-auto space-y-6">
         <div className="flex items-center gap-4">
-          <Link
-            href="/admin"
-            className="p-2 rounded-lg border border-stone-200 bg-white text-stone-600 hover:bg-stone-50 transition-colors"
-            title={t('back')}
-          >
-            <ArrowLeft className="w-5 h-5" />
-          </Link>
           <div className="flex-1">
             <h1 className="text-2xl font-bold text-stone-900 tracking-tight">{t('title')}</h1>
             <p className="mt-1 text-sm text-stone-500">{t('subtitle')}</p>
