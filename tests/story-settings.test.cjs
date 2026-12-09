@@ -6,21 +6,27 @@ const { composeStoryPremise } = loadTS('src/lib/story-starters.ts');
 const { defaultSerialState } = loadTS('src/lib/serial-continuity.ts');
 
 test('all quick SP presets contain the selected adult characters, style and elements', () => {
-  for (const locale of ['zh', 'zh-TW', 'en']) {
-    let count = 0;
-    const { pairings, styles, elements } = getQuickStoryPresets(locale);
-    for (const pair of pairings) for (const style of styles) {
-      const preset = buildQuickStory(pair.id, style.id, [elements[0].id], locale);
-      assert.ok(preset.background.includes(pair.first));
-      assert.ok(preset.background.includes(pair.second));
-      assert.ok(preset.background.includes(style.prompt));
-      assert.ok(preset.background.includes(elements[0].prompt));
-      assert.ok(preset.title);
-      count++;
+  const originalRandom = Math.random;
+  Math.random = () => 0;
+  try {
+    for (const locale of ['zh', 'zh-TW', 'en']) {
+      let count = 0;
+      const { pairings, styles, elements } = getQuickStoryPresets(locale);
+      for (const pair of pairings) for (const style of styles) {
+        const preset = buildQuickStory(pair.id, style.id, [elements[0].id], locale);
+        assert.ok(preset.background.includes(pair.first));
+        assert.ok(preset.background.includes(pair.second));
+        assert.ok(preset.background.includes(style.prompt));
+        assert.ok(preset.background.includes(elements[0].prompt));
+        assert.ok(preset.title);
+        count++;
+      }
+      assert.equal(count, pairings.length * styles.length, locale);
     }
-    assert.equal(count, pairings.length * styles.length, locale);
+    assert.equal(buildQuickStory('invalid', 'shame', ['lie'], 'zh'), null);
+  } finally {
+    Math.random = originalRandom;
   }
-  assert.equal(buildQuickStory('invalid', 'shame', ['lie'], 'zh'), null);
 });
 
 test('advanced character text is preserved in the composed prompt', () => {

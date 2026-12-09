@@ -12,9 +12,12 @@ export function requestIp(request: Request) {
     || 'unknown'
 }
 
-export function keyedHash(value: string, secretName = 'REPORT_HASH_SECRET') {
+export function keyedHash(value: string, secretName = 'REPORT_HASH_SECRET'): string | null {
   const secret = process.env[secretName]
-  if (!secret) throw new Error(`${secretName} is not configured`)
+  if (!secret) {
+    console.error(`[security] ${secretName} is not configured`)
+    return null
+  }
   return crypto.createHmac('sha256', secret).update(value).digest('hex')
 }
 

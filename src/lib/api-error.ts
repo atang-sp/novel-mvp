@@ -59,5 +59,5 @@ export function isSameOriginJsonRequest(request: Request): boolean {
   if ((origin && origin !== url.origin && origin !== publicOrigin) || (site && site !== 'same-origin')) {
     return false
   }
-  return Boolean(request.headers.get('Content-Type')?.startsWith('application/json'))
+  return request.headers.get('Content-Type')?.split(';', 1)[0].trim() === 'application/json'
 }

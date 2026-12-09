@@ -15,6 +15,9 @@ export async function POST(request: Request) {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return apiJsonError('UNAUTHORIZED', 401, requestId)
+  const admin = getSupabaseAdmin()
+  const rateCheck = await admin.rpc('check_rate_limit', { p_scope: 'gacha:minute', p_subject_hash: user.id, p_window_seconds: 60, p_limit: 10 })
+  if (rateCheck.data === false) return apiJsonError('RATE_LIMITED', 429, requestId)
   const parsed = schema.safeParse(await request.json().catch(() => null))
   if (!parsed.success) return apiJsonError('INVALID_REQUEST', 400, requestId)
   try { await getAiModel(); getSupabaseAdmin() }

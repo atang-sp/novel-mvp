@@ -28,7 +28,7 @@ export default function BalanceBadge({ initialCredits }: { initialCredits: numbe
     const focused = () => { void refresh() }
     window.addEventListener('credits-changed', changed)
     window.addEventListener('focus', focused)
-    const timer = window.setInterval(() => { if (!document.hidden) void refresh() }, 5000)
+    const timer = window.setInterval(() => { if (!document.hidden) void refresh() }, 30_000)
     return () => {
       window.removeEventListener('credits-changed', changed)
       window.removeEventListener('focus', focused)

@@ -13,6 +13,7 @@ export async function GET(request: Request) {
   if (!appUrl || !secret || !discourseUrl) return new Response('论坛登录配置不完整。', { status: 503 })
   const admin = getSupabaseAdmin()
   const subject = keyedHash(requestIp(request))
+  if (!subject) return new Response('论坛登录配置不完整。', { status: 503 })
   const { data: allowed, error } = await admin.rpc('check_rate_limit', { p_scope: 'sso:start', p_subject_hash: subject, p_window_seconds: 60, p_limit: 10 })
   if (error) return new Response('限流服务暂不可用。', { status: 503 })
   if (!allowed) return new Response('请求过于频繁。', { status: 429 })

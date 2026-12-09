@@ -1,5 +1,5 @@
 import { isAdvancedStory } from '@/lib/prompts/advanced'
-import { createHash } from 'node:crypto'
+import { createHash, timingSafeEqual } from 'node:crypto'
 import { getSupabaseAdmin } from '@/lib/supabase-admin'
 import { getAiModel } from '@/lib/ai-provider'
 import { throttledGenerateText } from '@/lib/ai-throttle'
@@ -267,7 +267,10 @@ async function processOneJob(admin: ReturnType<typeof getSupabaseAdmin>, job: an
 export async function POST(request: Request) {
   const expected = process.env.CRON_SECRET
   const authorization = request.headers.get('authorization')
-  if (!expected || authorization !== `Bearer ${expected}`) return new Response('Unauthorized', { status: 401 })
+  if (!expected || !authorization) return new Response('Unauthorized', { status: 401 })
+  const expectedBuf = Buffer.from(`Bearer ${expected}`)
+  const actualBuf = Buffer.from(authorization)
+  if (expectedBuf.length !== actualBuf.length || !timingSafeEqual(expectedBuf, actualBuf)) return new Response('Unauthorized', { status: 401 })
   const startedAt = Date.now()
   const admin = getSupabaseAdmin()
 

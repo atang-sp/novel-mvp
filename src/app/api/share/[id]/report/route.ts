@@ -12,6 +12,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
   if (!input.success) return apiJsonError('INVALID_REQUEST', 400, requestId)
   const { id } = await params
   const ipHash = keyedHash(requestIp(request))
+  if (!ipHash) return apiJsonError('RATE_LIMIT_UNAVAILABLE', 503, requestId)
   const admin = getSupabaseAdmin()
   const rate = await admin.rpc('check_rate_limit', { p_scope: 'report:day', p_subject_hash: ipHash, p_window_seconds: 86400, p_limit: 5 })
   if (rate.error) {

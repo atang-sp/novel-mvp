@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { createClient } from '@/utils/supabase/server'
 import { getSupabaseAdmin } from '@/lib/supabase-admin'
-import { isSameOriginJson } from '@/lib/same-origin-request'
+import { isSameOriginJsonRequest as isSameOriginJson } from '@/lib/api-error'
 
 const uuid = z.string().uuid()
 const headers = { 'Cache-Control': 'private, no-store' }

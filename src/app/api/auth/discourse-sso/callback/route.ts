@@ -40,7 +40,9 @@ export async function GET(request: NextRequest) {
   const secret = process.env.DISCOURSE_SSO_SECRET
   if (!secret) return fail('config_missing', 503)
   const admin = getSupabaseAdmin()
-  const rate = await admin.rpc('check_rate_limit', { p_scope: 'sso:callback', p_subject_hash: keyedHash(requestIp(request)), p_window_seconds: 60, p_limit: 10 })
+  const ipHash = keyedHash(requestIp(request))
+  if (!ipHash) return fail('config_missing', 503)
+  const rate = await admin.rpc('check_rate_limit', { p_scope: 'sso:callback', p_subject_hash: ipHash, p_window_seconds: 60, p_limit: 10 })
   if (rate.error || !rate.data) return fail(rate.error ? 'rate_limit_error' : 'rate_limited', rate.error ? 503 : 429)
 
   const sso = request.nextUrl.searchParams.get('sso')

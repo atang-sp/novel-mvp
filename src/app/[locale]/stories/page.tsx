@@ -15,7 +15,7 @@ export default async function StoriesPage() {
   const [{ data: stories, error }, { data: balance }] = await Promise.all([
     supabase
       .from('stories')
-      .select('id, title, premise, long_term_outline, is_public, updated_at, story_segments!story_segments_story_id_fkey(sequence)')
+      .select('id, title, premise, long_term_outline, is_public, updated_at, story_segments!story_segments_story_id_fkey(count)')
       .eq('user_id', user.id)
       .order('updated_at', { ascending: false }),
     supabase
@@ -43,7 +43,7 @@ export default async function StoriesPage() {
     )
   }
 
-  const totalChapters = (stories || []).reduce((total, story) => total + story.story_segments.length, 0)
+  const totalChapters = (stories || []).reduce((total, story) => total + (story.story_segments?.[0]?.count ?? 0), 0)
   const remainingCredits = balance?.credits ?? 0
 
   return (
@@ -150,7 +150,7 @@ export default async function StoriesPage() {
 
           <div className="grid gap-5 sm:grid-cols-2">
             {stories.map((story) => (
-              <StoryCard key={story.id} story={story} />
+              <StoryCard key={story.id} story={{ ...story, chapterCount: story.story_segments?.[0]?.count ?? 0 }} />
             ))}
           </div>
         </div>

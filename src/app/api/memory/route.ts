@@ -35,6 +35,8 @@ export async function GET(request: Request) {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return apiJsonError('UNAUTHORIZED', 401, requestId, { headers: noStore, includeRequestIdInBody: false })
+  const { data: ratePassed } = await supabase.rpc('check_rate_limit', { p_scope: 'memory:minute', p_subject_hash: user.id, p_window_seconds: 60, p_limit: 60 })
+  if (ratePassed === false) return apiJsonError('RATE_LIMITED', 429, requestId, { headers: noStore, includeRequestIdInBody: false })
   const url = new URL(request.url)
   const parsed = statusSchema.safeParse({ storyId: url.searchParams.get('storyId'), sequence: Number(url.searchParams.get('sequence')) })
   if (!parsed.success) return apiJsonError('INVALID_REQUEST', 400, requestId, { headers: noStore, includeRequestIdInBody: false })

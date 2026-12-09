@@ -6,9 +6,9 @@ import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { Button } from '@/components/ui/button'
 import { AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogTitle } from '@/components/ui/alert-dialog'
 import { Textarea } from '@/components/ui/textarea'
-import { trySaveSegment, submitFeedback, saveDraftToCloud, resolveDraftConflict, deleteCloudDraft, getCloudDraft, tryReplaceSavedSegment, retryMemoryUpdate, forceSkipMemory, wakeStuckMemoryJob, getCommittedChapter, getStoryShareStatus, getChapterVersions } from './actions'
+import { trySaveSegment, saveDraftToCloud, resolveDraftConflict, deleteCloudDraft, getCloudDraft, tryReplaceSavedSegment, retryMemoryUpdate, forceSkipMemory, wakeStuckMemoryJob, getCommittedChapter, getStoryShareStatus, getChapterVersions } from './actions'
 import ReactMarkdown from 'react-markdown'
-import { BookOpen, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Loader2, Square, RotateCcw, Check, Copy, Share2, Download, Dices, Sparkles, MessageSquare, MessageSquareQuote, Ellipsis, ThumbsUp, ThumbsDown, Flame, FoldVertical, UnfoldVertical, Save, Maximize2 } from 'lucide-react'
+import { BookOpen, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Loader2, Square, RotateCcw, Check, Copy, Share2, Download, Dices, Sparkles, MessageSquare, MessageSquareQuote, Ellipsis, Flame, FoldVertical, UnfoldVertical, Save, Maximize2 } from 'lucide-react'
 import ProgressStatus from '@/components/ProgressStatus'
 import { chapterLengths, type ChapterLength } from '@/lib/chapter-lengths'
 import { ChapterGenerationError, readWithIdleTimeout, requestChapter, requireGenerationResponse } from '@/lib/chapter-generation-client'
@@ -56,106 +56,11 @@ import { legacyPromptInstruction, promptRequestIdsSchema, type ChapterPromptHist
 import { notifyCredits, watchBatchCredits } from '@/lib/credits-client'
 import { useLocale, useTranslations } from 'next-intl'
 import { fetchChapterBatch, fetchChapterDirectory } from '@/lib/chapter-client'
-import type { ConflictDraftInfo } from '@/lib/draft-conflict'
 import { selectPrimaryStudioAction } from '@/lib/reader-studio'
 import ReadingModeBar from '@/components/ReadingModeBar'
-
-interface Segment {
-  id: string
-  content: string
-  sequence: number
-  visibility_version?: number
-  review_status?: 'passed' | 'skipped' | 'unverified'
-  title?: string
-}
-type Draft = DraftVersion & { cleanupPending?: boolean; syncChoiceRequired?: boolean }
-type SplitPreview = {
-  source: DraftPatchSource
-  input: ChapterSplitInput
-  partition: NonNullable<ReturnType<typeof partitionChapter>>
-  feedback?: string
-  issues?: string[]
-  confirmUnreviewed?: boolean
-}
-type GachaReservation = { batchId: string; requests: Record<'psychology' | 'action' | 'plot', string> }
-type GachaRun = GachaReservation & { isDefaultInstruction: boolean }
-type RewriteMode = 'pressure' | 'sensory' | 'show' | 'custom'
-type EditSelection = { text: string; source: string; span: SourceSpan | null; segmentId: string | null; draftId: string | null; draftVersion: number; x: number; y: number }
-type RevisionCandidate = { replacement: string; instruction: string; revisionId?: string; restoreVersionId?: string; historicalScore?: number; reviewRepair?: boolean }
-type RewritePreview = RevisionCandidate & {
-  selection: EditSelection
-  wholeChapter: boolean
-  parkedId?: string
-  previous?: RevisionCandidate
-  review?: EvalResult
-  reviewStatus?: 'checking' | 'finished' | 'failed'
-  reviewError?: string
-}
-type ParkedRevision = RevisionCandidate & { version: 1; id: string; source: string; previous?: RevisionCandidate }
-
-function revisionCandidate({ replacement, instruction, revisionId, restoreVersionId, historicalScore, reviewRepair }: RevisionCandidate): RevisionCandidate {
-  return { replacement, instruction, revisionId, restoreVersionId, historicalScore, reviewRepair }
-}
-type DraftPatchUndo = { after: DraftPatchSource; before: Pick<Draft, 'content' | 'prompt' | 'instruction_state'>; echo?: DraftPatch }
-type ParagraphTarget = { id: string; content: string; sequence: number; number: number; draft?: DraftPatchSource; draftContext?: ReturnType<typeof draftInstructionContext> }
-type ParagraphCandidate = ParagraphComparison & {
-  target: ParagraphTarget
-  patch: DraftPatch
-  content: string
-  instruction: string
-  revisionId?: string
-  comment?: ParagraphComment
-  assessment?: ParagraphAssessment
-}
-type ChapterPlanSummary = { chapter: number; objective: string; beats: string[]; requiredPayoffs: string[] }
-type ChapterCandidate = { source: DraftPatchSource; content: string; beforeScore?: number; score: number; review?: EvalResult; prompt?: string }
-function draftInstructionContext(draft?: Draft | null, content = draft?.content) {
-  if (!draft) return {}
-  return {
-    draftId: draft.id,
-    chapterInstruction: draft.prompt,
-    promptRequestIds: draft.prompt_request_ids,
-    instructionState: relocateInstructionState(draft.instruction_state, draft.content, content ?? draft.content),
-  }
-}
-
-const incompleteReview = (message: string): EvalResult => ({ base_score: 100, evaluations: [], final_score: 0, feedback: message, needsRevision: true, reviewStatus: 'incomplete' })
-
-type ChapterReviewResponse = { result: EvalResult } | { error: string; reviewPreferencesVersion?: number }
-
-async function requestChapterReview(body: string, signal?: AbortSignal): Promise<ChapterReviewResponse | null> {
-  const timeout = AbortSignal.timeout(250000)
-  try {
-    const response = await fetch('/api/evaluate', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
-      body,
-    })
-    if (!response.ok) {
-      const data = await response.json().catch(() => null) as { error?: string; reviewPreferencesVersion?: number } | null
-      return { error: data?.error || String(response.status), reviewPreferencesVersion: data?.reviewPreferencesVersion }
-    }
-    return { result: await response.json() as EvalResult }
-  } catch {
-    if (signal?.aborted) return null
-    return { error: timeout.aborted ? 'REVIEW_TIMEOUT' : 'REVIEW_CONNECTION_FAILED' }
-  }
-}
-
-type PendingChapterReview = { requestId: number; signal?: AbortSignal; response: Promise<ChapterReviewResponse | null> }
-
-type MemoryUpdate = {
-  sequence: number
-  status: 'pending' | 'complete' | 'failed'
-  rebuilding?: boolean
-  failedSequence?: number
-  stuckSequence?: number
-  pendingSequence?: number
-  jobStatus?: 'queued' | 'retry' | 'running'
-  failureCategory?: 'conflict' | 'transient'
-  errorSummary?: string
-}
+import FeedbackDialog from './FeedbackDialog'
+import type { Segment, Draft, SplitPreview, GachaReservation, GachaRun, RewriteMode, EditSelection, RevisionCandidate, RewritePreview, ParkedRevision, DraftPatchUndo, ParagraphTarget, ParagraphCandidate, ChapterPlanSummary, ChapterCandidate, MemoryUpdate, PendingConflict, PendingChapterReview } from './reader-types'
+import { revisionCandidate, draftInstructionContext, incompleteReview, requestChapterReview, conflictLocalInfo } from './reader-utils'
 
 export default function ReaderClient({ storyId, title, initialSegments, initialChapterCount, initialLatestSequence, initialAllocatedSequence, memoryRevision = 0, initialCloudDraft, premise, initialOutline = '', initialChapterPlan = null, initialReviewPreferencesVersion = 0, advanced = false, initAutoStart, initMultiStage, initialChapter, preferInitialChapter = false, initialIsPublic = false, initialMemoryUpdate = null, refill }: {
   storyId: string
@@ -269,20 +174,8 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const gachaStartInFlight = useRef(false)
   const pendingGachaStart = useRef<GachaReservation | null>(null)
   const [isFeedbackOpen, setIsFeedbackOpen] = useState(false)
-  const [feedbackType, setFeedbackType] = useState<'thumbs_up' | 'thumbs_down' | 'text'>('text')
-  const [feedbackContent, setFeedbackContent] = useState('')
-  const [isSubmittingFeedback, setIsSubmittingFeedback] = useState(false)
-  const [feedbackSuccess, setFeedbackSuccess] = useState(false)
-  const [feedbackError, setFeedbackError] = useState('')
   const [plotSuggestions, setPlotSuggestions] = useState<string[]>([])
   const [fetchingSuggestions, setFetchingSuggestions] = useState(false)
-  // Draft conflict dialog state
-  type PendingConflict = {
-    local: ConflictDraftInfo
-    server: CloudDraft
-    pendingLocal: Draft
-    restoreFromArchive?: boolean
-  }
   const [conflictDialog, setConflictDialogState] = useState<PendingConflict | null>(null)
   const pendingConflict = useRef<PendingConflict | null>(null)
   const [conflictDismissed, setConflictDismissed] = useState(false)
@@ -610,16 +503,6 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     window.addEventListener('storage', onStorage)
     return () => window.removeEventListener('storage', onStorage)
   }, [initialReviewPreferencesVersion, reviewPreferencesEventKey, syncReviewPreferencesVersion])
-
-const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
-  id: item.id,
-  sequence: item.sequence,
-  prompt: item.prompt,
-  content: item.content,
-  prompt_request_ids: item.prompt_request_ids,
-  instruction_state: item.instruction_state,
-  deviceId: item.deviceId,
-})
 
   const installDraft = useCallback((next: Draft) => {
     const current = liveDraft.current
@@ -2159,25 +2042,7 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
     await runEvaluation(newDraft.content, undefined, newDraft, undefined, 'save')
   }, [closeGacha, gachaPrompt, gachaReservation, runEvaluation, allocatedSequence, installDraft])
 
-  const handleFeedbackSubmit = async () => {
-    if (!feedbackContent.trim() && feedbackType === 'text') return
-    setIsSubmittingFeedback(true)
-    try {
-      await submitFeedback(storyId, feedbackType, feedbackContent)
-      setFeedbackError('')
-      setFeedbackSuccess(true)
-      setTimeout(() => {
-        setIsFeedbackOpen(false)
-        setFeedbackSuccess(false)
-        setFeedbackContent('')
-      }, 2000)
-    } catch (e) {
-      console.error(e)
-      setFeedbackError(t('feedbackSubmitFailed'))
-    } finally {
-      setIsSubmittingFeedback(false)
-    }
-  }
+
 
   useEffect(() => {
     if (draftReady && !generationBlocked && !generationStatus.notice && !draft && (initAutoStart || initMultiStage) && allocatedSequence === 0 && !autoStarted.current) {
@@ -4546,56 +4411,7 @@ ${quote}` : quote
         />
       )}
 
-      {isFeedbackOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-900/40 backdrop-blur-sm p-4">
-          <div className="bg-white rounded-2xl p-6 w-full max-w-sm shadow-xl space-y-4 animate-in fade-in zoom-in-95 duration-200">
-            <div className="flex items-center justify-between">
-              <h3 className="text-lg font-bold text-stone-800">{t('feedbackTitle')}</h3>
-              <a 
-                href="https://atang-sp.run.place" 
-                target="_blank" 
-                rel="noopener noreferrer" 
-                className="text-xs text-amber-700 hover:text-amber-900 hover:underline"
-              >
-                {t('forum')}
-              </a>
-            </div>
-            {!feedbackSuccess ? (
-              <>
-                <div className="flex gap-2">
-                  <Button variant={feedbackType === 'thumbs_up' ? 'default' : 'outline'} size="sm" className={feedbackType === 'thumbs_up' ? 'bg-amber-600 hover:bg-amber-700' : ''} onClick={() => setFeedbackType('thumbs_up')}>
-                    <ThumbsUp className="w-4 h-4 mr-1.5" /> {t('good')}
-                  </Button>
-                  <Button variant={feedbackType === 'thumbs_down' ? 'default' : 'outline'} size="sm" className={feedbackType === 'thumbs_down' ? 'bg-stone-800 hover:bg-stone-900' : ''} onClick={() => setFeedbackType('thumbs_down')}>
-                    <ThumbsDown className="w-4 h-4 mr-1.5" /> {t('poor')}
-                  </Button>
-                  <Button variant={feedbackType === 'text' ? 'default' : 'outline'} size="sm" onClick={() => setFeedbackType('text')}>
-                    {t('otherFeedback')}
-                  </Button>
-                </div>
-                <Textarea 
-                  placeholder={t('feedbackPlaceholder')}
-                  value={feedbackContent} 
-                  onChange={e => setFeedbackContent(e.target.value)}
-                  className="resize-none h-24"
-                />
-                {feedbackError && <p role="alert" className="text-sm text-rose-700">{feedbackError}</p>}
-                <div className="flex justify-end gap-2 pt-2">
-                  <Button variant="ghost" onClick={() => setIsFeedbackOpen(false)}>{t('cancel')}</Button>
-                  <Button onClick={handleFeedbackSubmit} disabled={isSubmittingFeedback || (feedbackType === 'text' && !feedbackContent.trim())} className="bg-stone-900 text-white hover:bg-stone-800">
-                    {isSubmittingFeedback ? <Loader2 className="w-4 h-4 animate-spin" /> : t('submitFeedback')}
-                  </Button>
-                </div>
-              </>
-            ) : (
-              <div className="py-8 text-center text-emerald-600 flex flex-col items-center gap-2">
-                <Check className="w-8 h-8" />
-                <p>{t('thanks')}</p>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
+      {isFeedbackOpen && <FeedbackDialog storyId={storyId} chapterId={selectedChapter?.id ?? null} onClose={() => setIsFeedbackOpen(false)} />}
 
     {/* Draft version conflict dialog — shown instead of window.confirm */}
     {conflictHistoryOpen && <DraftConflictHistory storyId={storyId} refill={refill}

@@ -21,11 +21,11 @@ export function watchBatchCredits(batchId: string) {
         .abortSignal(AbortSignal.timeout(8000))
       settled = data?.length === 3 && data.every((item: { status: string }) => ['succeeded', 'failed', 'refunded'].includes(item.status))
     } catch { /* Keep watching after a temporary read failure. */ }
-    if (settled || attempts >= 120) {
+    if (settled || attempts >= 60) {
       watchedBatches.delete(batchId)
       if (settled) notifyCredits('settled')
     } else {
-      window.setTimeout(() => void check(), 3000)
+      window.setTimeout(() => void check(), 5000)
     }
   }
   void check()
