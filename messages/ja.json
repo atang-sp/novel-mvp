@@ -1409,7 +1409,8 @@
     "errorCodeCol": "エラーコード",
     "prev": "前へ",
     "next": "次へ",
-    "pageInfo": "{current} / {total} ページ"
+    "pageInfo": "{current} / {total} ページ",
+    "exportFailedReport": "失敗コールレポートをエクスポート"
   },
   "AdminAnalytics": {
     "back": "管理画面に戻る",

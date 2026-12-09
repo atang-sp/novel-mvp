@@ -1409,7 +1409,8 @@
     "errorCodeCol": "錯誤碼",
     "prev": "上一頁",
     "next": "下一頁",
-    "pageInfo": "第 {current} / {total} 頁"
+    "pageInfo": "第 {current} / {total} 頁",
+    "exportFailedReport": "匯出失敗呼叫報告"
   },
   "AdminAnalytics": {
     "back": "返回後台",
