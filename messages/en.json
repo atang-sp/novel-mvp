@@ -1409,7 +1409,8 @@
     "errorCodeCol": "Error code",
     "prev": "Previous",
     "next": "Next",
-    "pageInfo": "Page {current} of {total}"
+    "pageInfo": "Page {current} of {total}",
+    "exportFailedReport": "Export failed calls report"
   },
   "AdminAnalytics": {
     "back": "Back to admin",

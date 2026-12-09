@@ -82,8 +82,8 @@ function parsePlanPayload(rawText: string, sequence: number) {
   return { parsed, plan }
 }
 
-const PLAN_TIMEOUT_MS = 30_000
-const MIN_PLAN_REPAIR_BUDGET_MS = 8_000
+const PLAN_TIMEOUT_MS = 45_000
+const MIN_PLAN_REPAIR_BUDGET_MS = 10_000
 
 export async function ensureChapterPlan(input: PlanInput): Promise<PlanResult> {
   const parsedState = SerialStateSchema.safeParse(input.settings.serialState)

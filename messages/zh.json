@@ -1409,7 +1409,8 @@
     "errorCodeCol": "错误码",
     "prev": "上一页",
     "next": "下一页",
-    "pageInfo": "第 {current} / {total} 页"
+    "pageInfo": "第 {current} / {total} 页",
+    "exportFailedReport": "导出失败调用报告"
   },
   "AdminAnalytics": {
     "back": "返回后台",

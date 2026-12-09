@@ -12,7 +12,7 @@ export const runtime = 'nodejs'
 export const maxDuration = 75
 
 const schema = z.object({ storyId: z.string().uuid(), segmentId: z.string().uuid(), retryFailed: z.boolean().optional() })
-const suggestionSchema = z.object({ suggestions: z.array(z.string().max(30)).length(3) })
+const suggestionSchema = z.object({ suggestions: z.array(z.string().max(60)).min(1).max(5) })
 
 export async function POST(request: Request) {
   const requestId = resolveRequestId(request)
@@ -120,9 +120,10 @@ export async function POST(request: Request) {
         ? prompts.getSuggestPlotPrompt(segment.content.slice(-3000))
         : `Suggest three distinct, optional directions that fit the author's brief and the chapter ending. Match the author's requested language, or the language of the prose by default. Keep each suggestion to 30 characters or fewer.\n\n[Author's brief]\n${authorInstruction}\n\n[Chapter ending]\n${segment.content.slice(-3000)}`.toWellFormed(),
       abortSignal: AbortSignal.timeout(60000),
-      maxRetries: 0,
+      maxRetries: 1,
     })
-    const suggestions = (result.object as { suggestions: string[] }).suggestions
+    const raw = (result.object as { suggestions: string[] }).suggestions
+    const suggestions = raw.map(s => [...s].length > 30 ? [...s].slice(0, 30).join('') : s).slice(0, 3)
     const { data: saved, error: saveError } = await admin.rpc('finish_plot_suggestion', {
       p_segment_id: segment.id, p_user_id: user.id, p_token: token, p_suggestions: suggestions, p_success: true,
     })

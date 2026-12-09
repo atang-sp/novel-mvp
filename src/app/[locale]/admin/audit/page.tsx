@@ -1,5 +1,5 @@
 import { Link } from '@/i18n/routing'
-import { FileText } from 'lucide-react'
+import { FileText, Bug } from 'lucide-react'
 import { getLocale, getTranslations } from 'next-intl/server'
 import { getAuditLogs } from './actions'
 import { AuditFiltersBar } from './AuditFiltersBar'
@@ -72,6 +72,14 @@ export default async function AdminAuditPage({ searchParams }: {
             <p className="mt-1 text-sm text-stone-500">{t('total', { count: total.toLocaleString(locale) })}</p>
           </div>
           <ExportCsvButton href={`/api/admin/export/transactions?${buildExportQuery(sp)}`} />
+          <a
+            href={`/api/admin/export/failed-calls?${buildFailedCallsQuery(sp)}`}
+            download
+            className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-white px-3 py-1.5 text-xs font-medium text-rose-700 hover:bg-rose-50 shadow-sm transition-colors"
+          >
+            <Bug className="w-3.5 h-3.5" />
+            {t('exportFailedReport')}
+          </a>
         </div>
 
         <Suspense>
@@ -209,5 +217,13 @@ function buildExportQuery(sp: Record<string, string | undefined>) {
   if (sp.errorCode) params.set('errorCode', sp.errorCode)
   if (sp.hasError) params.set('hasError', sp.hasError)
   if (sp.generationStatus) params.set('generationStatus', sp.generationStatus)
+  return params.toString()
+}
+
+function buildFailedCallsQuery(sp: Record<string, string | undefined>) {
+  const params = new URLSearchParams()
+  if (sp.dateFrom) params.set('dateFrom', sp.dateFrom)
+  if (sp.dateTo) params.set('dateTo', sp.dateTo)
+  if (sp.errorCode) params.set('errorCode', sp.errorCode)
   return params.toString()
 }
