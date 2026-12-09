@@ -3316,6 +3316,14 @@ const conflictLocalInfo = (item: Draft): ConflictDraftInfo => ({
           >
             <BookOpen className="h-3.5 w-3.5" /> {t('lorebook')}
           </Button>
+          {chapterCount > 0 && <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setIsStoryRevisionOpen(true)}
+            className="h-8 gap-1.5 text-xs text-stone-700"
+          >
+            <Sparkles className="h-3.5 w-3.5" /> {t('storyWideRevision')}
+          </Button>}
           <Button
             id="critic-toggle-btn"
             variant="outline"

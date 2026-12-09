@@ -59,7 +59,7 @@ function workerFixture(delta, { finishReason = 'stop', attempts = 1, onExtract, 
       onExtract?.(maxOutputTokens)
       if (response instanceof Error) throw response
       return { text: typeof response === 'string' ? response : JSON.stringify(response), finishReason }
-    } },
+    }, NoObjectGeneratedError: { isInstance: () => false } },
     '@/lib/supabase-admin': { getSupabaseAdmin: () => admin },
     '@/lib/error-rate-alert': { checkAndRecordAlerts: async () => 0 },
     ...(earlierParagraph && { '@/lib/paragraph-summary': { hasEarlierParagraph: async () => true } }),

@@ -6,6 +6,7 @@ import { throttledGenerateText } from '@/lib/ai-throttle'
 import { applySerialDelta, auditSerialChapter, canonicalizeSerialDelta, defaultSerialState, detectNarrativePov, discardUnsupportedDelta, extractThemeDirectives, inspectChapter, mergeSerialState, normalizeSerialDeltaShape, parseJsonObject, serialExtractionPrompt, SerialDeltaSchema, SerialStateSchema, tryRepairJson } from '@/lib/serial-continuity'
 import { hasEarlierParagraph } from '@/lib/paragraph-summary'
 import { appendChapterOutline, memoryLoreContext, recentOutline, serialMemoryCards } from '@/lib/memory-context'
+import { NoObjectGeneratedError } from 'ai'
 import { ZodError } from 'zod'
 import { classifyAiProviderError, logAppError } from '@/lib/app-error-log'
 import { checkAndRecordAlerts } from '@/lib/error-rate-alert'
@@ -135,6 +136,7 @@ async function processOneJob(admin: ReturnType<typeof getSupabaseAdmin>, job: an
         model: provider.model as any,
         system: '你是小说事实编辑。仅输出本章变化的精简 JSON，不要解释或 Markdown。旧事实由程序保留，不得重复输出全书记忆；只提取有正文证据的新增事实和状态变化。' + (rebuilding ? '重建时只记录保留正文明确建立的内容。不得根据含糊指代补写缺失的事件，也不要生成后续计划。' : ''),
         prompt: callPrompt,
+        headers: { 'x-opencode-session': `novel-mvp-memory-${job.story_id}` },
         abortSignal: AbortSignal.timeout(remainingMs),
         // If the first response was truncated, the queued retry has room to finish.
         maxOutputTokens: job.attempts > 1 ? 5000 : 3000,
@@ -149,10 +151,14 @@ async function processOneJob(admin: ReturnType<typeof getSupabaseAdmin>, job: an
     try {
       parsedDelta = await extractDelta()
     } catch (error) {
-      if (error instanceof SyntaxError || error instanceof ZodError) {
+      const isSchemaError = error instanceof SyntaxError || error instanceof ZodError ||
+        NoObjectGeneratedError.isInstance(error) ||
+        (error instanceof Error && /No object generated/i.test(error.message))
+      if (isSchemaError) {
         // Try programmatic JSON repair on the raw AI output first
-        if (error instanceof SyntaxError && lastRawText) {
-          const repaired = tryRepairJson(lastRawText)
+        const rawForRepair = lastRawText || (NoObjectGeneratedError.isInstance(error) ? error.text : '')
+        if ((error instanceof SyntaxError || NoObjectGeneratedError.isInstance(error)) && rawForRepair) {
+          const repaired = tryRepairJson(rawForRepair)
           if (repaired) {
             try {
               parsedDelta = SerialDeltaSchema.parse(normalizeSerialDeltaShape(repaired, segment.sequence))
