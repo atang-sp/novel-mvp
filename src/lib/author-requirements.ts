@@ -17,8 +17,8 @@ export type RequirementChecklist = {
   version: string
   sources: InstructionSource[]
 }
-export type { Requirement } from '@/lib/author-requirement-types'
-import type { Requirement } from '@/lib/author-requirement-types'
+export type { Requirement, Check, LiteralCheck, CountCheck } from '@/lib/author-requirement-types'
+import type { Requirement, Check, LiteralCheck } from '@/lib/author-requirement-types'
 export type RequirementFinding = {
   id: string
   sourceKey?: string

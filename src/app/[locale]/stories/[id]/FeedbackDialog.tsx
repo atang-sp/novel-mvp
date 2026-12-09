@@ -7,7 +7,7 @@ import { Loader2, ThumbsUp, ThumbsDown, Check } from 'lucide-react'
 import { submitFeedback } from './actions'
 import { useTranslations } from 'next-intl'
 
-export default function FeedbackDialog({ storyId, chapterId, onClose }: { storyId: string; chapterId: string | null; onClose: () => void }) {
+export default function FeedbackDialog({ storyId, onClose }: { storyId: string; onClose: () => void }) {
   const t = useTranslations('Reader')
   const [feedbackType, setFeedbackType] = useState<'thumbs_up' | 'thumbs_down' | 'text'>('text')
   const [feedbackContent, setFeedbackContent] = useState('')
@@ -20,7 +20,7 @@ export default function FeedbackDialog({ storyId, chapterId, onClose }: { storyI
     setError('')
     try {
       const payload = feedbackType === 'text' ? feedbackContent.trim() : feedbackType === 'thumbs_up' ? '👍' : '👎'
-      await submitFeedback(storyId, chapterId || storyId, payload)
+      await submitFeedback(storyId, feedbackType, payload)
       setSuccess(true)
     } catch {
       setError(t('feedbackFailed'))

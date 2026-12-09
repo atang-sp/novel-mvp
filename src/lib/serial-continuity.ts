@@ -3,7 +3,7 @@ import { inspectProseDates } from './prose-dates'
 export { ChapterPlanSchema, GeneratedChapterPlanSchema, SerialStateSchema, SerialDeltaSchema } from './serial-continuity-schema'
 export type { ThemeDirective, WorldRule, SerialState, Evidence, ContinuityIssue, SerialDelta } from './serial-continuity-schema'
 export { exactSourceQuote, canonicalizeSerialDelta, discardUnsupportedDelta, applySerialDelta, parseJsonObject, tryRepairJson, normalizeSerialDeltaShape, mergeWorldRules } from './serial-continuity-delta'
-import { SerialStateSchema, ChapterPlanSchema, promise } from './serial-continuity-schema'
+import { SerialStateSchema, promise } from './serial-continuity-schema'
 import type { SerialState, ContinuityIssue, Evidence, ThemeDirective, WorldRule } from './serial-continuity-schema'
 import { mergeWorldRules } from './serial-continuity-delta'
 

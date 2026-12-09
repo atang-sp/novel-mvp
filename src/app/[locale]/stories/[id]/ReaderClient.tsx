@@ -26,7 +26,7 @@ import CriticPanel from './CriticPanel'
 import StorySettingsPanel from './StorySettingsPanel'
 import InlineReviewCard from './InlineReviewCard'
 import InlineDiff from '@/components/InlineDiff'
-import ParagraphRevisionPanel, { type ParagraphComparison } from './ParagraphRevisionPanel'
+import ParagraphRevisionPanel from './ParagraphRevisionPanel'
 import ChapterPromptPanel, { PromptHistory } from './ChapterPromptPanel'
 import type { WritingReference } from '@/lib/generation-writing-context'
 import RevisionImpact from './RevisionImpact'
@@ -46,11 +46,11 @@ import { appendChapterProse, nextChapterHeadings, partitionChapter } from '@/lib
 import { continuationEchoPatch, filterProse, type ProseLocale, type ProseMatch } from '@/lib/prose-filter'
 import { normalizeProseNewlines, proseMarkdownParagraphs, proseParagraphSpans } from '@/lib/prose-paragraphs'
 import { refineUntilStable, compareRefinementReviews, hasNewBlockingFindings, paragraphRefinementFeedback, refinementFeedback, validateChapterRevision, type ReviewRepair } from '@/lib/refine-review'
-import { findUniqueSelectedSpan, replaceSourceSpan, type SourceSpan } from '@/lib/selection-rewrite'
+import { findUniqueSelectedSpan, replaceSourceSpan } from '@/lib/selection-rewrite'
 import { applyDraftPatches, refineParagraphSpan, resolveRefinePatch, type DraftPatch, type DraftPatchSource, type RefinePatch } from '@/lib/refine-patch'
 import { paragraphReplacement, shouldApplyParagraphRevision, type ParagraphAssessment, type ParagraphReview } from '@/lib/paragraph-review'
 import { newCriticHistory, paragraphVersionsFor, parseCriticHistory, recordChapterReview, recordParagraphVersion, type CriticHistory } from '@/lib/critic-history'
-import { applyCloudSave, canFastForwardDraft, cloudAsDraft, reconcileStoredDraft, sameDraftContent, samePromptRequests, type DraftVersion } from '@/lib/draft-sync'
+import { applyCloudSave, canFastForwardDraft, cloudAsDraft, reconcileStoredDraft, sameDraftContent, samePromptRequests } from '@/lib/draft-sync'
 import { finishContinuation, instructionStateSchema, isChapterScopeStageRedirect, recordContinuationOutput, relocateInstructionState, requestsChapterRemainder, sameInstructionState, stageProgress, type InstructionRange, type InstructionState } from '@/lib/chapter-instructions'
 import { legacyPromptInstruction, promptRequestIdsSchema, type ChapterPromptHistory } from '@/lib/generation-prompt'
 import { notifyCredits, watchBatchCredits } from '@/lib/credits-client'
@@ -59,7 +59,7 @@ import { fetchChapterBatch, fetchChapterDirectory } from '@/lib/chapter-client'
 import { selectPrimaryStudioAction } from '@/lib/reader-studio'
 import ReadingModeBar from '@/components/ReadingModeBar'
 import FeedbackDialog from './FeedbackDialog'
-import type { Segment, Draft, SplitPreview, GachaReservation, GachaRun, RewriteMode, EditSelection, RevisionCandidate, RewritePreview, ParkedRevision, DraftPatchUndo, ParagraphTarget, ParagraphCandidate, ChapterPlanSummary, ChapterCandidate, MemoryUpdate, PendingConflict, PendingChapterReview } from './reader-types'
+import type { Segment, Draft, SplitPreview, GachaReservation, GachaRun, RewriteMode, EditSelection, RewritePreview, ParkedRevision, DraftPatchUndo, ParagraphTarget, ParagraphCandidate, ChapterPlanSummary, ChapterCandidate, MemoryUpdate, PendingConflict, PendingChapterReview } from './reader-types'
 import { revisionCandidate, draftInstructionContext, incompleteReview, requestChapterReview, conflictLocalInfo } from './reader-utils'
 
 export default function ReaderClient({ storyId, title, initialSegments, initialChapterCount, initialLatestSequence, initialAllocatedSequence, memoryRevision = 0, initialCloudDraft, premise, initialOutline = '', initialChapterPlan = null, initialReviewPreferencesVersion = 0, advanced = false, initAutoStart, initMultiStage, initialChapter, preferInitialChapter = false, initialIsPublic = false, initialMemoryUpdate = null, refill }: {
@@ -3725,7 +3725,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
           {!selectedChapter && isGenerating && !!draftText && <span aria-hidden="true" className="writing-dot mt-3 inline-block h-5 w-1 rounded-full bg-amber-600" />}
           {visibleText && !isGenerating && (
             <div className={`mt-8 pt-4 border-t flex justify-end ${theme === 'night' ? 'border-stone-800' : 'border-stone-200/50'}`}>
-              <Button variant="ghost" size="sm" className={theme === 'night' ? 'text-stone-500 hover:text-stone-300' : 'text-stone-400 hover:text-stone-600'} onClick={() => { setFeedbackError(''); setIsFeedbackOpen(true) }}>
+              <Button variant="ghost" size="sm" className={theme === 'night' ? 'text-stone-500 hover:text-stone-300' : 'text-stone-400 hover:text-stone-600'} onClick={() => setIsFeedbackOpen(true)}>
                 <MessageSquare className="h-4 w-4 mr-1.5" />
                 {t('feedback')}
               </Button>
@@ -4411,7 +4411,7 @@ ${quote}` : quote
         />
       )}
 
-      {isFeedbackOpen && <FeedbackDialog storyId={storyId} chapterId={selectedChapter?.id ?? null} onClose={() => setIsFeedbackOpen(false)} />}
+      {isFeedbackOpen && <FeedbackDialog storyId={storyId} onClose={() => setIsFeedbackOpen(false)} />}
 
     {/* Draft version conflict dialog — shown instead of window.confirm */}
     {conflictHistoryOpen && <DraftConflictHistory storyId={storyId} refill={refill}
