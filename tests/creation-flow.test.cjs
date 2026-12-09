@@ -21,6 +21,7 @@ function creator() {
     '@/utils/supabase/server': { createClient: async () => client },
     'next-intl/server': { getTranslations: async () => key => key },
     'next/navigation': { redirect: () => {} },
+    'server-only': {},
   })
   return { createStoryForGeneration, saved: () => saved }
 }
@@ -32,18 +33,24 @@ function form(fields) {
 }
 
 test('quick creation preserves the chosen relationship, style, elements and custom notes', async () => {
-  const { pairings, styles, elements } = getQuickStoryPresets('zh')
-  const { createStoryForGeneration, saved } = creator()
-  const f = form({ creationMode: 'quick', pairingId: pairings[0].id,
-    styleId: styles[5].id, notes: '加入一场真诚的道歉。' })
-  f.append('elementIds', elements[0].id)
-  const result = await createStoryForGeneration(f)
-  assert.deepEqual(result, { id: 'story-1' })
-  assert.equal(saved().settings.creationMode, 'quick')
-  assert.match(saved().premise, /加入一场真诚的道歉/)
-  assert.match(saved().premise, /温柔修复/)
-  assert.match(saved().premise, new RegExp(elements[0].prompt))
-  assert.equal(saved().title, `${pairings[0].names} 的故事`)
+  const originalRandom = Math.random
+  Math.random = () => 0
+  try {
+    const { pairings, styles, elements } = getQuickStoryPresets('zh')
+    const { createStoryForGeneration, saved } = creator()
+    const f = form({ creationMode: 'quick', pairingId: pairings[0].id,
+      styleId: styles[5].id, notes: '加入一场真诚的道歉。' })
+    f.append('elementIds', elements[0].id)
+    const result = await createStoryForGeneration(f)
+    assert.deepEqual(result, { id: 'story-1' })
+    assert.equal(saved().settings.creationMode, 'quick')
+    assert.match(saved().premise, /加入一场真诚的道歉/)
+    assert.match(saved().premise, /温柔修复/)
+    assert.match(saved().premise, new RegExp(elements[0].prompt))
+    assert.equal(saved().title, `${pairings[0].names} 的故事`)
+  } finally {
+    Math.random = originalRandom
+  }
 })
 
 test('advanced creation persists edited character, opening and world setting', async () => {

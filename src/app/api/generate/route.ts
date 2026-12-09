@@ -98,6 +98,8 @@ export async function POST(request: Request) {
     const requestId = z.string().uuid().safeParse(request.headers.get('X-Generation-Request-Id')).data
     return unassociatedGenerationRejection(requestId, 'UNAUTHORIZED', 401)
   }
+  const rateCheck = await getSupabaseAdmin().rpc('check_rate_limit', { p_scope: 'generate:minute', p_subject_hash: user.id, p_window_seconds: 60, p_limit: 20 })
+  if (rateCheck.data === false) return unassociatedGenerationRejection(undefined, 'RATE_LIMITED', 429)
   const raw = await request.json().catch(() => null)
   const identity = requestIdentity.safeParse(raw)
   const requestId = z.string().uuid().safeParse(raw?.requestId).data

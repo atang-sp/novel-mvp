@@ -46,6 +46,8 @@ export async function POST(request: Request) {
   const client = await createClient()
   const { data: { user } } = await client.auth.getUser()
   if (!user) return apiJsonError('UNAUTHORIZED', 401, requestId, { includeRequestIdInBody: false })
+  const { data: ratePassed } = await client.rpc('check_rate_limit', { p_scope: 'story-create:minute', p_subject_hash: user.id, p_window_seconds: 60, p_limit: 10 })
+  if (ratePassed === false) return apiJsonError('RATE_LIMITED', 429, requestId, { includeRequestIdInBody: false })
   const parsed = schema.safeParse(await request.json().catch(() => null))
   if (!parsed.success) return apiJsonError('INVALID_REQUEST', 400, requestId, { includeRequestIdInBody: false })
   const form = new FormData()

@@ -90,10 +90,10 @@ const localizedPairings: Record<string, PairingPreset[]> = {
       second: '周迟，男性，27 岁。工作能力強但爱報喜不報忧，遇到难處總想自己瞞著扛。看似天不怕地不怕，唯独怕學姐沉下脸叫全名。',
       names: '沈見微與周迟',
       namePool: [
-        { first: '沈见微', second: '周迟', names: '沈見微與周迟' },
-        { first: '顾念卿', second: '林知远', names: '顧念卿與林知遠' },
-        { first: '谢清宁', second: '陈时序', names: '謝清寧與陳時序' },
-        { first: '裴霜意', second: '叶长安', names: '裴霜意與葉長安' },
+        { first: '沈見微', second: '周迟', names: '沈見微與周迟' },
+        { first: '顧念卿', second: '林知遠', names: '顧念卿與林知遠' },
+        { first: '謝清寧', second: '陳時序', names: '謝清寧與陳時序' },
+        { first: '裴霜意', second: '葉長安', names: '裴霜意與葉長安' },
       ],
     },
     {
@@ -104,7 +104,7 @@ const localizedPairings: Record<string, PairingPreset[]> = {
       names: '周砚與苏念',
       namePool: [
         { first: '周砚', second: '苏念', names: '周硯與蘇念' },
-        { first: '陆骋', second: '温晚吟', names: '陸騁與溫晚吟' },
+        { first: '陸騁', second: '溫晚吟', names: '陸騁與溫晚吟' },
         { first: '傅衍之', second: '秦洛', names: '傅衍之與秦洛' },
         { first: '霍行舟', second: '宋晴', names: '霍行舟與宋晴' },
       ],
@@ -117,9 +117,9 @@ const localizedPairings: Record<string, PairingPreset[]> = {
       names: '陆沉與江言',
       namePool: [
         { first: '陆沉', second: '江言', names: '陸沉與江言' },
-        { first: '裴霄', second: '谢临风', names: '裴霄與謝臨風' },
-        { first: '顾泽', second: '韩岁安', names: '顧澤與韓歲安' },
-        { first: '萧衍', second: '秦暮', names: '蕭衍與秦暮' },
+        { first: '裴霄', second: '謝臨風', names: '裴霄與謝臨風' },
+        { first: '顧澤', second: '韓歲安', names: '顧澤與韓歲安' },
+        { first: '蕭衍', second: '秦暮', names: '蕭衍與秦暮' },
       ],
     },
     {
@@ -130,9 +130,9 @@ const localizedPairings: Record<string, PairingPreset[]> = {
       names: '洛青與林逾静',
       namePool: [
         { first: '洛青', second: '林逾静', names: '洛青與林逾靜' },
-        { first: '顾冷霜', second: '宋知微', names: '顧冷霜與宋知微' },
-        { first: '裴清夜', second: '温晓棠', names: '裴清夜與溫曉棠' },
-        { first: '谢长歌', second: '叶眠', names: '謝長歌與葉眠' },
+        { first: '顧冷霜', second: '宋知微', names: '顧冷霜與宋知微' },
+        { first: '裴清夜', second: '溫曉棠', names: '裴清夜與溫曉棠' },
+        { first: '謝長歌', second: '葉眠', names: '謝長歌與葉眠' },
       ],
     }
   ],

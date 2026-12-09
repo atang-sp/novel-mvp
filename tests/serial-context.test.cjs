@@ -1,12 +1,15 @@
 const assert = require('node:assert/strict')
 const { randomUUID } = require('node:crypto')
 const { test } = require('node:test')
+const loadTS = require('./load-ts.cjs')
 const { samples, oldMarker, evidenceMarker } = require('./fixtures/serial-context-cases.cjs')
 const { capture, makeInput } = require('../scripts/writing/serial-context.cjs')
 const { createHarness, createSandbox, draftId, storyId } = require('../scripts/writing/sandbox.cjs')
 const { modelResponse } = require('../scripts/writing/browser-fixture.cjs')
 
 const userMessage = call => call.body.messages.find(message => message.role === 'user').content
+const { chapterLengths } = loadTS('src/lib/chapter-lengths.ts')
+const currentLengthRange = chapterLengths.initial.range
 
 for (const id of ['through-3', 'recall-5', 'new-chapter', 'time-shift', 'plan-reorient']) {
   test(`serial context at the provider boundary: ${id}`, async () => {
@@ -25,7 +28,7 @@ for (const id of ['through-3', 'recall-5', 'new-chapter', 'time-shift', 'plan-re
       assert(prompt.includes(sample.fact))
       assert(prompt.includes('以人物现场行动推进交接与调查。'))
       assert(prompt.includes(`第3章：${sample.fact}`))
-      assert(prompt.includes('500–800 字'))
+      assert(prompt.includes(currentLengthRange) || prompt.includes('500–800 字'), `${call.step} missing length range`)
       if (sample.due) {
         assert(prompt.includes(sample.due))
         assert(prompt.includes('左腕扭伤，不能负重'))

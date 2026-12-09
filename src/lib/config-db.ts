@@ -3,8 +3,15 @@ import { getSupabaseAdmin } from '@/lib/supabase-admin'
 
 const ALLOWED_KEYS = new Set(['ACTIVE_AI_PROVIDER'])
 
+const CONFIG_TTL_MS = 30_000
+const configCache = new Map<string, { value: string | null; expiresAt: number }>()
+
 export async function getSystemConfig(key: string): Promise<string | null> {
   if (!ALLOWED_KEYS.has(key)) return null
+
+  const cached = configCache.get(key)
+  if (cached && Date.now() < cached.expiresAt) return cached.value
+
   try {
     const { data, error } = await getSupabaseAdmin()
       .from('system_configs')
@@ -13,13 +20,21 @@ export async function getSystemConfig(key: string): Promise<string | null> {
       .single();
 
     if (!error && data?.value) {
+      configCache.set(key, { value: data.value, expiresAt: Date.now() + CONFIG_TTL_MS })
       return data.value;
     }
   } catch (err) {
     console.error(`Error fetching system config for ${key}:`, err);
   }
 
-  return process.env[key] || null;
+  const envFallback = process.env[key] || null;
+  configCache.set(key, { value: envFallback, expiresAt: Date.now() + CONFIG_TTL_MS })
+  return envFallback;
+}
+
+export function invalidateSystemConfigCache(key?: string) {
+  if (key) configCache.delete(key)
+  else configCache.clear()
 }
 
 export async function setSystemConfig(key: string, value: string): Promise<void> {
@@ -33,4 +48,5 @@ export async function setSystemConfig(key: string, value: string): Promise<void>
     console.error('Error setting system config:', error);
     throw new Error('Failed to set system config');
   }
+  invalidateSystemConfigCache(key)
 }

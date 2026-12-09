@@ -5,7 +5,9 @@ import { privateJson, validProof } from '@/lib/mobile-forum'
 export async function POST(request: Request) {
   if (!isDiscourseSsoEnabled() || !process.env.APP_URL) return privateJson({ error: 'UNAVAILABLE' }, 503)
   const admin = getSupabaseAdmin()
-  const rate = await admin.rpc('check_rate_limit', { p_scope: 'mobile-sso:start', p_subject_hash: keyedHash(requestIp(request)), p_window_seconds: 60, p_limit: 10 })
+  const ipHash = keyedHash(requestIp(request))
+  if (!ipHash) return privateJson({ error: 'UNAVAILABLE' }, 503)
+  const rate = await admin.rpc('check_rate_limit', { p_scope: 'mobile-sso:start', p_subject_hash: ipHash, p_window_seconds: 60, p_limit: 10 })
   if (rate.error || !rate.data) return privateJson({ error: 'RATE_LIMITED' }, rate.error ? 503 : 429)
   const body = await request.json().catch(() => null)
   if (!validProof(body?.challenge)) return privateJson({ error: 'INVALID_REQUEST' }, 400)

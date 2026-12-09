@@ -36,7 +36,7 @@ export async function POST(request: Request) {
 
   try {
     const admin = getSupabaseAdmin()
-    const subject = userId ?? keyedHash(requestIp(request))
+    const subject = userId ?? keyedHash(requestIp(request)) ?? `ip:${requestIp(request)}`
     const limit = await admin.rpc('check_rate_limit', {
       p_scope: 'client-error:minute',
       p_subject_hash: subject,

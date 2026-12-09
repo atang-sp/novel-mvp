@@ -15,7 +15,7 @@ export interface StoryCardItem {
   long_term_outline: string | null
   is_public: boolean
   updated_at: string
-  story_segments: { sequence: number }[]
+  chapterCount: number
 }
 
 export default function StoryCard({ story }: { story: StoryCardItem }) {
@@ -53,7 +53,7 @@ export default function StoryCard({ story }: { story: StoryCardItem }) {
     }
   }
 
-  const chapterCount = story.story_segments.length
+  const chapterCount = story.chapterCount
 
   return (
     <>
@@ -159,7 +159,7 @@ export default function StoryCard({ story }: { story: StoryCardItem }) {
 
             {chapterCount > 0 && (
               <Link
-                href={`/stories/${story.id}?chapter=${Math.min(...story.story_segments.map(s => s.sequence))}`}
+                href={`/stories/${story.id}?chapter=1`}
                 className="inline-flex items-center justify-center rounded-xl border border-stone-200 px-3.5 py-2 text-xs font-medium text-stone-700 hover:bg-stone-100 transition-colors"
               >
                 {t('readFromStart')}

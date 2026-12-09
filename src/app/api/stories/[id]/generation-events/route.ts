@@ -1,4 +1,4 @@
-import { isSameOriginJson } from '@/lib/same-origin-request'
+import { isSameOriginJsonRequest as isSameOriginJson } from '@/lib/api-error'
 import { z } from 'zod'
 import { createClient } from '@/utils/supabase/server'
 import { browserGenerationEvents } from '@/lib/generation-status'

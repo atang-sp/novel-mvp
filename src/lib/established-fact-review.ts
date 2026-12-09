@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import type { Requirement } from './author-requirements'
+import type { Requirement } from './author-requirement-types'
 
 const reuse = /沿用|照旧|照舊|保留原|延续原|延續原|\breuse\b/i
 const style = /语气|語氣|语调|語調|口吻|风格|風格|节奏|節奏|格式|叙述人称|敘述人稱|tone|rhythm|style/i

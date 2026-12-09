@@ -67,7 +67,7 @@ describe('internal memory worker auth', () => {
   test('memory worker checks CRON_SECRET header', () => {
     const route = read('src/app/api/internal/memory-jobs/route.ts')
     assert.match(route, /CRON_SECRET/, 'worker must check CRON_SECRET env var')
-    assert.match(route, /authorization !== `Bearer \$\{expected\}`/, 'worker must check Bearer token')
+    assert.match(route, /timingSafeEqual/, 'worker must use constant-time comparison for Bearer token')
     assert.match(route, /Unauthorized/, 'worker must return Unauthorized on bad secret')
   })
 

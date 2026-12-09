@@ -9,7 +9,9 @@ export async function POST(request: Request) {
   const requestId = resolveRequestId(request)
   const respond = (data: unknown, status = 200) => withRequestId(privateJson(data, status), requestId)
   const admin = getSupabaseAdmin()
-  const rate = await admin.rpc('check_rate_limit', { p_scope: 'mobile-sso:exchange', p_subject_hash: keyedHash(requestIp(request)), p_window_seconds: 60, p_limit: 20 })
+  const ipHash = keyedHash(requestIp(request))
+  if (!ipHash) return respond({ error: 'UNAVAILABLE' }, 503)
+  const rate = await admin.rpc('check_rate_limit', { p_scope: 'mobile-sso:exchange', p_subject_hash: ipHash, p_window_seconds: 60, p_limit: 20 })
   if (rate.error || !rate.data) {
     await logAppError({ requestId, source: 'mobile_sso_exchange', route: '/api/auth/mobile-forum/exchange', level: rate.error ? 'error' : 'warn', errorCode: rate.error ? 'RATE_LIMIT_UNAVAILABLE' : 'RATE_LIMITED', httpStatus: rate.error ? 503 : 429, error: rate.error })
     return respond({ error: 'RATE_LIMITED' }, rate.error ? 503 : 429)

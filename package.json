@@ -24,7 +24,8 @@
     "eval:strict": "npx -y tsx scripts/eval_strict.ts",
     "test:writing:prod": "node scripts/writing/production.cjs",
     "test:writing:ab": "node scripts/writing/ab.cjs",
-    "test:writing:fixture": "node scripts/writing/browser-fixture.cjs"
+    "test:writing:fixture": "node scripts/writing/browser-fixture.cjs",
+    "prepare": "husky install"
   },
   "dependencies": {
     "@ai-sdk/google": "^3.0.130",
@@ -58,6 +59,8 @@
     "esbuild": "^0.27.7",
     "eslint": "^8",
     "eslint-config-next": "15.5.29",
+    "husky": "^8.0.0",
+    "lint-staged": "^17.7.0",
     "playwright": "^1.58.2",
     "postcss": "^8",
     "server-only": "^0.0.1",
@@ -65,6 +68,11 @@
     "tailwindcss": "^3.4.1",
     "tailwindcss-animate": "^1.0.7",
     "typescript": "^5"
+  },
+  "lint-staged": {
+    "*.{ts,tsx}": [
+      "eslint --max-warnings=0"
+    ]
   },
   "overrides": {
     "next": {
