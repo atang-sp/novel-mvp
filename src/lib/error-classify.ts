@@ -103,6 +103,12 @@ export function classifyAiProviderError(
   if (msg.includes('content_filter') || msg.includes('content filter') || msg.includes('safety')) {
     return { code: 'GENERATION_CONTENT_FILTERED', status: 422, retryable: false, upstreamStatus: info.upstreamStatus }
   }
+  if (msg.includes('no object generated')) {
+    return { code: 'PROVIDER_BAD_RESPONSE', status: 502, retryable: true, upstreamStatus: info.upstreamStatus }
+  }
+  if (msg.includes('missing x-opencode-session') || msg.includes('x-opencode-session')) {
+    return { code: 'PROVIDER_MISSING_SESSION', status: 502, retryable: true, upstreamStatus: info.upstreamStatus }
+  }
 
   const upstream = info.upstreamStatus
   if (upstream === 429) {

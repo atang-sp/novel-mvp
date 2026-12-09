@@ -1,4 +1,5 @@
 import { advancedStoryInstruction } from '@/lib/prompts/advanced'
+import { NoObjectGeneratedError } from 'ai'
 import { z } from 'zod'
 import { createClient } from '@/utils/supabase/server'
 import { getSupabaseAdmin } from '@/lib/supabase-admin'
@@ -112,16 +113,40 @@ export async function POST(request: Request) {
     }
     const provider = await getAiModel()
     providerName = provider.provider
-    const result = await throttledGenerateObject({
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      model: provider.model as any,
-      schema: suggestionSchema,
-      prompt: authorInstruction === undefined
-        ? prompts.getSuggestPlotPrompt(segment.content.slice(-3000))
-        : `Suggest three distinct, optional directions that fit the author's brief and the chapter ending. Match the author's requested language, or the language of the prose by default. Keep each suggestion to 30 characters or fewer.\n\n[Author's brief]\n${authorInstruction}\n\n[Chapter ending]\n${segment.content.slice(-3000)}`.toWellFormed(),
-      abortSignal: AbortSignal.timeout(60000),
-      maxRetries: 1,
-    })
+    const promptText = authorInstruction === undefined
+      ? prompts.getSuggestPlotPrompt(segment.content.slice(-3000))
+      : `Suggest three distinct, optional directions that fit the author's brief and the chapter ending. Match the author's requested language, or the language of the prose by default. Keep each suggestion to 30 characters or fewer.\n\n[Author's brief]\n${authorInstruction}\n\n[Chapter ending]\n${segment.content.slice(-3000)}`.toWellFormed()
+
+    const ROUTE_BUDGET_MS = (maxDuration - 10) * 1000
+    const routeStart = Date.now()
+    const MAX_ATTEMPTS = 2
+    const MIN_ATTEMPT_MS = 15_000
+
+    let result: Awaited<ReturnType<typeof throttledGenerateObject>> | undefined
+    for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+      const remaining = ROUTE_BUDGET_MS - (Date.now() - routeStart)
+      if (remaining < MIN_ATTEMPT_MS) break
+      const perAttemptTimeout = Math.min(remaining - 5_000, 55_000)
+      try {
+        result = await throttledGenerateObject({
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          model: provider.model as any,
+          schema: suggestionSchema,
+          prompt: promptText,
+          abortSignal: AbortSignal.timeout(perAttemptTimeout),
+          maxRetries: 1,
+        })
+        break
+      } catch (err) {
+        if (attempt < MAX_ATTEMPTS - 1 && NoObjectGeneratedError.isInstance(err)) {
+          console.warn('[suggest-plot.retry]', { attempt, requestId, error: (err as Error).message })
+          continue
+        }
+        throw err
+      }
+    }
+    if (!result) throw new Error('All suggest-plot attempts exhausted within time budget')
+
     const raw = (result.object as { suggestions: string[] }).suggestions
     const suggestions = raw.map(s => [...s].length > 30 ? [...s].slice(0, 30).join('') : s).slice(0, 3)
     const { data: saved, error: saveError } = await admin.rpc('finish_plot_suggestion', {
