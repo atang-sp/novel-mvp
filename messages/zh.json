@@ -13,7 +13,8 @@
     "logout": "退出登录",
     "myAccount": "个人中心",
     "login": "登录",
-    "startCreatingFree": "免费开启创作"
+    "startCreatingFree": "免费开启创作",
+    "adminPanel": "管理"
   },
   "Metadata": {
     "title": "窈歌AI · 沉浸式小说创作工坊",
@@ -346,6 +347,9 @@
     "export": "导出全书",
     "copiedLink": "已复制链接",
     "share": "分享",
+    "readingMode": "阅读模式",
+    "enterReadingMode": "进入阅读模式",
+    "exitReadingMode": "退出阅读模式",
     "shareTwitter": "推特/X",
     "shareForum": "窈歌家园",
     "twitterText": "我在窈歌AI读到了《{title}》，推荐给你！",
@@ -583,6 +587,9 @@
     "export": "导出",
     "publicShared": "已公开分享",
     "share": "分享",
+    "readingMode": "阅读模式",
+    "enterReadingMode": "进入阅读模式",
+    "exitReadingMode": "退出阅读模式",
     "chapterDirectory": "章节目录",
     "loadOlder": "加载更早章节",
     "loadNewer": "加载更新章节",
@@ -1147,6 +1154,15 @@
     "mismatch": "绑定请求与当前登录账号不匹配，请使用对应邮箱登录。",
     "failed": "论坛身份绑定失败，该论坛账号可能已绑定其他账号。",
     "success": "论坛账号绑定成功"
+  },
+  "AdminNav": {
+    "title": "管理后台",
+    "dashboard": "仪表盘",
+    "users": "用户管理",
+    "analytics": "数据分析",
+    "audit": "审计日志",
+    "generationDiagnostics": "生成诊断",
+    "settings": "系统设置"
   },
   "AdminDashboard": {
     "generationDiagnostics": "生成诊断",

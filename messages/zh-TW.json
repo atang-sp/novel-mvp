@@ -13,7 +13,8 @@
     "logout": "退出登錄",
     "myAccount": "個人中心",
     "login": "登錄",
-    "startCreatingFree": "免費開啟創作"
+    "startCreatingFree": "免費開啟創作",
+    "adminPanel": "管理"
   },
   "Metadata": {
     "title": "窈歌AI · 沉浸式小說創作工坊",
@@ -346,6 +347,9 @@
     "export": "匯出全書",
     "copiedLink": "已複製連結",
     "share": "分享",
+    "readingMode": "閱讀模式",
+    "enterReadingMode": "進入閱讀模式",
+    "exitReadingMode": "退出閱讀模式",
     "shareTwitter": "推特/X",
     "shareForum": "窈歌家園",
     "twitterText": "我在窈歌AI讀到了《{title}》，推薦給你！",
@@ -583,6 +587,9 @@
     "export": "匯出",
     "publicShared": "已公開分享",
     "share": "分享",
+    "readingMode": "閱讀模式",
+    "enterReadingMode": "進入閱讀模式",
+    "exitReadingMode": "退出閱讀模式",
     "chapterDirectory": "章節目錄",
     "loadOlder": "載入較早章節",
     "loadNewer": "載入較新章節",
@@ -1147,6 +1154,15 @@
     "mismatch": "連結要求與目前登入帳號不符，請使用對應的電子郵件登入。",
     "failed": "論壇身分連結失敗，該論壇帳號可能已連結其他帳號。",
     "success": "論壇帳號已連結"
+  },
+  "AdminNav": {
+    "title": "管理後台",
+    "dashboard": "儀表板",
+    "users": "使用者管理",
+    "analytics": "數據分析",
+    "audit": "稽核日誌",
+    "generationDiagnostics": "生成診斷",
+    "settings": "系統設定"
   },
   "AdminDashboard": {
     "generationDiagnostics": "生成診斷",

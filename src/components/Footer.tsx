@@ -3,7 +3,7 @@ import { getTranslations } from 'next-intl/server'
 export default async function Footer() {
   const t = await getTranslations('Footer')
   return (
-    <footer className="w-full border-t border-stone-200/60 bg-[#faf9f6] py-8 text-stone-500 text-xs mt-auto">
+    <footer className="site-footer w-full border-t border-stone-200/60 bg-[#faf9f6] py-8 text-stone-500 text-xs mt-auto">
       <div className="mx-auto flex max-w-5xl flex-col sm:flex-row items-center justify-between gap-4 px-4 sm:px-6">
         <div className="flex items-center gap-2">
           <span className="flex h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />

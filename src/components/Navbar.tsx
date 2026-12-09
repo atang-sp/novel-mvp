@@ -1,6 +1,7 @@
 import { createClient } from '@/utils/supabase/server'
 import { Link } from '@/i18n/routing'
-import { BookOpen, Feather, LogOut, Plus, Sparkles, User } from 'lucide-react'
+import { BookOpen, Feather, LogOut, Plus, Shield, Sparkles, User } from 'lucide-react'
+import { isAdminUser } from '@/lib/admin-auth'
 import BalanceBadge from './BalanceBadge'
 import { getTranslations } from 'next-intl/server'
 import LanguageSwitcher from './LanguageSwitcher'
@@ -66,6 +67,17 @@ export default async function Navbar() {
                 <Plus className="h-3.5 w-3.5" />
                 <span className="hidden xs:inline">{t('newStory')}</span>
               </Link>
+
+              {/* 管理后台入口 */}
+              {isAdminUser(user) && (
+                <Link
+                  href="/admin"
+                  title={t('adminPanel')}
+                  className="rounded-lg p-2 text-amber-500 hover:bg-amber-50 hover:text-amber-700 transition-colors"
+                >
+                  <Shield className="h-4 w-4" />
+                </Link>
+              )}
 
               {/* 个人中心 */}
               <Link

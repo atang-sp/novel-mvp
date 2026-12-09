@@ -38,6 +38,17 @@
   background-size: 200% 100%;
   animation: writing-shimmer 2s linear infinite;
 }
+/* Reading mode: hide site chrome for immersive reading */
+html.reading-mode header,
+html.reading-mode footer.site-footer,
+html.reading-mode [data-reading-chrome] {
+  display: none !important;
+}
+@keyframes reading-bar-fade {
+  from { opacity: 1; }
+  to { opacity: 0; pointer-events: none; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .chapter-enter, .writing-book, .writing-pen, .writing-dot,
   .writing-sweep, .writing-skeleton, .animate-spin {

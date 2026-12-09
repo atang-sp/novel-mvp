@@ -1,13 +1,14 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useState, useCallback } from 'react'
 import { Button } from '@/components/ui/button'
 import ReactMarkdown from 'react-markdown'
-import { BookOpen, ChevronLeft, ChevronRight, Download, Share2, Sparkles, Check, MessageCircle } from 'lucide-react'
+import { BookOpen, ChevronLeft, ChevronRight, Download, Share2, Sparkles, Check, MessageCircle, Maximize2 } from 'lucide-react'
 import StoryExportModal from '@/components/StoryExportModal'
 import { Link } from '@/i18n/routing'
 import { useLocale, useTranslations } from 'next-intl'
 import { fetchChapterBatch, fetchChapterDirectory } from '@/lib/chapter-client'
+import ReadingModeBar from '@/components/ReadingModeBar'
 
 const FORUM_URL = 'https://atang-sp.run.place'
 
@@ -46,12 +47,30 @@ export default function PublicReaderClient({
   const [isExportOpen, setIsExportOpen] = useState(false)
   const [copiedLink, setCopiedLink] = useState(false)
   const [reportStatus, setReportStatus] = useState('')
+  const [readingMode, setReadingMode] = useState(false)
 
   const total = chapterCount ?? directory.length
   const lastSequence = latestSequence ?? directory.at(-1)?.sequence ?? 0
   const selectedIndex = directory.findIndex(s => s.id === selectedId)
   const selected = selectedIndex >= 0 ? directory[selectedIndex] : directory[0]
   const currentSegment = selected ? { ...selected, content: loaded?.id === selected.id ? loaded.content : '' } : undefined
+
+  useEffect(() => {
+    const root = document.documentElement
+    if (readingMode) root.classList.add('reading-mode')
+    else root.classList.remove('reading-mode')
+    return () => { root.classList.remove('reading-mode') }
+  }, [readingMode])
+
+  useEffect(() => {
+    if (!readingMode) return
+    const handler = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') { e.preventDefault(); setReadingMode(false) }
+    }
+    window.addEventListener('keydown', handler)
+    return () => window.removeEventListener('keydown', handler)
+  }, [readingMode])
+
   useEffect(() => {
     if (!selected || loaded?.id === selected.id) return
     let active = true
@@ -101,7 +120,7 @@ export default function PublicReaderClient({
     } catch { setChapterLoadError(true) }
     finally { setDirectoryBusy(false) }
   }
-  const moveChapter = async (direction: 'previous' | 'next') => {
+  const moveChapter = useCallback(async (direction: 'previous' | 'next') => {
     if (!selected) return
     const adjacent = directory.find(item => item.sequence === selected.sequence + (direction === 'previous' ? -1 : 1))
     if (adjacent) { setSelectedId(adjacent.id); return }
@@ -116,7 +135,7 @@ export default function PublicReaderClient({
       setSelectedId(chapter.id)
     } catch { setChapterLoadError(true) }
     finally { setDirectoryBusy(false) }
-  }
+  }, [selected, directory, storyId])
 
   const handleCopyShareLink = async () => {
     try {
@@ -146,7 +165,7 @@ export default function PublicReaderClient({
   return (
     <div className="space-y-6 pb-24">
       {/* 顶部工具栏：章节数、字数、导出与分享 */}
-      <div className="flex flex-wrap items-center justify-between gap-3 text-sm text-stone-500">
+      {!readingMode && <div className="flex flex-wrap items-center justify-between gap-3 text-sm text-stone-500">
         <div className="flex items-center gap-2">
           <BookOpen aria-hidden="true" className="h-4 w-4" />
           <span>{t('chapters', { count: total.toLocaleString(locale) })}</span>
@@ -197,11 +216,20 @@ export default function PublicReaderClient({
           >
             <MessageCircle className="h-3.5 w-3.5" /> {t('shareForum')}
           </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setReadingMode(true)}
+            className="h-8 gap-1.5 text-xs text-stone-700 hover:text-stone-950"
+            title={t('enterReadingMode')}
+          >
+            <Maximize2 className="h-3.5 w-3.5" /> {t('readingMode')}
+          </Button>
         </div>
-      </div>
+      </div>}
 
       {/* 章节目录下拉切换 */}
-      <div className="flex flex-wrap items-center gap-3 rounded-xl border border-stone-200 bg-white p-3 shadow-xs">
+      {!readingMode && <div className="flex flex-wrap items-center gap-3 rounded-xl border border-stone-200 bg-white p-3 shadow-xs">
         {directory[0]?.sequence > 1 && <Button variant="outline" size="sm" disabled={directoryBusy} onClick={() => void loadDirectory('older')}>{t('loadOlder')}</Button>}
         <label htmlFor="public-chapter-select" className="shrink-0 text-sm font-medium text-stone-700">
           {t('readChapter')}
@@ -221,7 +249,7 @@ export default function PublicReaderClient({
         {directory.at(-1)!.sequence < lastSequence && <Button variant="outline" size="sm" disabled={directoryBusy} onClick={() => void loadDirectory('newer')}>{t('loadNewer')}</Button>}
         <input type="number" min={1} max={lastSequence} value={jumpSequence} onChange={event => setJumpSequence(event.target.value)} aria-label={t('jumpChapter')} className="w-20 rounded-lg border border-stone-200 p-2 text-sm" />
         <Button variant="outline" size="sm" disabled={directoryBusy || !Number.isSafeInteger(Number(jumpSequence)) || Number(jumpSequence) < 1 || Number(jumpSequence) > lastSequence} onClick={() => void openChapter(Number(jumpSequence))}>{t('jump')}</Button>
-      </div>
+      </div>}
 
       {/* 正文卡片 */}
       {currentSegment && (
@@ -237,7 +265,7 @@ export default function PublicReaderClient({
       )}
 
       {/* 章节翻页控制 */}
-      <nav aria-label={t('chapterNavigation')} className="flex items-center justify-between pt-2">
+      {!readingMode && <nav aria-label={t('chapterNavigation')} className="flex items-center justify-between pt-2">
         <Button
           variant="outline"
           disabled={directoryBusy || !selected || selected.sequence <= 1}
@@ -257,11 +285,11 @@ export default function PublicReaderClient({
         >
           {t('next')} <ChevronRight className="h-4 w-4" />
         </Button>
-      </nav>
-      <div className="text-center text-xs text-stone-500"><button onClick={reportStory} className="underline underline-offset-2">{t('report')}</button>{reportStatus && <p role="status" className="mt-2">{reportStatus}</p>}</div>
+      </nav>}
+      {!readingMode && <div className="text-center text-xs text-stone-500"><button onClick={reportStory} className="underline underline-offset-2">{t('report')}</button>{reportStatus && <p role="status" className="mt-2">{reportStatus}</p>}</div>}
 
       {/* 底部转化 Call to Action 横幅 */}
-      <section className="rounded-2xl border border-amber-200 bg-gradient-to-br from-amber-50/80 to-amber-100/50 p-6 sm:p-8 text-center space-y-3 mt-8 shadow-xs">
+      {!readingMode && <section className="rounded-2xl border border-amber-200 bg-gradient-to-br from-amber-50/80 to-amber-100/50 p-6 sm:p-8 text-center space-y-3 mt-8 shadow-xs">
         <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-full bg-amber-500/15 text-amber-800">
           <Sparkles className="h-5 w-5" />
         </div>
@@ -279,7 +307,7 @@ export default function PublicReaderClient({
             {t('ctaButton')}
           </Link>
         </div>
-      </section>
+      </section>}
 
       {/* 导出模态框 */}
       <StoryExportModal
@@ -292,6 +320,19 @@ export default function PublicReaderClient({
         chaptersEndpoint={`/api/share/${storyId}/chapters`}
         currentChapter={currentSegment}
       />
+
+      {readingMode && (
+        <ReadingModeBar
+          chapter={selected?.sequence || 0}
+          total={lastSequence}
+          onExit={() => setReadingMode(false)}
+          onPrev={() => void moveChapter('previous')}
+          onNext={() => void moveChapter('next')}
+          prevDisabled={directoryBusy || !selected || selected.sequence <= 1}
+          nextDisabled={directoryBusy || !selected || selected.sequence >= lastSequence}
+          exitLabel={t('exitReadingMode')}
+        />
+      )}
     </div>
   )
 }

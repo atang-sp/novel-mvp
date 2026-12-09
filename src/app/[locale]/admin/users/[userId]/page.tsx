@@ -1,7 +1,4 @@
-import { createClient } from '@/utils/supabase/server'
 import { getSupabaseAdmin } from '@/lib/supabase-admin'
-import { isAdminUser } from '@/lib/admin-auth'
-import { redirect } from 'next/navigation'
 import { Link } from '@/i18n/routing'
 import { ArrowLeft } from 'lucide-react'
 import { getLocale, getTranslations } from 'next-intl/server'
@@ -15,12 +12,6 @@ export default async function AdminUserDetailPage({ params, searchParams }: {
 }) {
   await getLocale()
   const t = await getTranslations('AdminUserDetail')
-  const supabase = await createClient()
-  const { data: { user } } = await supabase.auth.getUser()
-
-  if (!isAdminUser(user)) {
-    redirect('/')
-  }
 
   const { userId } = await params
   const sp = await searchParams
@@ -34,7 +25,7 @@ export default async function AdminUserDetailPage({ params, searchParams }: {
 
   if (userError || !targetUserData?.user) {
     return (
-      <div className="min-h-screen bg-stone-50 py-12 px-4 sm:px-6">
+      <div className="py-8 px-4 sm:px-6">
         <div className="max-w-5xl mx-auto">
           <Link href="/admin/users" className="inline-flex items-center gap-2 text-sm text-stone-600 hover:text-stone-900 mb-6">
             <ArrowLeft className="w-4 h-4" /> {t('backToUsers')}
