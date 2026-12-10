@@ -361,7 +361,7 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
       reviewInputs.set(res, input);
       if (reviewDelay) { pendingReviews.push({ res, input }); return; }
       if (reviewMode === 'saved-blocking' && input.revisionSuggestion) { sendReview(res, savedBlockingReport()); return; }
-      if (reviewMode === 'lower-passes') { sendReview(res, reviewPayload(65)); return; }
+      if (reviewMode === 'passes') { sendReview(res, reviewPayload()); return; }
       if (reviewMode === 'lower-same-blocker') {
         sendReview(res, { ...reviewPayload(65), needsRevision: true,
           requestAdherence: { followed: false, detail: '草稿没有落实具体要求。' } });
@@ -406,7 +406,7 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
       res.setHeader('Content-Type', 'application/json');
       if (refineMode === 'target-missing') { res.statusCode = 422; res.end('{"error":"TARGET_NOT_UNIQUE"}'); }
       else {
-        if (refineMode === 'success-pass') reviewMode = 'lower-passes';
+        if (refineMode === 'success-pass') reviewMode = 'passes';
         if (refineMode === 'success-lower') reviewMode = 'lower-same-blocker';
         const updated = input.originalText.replace('草稿片段需要修改。', '草稿片段已经修复。');
         res.end(JSON.stringify({ content: updated === input.originalText ? updated + '再次修订。' : updated }));
@@ -646,7 +646,8 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
     const chapterReview = page.locator('#critic-panel');
     await chapterReview.getByText('第十三章的复核').waitFor();
     await chapterReview.getByText('本章质检通过（91 分）').waitFor();
-    await chapterReview.getByText('“复核期间的新编辑。”').waitFor();
+    await chapterReview.getByRole('button', { name: '高级诊断信息' }).click();
+    await chapterReview.locator('blockquote').filter({ hasText: '复核期间的新编辑。' }).waitFor();
     await chapterReview.getByText('这一句准确交代了编辑发生的时点。').waitFor();
     await chapterReview.getByText('高分引文未能在本章核实。').waitFor();
     assert.equal(reviews, reviewsBeforeReuse, 'reuse the active review and skip the superseded queued review');
@@ -690,7 +691,7 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
     await page.locator('#critic-toggle-btn').click();
     await page.locator('#critic-auto-refine-btn').waitFor();
     await page.locator('#critic-panel').getByText('缺少具体事件').waitFor();
-    await page.locator('#critic-panel').getByRole('button', { name: '定位正文' }).click();
+    await page.locator('#critic-panel').getByRole('button', { name: '定位正文', exact: true }).click();
     await page.locator('#critic-auto-refine-btn').click();
     await page.getByRole('alert').getByText(/无法唯一定位/).waitFor();
     assert.equal(await page.locator('article').getByText('草稿片段需要修改。后续既定事实保持一致。').count(), 1);

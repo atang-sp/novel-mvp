@@ -9,6 +9,7 @@ const request = () => new Request(`http://localhost/api/memory?storyId=${storyId
 function route({ user = { id: 'owner' }, lastMemorySequence = 1, failedSequence = null, jobs = [], failingTable = null } = {}) {
   const makeClient = () => ({
     auth: { getUser: async () => ({ data: { user } }) },
+    rpc: async name => { assert.equal(name, 'check_rate_limit'); return { data: true } },
     from(table) {
       const filters = {}
       const query = {

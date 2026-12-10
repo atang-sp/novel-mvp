@@ -208,7 +208,8 @@ async function runScenario({ origin, storyId, fresh, trace, evidence, readStored
   let { firstDraft: first, localDraft: partial, stagedDraft: staged } = evidence
   if (!staged) {
     await instruction().fill(opening)
-    await page.getByRole('combobox', { name: '章节篇幅' }).selectOption('short')
+    const lengthSelect = page.getByRole('combobox', { name: '章节篇幅' })
+    if (await lengthSelect.count()) await lengthSelect.selectOption('short')
     evidence.step = 'pause'
     await button(page, '开始第一章（三阶段）').click()
     first = await pauseAfter(oldTerm, 1)

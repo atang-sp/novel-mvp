@@ -231,6 +231,7 @@ test('memory GET reports failureCategory/errorSummary when last_error exists and
   const jobs = [{ sequence: 1, status: 'failed', last_error: 'Continuity blocked: POV_SWITCH Bearer secret_key_999' }]
   const makeClient = () => ({
     auth: { getUser: async () => ({ data: { user: { id: userId } } }) },
+    rpc: async name => { assert.equal(name, 'check_rate_limit'); return { data: true } },
     from(table) {
       const q = {
         select: () => q, eq: () => q, gte: () => q, order: () => q, limit: () => q,
@@ -262,6 +263,7 @@ test('memory GET reports failureCategory/errorSummary when last_error exists and
     '@/lib/ai-provider': { getAiModel: async () => ({ model: {} }) },
     '@/lib/supabase-admin': {
       getSupabaseAdmin: () => ({
+        rpc: async name => { assert.equal(name, 'check_rate_limit'); return { data: true } },
         from: () => ({ insert: row => { logged.push(row); return Promise.resolve({ error: null }) } }),
       }),
     },
