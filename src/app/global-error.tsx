@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect } from 'react'
-import { reportClientError } from '@/lib/client-error-report'
+import { isChunkLoadError, reportBoundaryError } from '@/lib/chunk-load-recovery'
 
 const messages: Record<string, { title: string; body: string; digest: string; reload: string; home: string }> = {
   zh: { title: '页面出了点问题', body: '渲染应用时发生异常，您已保存的作品与本地草稿不受影响。请重试或返回首页。', digest: '错误排查编号：', reload: '重新加载', home: '返回首页' },
@@ -29,21 +29,7 @@ export default function GlobalError({
   const t = messages[getLocale()] ?? messages.zh
 
   useEffect(() => {
-    const isChunkError = /Loading chunk .+ failed|ChunkLoadError/.test(error.message)
-    const reloadKey = 'chunk-reload-attempted'
-    if (isChunkError && typeof sessionStorage !== 'undefined' && !sessionStorage.getItem(reloadKey)) {
-      sessionStorage.setItem(reloadKey, '1')
-      window.location.reload()
-      return
-    }
-    if (typeof sessionStorage !== 'undefined') sessionStorage.removeItem(reloadKey)
-
-    reportClientError({
-      source: 'global_error_boundary',
-      errorCode: 'UNHANDLED_GLOBAL_ERROR',
-      message: error.message,
-      details: { digest: error.digest ?? null },
-    })
+    reportBoundaryError(error, 'global_error_boundary')
   }, [error])
 
   return (
@@ -59,7 +45,7 @@ export default function GlobalError({
           )}
           <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap', justifyContent: 'center' }}>
             <button
-              onClick={() => reset()}
+              onClick={() => isChunkLoadError(error) ? window.location.reload() : reset()}
               style={{ padding: '0.75rem 1.5rem', backgroundColor: '#1c1917', color: 'white', borderRadius: '0.5rem', border: 'none', cursor: 'pointer' }}
             >
               {t.reload}

@@ -11,6 +11,7 @@ const { createHarness, createSandbox, draftId, storyId, owner } = require('../sc
 const prior = '上一节记录已交接。'
 const original = '草稿中原有的正文。'
 const partial = '浏览器收到的新正文。'
+const unseen = '连接断开后生成的正文。'
 const continuation = '人工接写后新增的正文。'
 const checkpointOnly = process.env.DRAFT_CHECKPOINT_REGRESSION === '1'
 const checkpointLine = index => `第${index}次抵达的正文。`
@@ -66,6 +67,7 @@ async function exercise(browser, bundle, css, mode, beforeProse, { continuous = 
           }
         }
         if (first) await proceeds.promise
+        if (first) send({ delta: { content: unseen }, finish_reason: null })
         send({ delta: {}, finish_reason: 'stop' })
         controller.enqueue(new TextEncoder().encode('data: [DONE]\n\n'))
         controller.close()
@@ -321,6 +323,18 @@ async function exercise(browser, bundle, css, mode, beforeProse, { continuous = 
     assert.ok(events.find(row => row.event === 'first_prose').elapsed_ms >= 0)
     assert.equal(events.some(row => row.event === 'browser_finished'), false)
     if (beforeProse) assert.equal(await page.locator('article').getByText(partial, { exact: false }).count(), 0)
+    assert.equal(await page.locator('article').getByText(unseen, { exact: false }).count(), 0)
+    await page.reload()
+    await phase(page).getByRole('button', { name: '查看本次生成正文' }).click()
+    const recovered = phase(page).getByRole('textbox', { name: /本次生成正文/ })
+    await recovered.waitFor()
+    const output = await recovered.inputValue()
+    assert.ok(output.startsWith(partial) && output.endsWith(unseen), output)
+    await phase(page).getByRole('button', { name: '复制正文' }).click()
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), output)
+    assert.equal(await page.locator('article').getByText(unseen, { exact: false }).count(), 0)
+    assert.equal(submissions.length, count)
+    assert.equal(reviews, 0)
     const review = page.waitForResponse(response => response.url().endsWith('/api/evaluate') && response.ok()).catch(error => error)
     await page.locator('#writing-actions').getByRole('button').click()
     await page.getByText(continuation, { exact: false }).first().waitFor()

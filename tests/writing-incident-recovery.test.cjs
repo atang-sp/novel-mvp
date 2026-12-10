@@ -1,0 +1,221 @@
+const assert = require('node:assert/strict')
+const { test } = require('node:test')
+const loadTS = require('./load-ts.cjs')
+
+const requestId = '00000000-0000-4000-8000-000000000001'
+const storyId = '00000000-0000-4000-8000-000000000002'
+const segmentId = '00000000-0000-4000-8000-000000000003'
+
+function suggestionRoute(t, generate, { setupMs = 0 } = {}) {
+  let now = 10_000
+  t.mock.method(Date, 'now', () => now)
+  const timeouts = new WeakMap()
+  t.mock.method(AbortSignal, 'timeout', ms => {
+    const signal = new AbortController().signal
+    timeouts.set(signal, ms)
+    return signal
+  })
+  const calls = []
+  const settlements = []
+  const logs = []
+  const query = {
+    select: () => query,
+    eq: () => query,
+    single: async () => ({ data: { id: segmentId, content: '港口的最后一班船出发了。', stories: { settings: {} } } }),
+  }
+  const admin = { rpc: (name, values) => {
+    if (name === 'claim_plot_suggestion') return { single: async () => ({ data: { state: 'claimed', token: 'claim' } }) }
+    if (name === 'finish_plot_suggestion') settlements.push(values)
+    return Promise.resolve({ data: true })
+  } }
+  const route = loadTS('src/app/api/suggest-plot/route.ts', {
+    '@/utils/supabase/server': { createClient: async () => ({
+      auth: { getUser: async () => { now += setupMs; return { data: { user: { id: storyId } } } } },
+      from: () => query,
+    }) },
+    '@/lib/supabase-admin': { getSupabaseAdmin: () => admin },
+    '@/lib/prompts': { getPromptProvider: () => ({ getSuggestPlotPrompt: ending => ending }) },
+    '@/lib/ai-provider': { getAiModel: async () => ({ provider: 'opencode', model: {}, modelName: 'fixture' }) },
+    '@/lib/ai-throttle': {
+      AiThrottleTimeoutError: class extends Error {},
+      throttledGenerateObject: async ({ abortSignal }) => {
+        const timeoutMs = timeouts.get(abortSignal)
+        calls.push(timeoutMs)
+        return generate(calls.length, () => { now += timeoutMs })
+      },
+    },
+    '@/lib/app-error-log': {
+      ...loadTS('src/lib/error-classify.ts'),
+      logAppError: async row => { logs.push(row) },
+    },
+  })
+  const run = () => route.POST(new Request('https://fixture.test/api/suggest-plot', {
+    method: 'POST', headers: { 'X-Request-Id': requestId }, body: JSON.stringify({ storyId, segmentId }),
+  }))
+  return { run, calls, settlements, logs }
+}
+
+test('a full first suggestion timeout leaves enough time for a second model call', async t => {
+  const fixture = suggestionRoute(t, (attempt, elapse) => {
+    if (attempt === 1) {
+      elapse()
+      throw new DOMException('The operation was aborted due to timeout', 'TimeoutError')
+    }
+    return { object: { suggestions: ['检查船上的登记册'] } }
+  }, { setupMs: 8_000 })
+  const response = await fixture.run()
+  assert.equal(fixture.calls.length, 2)
+  assert.ok(fixture.calls[1] >= 15_000)
+  assert.ok(8_000 + fixture.calls[0] + fixture.calls[1] <= 65_000)
+  assert.equal(response.status, 200)
+  assert.equal(response.headers.get('X-Request-Id'), requestId)
+  assert.deepEqual(await response.json(), { status: 'complete', suggestions: ['检查船上的登记册'] })
+  assert.deepEqual(fixture.settlements.map(call => call.p_success), [true])
+})
+
+test('two suggestion timeouts preserve their error code and release the claim', async t => {
+  const fixture = suggestionRoute(t, (_attempt, elapse) => {
+    elapse()
+    throw new DOMException('The operation was aborted due to timeout', 'TimeoutError')
+  })
+  assert.deepEqual(await (await fixture.run()).json(), { status: 'failed', error: 'GENERATION_TIMEOUT', requestId })
+  assert.equal(fixture.calls.length, 2)
+  assert.deepEqual(fixture.settlements.map(call => call.p_success), [false])
+  assert.equal(fixture.logs[0].errorCode, 'GENERATION_TIMEOUT')
+  assert.equal(fixture.logs[0].details.attempts, 2)
+})
+
+test('a suggestion keeps the real timeout when preflight consumes the retry budget', async t => {
+  const fixture = suggestionRoute(t, (_attempt, elapse) => {
+    elapse()
+    throw new DOMException('The operation was aborted due to timeout', 'TimeoutError')
+  }, { setupMs: 49_000 })
+  const response = await fixture.run()
+  assert.equal(response.status, 503)
+  assert.equal((await response.json()).error, 'GENERATION_TIMEOUT')
+  assert.deepEqual(fixture.calls, [16_000])
+  assert.deepEqual(fixture.settlements.map(call => call.p_success), [false])
+})
+
+test('a repeatedly missing webpack chunk triggers one automatic reload and retains a manual reload', t => {
+  const path = `/zh/stories/${storyId}`
+  const state = new Map()
+  const reports = []
+  const effects = []
+  const reload = t.mock.fn()
+  const storage = {
+    getItem: key => state.get(key) ?? null,
+    setItem: (key, value) => state.set(key, value),
+    removeItem: key => state.delete(key),
+  }
+  globalThis.window = { location: { pathname: path, reload }, sessionStorage: storage }
+  globalThis.sessionStorage = storage
+  t.after(() => { delete globalThis.window; delete globalThis.sessionStorage })
+  const { default: boundary } = loadTS('src/app/global-error.tsx', {
+    react: { useEffect: effect => effects.push(effect) },
+    '@/lib/client-error-report': { reportClientError: input => reports.push(input) },
+  })
+  const reset = t.mock.fn()
+  const render = () => {
+    const tree = boundary({ error: new Error('Loading chunk 3011 failed. (error: https://fixture.test/page-old.js)'), reset })
+    effects.shift()()
+    return tree
+  }
+  render()
+  render()
+  const tree = render()
+  assert.equal(reload.mock.callCount(), 1)
+  assert.ok(reports.some(report => report.errorCode === 'CHUNK_LOAD_FAILED' && report.details.autoReload === true))
+  assert.ok(reports.some(report => report.errorCode === 'CHUNK_LOAD_FAILED' && report.details.autoReload === false))
+  const actions = tree.props.children.props.children.props.children.at(-1)
+  actions.props.children[0].props.onClick()
+  assert.equal(reload.mock.callCount(), 2)
+  assert.equal(reset.mock.callCount(), 0)
+})
+
+test('chapter transport distinguishes dropped headers, dropped body, and EOF without finish', async t => {
+  const { requestChapter } = loadTS('src/lib/chapter-generation-client.ts')
+  const signal = new AbortController().signal
+  const failure = new TypeError('network error')
+  const delta = 'data: {"type":"text-delta","id":"fixture","delta":"已收到的正文。"}\n\n'
+  const received = []
+  const check = (phase, status) => error => {
+    assert.equal(error.code, 'GENERATION_CONNECTION_INTERRUPTED')
+    assert.equal(error.requestId, requestId)
+    assert.equal(error.transport?.phase, phase)
+    assert.equal(error.status, status)
+    return true
+  }
+  const fetch = t.mock.method(globalThis, 'fetch', async () => { throw failure })
+  await assert.rejects(requestChapter({ requestId }, signal, text => received.push(text)), check('response_headers', undefined))
+
+  let pulled = false
+  fetch.mock.mockImplementation(async () => new Response(new ReadableStream({
+    pull(controller) {
+      if (pulled) return new Promise(resolve => setImmediate(() => { controller.error(failure); resolve() }))
+      pulled = true
+      controller.enqueue(new TextEncoder().encode(delta))
+    },
+  }), { headers: { 'Content-Type': 'text/event-stream' } }))
+  await assert.rejects(requestChapter({ requestId }, signal, text => received.push(text)), check('stream_read', 200))
+  assert.deepEqual(received, ['已收到的正文。'])
+
+  fetch.mock.mockImplementation(async () => new Response(delta, { headers: { 'Content-Type': 'text/event-stream' } }))
+  await assert.rejects(requestChapter({ requestId }, signal, text => received.push(text)), check('stream_eof', 200))
+})
+
+test('recovery binds the text to the settled owner request and expires it after seven days', async t => {
+  const { createWritingDb } = require('../scripts/writing/local-db.cjs')
+  const { createSandbox, owner, storyId: ownedStory } = require('../scripts/writing/sandbox.cjs')
+  const local = await createWritingDb()
+  t.after(() => local.db.close())
+  const sandbox = createSandbox({ premise: '港口的登记册。' })
+  await local.seed(sandbox.story)
+  const id = crypto.randomUUID()
+  const reserve = id => local.admin.rpc('reserve_cancellable_generation', {
+    p_request_id: id, p_story_id: ownedStory, p_user_id: owner, p_max_duration: 240,
+  })
+  const confirm = (id, output) => ({ p_request_id: id, p_output: output })
+  const settle = (id, reason, output) => local.admin.rpc('settle_cancellable_generation', {
+    p_request_id: id, p_error_code: reason, p_output: output,
+  })
+  const read = (id, story = ownedStory) => local.client.rpc('read_story_generation_output', { p_story_id: story, p_request_id: id })
+  const cancel = id => local.admin.rpc('request_generation_cancellation', {
+    p_request_id: id, p_story_id: ownedStory, p_user_id: owner,
+  })
+
+  assert.equal((await reserve(id)).data, 'claimed')
+  assert.equal((await local.client.rpc('confirm_generation_prose', confirm(id, '伪造正文'))).error?.code, '42501')
+  assert.equal((await local.admin.rpc('confirm_generation_prose', confirm(id, '第一段。'))).data.confirmed, true)
+  assert.deepEqual(await read(id), { data: null, error: null })
+  assert.equal((await settle(id, 'finish:stop', '第一段。离线后的第二段。')).data.ledgerStatus, 'succeeded')
+  assert.equal((await settle(id, 'timeout', '第一段。')).data.ledgerStatus, 'succeeded')
+  assert.deepEqual((await read(id)).data, { content: '第一段。离线后的第二段。', complete: true })
+  assert.deepEqual(await read(id, crypto.randomUUID()), { data: null, error: null })
+  await local.db.transaction(async tx => {
+    await tx.exec('set local role authenticated')
+    await tx.query("select set_config('request.jwt.claim.sub', $1, true)", [crypto.randomUUID()])
+    const result = await tx.query('select public.read_story_generation_output($1, $2) as output', [ownedStory, id])
+    assert.equal(result.rows[0].output, null)
+  })
+
+  const partialId = crypto.randomUUID()
+  assert.equal((await reserve(partialId)).data, 'claimed')
+  assert.equal((await local.admin.rpc('confirm_generation_prose', confirm(partialId, '取消前的正文。'))).data.confirmed, true)
+  assert.equal((await cancel(partialId)).data.result, 'requested')
+  // The previous checkpoint is recoverable even when only the existing sweeper settles the request.
+  assert.equal((await settle(partialId, 'GENERATION_CANCELLED')).data.ledgerStatus, 'succeeded')
+  assert.deepEqual((await read(partialId)).data, { content: '取消前的正文。', complete: false })
+
+  const emptyId = crypto.randomUUID()
+  assert.equal((await reserve(emptyId)).data, 'claimed')
+  assert.equal((await cancel(emptyId)).data.result, 'requested')
+  assert.equal((await local.admin.rpc('confirm_generation_prose', confirm(emptyId, '取消后抵达的正文。'))).data.confirmed, false)
+  assert.equal((await settle(emptyId, 'GENERATION_CANCELLED')).data.ledgerStatus, 'refunded')
+  assert.deepEqual(await read(emptyId), { data: null, error: null })
+
+  await local.db.query("update public.generation_outputs set updated_at = now() - interval '8 days' where request_id=$1", [id])
+  assert.deepEqual(await read(id), { data: null, error: null })
+  await local.db.exec('select public.cleanup_generation_outputs()')
+  assert.equal((await local.db.query('select request_id from public.generation_outputs')).rows[0].request_id, partialId)
+})

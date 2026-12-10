@@ -73,23 +73,16 @@ function GachaOption({ storyId, isDefaultInstruction, length, sequence, requestP
     const generate = async () => {
       if (controller.signal.aborted) return
       try {
-        const complete = await requestChapter(request, controller.signal, text => {
+        await requestChapter(request, controller.signal, text => {
           if (active) setCompletion(text)
         })
-        if (active) {
-          setFinished(complete)
-          if (!complete) {
-            setError('GENERATION_INCOMPLETE')
-            reportClientError({ source: 'gacha_option', errorCode: 'GENERATION_INCOMPLETE', requestId, storyId, details: { variant: variant.type } })
-          }
-        }
+        if (active) setFinished(true)
       } catch (cause) {
         if (active) {
-          const code = stoppedByUser.current || controller.signal.aborted
+          const failure = cause instanceof ChapterGenerationError ? cause : null
+          const code = stoppedByUser.current || controller.signal.aborted || failure?.transport?.phase === 'stream_eof'
             ? 'GENERATION_INCOMPLETE'
-            : cause instanceof ChapterGenerationError
-              ? cause.code
-              : cause instanceof Error ? cause.message : 'GENERATION_FAILED'
+            : failure?.code ?? (cause instanceof Error ? cause.message : 'GENERATION_FAILED')
           setError(code)
           if (!stoppedByUser.current && !controller.signal.aborted) {
             reportClientError({
@@ -97,8 +90,8 @@ function GachaOption({ storyId, isDefaultInstruction, length, sequence, requestP
               errorCode: code,
               requestId,
               storyId,
-              httpStatus: cause instanceof ChapterGenerationError ? cause.status : undefined,
-              details: { variant: variant.type },
+              httpStatus: failure?.status,
+              details: { variant: variant.type, transportPhase: failure?.transport?.phase ?? null },
             })
           }
         }

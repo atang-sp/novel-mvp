@@ -1,6 +1,7 @@
 import { DefaultChatTransport } from 'ai'
 
 const CLIENT_STREAM_IDLE_MS = 60_000
+type TransportPhase = 'response_headers' | 'stream_read' | 'stream_eof' | 'stream_idle'
 
 export class ChapterGenerationError extends Error {
   constructor(
@@ -9,9 +10,16 @@ export class ChapterGenerationError extends Error {
     public readonly receivedError = false,
     public readonly requestId?: string,
     public readonly retryable?: boolean,
+    public readonly transport?: { phase: TransportPhase; cause?: unknown },
   ) {
     super(code)
   }
+}
+
+export function generationTransportError(requestId: string, phase: TransportPhase, cause?: unknown, status?: number) {
+  const idle = phase === 'stream_idle'
+  return new ChapterGenerationError(idle ? 'GENERATION_TIMEOUT' : 'GENERATION_CONNECTION_INTERRUPTED',
+    status, false, requestId, undefined, { phase, cause })
 }
 
 export async function requireGenerationResponse(response: Response) {
@@ -69,20 +77,23 @@ export async function requestChapter(body: { requestId: string } & Record<string
   const stream = await transport.sendMessages({
     chatId: body.requestId, trigger: 'submit-message', messages: [], body, abortSignal: combinedSignal, messageId: undefined,
     headers: { 'X-Generation-Request-Id': body.requestId, 'X-Request-Id': body.requestId },
+  }).catch((error: unknown) => {
+    if (signal.aborted || error instanceof ChapterGenerationError) throw error
+    throw generationTransportError(body.requestId, 'response_headers', error)
   })
   const reader = stream.getReader()
   let text = ''
   try {
     for (;;) {
-      const { done, value } = await readWithIdleTimeout(
-        () => reader.read(),
-        CLIENT_STREAM_IDLE_MS,
-        () => idleAbort.abort(),
-      )
-      if (done) return false
+      const { done, value } = await readWithIdleTimeout(() => reader.read(), CLIENT_STREAM_IDLE_MS, () => idleAbort.abort())
+        .catch((error: unknown) => {
+          if (signal.aborted) throw error
+          throw generationTransportError(body.requestId, idleAbort.signal.aborted ? 'stream_idle' : 'stream_read', error, 200)
+        })
+      if (done) throw generationTransportError(body.requestId, 'stream_eof', undefined, 200)
       if (value.type === 'error') throw new ChapterGenerationError(value.errorText, 200, true, body.requestId)
       if (value.type === 'finish') {
-        if (value.finishReason === 'stop' && text.trim()) return true
+        if (value.finishReason === 'stop' && text.trim()) return
         throw new ChapterGenerationError(text.trim() ? 'GENERATION_INCOMPLETE' : 'GENERATION_NO_PROSE', 200, false, body.requestId)
       }
       if (value.type === 'text-delta') {
@@ -90,11 +101,6 @@ export async function requestChapter(body: { requestId: string } & Record<string
         onText(text)
       }
     }
-  } catch (error) {
-    if (idleAbort.signal.aborted && !signal.aborted) {
-      throw new ChapterGenerationError('GENERATION_TIMEOUT', 408, false, body.requestId, true)
-    }
-    throw error
   } finally {
     void reader.cancel().catch(() => {})
     reader.releaseLock()

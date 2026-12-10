@@ -1635,7 +1635,16 @@
     "copyId": "复制排查编号",
     "copied": "已复制",
     "requestId": "排查编号",
-    "copyFailed": "可长按编号手动复制。"
+    "copyFailed": "可长按编号手动复制。",
+    "recoverOutput": "查看本次生成正文",
+    "loadingOutput": "正在取回正文…",
+    "hideOutput": "收起生成正文",
+    "recoveredOutput": "本次生成正文，可复制缺失部分到草稿。",
+    "recoveredPartialOutput": "本次保留的部分正文，可复制缺失部分到草稿。",
+    "copyOutput": "复制正文",
+    "copiedOutput": "已复制正文",
+    "outputNotFound": "没有可取回的正文，或记录已超过 7 天。",
+    "outputUnavailable": "暂时无法取回正文，请重试。"
   },
   "GenerationDiagnostics": {
     "cancel_received": "服务端收到取消",

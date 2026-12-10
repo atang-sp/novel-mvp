@@ -6,6 +6,10 @@ import type { generationDiagnostics } from './generation-diagnostics'
 import { finalizeGenerationPromptScope } from './record-generation-prompt'
 import { recordCircuitSuccess, recordCircuitFailure, isProviderFailure } from './ai-throttle'
 
+function databaseProse(text: string) {
+  return text.replaceAll('\0', '\ufffd').toWellFormed()
+}
+
 export function chapterGenerationRun({
   admin, requestId, baseSignal, diagnostics, cancellable, existingLength, supplementalInstruction,
 }: {
@@ -21,6 +25,7 @@ export function chapterGenerationRun({
   const signal = watcher?.signal ?? baseSignal
   let hasProse = false
   let whitespace = ''
+  let output = ''
   let characters = 0
   let releaseSlot: (() => void) | undefined
   let settlement: Promise<boolean> | undefined
@@ -33,7 +38,7 @@ export function chapterGenerationRun({
         await finalizeGenerationPromptScope(admin, requestId, existingLength + characters)
       }
       if (watcher) {
-        const requestedAt = await diagnostics.settleCancellable(admin, reason)
+        const requestedAt = await diagnostics.settleCancellable(admin, reason, output ? databaseProse(output) : undefined)
         if (requestedAt) watcher.cancel(requestedAt)
       } else {
         await diagnostics.settle(admin, hasProse, reason)
@@ -61,8 +66,9 @@ export function chapterGenerationRun({
       const truncated = accepted.length < delta.length
       let text = accepted
       if (!hasProse && accepted.trim()) {
+        text = whitespace + accepted
         if (watcher) {
-          await watcher.confirmProse()
+          await watcher.confirmProse(databaseProse(text))
         } else {
           void Promise.resolve(admin.rpc('mark_generation_output', { p_request_id: requestId }))
             .then(({ error }) => { if (error) throw error })
@@ -70,12 +76,12 @@ export function chapterGenerationRun({
         }
         hasProse = true
         diagnostics.firstProse()
-        text = whitespace + accepted
         whitespace = ''
       } else if (!hasProse) {
         whitespace += accepted
         text = ''
       }
+      if (watcher) output += text
       characters += accepted.length
       return { text, truncated }
     },

@@ -1635,7 +1635,16 @@
     "copyId": "複製排查編號",
     "copied": "已複製",
     "requestId": "排查編號",
-    "copyFailed": "可長按編號手動複製。"
+    "copyFailed": "可長按編號手動複製。",
+    "recoverOutput": "查看本次生成正文",
+    "loadingOutput": "正在取回正文…",
+    "hideOutput": "收起生成正文",
+    "recoveredOutput": "本次生成正文，可複製缺漏部分到草稿。",
+    "recoveredPartialOutput": "本次保留的部分正文，可複製缺漏部分到草稿。",
+    "copyOutput": "複製正文",
+    "copiedOutput": "已複製正文",
+    "outputNotFound": "沒有可取回的正文，或紀錄已超過 7 天。",
+    "outputUnavailable": "暫時無法取回正文，請重試。"
   },
   "GenerationDiagnostics": {
     "cancel_received": "伺服器收到取消",
