@@ -1393,7 +1393,9 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
     await repairPage.locator('#critic-toggle-btn').click();
     const issuePanel = repairPage.locator('#critic-panel');
     await issuePanel.getByText(firstFinding.issue, { exact: true }).waitFor();
-    const fixParagraphIssue = issuePanel.getByRole('region', { name: '逐段质检意见' }).getByRole('button', { name: '让 AI 修这一处' });
+    const paragraphIssues = issuePanel.getByRole('region', { name: '逐段质检意见' });
+    await paragraphIssues.getByRole('button', { name: /^第 1 段/ }).click();
+    const fixParagraphIssue = paragraphIssues.getByRole('button', { name: '让 AI 修这一处' });
     await fixParagraphIssue.click();
     await issuePanel.getByRole('alert').getByText('没能生成这条意见的修订稿。原稿已保留，可以重试。').waitFor();
     const storedDraft = () => repairPage.evaluate(key => JSON.parse(localStorage.getItem(key)), draftKey);
