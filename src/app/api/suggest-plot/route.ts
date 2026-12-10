@@ -138,7 +138,10 @@ export async function POST(request: Request) {
         })
         break
       } catch (err) {
-        if (attempt < MAX_ATTEMPTS - 1 && NoObjectGeneratedError.isInstance(err)) {
+        const retryable = NoObjectGeneratedError.isInstance(err) ||
+          (err instanceof DOMException && err.name === 'TimeoutError') ||
+          (err instanceof Error && err.name === 'TimeoutError')
+        if (attempt < MAX_ATTEMPTS - 1 && retryable) {
           console.warn('[suggest-plot.retry]', { attempt, requestId, error: (err as Error).message })
           continue
         }
