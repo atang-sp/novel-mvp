@@ -4,7 +4,7 @@ import { useEffect } from 'react'
 import { AlertCircle } from 'lucide-react'
 import { Link } from '@/i18n/routing'
 import { useTranslations } from 'next-intl'
-import { reportClientError } from '@/lib/client-error-report'
+import { isChunkLoadError, reportBoundaryError } from '@/lib/chunk-load-recovery'
 
 export default function Error({
   error,
@@ -16,12 +16,7 @@ export default function Error({
   const t = useTranslations('ErrorPage')
 
   useEffect(() => {
-    reportClientError({
-      source: 'route_error_boundary',
-      errorCode: 'UNHANDLED_ROUTE_ERROR',
-      message: error.message,
-      details: { digest: error.digest ?? null },
-    })
+    reportBoundaryError(error, 'route_error_boundary')
   }, [error])
 
   return (
@@ -40,7 +35,7 @@ export default function Error({
       )}
       <div className="flex flex-col sm:flex-row gap-4">
         <button
-          onClick={() => reset()}
+          onClick={() => isChunkLoadError(error) ? window.location.reload() : reset()}
           className="rounded-xl bg-stone-900 px-6 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-stone-800 transition-colors"
         >
           {t('retry')}

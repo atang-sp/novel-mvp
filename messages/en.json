@@ -1635,7 +1635,16 @@
     "copyId": "Copy request ID",
     "copied": "Copied",
     "requestId": "Request ID",
-    "copyFailed": "Select the ID to copy it manually."
+    "copyFailed": "Select the ID to copy it manually.",
+    "recoverOutput": "View generated prose",
+    "loadingOutput": "Retrieving prose…",
+    "hideOutput": "Hide generated prose",
+    "recoveredOutput": "Generated prose. You can copy missing passages into your draft.",
+    "recoveredPartialOutput": "Recovered partial prose. You can copy missing passages into your draft.",
+    "copyOutput": "Copy prose",
+    "copiedOutput": "Prose copied",
+    "outputNotFound": "No prose is available to recover, or the record is over 7 days old.",
+    "outputUnavailable": "Could not retrieve the prose. Try again."
   },
   "GenerationDiagnostics": {
     "cancel_received": "Server received cancellation",

@@ -52,9 +52,9 @@ export function watchGenerationCancellation(
       signal.throwIfAborted()
       if (!checked) throw new GenerationMessage('GENERATION_STATUS_UNAVAILABLE')
     },
-    async confirmProse() {
+    async confirmProse(output: string) {
       signal.throwIfAborted()
-      const { data, error } = await admin.rpc('confirm_generation_prose', { p_request_id: requestId })
+      const { data, error } = await admin.rpc('confirm_generation_prose', { p_request_id: requestId, p_output: output })
         .abortSignal(AbortSignal.timeout(3000))
       if (error) throw new GenerationMessage('GENERATION_STATUS_UNAVAILABLE')
       if (typeof data?.cancelRequestedAt === 'string') {

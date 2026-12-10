@@ -104,7 +104,7 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
     localStorage.setItem('chapters',JSON.stringify(initial));
     createRoot(document.getElementById('root')).render(<><RefreshPageButton /><Reader storyId="00000000-0000-4000-8000-000000000001" title="测试小说" initialSegments={initial} memoryRevision={withdrawalRevision} initialCloudDraft={cloudDraft} premise="两位成年朋友在雨夜重逢。" initAutoStart={false} initialMemoryUpdate={withdrawalPending ? {sequence:7,status:'pending',rebuilding:true} : memoryParam === 'pending' ? {sequence:2,status:'pending'} : ['failed','prior'].includes(memoryParam) ? {sequence:2,status:'failed',failedSequence:memoryParam === 'prior' ? 1 : 2} : null} initialIsPublic={localStorage.getItem('public') === 'true'} initialChapter={Number(new URL(location.href).searchParams.get('chapter')) || undefined} preferInitialChapter={new URL(location.href).searchParams.get('view') === 'chapter'}/></>);
   `, loader: 'tsx', resolveDir: root }, bundle: true, write: false, format: 'iife', jsx: 'automatic', alias: { '@': root + '/src' }, define: { 'process.env.NEXT_PUBLIC_SUPABASE_URL': '"http://127.0.0.1:54321"', 'process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY': '"test-key"' }, plugins: [browserIntlFixture(), { name: 'mock-save', setup(build) {
-    build.onResolve({ filter: /actions$/ }, args => (args.importer.endsWith('ReaderClient.tsx') || args.importer.endsWith('DraftConflictHistory.tsx') || args.importer.endsWith('StoryShareModal.tsx') || args.importer.endsWith('StoryRevisionPanel.tsx')) ? { path: 'save', namespace: 'fixture' } : undefined);
+    build.onResolve({ filter: /actions$/ }, args => /(?:ReaderClient|DraftConflictHistory|StoryShareModal|StoryRevisionPanel|FeedbackDialog)\.tsx$/.test(args.importer) ? { path: 'save', namespace: 'fixture' } : undefined);
     build.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({ loader: 'js', contents: `
       export async function trySaveSegment(...args){
         try { return {ok:true,chapter:await saveSegment(...args)}; } catch(error) { return {ok:false,error:error.message}; }
@@ -172,6 +172,7 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
   const paragraphReviewRequests = [];
   // Exercise the real request validation and replacement contract for button clicks.
   const passageRoute = require('./load-ts.cjs')('src/app/api/refine/route.ts', {
+    'server-only': {},
     '@/utils/supabase/server': { createClient: async () => ({
       auth: { getUser: async () => ({data: {user: {id: 'owner'}}}) },
       from(table) {
@@ -360,7 +361,7 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
       reviewInputs.set(res, input);
       if (reviewDelay) { pendingReviews.push({ res, input }); return; }
       if (reviewMode === 'saved-blocking' && input.revisionSuggestion) { sendReview(res, savedBlockingReport()); return; }
-      if (reviewMode === 'lower-passes') { sendReview(res, reviewPayload(65)); return; }
+      if (reviewMode === 'passes') { sendReview(res, reviewPayload()); return; }
       if (reviewMode === 'lower-same-blocker') {
         sendReview(res, { ...reviewPayload(65), needsRevision: true,
           requestAdherence: { followed: false, detail: '草稿没有落实具体要求。' } });
@@ -405,7 +406,7 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
       res.setHeader('Content-Type', 'application/json');
       if (refineMode === 'target-missing') { res.statusCode = 422; res.end('{"error":"TARGET_NOT_UNIQUE"}'); }
       else {
-        if (refineMode === 'success-pass') reviewMode = 'lower-passes';
+        if (refineMode === 'success-pass') reviewMode = 'passes';
         if (refineMode === 'success-lower') reviewMode = 'lower-same-blocker';
         const updated = input.originalText.replace('草稿片段需要修改。', '草稿片段已经修复。');
         res.end(JSON.stringify({ content: updated === input.originalText ? updated + '再次修订。' : updated }));
@@ -645,7 +646,8 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
     const chapterReview = page.locator('#critic-panel');
     await chapterReview.getByText('第十三章的复核').waitFor();
     await chapterReview.getByText('本章质检通过（91 分）').waitFor();
-    await chapterReview.getByText('“复核期间的新编辑。”').waitFor();
+    await chapterReview.getByRole('button', { name: '高级诊断信息' }).click();
+    await chapterReview.locator('blockquote').filter({ hasText: '复核期间的新编辑。' }).waitFor();
     await chapterReview.getByText('这一句准确交代了编辑发生的时点。').waitFor();
     await chapterReview.getByText('高分引文未能在本章核实。').waitFor();
     assert.equal(reviews, reviewsBeforeReuse, 'reuse the active review and skip the superseded queued review');
@@ -689,7 +691,7 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
     await page.locator('#critic-toggle-btn').click();
     await page.locator('#critic-auto-refine-btn').waitFor();
     await page.locator('#critic-panel').getByText('缺少具体事件').waitFor();
-    await page.locator('#critic-panel').getByRole('button', { name: '定位正文' }).click();
+    await page.locator('#critic-panel').getByRole('button', { name: '定位正文', exact: true }).click();
     await page.locator('#critic-auto-refine-btn').click();
     await page.getByRole('alert').getByText(/无法唯一定位/).waitFor();
     assert.equal(await page.locator('article').getByText('草稿片段需要修改。后续既定事实保持一致。').count(), 1);
@@ -1391,7 +1393,9 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
     await repairPage.locator('#critic-toggle-btn').click();
     const issuePanel = repairPage.locator('#critic-panel');
     await issuePanel.getByText(firstFinding.issue, { exact: true }).waitFor();
-    const fixParagraphIssue = issuePanel.getByRole('region', { name: '逐段质检意见' }).getByRole('button', { name: '让 AI 修这一处' });
+    const paragraphIssues = issuePanel.getByRole('region', { name: '逐段质检意见' });
+    await paragraphIssues.getByRole('button', { name: /^第 1 段/ }).click();
+    const fixParagraphIssue = paragraphIssues.getByRole('button', { name: '让 AI 修这一处' });
     await fixParagraphIssue.click();
     await issuePanel.getByRole('alert').getByText('没能生成这条意见的修订稿。原稿已保留，可以重试。').waitFor();
     const storedDraft = () => repairPage.evaluate(key => JSON.parse(localStorage.getItem(key)), draftKey);
@@ -1573,12 +1577,14 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
     const checklistSave = checklistPage.getByRole('button', { name: /^完成第 \d+ 章$/ });
     const report = checklistPage.locator('#critic-panel');
     const checklist = checklistPage.getByRole('dialog', { name: '补充漏检要求' });
+    const requirement = report.getByRole('button', { name: new RegExp(missingRequirement) });
     await checklistSave.click();
-    await report.getByText(missingRequirement, { exact: false }).waitFor();
+    await requirement.waitFor();
     assert.equal(await checklist.count(), 0);
     assert.equal(requirementRequests.length, 1);
     assert.equal(requirementRequests[0].requirementConfirmation, undefined);
     assert.equal(await checklistPage.evaluate(() => JSON.parse(localStorage.getItem('chapters')).length), 2);
+    await requirement.click();
     await report.getByRole('button', { name: '按这条要求修订' }).click();
     assert.equal(await checklistPage.locator('#revision-instruction').inputValue(), missingRequirement);
     assert.equal(await checklistPage.locator('#revision-instruction').evaluate(el => document.activeElement === el), true);
@@ -1588,7 +1594,7 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
     assert.equal(await checklist.getByRole('button', { name: '重新质检' }).isEnabled(), false);
     await checklist.getByRole('button', { name: '加入清单' }).click();
     await checklist.getByRole('button', { name: '重新质检' }).click();
-    await report.getByText(missingRequirement, { exact: false }).waitFor();
+    await requirement.waitFor();
     assert.deepEqual(requirementRequests.at(-1).requirementConfirmation, {
       version: checklistVersion, items: [{ sourceKey: 'chapter', quote: missingRequirement }],
     });
@@ -1801,6 +1807,7 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
     await scopePage.goto(fixtureUrl);
     const scopeSave = scopePage.getByRole('button', { name: /^完成第 \d+ 章$/ });
     await scopeSave.click();
+    await scopePage.locator('#critic-panel').getByRole('button', { name: /接下来封存账册。/ }).click();
     await scopePage.getByRole('button', { name: '重新定位范围' }).click();
     const scopePicker = scopePage.getByRole('dialog', { name: '重新定位范围' });
     const input = scopePicker.getByLabel('选择适用正文');

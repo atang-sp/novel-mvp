@@ -14,8 +14,13 @@ export const maxDuration = 75
 
 const schema = z.object({ storyId: z.string().uuid(), segmentId: z.string().uuid(), retryFailed: z.boolean().optional() })
 const suggestionSchema = z.object({ suggestions: z.array(z.string().max(60)).min(1).max(5) })
+const modelBudgetMs = (maxDuration - 10) * 1000
+const minimumAttemptMs = 15_000
+const retryReserveMs = 18_000
+const firstAttemptLimitMs = 40_000
 
 export async function POST(request: Request) {
+  const routeStart = Date.now()
   const requestId = resolveRequestId(request)
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
@@ -69,6 +74,8 @@ export async function POST(request: Request) {
   if (claim.state === 'failed') return withRequestId(Response.json({ status: 'failed', requestId }, { status: 503 }), requestId)
   const token = claim.token
   let providerName: string | undefined
+  let modelName: string | undefined
+  let attempts = 0
   try {
     if (firstStory?.chapter_visibility_revision != null) {
       const current = await supabase.from('stories').select('chapter_visibility_revision').eq('id', parsed.data.storyId).single()
@@ -113,20 +120,20 @@ export async function POST(request: Request) {
     }
     const provider = await getAiModel()
     providerName = provider.provider
+    modelName = provider.modelName
     const promptText = authorInstruction === undefined
       ? prompts.getSuggestPlotPrompt(segment.content.slice(-3000))
       : `Suggest three distinct, optional directions that fit the author's brief and the chapter ending. Match the author's requested language, or the language of the prose by default. Keep each suggestion to 30 characters or fewer.\n\n[Author's brief]\n${authorInstruction}\n\n[Chapter ending]\n${segment.content.slice(-3000)}`.toWellFormed()
 
-    const ROUTE_BUDGET_MS = (maxDuration - 10) * 1000
-    const routeStart = Date.now()
-    const MAX_ATTEMPTS = 2
-    const MIN_ATTEMPT_MS = 15_000
-
     let result: Awaited<ReturnType<typeof throttledGenerateObject>> | undefined
-    for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
-      const remaining = ROUTE_BUDGET_MS - (Date.now() - routeStart)
-      if (remaining < MIN_ATTEMPT_MS) break
-      const perAttemptTimeout = Math.min(remaining - 5_000, 55_000)
+    let lastError: unknown
+    while (attempts < 2) {
+      const remaining = modelBudgetMs - (Date.now() - routeStart)
+      if (remaining < minimumAttemptMs) break
+      const perAttemptTimeout = attempts === 0 && remaining >= minimumAttemptMs + retryReserveMs
+        ? Math.min(firstAttemptLimitMs, remaining - retryReserveMs)
+        : Math.min(firstAttemptLimitMs, remaining)
+      attempts++
       try {
         result = await throttledGenerateObject({
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -138,17 +145,15 @@ export async function POST(request: Request) {
         })
         break
       } catch (err) {
-        const retryable = NoObjectGeneratedError.isInstance(err) ||
-          (err instanceof DOMException && err.name === 'TimeoutError') ||
-          (err instanceof Error && err.name === 'TimeoutError')
-        if (attempt < MAX_ATTEMPTS - 1 && retryable) {
-          console.warn('[suggest-plot.retry]', { attempt, requestId, error: (err as Error).message })
-          continue
+        const code = classifyAiProviderError(err, { fallbackCode: 'SUGGESTION_FAILED' }).code
+        if (attempts === 2 || (!NoObjectGeneratedError.isInstance(err) && code !== 'GENERATION_TIMEOUT')) throw err
+        lastError = err
+        if (modelBudgetMs - (Date.now() - routeStart) >= minimumAttemptMs) {
+          console.warn('[suggest-plot.retry]', { attempt: attempts, requestId, code })
         }
-        throw err
       }
     }
-    if (!result) throw new Error('All suggest-plot attempts exhausted within time budget')
+    if (!result) throw lastError ?? new DOMException('Suggestion time budget exhausted', 'TimeoutError')
 
     const raw = (result.object as { suggestions: string[] }).suggestions
     const suggestions = raw.map(s => [...s].length > 30 ? [...s].slice(0, 30).join('') : s).slice(0, 3)
@@ -159,7 +164,10 @@ export async function POST(request: Request) {
     if (!saved) return withRequestId(Response.json({ status: 'generating', requestId }, { status: 202 }), requestId)
     return withRequestId(Response.json({ status: 'complete', suggestions }), requestId)
   } catch (error) {
-    await admin.rpc('finish_plot_suggestion', { p_segment_id: segment.id, p_user_id: user.id, p_token: token, p_suggestions: [], p_success: false })
+    const { error: releaseError } = await admin.rpc('finish_plot_suggestion', { p_segment_id: segment.id, p_user_id: user.id, p_token: token, p_suggestions: [], p_success: false })
+    if (releaseError) {
+      console.error('[suggest-plot.release_failed]', { requestId, code: releaseError.code })
+    }
     const throttled = error instanceof AiThrottleTimeoutError
     const classified = throttled ? null : classifyAiProviderError(error, { fallbackCode: 'SUGGESTION_FAILED' })
     const code = throttled ? 'SERVER_BUSY' : classified!.code
@@ -175,7 +183,7 @@ export async function POST(request: Request) {
       provider: providerName,
       upstreamStatus: classified?.upstreamStatus,
       error,
-      details: { segmentId: segment.id },
+      details: { segmentId: segment.id, attempts, model: modelName ?? null, elapsedMs: Date.now() - routeStart },
     })
     return withRequestId(Response.json({ status: 'failed', error: code, requestId }, { status: 503 }), requestId)
   }

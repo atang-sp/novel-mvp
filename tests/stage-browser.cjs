@@ -24,7 +24,7 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
   alias: { '@': root + '/src' },
   define: { 'process.env.NEXT_PUBLIC_SUPABASE_URL': '"http://127.0.0.1:54321"', 'process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY': '"test-key"' },
   plugins: [browserIntlFixture(), { name: 'mock-actions', setup(build) {
-    build.onResolve({ filter: /actions$/ }, args => args.importer.endsWith('ReaderClient.tsx') || args.importer.endsWith('DraftConflictHistory.tsx') || args.importer.endsWith('StoryShareModal.tsx') || args.importer.endsWith('StoryRevisionPanel.tsx') ? { path: 'actions', namespace: 'fixture' } : undefined)
+    build.onResolve({ filter: /actions$/ }, args => /(?:ReaderClient|DraftConflictHistory|StoryShareModal|StoryRevisionPanel|FeedbackDialog)\.tsx$/.test(args.importer) ? { path: 'actions', namespace: 'fixture' } : undefined)
     build.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({ loader: 'js', contents: `
       import { partitionChapter } from '@/lib/chapter-boundary'
       export async function trySaveSegment(...args){
@@ -181,12 +181,11 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
     const firstChapterInstruction = '用第三人称写，最后一句保留“灯灭了。”'
     await page.goto(`http://127.0.0.1:${server.address().port}/?manual`)
     await page.locator('#chapter-instruction').fill(firstChapterInstruction)
-    await page.locator('select').filter({ has: page.locator('option[value=short]') }).selectOption('short')
     await page.getByRole('button', { name: '开始第一章（三阶段）', exact: true }).click()
     await page.getByText('已完成 1/3 阶段；当前为第 2 阶段。').waitFor({ timeout: 10000 })
     await page.locator('[data-generation-notice=ready]').filter({ hasText: '生成连接中断' }).waitFor({ timeout: 10000 })
     assert.equal(requests.length, 2)
-    assert.equal(requests[0].length, 'short')
+    assert.equal(requests[0].length, 'initial')
     assert.equal(requests[1].context, '铺垫。\n\n')
     assert.equal(await page.locator('article').innerText().then(text => text.includes('对峙前半')), true)
     await page.locator('article .prose p').nth(1).scrollIntoViewIfNeeded()
@@ -352,7 +351,7 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
     await advancedPage.getByRole('button', { name: /^完成第 \d+ 章$/ }).waitFor({ timeout: 12000 })
     assert.equal(chapterRequests.length, 1)
     assert.equal(chapterRequests[0].sequence, 1)
-    assert.equal(chapterRequests[0].length, 'short')
+    assert.equal(chapterRequests[0].length, 'initial')
     assert.equal(chapterRequests[0].instruction, '')
     assert.equal(chapterRequests[0].isDefaultInstruction, true)
     assert.equal(requests.length, beforeAdvanced)

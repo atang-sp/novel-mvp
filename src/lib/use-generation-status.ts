@@ -6,8 +6,8 @@ import { flushGenerationEvents, reportGenerationEvent } from './generation-event
 import type { BrowserGenerationEvent, GenerationCancellation, StoryGenerationStatus } from './generation-status'
 
 type Phase = 'checking' | 'active' | 'unavailable' | 'ready'
-type Attempt = { requestId: string; hasProse: boolean; code: string; confirmMissing: boolean }
-type Notice = { requestId?: string; hasProse: boolean; code: string; refunded?: boolean; uncharged?: boolean }
+type Attempt = { requestId: string; hasProse: boolean; code: string; confirmMissing: boolean; settled?: boolean }
+type Notice = { requestId?: string; hasProse: boolean; code: string; refunded?: boolean; uncharged?: boolean; canRecoverOutput?: boolean }
 type Cancellation = { requestId: string; phase: 'sending' | 'requested' | 'uncertain'; error?: string }
 export type GenerationStatusView = {
   phase: Phase
@@ -176,6 +176,7 @@ export function useGenerationStatus(storyId: string) {
             requestId, hasProse: Boolean(attempt?.requestId === requestId && attempt?.hasProse),
             code: cancelResult === 'cancelled' ? 'GENERATION_CANCELLED' : 'GENERATION_ALREADY_SETTLED',
             refunded: status.attempt?.status === 'refunded',
+            canRecoverOutput: status.attempt?.status === 'succeeded',
           } : undefined
         if (cancellationAtQuery && cancelling.current === cancellationAtQuery) {
           if (cancelResult === 'cancelled' || cancelResult === 'already_settled') {
@@ -216,7 +217,7 @@ export function useGenerationStatus(storyId: string) {
             return
           }
         }
-        if (waitStarted !== undefined || attempt) notifyCredits('settled')
+        if (waitStarted !== undefined || (attempt && !attempt.settled)) notifyCredits('settled')
         waitStarted = undefined
         missingSince = undefined
         const priorNotice = latest.current.notice
@@ -224,20 +225,26 @@ export function useGenerationStatus(storyId: string) {
         const notice = cancellationNotice ?? (attempt ? {
           ...attempt,
           code: attemptStatus?.cancellation === 'cancelled' ? 'GENERATION_CANCELLED'
-            : attemptStatus?.status === 'succeeded' && [interrupted, 'GENERATION_STOPPED'].includes(attempt.code)
+            : attemptStatus?.status === 'succeeded' && [interrupted, 'GENERATION_STOPPED', 'GENERATION_TIMEOUT'].includes(attempt.code)
             ? 'GENERATION_SETTLED_AFTER_DISCONNECT'
             : ['GENERATION_IN_PROGRESS', 'REQUEST_ALREADY_RUNNING', 'REQUEST_ALREADY_PROCESSED'].includes(attempt.code)
               ? 'GENERATION_AVAILABLE' : attempt.code,
           refunded: attemptStatus?.status === 'refunded',
           uncharged: attemptStatus?.status == null,
+          canRecoverOutput: attemptStatus?.status === 'succeeded',
         } : priorNotice && ['GENERATION_IN_PROGRESS', 'GENERATION_CANCELLING'].includes(priorNotice.code) ? { ...priorNotice, code: 'GENERATION_AVAILABLE' } : priorNotice)
-        persist(null)
+        // Retain the request reference after reconciliation so a reload can still recover its text.
+        persist(notice?.canRecoverOutput && notice.requestId ? {
+          requestId: notice.requestId, code: notice.code, hasProse: notice.hasProse, confirmMissing: false, settled: true,
+        } : null)
         publish({ phase: 'ready', notice })
         if (cancelling.current?.phase === 'requested') timer = window.setTimeout(() => void query(), 1000)
       } catch {
         if (!controller.signal.aborted) {
           publish({ phase: 'unavailable', notice: attempt ?? latest.current.notice, loginExpired })
-          if (cancelling.current && !loginExpired) timer = window.setTimeout(() => void query(), checkInterval)
+          if (!loginExpired && (cancelling.current || attempt)) {
+            timer = window.setTimeout(() => void query(), cancelling.current ? checkInterval : 10_000)
+          }
         }
       } finally {
         if (inFlight === controller) inFlight = undefined

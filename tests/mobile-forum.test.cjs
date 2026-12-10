@@ -50,7 +50,7 @@ test('exchange rejects stolen code, incorrect verifier, expiry and replay before
   }
   const {POST}=loadTS('src/app/api/auth/mobile-forum/exchange/route.ts',{
     '@/lib/supabase-admin':{getSupabaseAdmin:()=>admin},
-    '@/lib/request-security':{keyedHash:()=>'',requestIp:()=>''},
+    '@/lib/request-security':{keyedHash:hash,requestIp:()=> '192.0.2.1'},
     '@supabase/supabase-js':{createClient:()=>({auth:{verifyOtp:async()=>({data:{user:{id},session:{access_token:'access',refresh_token:'refresh'}}})}})}
   })
   const call=body=>POST(new Request('https://app.invalid/api/auth/mobile-forum/exchange',{method:'POST',body:JSON.stringify(body)}))
@@ -79,7 +79,7 @@ test('binding requires explicit consent and authenticated matching account; it n
     auth:{getUser:async token=>{authCalls++;return {data:{user:{id,email:token==='right'?'owner@example.invalid':'other@example.invalid',email_confirmed_at:'2026-01-01'}}}}}
   }
   const {POST}=loadTS('src/app/api/auth/mobile-forum/exchange/route.ts',{
-    '@/lib/supabase-admin':{getSupabaseAdmin:()=>admin},'@/lib/request-security':{keyedHash:()=>'',requestIp:()=>''}
+    '@/lib/supabase-admin':{getSupabaseAdmin:()=>admin},'@/lib/request-security':{keyedHash:hash,requestIp:()=> '192.0.2.1'}
   })
   const proof={id,verifier:'a'.repeat(64),code:'b'.repeat(64)}
   const call=(action,token)=>POST(new Request('https://app.invalid/exchange',{method:'POST',headers:token?{Authorization:`Bearer ${token}`}:{},body:JSON.stringify({...proof,action})}))

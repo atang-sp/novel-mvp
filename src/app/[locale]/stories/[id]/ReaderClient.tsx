@@ -11,7 +11,7 @@ import ReactMarkdown from 'react-markdown'
 import { BookOpen, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Loader2, Square, RotateCcw, Check, Copy, Share2, Download, Dices, Sparkles, MessageSquare, MessageSquareQuote, Ellipsis, Flame, FoldVertical, UnfoldVertical, Save, Maximize2 } from 'lucide-react'
 import ProgressStatus from '@/components/ProgressStatus'
 import { chapterLengths, type ChapterLength } from '@/lib/chapter-lengths'
-import { ChapterGenerationError, readWithIdleTimeout, requestChapter, requireGenerationResponse } from '@/lib/chapter-generation-client'
+import { ChapterGenerationError, generationTransportError, readWithIdleTimeout, requestChapter, requireGenerationResponse } from '@/lib/chapter-generation-client'
 import { readApiError, reportClientError } from '@/lib/client-error-report'
 import { useGenerationStatus } from '@/lib/use-generation-status'
 import GenerationNotice from './GenerationNotice'
@@ -1588,7 +1588,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     generation.begin(requestId, controller)
     notifyCredits('reserved')
     try {
-      const finished = await requestChapter({
+      await requestChapter({
         requestId, storyId, draftId: requestDraft.id, previousRequestId, instruction: prompt, refill,
         isDefaultInstruction: !supplementalInstruction && !effectiveGoal,
         supplementalInstruction: supplementalInstruction || undefined,
@@ -1614,7 +1614,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         }
       })
       let rawDraft = liveDraft.current
-      if (finished && rawDraft?.prompt_request_ids.includes(requestId) && generation.finish(requestId)) {
+      if (rawDraft?.prompt_request_ids.includes(requestId) && generation.finish(requestId)) {
         if (rawDraft.instruction_state?.unfinishedContinuation) {
           rawDraft = { ...rawDraft, instruction_state: finishContinuation(rawDraft.instruction_state), localDirty: true }
           installDraft(rawDraft)
@@ -1633,6 +1633,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       generation.fail(requestId, 'GENERATION_CONNECTION_INTERRUPTED', false, 'browser_disconnected')
     } catch (error) {
       const failure = error instanceof ChapterGenerationError ? error : null
+      const cause = failure?.transport?.cause ?? error
       if (failure?.code === 'REFILL_TARGET_CHANGED' && refill) setRefillClosed(true)
       if (!paused.current) {
         reportClientError({
@@ -1641,11 +1642,12 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
           requestId,
           storyId,
           httpStatus: failure?.status,
-          message: error instanceof Error ? error.message : undefined,
+          message: cause instanceof Error ? cause.message : undefined,
+          details: { transportPhase: failure?.transport?.phase ?? null, hasProse: Boolean(liveDraft.current?.prompt_request_ids.includes(requestId)) },
         })
       }
       generation.fail(requestId, failure?.code ?? 'GENERATION_CONNECTION_INTERRUPTED', !failure?.status,
-        failure?.receivedError ? 'browser_error' : !failure?.status || failure.status === 200 ? 'browser_disconnected' : undefined)
+        failure?.receivedError ? 'browser_error' : failure?.transport || !failure?.status || failure.status === 200 ? 'browser_disconnected' : undefined)
     } finally {
       if (liveDraft.current?.prompt_request_ids.includes(requestId)) {
         setInstruction(current => current === instruction ? '' : current)
@@ -1744,18 +1746,23 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
             ...(overrideGoal && stage === startStage ? { refreshPlan: true } : {}),
             ...(stageSupplement ? { supplementalInstruction: stageSupplement } : {}),
             promptRequestIds: workingDraft.prompt_request_ids, instructionState: stageInstructionState, context: workingDraft.content.slice(0, offset), partial: stagePartial }),
+        }).catch((error: unknown) => {
+          if (controller.signal.aborted) throw error
+          throw generationTransportError(requestId, 'response_headers', error)
         })
         await requireGenerationResponse(response)
         notifyCredits('reserved')
         const reader = response.body?.getReader()
-        if (!reader) throw new ChapterGenerationError('GENERATION_CONNECTION_INTERRUPTED', 200, false, requestId)
+        if (!reader) throw generationTransportError(requestId, 'stream_eof', undefined, response.status)
         const decoder = new TextDecoder()
         let buffer = ''
         let finished = false
         let stageOutput = ''
-        const consumeLine = (line: string) => {
+        const consumeLine = (line: string, atEnd = false) => {
           if (!line.trim()) return
-          const event = JSON.parse(line) as { type: 'delta' | 'finish' | 'error' | 'ping'; text?: string; code?: string; message?: string }
+          let event: { type: 'delta' | 'finish' | 'error' | 'ping'; text?: string; code?: string; message?: string }
+          try { event = JSON.parse(line) }
+          catch (error) { throw generationTransportError(requestId, atEnd ? 'stream_eof' : 'stream_read', error, response.status) }
           if (event.type === 'ping') return
           if (event.type === 'delta' && event.text) {
             let requests = workingDraft.prompt_request_ids
@@ -1781,13 +1788,17 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
           } else if (event.type === 'finish') finished = true
           else if (event.type === 'error') throw new ChapterGenerationError(event.code ?? event.message ?? 'GENERATION_INCOMPLETE', 200, true, requestId)
         }
+        let idle = false
         try {
           while (!finished) {
             const { done, value } = await readWithIdleTimeout(
               () => reader.read(),
               60_000,
-              () => controller.abort(),
-            )
+              () => { idle = true; controller.abort() },
+            ).catch((error: unknown) => {
+              if (controller.signal.aborted && !idle) throw error
+              throw generationTransportError(requestId, idle ? 'stream_idle' : 'stream_read', error, response.status)
+            })
             if (done) break
             buffer += decoder.decode(value, { stream: true })
             const lines = buffer.split('\n')
@@ -1799,16 +1810,13 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
           }
           if (!finished) {
             buffer += decoder.decode()
-            if (buffer.trim()) consumeLine(buffer)
+            if (buffer.trim()) consumeLine(buffer, true)
           }
-        } catch (readError) {
-          if (readError instanceof ChapterGenerationError) throw new ChapterGenerationError(readError.code, readError.status, readError.receivedError, requestId, readError.retryable)
-          throw readError
         } finally {
           void reader.cancel().catch(() => {})
           reader.releaseLock()
         }
-        if (!finished) throw new ChapterGenerationError('GENERATION_CONNECTION_INTERRUPTED', 200, false, requestId)
+        if (!finished) throw generationTransportError(requestId, 'stream_eof', undefined, response.status)
         if (!stageOutput.trim() || !workingDraft.prompt_request_ids.includes(requestId)) throw new ChapterGenerationError('GENERATION_NO_PROSE', 200, false, requestId)
         if (!generation.finish(requestId)) return
         currentRequestId = undefined
@@ -1846,6 +1854,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       rememberEchoUndo()
       stageController?.abort()
       const failure = cause instanceof ChapterGenerationError ? cause : null
+      const transportCause = failure?.transport?.cause ?? cause
       if (!paused.current) {
         reportClientError({
           source: 'stage_generation',
@@ -1853,12 +1862,13 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
           requestId: failure?.requestId ?? currentRequestId,
           storyId,
           httpStatus: failure?.status,
-          message: cause instanceof Error ? cause.message : undefined,
+          message: transportCause instanceof Error ? transportCause.message : undefined,
+          details: { transportPhase: failure?.transport?.phase ?? null, hasProse: Boolean(currentRequestId && workingDraft.prompt_request_ids.includes(currentRequestId)) },
         })
       }
       if (currentRequestId) {
         generation.fail(currentRequestId, failure?.code ?? 'GENERATION_CONNECTION_INTERRUPTED', !failure?.status,
-          failure?.receivedError ? 'browser_error' : !failure?.status || failure.status === 200 ? 'browser_disconnected' : undefined)
+          failure?.receivedError ? 'browser_error' : failure?.transport || !failure?.status || failure.status === 200 ? 'browser_disconnected' : undefined)
       } else if (!paused.current) {
         setNotice(cause instanceof Error ? cause.message : t('generationInterrupted'))
       }
@@ -4192,7 +4202,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         </div>
       )}
 
-      {!readingMode && <GenerationNotice status={generationStatus} retryStatus={generation.check} cancel={cancelGeneration} isGenerating={isGenerating}
+      {!readingMode && <GenerationNotice storyId={storyId} status={generationStatus} retryStatus={generation.check} cancel={cancelGeneration} isGenerating={isGenerating}
         hasProse={Boolean(draft?.prompt_request_ids.includes(generationStatus.notice?.requestId ?? ''))} />}
 
       {!readingMode && showRevisionForm && <section className="space-y-2 rounded-xl border p-4">

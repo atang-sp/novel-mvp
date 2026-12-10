@@ -88,10 +88,10 @@ export function generationDiagnostics(scope: DiagnosticsScope, mode: string, sta
     firstProse: () => record('first_prose', { elapsedMs: Math.max(0, Date.now() - startedAt) }),
     cancelObserved: (requestedAt: string, observedAt: number) =>
       record('cancel_observed', { elapsedMs: Math.max(0, observedAt - Date.parse(requestedAt)) }, observedAt),
-    settleCancellable: async (admin: SupabaseClient, reason: string): Promise<string | undefined> => {
+    settleCancellable: async (admin: SupabaseClient, reason: string, output?: string): Promise<string | undefined> => {
       try {
         const { data, error } = await admin.rpc('settle_cancellable_generation', {
-          p_request_id: scope.requestId, p_error_code: reason,
+          p_request_id: scope.requestId, p_error_code: reason, ...(output ? { p_output: output } : {}),
         }).abortSignal(AbortSignal.timeout(4000))
         if (error || data?.ledgerStatus === 'refund_pending' || data?.ledgerStatus === 'running') {
           console.error('[credits.settle.pending]', { requestId: scope.requestId, reason, code: error?.code ?? data?.ledgerStatus })

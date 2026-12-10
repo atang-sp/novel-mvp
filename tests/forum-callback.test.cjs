@@ -47,7 +47,7 @@ function fixture({ mobile = true, mapped = true } = {}) {
   }
   const { GET } = loadTS('src/app/api/auth/discourse-sso/callback/route.ts', {
     '@/lib/supabase-admin': { getSupabaseAdmin: () => admin },
-    '@/lib/request-security': { isDiscourseSsoEnabled: () => true, keyedHash: () => '', requestIp: () => '', safeInternalPath: () => '/stories' },
+    '@/lib/request-security': { isDiscourseSsoEnabled: () => true, keyedHash: digest, requestIp: () => '192.0.2.1', safeInternalPath: () => '/stories' },
     '@supabase/ssr': { createServerClient: (_url,_key,options) => ({ auth: { verifyOtp: async value => {
       calls.verified++; assert.deepEqual(value,{ type:'magiclink', token_hash:'fixture-otp' })
       options.cookies.setAll([{ name: 'fixture-web-session', value: 'session-cookie', options: { httpOnly:true } }])

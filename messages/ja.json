@@ -1635,7 +1635,16 @@
     "copyId": "調査 ID をコピー",
     "copied": "コピーしました",
     "requestId": "調査 ID",
-    "copyFailed": "ID を選択して手動でコピーできます。"
+    "copyFailed": "ID を選択して手動でコピーできます。",
+    "recoverOutput": "生成された本文を見る",
+    "loadingOutput": "本文を取得しています…",
+    "hideOutput": "生成された本文を閉じる",
+    "recoveredOutput": "生成された本文です。不足している箇所を下書きにコピーできます。",
+    "recoveredPartialOutput": "復元できた本文の一部です。不足している箇所を下書きにコピーできます。",
+    "copyOutput": "本文をコピー",
+    "copiedOutput": "本文をコピーしました",
+    "outputNotFound": "復元できる本文がないか、記録から7日以上経過しています。",
+    "outputUnavailable": "本文を取得できませんでした。もう一度お試しください。"
   },
   "GenerationDiagnostics": {
     "cancel_received": "サーバーがキャンセルを受信",
