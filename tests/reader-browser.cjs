@@ -1577,12 +1577,14 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
     const checklistSave = checklistPage.getByRole('button', { name: /^完成第 \d+ 章$/ });
     const report = checklistPage.locator('#critic-panel');
     const checklist = checklistPage.getByRole('dialog', { name: '补充漏检要求' });
+    const requirement = report.getByRole('button', { name: new RegExp(missingRequirement) });
     await checklistSave.click();
-    await report.getByText(missingRequirement, { exact: false }).waitFor();
+    await requirement.waitFor();
     assert.equal(await checklist.count(), 0);
     assert.equal(requirementRequests.length, 1);
     assert.equal(requirementRequests[0].requirementConfirmation, undefined);
     assert.equal(await checklistPage.evaluate(() => JSON.parse(localStorage.getItem('chapters')).length), 2);
+    await requirement.click();
     await report.getByRole('button', { name: '按这条要求修订' }).click();
     assert.equal(await checklistPage.locator('#revision-instruction').inputValue(), missingRequirement);
     assert.equal(await checklistPage.locator('#revision-instruction').evaluate(el => document.activeElement === el), true);
@@ -1592,7 +1594,7 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
     assert.equal(await checklist.getByRole('button', { name: '重新质检' }).isEnabled(), false);
     await checklist.getByRole('button', { name: '加入清单' }).click();
     await checklist.getByRole('button', { name: '重新质检' }).click();
-    await report.getByText(missingRequirement, { exact: false }).waitFor();
+    await requirement.waitFor();
     assert.deepEqual(requirementRequests.at(-1).requirementConfirmation, {
       version: checklistVersion, items: [{ sourceKey: 'chapter', quote: missingRequirement }],
     });
@@ -1805,6 +1807,7 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
     await scopePage.goto(fixtureUrl);
     const scopeSave = scopePage.getByRole('button', { name: /^完成第 \d+ 章$/ });
     await scopeSave.click();
+    await scopePage.locator('#critic-panel').getByRole('button', { name: /接下来封存账册。/ }).click();
     await scopePage.getByRole('button', { name: '重新定位范围' }).click();
     const scopePicker = scopePage.getByRole('dialog', { name: '重新定位范围' });
     const input = scopePicker.getByLabel('选择适用正文');
