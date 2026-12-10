@@ -29,6 +29,15 @@ export default function GlobalError({
   const t = messages[getLocale()] ?? messages.zh
 
   useEffect(() => {
+    const isChunkError = /Loading chunk .+ failed|ChunkLoadError/.test(error.message)
+    const reloadKey = 'chunk-reload-attempted'
+    if (isChunkError && typeof sessionStorage !== 'undefined' && !sessionStorage.getItem(reloadKey)) {
+      sessionStorage.setItem(reloadKey, '1')
+      window.location.reload()
+      return
+    }
+    if (typeof sessionStorage !== 'undefined') sessionStorage.removeItem(reloadKey)
+
     reportClientError({
       source: 'global_error_boundary',
       errorCode: 'UNHANDLED_GLOBAL_ERROR',
