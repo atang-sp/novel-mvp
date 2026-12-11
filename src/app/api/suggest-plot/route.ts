@@ -13,7 +13,8 @@ export const runtime = 'nodejs'
 export const maxDuration = 75
 
 const schema = z.object({ storyId: z.string().uuid(), segmentId: z.string().uuid(), retryFailed: z.boolean().optional() })
-const suggestionSchema = z.object({ suggestions: z.array(z.string().max(60)).min(1).max(5) })
+const suggestionSchema = z.object({ suggestions: z.array(z.string().trim().min(1).max(500)).min(1).max(5) })
+const failureSchema = z.object({ error: z.string().min(1), requestId: z.string().uuid(), httpStatus: z.number().int().min(400).max(599) })
 const modelBudgetMs = (maxDuration - 10) * 1000
 const minimumAttemptMs = 15_000
 const retryReserveMs = 18_000
@@ -50,7 +51,7 @@ export async function POST(request: Request) {
   const prompts = getPromptProvider(typeof settings.language === 'string' ? settings.language : 'zh')
   const authorInstruction = advancedStoryInstruction(settings, firstStory?.premise || '')
   const admin = getSupabaseAdmin()
-  const { data: claimed, error: claimError } = await admin.rpc('claim_plot_suggestion', {
+  const { data: claimed, error: claimError } = await admin.rpc('claim_plot_suggestion_with_failure', {
     p_segment_id: segment.id, p_user_id: user.id, p_retry_failed: parsed.data.retryFailed || false,
   }).single()
   if (claimError?.code === '42501') return apiJsonError('CHAPTER_UNAVAILABLE', 409, requestId)
@@ -68,11 +69,20 @@ export async function POST(request: Request) {
     })
     return apiJsonError('SUGGESTION_CLAIM_FAILED', 500, requestId)
   }
-  const claim = claimed as { state: 'claimed' | 'complete' | 'generating' | 'failed'; token: string | null; suggestions: string[] }
+  const claim = claimed as { state: 'claimed' | 'complete' | 'generating' | 'failed'; token: string | null; suggestions: string[]; failure: unknown }
   if (claim.state === 'complete') return withRequestId(Response.json({ status: 'complete', suggestions: claim.suggestions }), requestId)
   if (claim.state === 'generating') return withRequestId(Response.json({ status: 'generating', requestId }, { status: 202 }), requestId)
-  if (claim.state === 'failed') return withRequestId(Response.json({ status: 'failed', requestId }, { status: 503 }), requestId)
-  const token = claim.token
+  if (claim.state === 'failed') {
+    const parsedFailure = failureSchema.safeParse(claim.failure)
+    const failure = parsedFailure.success ? parsedFailure.data : { error: 'SUGGESTION_FAILED', requestId, httpStatus: 503 }
+    return withRequestId(Response.json({ status: 'failed', error: failure.error, requestId: failure.requestId },
+      { status: failure.httpStatus }), failure.requestId)
+  }
+  const finish = (suggestions: string[], failure?: { error: string; httpStatus: number }) =>
+    admin.rpc('finish_plot_suggestion', {
+      p_segment_id: segment.id, p_user_id: user.id, p_token: claim.token, p_suggestions: suggestions,
+      p_success: !failure, p_failure: failure ? { ...failure, requestId } : null,
+    })
   let providerName: string | undefined
   let modelName: string | undefined
   let attempts = 0
@@ -80,7 +90,7 @@ export async function POST(request: Request) {
     if (firstStory?.chapter_visibility_revision != null) {
       const current = await supabase.from('stories').select('chapter_visibility_revision').eq('id', parsed.data.storyId).single()
       if (current.error || current.data?.chapter_visibility_revision !== firstStory.chapter_visibility_revision) {
-        await admin.rpc('finish_plot_suggestion', { p_segment_id: segment.id, p_user_id: user.id, p_token: token, p_suggestions: [], p_success: false })
+        await finish([], { error: 'CHAPTER_UNAVAILABLE', httpStatus: 409 })
         if (current.error) {
           await logAppError({
             requestId,
@@ -101,10 +111,10 @@ export async function POST(request: Request) {
       admin.rpc('check_rate_limit', { p_scope: 'plot:day', p_subject_hash: user.id, p_window_seconds: 86400, p_limit: 100 }),
     ])
     if (minute.error || daily.error || !minute.data || !daily.data) {
-      await admin.rpc('finish_plot_suggestion', { p_segment_id: segment.id, p_user_id: user.id, p_token: token, p_suggestions: [], p_success: false })
       const unavailable = Boolean(minute.error || daily.error)
       const code = unavailable ? 'RATE_LIMIT_UNAVAILABLE' : 'RATE_LIMITED'
       const status = unavailable ? 503 : 429
+      await finish([], { error: code, httpStatus: status })
       await logAppError({
         requestId,
         source: 'suggest_plot',
@@ -127,6 +137,7 @@ export async function POST(request: Request) {
 
     let result: Awaited<ReturnType<typeof throttledGenerateObject>> | undefined
     let lastError: unknown
+    let correction = ''
     while (attempts < 2) {
       const remaining = modelBudgetMs - (Date.now() - routeStart)
       if (remaining < minimumAttemptMs) break
@@ -139,7 +150,7 @@ export async function POST(request: Request) {
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           model: provider.model as any,
           schema: suggestionSchema,
-          prompt: promptText,
+          prompt: promptText + correction,
           abortSignal: AbortSignal.timeout(perAttemptTimeout),
           maxRetries: 1,
         })
@@ -148,6 +159,9 @@ export async function POST(request: Request) {
         const code = classifyAiProviderError(err, { fallbackCode: 'SUGGESTION_FAILED' }).code
         if (attempts === 2 || (!NoObjectGeneratedError.isInstance(err) && code !== 'GENERATION_TIMEOUT')) throw err
         lastError = err
+        if (NoObjectGeneratedError.isInstance(err)) {
+          correction = '\n\nThe previous reply did not match the required format. Return one JSON object whose only property is suggestions, an array of one to three short, non-empty strings. Do not include any commentary or Markdown.'
+        }
         if (modelBudgetMs - (Date.now() - routeStart) >= minimumAttemptMs) {
           console.warn('[suggest-plot.retry]', { attempt: attempts, requestId, code })
         }
@@ -157,20 +171,16 @@ export async function POST(request: Request) {
 
     const raw = (result.object as { suggestions: string[] }).suggestions
     const suggestions = raw.map(s => [...s].length > 30 ? [...s].slice(0, 30).join('') : s).slice(0, 3)
-    const { data: saved, error: saveError } = await admin.rpc('finish_plot_suggestion', {
-      p_segment_id: segment.id, p_user_id: user.id, p_token: token, p_suggestions: suggestions, p_success: true,
-    })
+    const { data: saved, error: saveError } = await finish(suggestions)
     if (saveError) throw saveError
     if (!saved) return withRequestId(Response.json({ status: 'generating', requestId }, { status: 202 }), requestId)
     return withRequestId(Response.json({ status: 'complete', suggestions }), requestId)
   } catch (error) {
-    const { error: releaseError } = await admin.rpc('finish_plot_suggestion', { p_segment_id: segment.id, p_user_id: user.id, p_token: token, p_suggestions: [], p_success: false })
-    if (releaseError) {
-      console.error('[suggest-plot.release_failed]', { requestId, code: releaseError.code })
-    }
     const throttled = error instanceof AiThrottleTimeoutError
     const classified = throttled ? null : classifyAiProviderError(error, { fallbackCode: 'SUGGESTION_FAILED' })
     const code = throttled ? 'SERVER_BUSY' : classified!.code
+    const { error: releaseError } = await finish([], { error: code, httpStatus: 503 })
+    if (releaseError) console.error('[suggest-plot.release_failed]', { requestId, code: releaseError.code })
     await logAppError({
       requestId,
       source: 'suggest_plot',

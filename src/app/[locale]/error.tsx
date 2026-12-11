@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { AlertCircle } from 'lucide-react'
 import { Link } from '@/i18n/routing'
 import { useTranslations } from 'next-intl'
@@ -14,9 +14,11 @@ export default function Error({
   reset: () => void
 }) {
   const t = useTranslations('ErrorPage')
+  const [reported, setReported] = useState<{ error: Error; id: string } | null>(null)
+  const reference = reported?.error === error ? reported.id || error.digest : error.digest
 
   useEffect(() => {
-    reportBoundaryError(error, 'route_error_boundary')
+    setReported({ error, id: reportBoundaryError(error, 'route_error_boundary') })
   }, [error])
 
   return (
@@ -28,9 +30,9 @@ export default function Error({
       <p className="mb-4 max-w-md text-sm text-stone-500">
         {t('description')}
       </p>
-      {error.digest && (
+      {reference && (
         <p className="mb-6 font-mono text-xs text-stone-400 select-all">
-          {t('digest', { digest: error.digest })}
+          {t('digest', { digest: reference })}
         </p>
       )}
       <div className="flex flex-col sm:flex-row gap-4">

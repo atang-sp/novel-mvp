@@ -2,7 +2,7 @@
 
 import { useState } from 'react'
 import { useLocale, useTranslations } from 'next-intl'
-import type { GenerationStatusView } from '@/lib/use-generation-status'
+import { readGenerationOutput, type GenerationStatusView } from '@/lib/use-generation-status'
 
 const messages: Record<string, string> = {
   GENERATION_IN_PROGRESS: 'active',
@@ -62,6 +62,8 @@ const unchargedFailureCodes = new Set([
   'CHAPTER_LENGTH_LIMIT',
 ])
 
+type OutputView = { requestId: string; loading?: boolean; missing?: boolean; content?: string; complete?: boolean }
+
 export default function GenerationNotice({ storyId, status, retryStatus, hasProse, cancel, isGenerating }: {
   storyId: string; status: GenerationStatusView; retryStatus: () => void; hasProse: boolean; cancel: () => void; isGenerating: boolean
 }) {
@@ -69,7 +71,8 @@ export default function GenerationNotice({ storyId, status, retryStatus, hasPros
   const locale = useLocale()
   const [copied, setCopied] = useState('')
   const [copyFailed, setCopyFailed] = useState('')
-  const [recovery, setRecovery] = useState<{ requestId: string; loading?: boolean; missing?: boolean; content?: string; complete?: boolean } | null>(null)
+  const [recovery, setRecovery] = useState<OutputView | null>(null)
+  const [hiddenOutput, setHiddenOutput] = useState<string | undefined>()
   const [outputCopied, setOutputCopied] = useState('')
   const { phase, notice, loginExpired, cancellation, active } = status
   if (!notice && phase !== 'unavailable' && !cancellation) return null
@@ -84,23 +87,17 @@ export default function GenerationNotice({ storyId, status, retryStatus, hasPros
   const signIn = loginExpired || code === 'UNAUTHORIZED' || cancellation?.error === 'UNAUTHORIZED'
   const helpHref = signIn ? `/${locale}/login` : code === 'INSUFFICIENT_CREDITS' || code === 'TERMS_ACCEPTANCE_REQUIRED' ? `/${locale}/account` : null
   const showNotCharged = phase === 'ready' && notice?.uncharged && !notice.hasProse && unchargedFailureCodes.has(code)
-  const output = recovery?.requestId === requestId ? recovery : null
+  const automatic: OutputView | null = requestId && notice?.requestId === requestId && notice.recoveredOutput !== undefined
+    ? { requestId, ...(notice.recoveredOutput ?? { missing: true }) } : null
+  const availableOutput = recovery && recovery.requestId === requestId ? recovery : automatic
+  const output = hiddenOutput && hiddenOutput === requestId ? null : availableOutput
   const outputId = `recovered-generation-output-${storyId}`
   const recoverOutput = async (id: string) => {
     setRecovery({ requestId: id, loading: true })
     setOutputCopied('')
     try {
-      const response = await fetch(`/api/stories/${storyId}/generation-status?requestId=${encodeURIComponent(id)}&includeOutput=1`, {
-        cache: 'no-store', signal: AbortSignal.timeout(8000),
-      })
-      if (response.status === 404) {
-        setRecovery({ requestId: id, missing: true })
-        return
-      }
-      if (!response.ok) throw new Error('GENERATION_OUTPUT_UNAVAILABLE')
-      const result = await response.json()
-      if (typeof result.content !== 'string' || typeof result.complete !== 'boolean') throw new Error('GENERATION_OUTPUT_UNAVAILABLE')
-      setRecovery({ requestId: id, content: result.content, complete: result.complete })
+      const result = await readGenerationOutput(storyId, id)
+      setRecovery({ requestId: id, ...(result ?? { missing: true }) })
     } catch {
       setRecovery({ requestId: id })
     }
@@ -120,8 +117,11 @@ export default function GenerationNotice({ storyId, status, retryStatus, hasPros
         <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
           {phase === 'ready' && notice?.canRecoverOutput && requestId &&
             <button type="button" disabled={output?.loading} className={actionClass} onClick={() => {
-              if (output?.content) setRecovery(null)
-              else void recoverOutput(requestId)
+              if (output?.content) setHiddenOutput(requestId)
+              else {
+                setHiddenOutput(undefined)
+                if (!availableOutput?.content) void recoverOutput(requestId)
+              }
             }}>{t(output?.loading ? 'loadingOutput' : output?.content ? 'hideOutput' : 'recoverOutput')}</button>}
           {!isGenerating && !isCancelling && !signIn && (active?.canCancel || uncertain) &&
             <button type="button" onClick={cancel} className={actionClass}>{t(uncertain ? 'retryCancel' : 'cancel')}</button>}

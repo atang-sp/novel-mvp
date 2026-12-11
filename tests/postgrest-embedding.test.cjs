@@ -322,12 +322,13 @@ test('embedded PostgREST queries avoid PGRST201 ambiguity across StoriesPage, su
     })
 
     await t.test('/api/suggest-plot resolves story context without PGRST201', async () => {
+      let shouldFail = true
       const adminClient = {
         rpc(name, args) {
           const run = async () => {
-            if (name === 'claim_plot_suggestion') {
+            if (name === 'claim_plot_suggestion_with_failure') {
               const { rows } = await db.query(
-                'select * from public.claim_plot_suggestion($1,$2,$3)',
+                'select * from public.claim_plot_suggestion_with_failure($1,$2,$3)',
                 [args.p_segment_id, args.p_user_id, args.p_retry_failed]
               )
               return { data: rows[0] ?? null, error: null }
@@ -341,8 +342,8 @@ test('embedded PostgREST queries avoid PGRST201 ambiguity across StoriesPage, su
             }
             if (name === 'finish_plot_suggestion') {
               const { rows } = await db.query(
-                'select public.finish_plot_suggestion($1,$2,$3,$4::jsonb,$5) as saved',
-                [args.p_segment_id, args.p_user_id, args.p_token, JSON.stringify(args.p_suggestions), args.p_success]
+                'select public.finish_plot_suggestion($1,$2,$3,$4::jsonb,$5,$6::jsonb) as saved',
+                [args.p_segment_id, args.p_user_id, args.p_token, JSON.stringify(args.p_suggestions), args.p_success, JSON.stringify(args.p_failure)]
               )
               return { data: rows[0]?.saved ?? false, error: null }
             }
@@ -361,24 +362,37 @@ test('embedded PostgREST queries avoid PGRST201 ambiguity across StoriesPage, su
         '@/lib/supabase-admin': { getSupabaseAdmin: () => adminClient },
         '@/lib/ai-provider': { getAiModel: async () => ({ provider: 'mock', model: {} }) },
         '@/lib/ai-throttle': {
-          throttledGenerateObject: async () => ({ object: { suggestions: ['继续追查', '质问证人', '暂时撤退'] } }),
+          throttledGenerateObject: async () => {
+            if (shouldFail) throw new Error('suggestion fixture failure')
+            return { object: { suggestions: ['继续追查'] } }
+          },
           AiThrottleTimeoutError: class extends Error {},
         },
         '@/lib/app-error-log': {
-          classifyAiProviderError: () => ({ code: 'ERR' }),
-          logAppError: async payload => { throw new Error(`Unexpected app error: ${payload.errorCode} ${payload.error?.code}`) },
+          classifyAiProviderError: () => ({ code: 'PROVIDER_BAD_RESPONSE' }),
+          logAppError: async payload => {
+            assert.equal(payload.errorCode, 'PROVIDER_BAD_RESPONSE')
+            assert.equal(payload.error?.message, 'suggestion fixture failure')
+          },
         },
       })
 
-      const plotResponse = await suggestPlot.POST(new Request('http://localhost/api/suggest-plot', {
+      const request = (retryFailed = false) => suggestPlot.POST(new Request('http://localhost/api/suggest-plot', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ storyId, segmentId: retainedId }),
+        body: JSON.stringify({ storyId, segmentId: retainedId, retryFailed }),
       }))
+      const first = await request()
+      assert.equal(first.status, 503)
+      const failure = await first.json()
+      assert.equal(failure.error, 'PROVIDER_BAD_RESPONSE')
+      assert.deepEqual(await (await request()).json(), failure)
+      shouldFail = false
+      const plotResponse = await request(true)
       assert.equal(plotResponse.status, 200)
       assert.deepEqual(await plotResponse.json(), {
         status: 'complete',
-        suggestions: ['继续追查', '质问证人', '暂时撤退'],
+        suggestions: ['继续追查'],
       })
     })
 

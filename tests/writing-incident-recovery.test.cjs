@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict')
 const { test } = require('node:test')
+const { NoObjectGeneratedError } = require('ai')
 const loadTS = require('./load-ts.cjs')
 
 const requestId = '00000000-0000-4000-8000-000000000001'
@@ -18,14 +19,19 @@ function suggestionRoute(t, generate, { setupMs = 0 } = {}) {
   const calls = []
   const settlements = []
   const logs = []
+  let failure = null
   const query = {
     select: () => query,
     eq: () => query,
     single: async () => ({ data: { id: segmentId, content: '港口的最后一班船出发了。', stories: { settings: {} } } }),
   }
   const admin = { rpc: (name, values) => {
-    if (name === 'claim_plot_suggestion') return { single: async () => ({ data: { state: 'claimed', token: 'claim' } }) }
-    if (name === 'finish_plot_suggestion') settlements.push(values)
+    if (['claim_plot_suggestion', 'claim_plot_suggestion_with_failure'].includes(name)) return { single: async () => ({ data: failure
+      ? { state: 'failed', failure } : { state: 'claimed', token: 'claim' } }) }
+    if (name === 'finish_plot_suggestion') {
+      settlements.push(values)
+      failure = values.p_failure ?? null
+    }
     return Promise.resolve({ data: true })
   } }
   const route = loadTS('src/app/api/suggest-plot/route.ts', {
@@ -38,10 +44,10 @@ function suggestionRoute(t, generate, { setupMs = 0 } = {}) {
     '@/lib/ai-provider': { getAiModel: async () => ({ provider: 'opencode', model: {}, modelName: 'fixture' }) },
     '@/lib/ai-throttle': {
       AiThrottleTimeoutError: class extends Error {},
-      throttledGenerateObject: async ({ abortSignal }) => {
+      throttledGenerateObject: async ({ abortSignal, prompt }) => {
         const timeoutMs = timeouts.get(abortSignal)
         calls.push(timeoutMs)
-        return generate(calls.length, () => { now += timeoutMs })
+        return generate(calls.length, () => { now += timeoutMs }, prompt)
       },
     },
     '@/lib/app-error-log': {
@@ -49,8 +55,8 @@ function suggestionRoute(t, generate, { setupMs = 0 } = {}) {
       logAppError: async row => { logs.push(row) },
     },
   })
-  const run = () => route.POST(new Request('https://fixture.test/api/suggest-plot', {
-    method: 'POST', headers: { 'X-Request-Id': requestId }, body: JSON.stringify({ storyId, segmentId }),
+  const run = (id = requestId) => route.POST(new Request('https://fixture.test/api/suggest-plot', {
+    method: 'POST', headers: { 'X-Request-Id': id }, body: JSON.stringify({ storyId, segmentId }),
   }))
   return { run, calls, settlements, logs }
 }
@@ -85,6 +91,23 @@ test('two suggestion timeouts preserve their error code and release the claim', 
   assert.equal(fixture.logs[0].details.attempts, 2)
 })
 
+test('invalid plot suggestions receive corrective instructions and polling returns the original failure', async t => {
+  const prompts = []
+  const fixture = suggestionRoute(t, (_attempt, _elapse, prompt) => {
+    prompts.push(prompt)
+    throw new NoObjectGeneratedError({ text: '{"suggestions":[42]}', finishReason: 'stop' })
+  })
+  const expected = { status: 'failed', error: 'PROVIDER_BAD_RESPONSE', requestId }
+  assert.deepEqual(await (await fixture.run()).json(), expected)
+  assert.notEqual(prompts[0], prompts[1])
+  assert.match(prompts[1], /JSON object.*suggestions.*strings/i)
+  const poll = await fixture.run('00000000-0000-4000-8000-000000000004')
+  assert.equal(poll.status, 503)
+  assert.equal(poll.headers.get('X-Request-Id'), requestId)
+  assert.deepEqual(await poll.json(), expected)
+  assert.equal(fixture.calls.length, 2)
+})
+
 test('a suggestion keeps the real timeout when preflight consumes the retry budget', async t => {
   const fixture = suggestionRoute(t, (_attempt, elapse) => {
     elapse()
@@ -112,7 +135,7 @@ test('a repeatedly missing webpack chunk triggers one automatic reload and retai
   globalThis.sessionStorage = storage
   t.after(() => { delete globalThis.window; delete globalThis.sessionStorage })
   const { default: boundary } = loadTS('src/app/global-error.tsx', {
-    react: { useEffect: effect => effects.push(effect) },
+    react: { useEffect: effect => effects.push(effect), useState: () => [null, () => {}] },
     '@/lib/client-error-report': { reportClientError: input => reports.push(input) },
   })
   const reset = t.mock.fn()
@@ -131,6 +154,26 @@ test('a repeatedly missing webpack chunk triggers one automatic reload and retai
   actions.props.children[0].props.onClick()
   assert.equal(reload.mock.callCount(), 2)
   assert.equal(reset.mock.callCount(), 0)
+})
+
+test('reading error telemetry keeps its incident reference and only same-origin asset stack frames', t => {
+  const reports = []
+  globalThis.window = { location: { origin: 'https://fixture.test', pathname: '/zh/stories/test' }, navigator: { onLine: false } }
+  t.after(() => { delete globalThis.window })
+  const { reportBoundaryError } = loadTS('src/lib/chunk-load-recovery.ts', {
+    '@/lib/client-error-report': { reportClientError: input => reports.push(input) },
+  })
+  const error = new TypeError('network error')
+  error.stack = 'TypeError: network error\n    at load (https://fixture.test/_next/static/chunks/reader.js?token=private:5:7)\n    at other (https://external.test/_next/static/foreign.js:1:2)'
+  const id = reportBoundaryError(error, 'route_error_boundary')
+  assert.match(id, /^[a-f0-9-]{36}$/)
+  assert.equal(reportBoundaryError(error, 'route_error_boundary'), id)
+  assert.equal(reports.length, 1)
+  assert.equal(reports[0].requestId, id)
+  assert.equal(reports[0].details.errorName, 'TypeError')
+  assert.equal(reports[0].details.operation, 'network')
+  assert.equal(reports[0].details.online, false)
+  assert.equal(reports[0].details.stackFrames, '/_next/static/chunks/reader.js:5:7')
 })
 
 test('chapter transport distinguishes dropped headers, dropped body, and EOF without finish', async t => {

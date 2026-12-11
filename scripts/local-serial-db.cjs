@@ -57,6 +57,12 @@ const appErrorLogsMigration = '20261204100000_app_error_logs.sql'
 const refillMigration = '20261206000000_refill_withdrawn_chapters.sql'
 const draftConflictMigration = '20261205000000_draft_conflict_recovery.sql'
 const generationOutputMigration = '20261210000000_recover_chapter_generation_output.sql'
+const writingDiagnosticsMigrations = [
+  '20261206300000_operation_diagnostics.sql',
+  '20261206400000_latency_metrics.sql',
+  '20261206500000_fix_latency_metrics_privileges.sql',
+]
+const plotFailureMigration = '20261211000000_plot_suggestion_failure_details.sql'
 const root = path.resolve(__dirname, '..')
 
 async function createLocalSerialDb(applicationRoot = root, { beforeReviewMigration } = {}) {
@@ -93,7 +99,11 @@ async function createLocalSerialDb(applicationRoot = root, { beforeReviewMigrati
     if (fs.existsSync(path.join(applicationRoot, 'supabase/migrations', appErrorLogsMigration))) await apply(appErrorLogsMigration)
     if (fs.existsSync(path.join(applicationRoot, 'supabase/migrations', draftConflictMigration))) await apply(draftConflictMigration)
     if (fs.existsSync(path.join(applicationRoot, 'supabase/migrations', refillMigration))) await apply(refillMigration)
+    for (const name of writingDiagnosticsMigrations) {
+      if (fs.existsSync(path.join(applicationRoot, 'supabase/migrations', name))) await apply(name)
+    }
     if (fs.existsSync(path.join(applicationRoot, 'supabase/migrations', generationOutputMigration))) await apply(generationOutputMigration)
+    if (fs.existsSync(path.join(applicationRoot, 'supabase/migrations', plotFailureMigration))) await apply(plotFailureMigration)
     return pg
   } catch (error) {
     await pg.close()
@@ -101,4 +111,4 @@ async function createLocalSerialDb(applicationRoot = root, { beforeReviewMigrati
   }
 }
 
-module.exports = { createLocalSerialDb, migrationCount: migrations.length + finalMigrations.length + 8, reviewMigration }
+module.exports = { createLocalSerialDb, migrationCount: migrations.length + finalMigrations.length + writingDiagnosticsMigrations.length + 9, reviewMigration }

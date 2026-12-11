@@ -210,9 +210,20 @@ export function addAuthorRequirements(sources: InstructionSource[], requirements
   return [...bySource.values()].flatMap(({ source, quotes }) => requirementsFor(source, [...quotes]))
 }
 
+type ExtractionSource = { version: string; kind: InstructionSource['kind']; text: string }
+type ExtractionFailure = {
+  kind: InstructionSource['kind']; reason: 'missing_source' | 'duplicate_source' | 'invalid_shape' | 'non_verbatim_quote'
+}
+
+export class RequirementExtractionError extends Error {
+  constructor(readonly failures: ExtractionFailure[]) {
+    super('Incomplete requirement extraction')
+  }
+}
+
 export async function extractAuthorRequirements(
   admin: ReturnType<typeof getSupabaseAdmin>, sources: InstructionSource[],
-  extract: (sources: { version: string; kind: InstructionSource['kind']; text: string }[]) => Promise<unknown>,
+  extract: (sources: ExtractionSource[], retry?: ExtractionFailure[]) => Promise<unknown>,
 ) {
   const entries = sources.map(source => ({ source, version: sourceVersion(source) }))
   const unique = [...new Map(entries.map(entry => [entry.version, entry])).values()]
@@ -226,28 +237,43 @@ export async function extractAuthorRequirements(
     if (parsed.success) byVersion.set(row.source_version, parsed.data)
   }
   const missing = unique.filter(entry => !byVersion.has(entry.version))
-  if (missing.length) {
-    const result = z.array(z.object({ version: z.string(), requirements: extractionSchema })).parse(await extract(
-      missing.map(({ version, source }) => ({ version, kind: source.kind, text: source.text })),
-    ))
-    for (const entry of missing) {
-      const matches = result.filter(row => row.version === entry.version)
-      if (matches.length !== 1 || matches[0].requirements.some(item => !entry.source.text.includes(item.quote))) {
-        throw new Error('Incomplete requirement extraction')
+  const recover = async (batch: typeof missing, retry?: ExtractionFailure[]) => {
+    const result = await extract(batch.map(({ version, source }) => ({ version, kind: source.kind, text: source.text })), retry)
+    const rows = Array.isArray(result) ? result.filter(row => row && typeof row === 'object') : []
+    const failed: { entry: typeof batch[number]; failure: ExtractionFailure }[] = []
+    const writes: { source_version: string; requirements: { quote: string }[] }[] = []
+    for (const entry of batch) {
+      const matches = rows.filter(row => row.version === entry.version)
+      const requirements = extractionSchema.safeParse(matches[0]?.requirements)
+      const reason = !Array.isArray(result) ? 'invalid_shape' : matches.length === 0 ? 'missing_source'
+        : matches.length > 1 ? 'duplicate_source' : !requirements.success ? 'invalid_shape'
+          : requirements.data.some(item => !entry.source.text.includes(item.quote)) ? 'non_verbatim_quote' : undefined
+      if (reason || !requirements.success) {
+        failed.push({ entry, failure: { kind: entry.source.kind, reason: reason ?? 'invalid_shape' } })
+        continue
       }
       const explicit = explicitClauses(entry.source)
-      const extracted = matches[0].requirements.map(({ quote }) => ({ quote: completeQuote(entry.source, quote) })).filter(item => explicit.filter(quote => item.quote.includes(quote)).length < 2)
+      const extracted = requirements.data.map(({ quote }) => ({ quote: completeQuote(entry.source, quote) })).filter(item => explicit.filter(quote => item.quote.includes(quote)).length < 2)
       for (const quote of explicit) {
         if (!extracted.some(item => item.quote === quote || (quote.includes(item.quote) &&
           (programCheck(quote) ? !!programCheck(item.quote) : !programCheck(item.quote))))) extracted.push({ quote })
       }
       byVersion.set(entry.version, extracted)
+      writes.push({ source_version: entry.version, requirements: extracted })
     }
-    const { error: saveError } = await admin.from('author_requirement_extractions').upsert(
-      missing.map(entry => ({ source_version: entry.version, requirements: byVersion.get(entry.version) })),
-      { onConflict: 'source_version', ignoreDuplicates: true },
-    )
-    if (saveError) throw new Error('Requirement cache write failed')
+    if (writes.length) {
+      const { error: saveError } = await admin.from('author_requirement_extractions').upsert(writes,
+        { onConflict: 'source_version', ignoreDuplicates: true })
+      if (saveError) throw new Error('Requirement cache write failed')
+    }
+    return failed
+  }
+  if (missing.length) {
+    const failed = await recover(missing)
+    if (failed.length) {
+      const remaining = await recover(failed.map(item => item.entry), failed.map(item => item.failure))
+      if (remaining.length) throw new RequirementExtractionError(remaining.map(item => item.failure))
+    }
   }
   return entries.flatMap(({ source, version }) => requirementsFor(source, (byVersion.get(version) ?? []).map(entry => entry.quote)))
 }

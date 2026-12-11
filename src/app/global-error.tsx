@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { isChunkLoadError, reportBoundaryError } from '@/lib/chunk-load-recovery'
 
 const messages: Record<string, { title: string; body: string; digest: string; reload: string; home: string }> = {
@@ -27,9 +27,11 @@ export default function GlobalError({
   reset: () => void
 }) {
   const t = messages[getLocale()] ?? messages.zh
+  const [reported, setReported] = useState<{ error: Error; id: string } | null>(null)
+  const reference = reported?.error === error ? reported.id || error.digest : error.digest
 
   useEffect(() => {
-    reportBoundaryError(error, 'global_error_boundary')
+    setReported({ error, id: reportBoundaryError(error, 'global_error_boundary') })
   }, [error])
 
   return (
@@ -38,9 +40,9 @@ export default function GlobalError({
         <div style={{ display: 'flex', minHeight: '100vh', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', fontFamily: 'sans-serif', padding: '2rem', textAlign: 'center' }}>
           <h2 style={{ fontSize: '1.5rem', fontWeight: 'bold', marginBottom: '0.75rem' }}>{t.title}</h2>
           <p style={{ color: '#666', marginBottom: '1rem', maxWidth: '28rem' }}>{t.body}</p>
-          {error.digest && (
+          {reference && (
             <p style={{ color: '#888', fontSize: '0.75rem', fontFamily: 'monospace', marginBottom: '1.5rem' }}>
-              {t.digest}{error.digest}
+              {t.digest}{reference}
             </p>
           )}
           <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap', justifyContent: 'center' }}>

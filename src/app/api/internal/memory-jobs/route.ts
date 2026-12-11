@@ -20,6 +20,8 @@ const EXTRACTION_DEADLINE_MS = 105_000
 const MIN_NEXT_JOB_MS = 75_000
 const MIN_REPAIR_MS = 25_000
 const WORKER_RPC_TIMEOUT_MS = 8000
+const truncatedExtraction = 'Memory extraction output truncated; return only concise chapter changes'
+const compactExtraction = '\n[上次输出达到长度上限]\n只输出紧凑 JSON。保留对后续章节有影响的状态、规则、承诺和证据。每条说明只写变化，每处引文只摘最短的连续原文，省略可选空字段和重复内容。'
 
 function isTransientClaimTimeout(error: unknown): boolean {
   if (!error || typeof error !== 'object') return false
@@ -126,11 +128,13 @@ async function processOneJob(admin: ReturnType<typeof getSupabaseAdmin>, job: an
     const extractionStartedAt = Date.now()
     const prompt = `[近期大纲]\n${recentOutline(story.long_term_outline) || '无'}\n[用户设定卡]\n${memoryLoreContext(lore || [])}\n${serialExtractionPrompt(priorState, segment.sequence, segment.content, advanced, rebuilding)}${job.last_error ? `\n[上次提取失败，必须修正]\n${String(job.last_error).slice(0, 500)}` : ''}`
     let lastRawText = ''
-    const extractDelta = async (repairError?: Error) => {
+    const extractDelta = async (repairError?: Error, retryTruncation = false) => {
       const callStartedAt = Date.now()
       const remainingMs = extractionDeadline - callStartedAt
       if (remainingMs <= 0) throw new Error('Memory extraction ran out of time')
-      const callPrompt = repairError ? `${prompt}\n[JSON 格式校验失败，请重新提取一次]\n${repairError.message.slice(0, 2000)}\n每个新增或更新条目必须包含规定的 evidence 对象，quote 必须来自本章正文；未变化的旧条目不要重复输出。` : prompt
+      const compact = retryTruncation || job.last_error === truncatedExtraction
+      const repairPrompt = repairError ? `\n[JSON 格式校验失败，请重新提取一次]\n${repairError.message.slice(0, 2000)}\n每个新增或更新条目必须包含规定的 evidence 对象，quote 必须来自本章正文；未变化的旧条目不要重复输出。` : ''
+      const callPrompt = prompt + (compact ? compactExtraction : '') + repairPrompt
       const extraction = await throttledGenerateText({
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         model: provider.model as any,
@@ -138,13 +142,12 @@ async function processOneJob(admin: ReturnType<typeof getSupabaseAdmin>, job: an
         prompt: callPrompt,
         headers: { 'x-opencode-session': `novel-mvp-memory-${job.story_id}` },
         abortSignal: AbortSignal.timeout(remainingMs),
-        // If the first response was truncated, the queued retry has room to finish.
-        maxOutputTokens: job.attempts > 1 ? 5000 : 3000,
+        maxOutputTokens: compact || job.attempts > 1 ? 5000 : 3000,
         maxRetries: 1,
       }, remainingMs)
       lastRawText = extraction.text
-      console.info('[ai.memory.finish]', { jobId: job.id, provider: provider.provider, model: provider.modelName, repair: !!repairError, elapsedMs: Date.now() - extractionStartedAt, durationMs: Date.now() - callStartedAt, promptChars: callPrompt.length, outputChars: extraction.text.length, finishReason: extraction.finishReason, usage: extraction.usage })
-      if (extraction.finishReason === 'length') throw new Error('Memory extraction output truncated; return only concise chapter changes')
+      console.info('[ai.memory.finish]', { jobId: job.id, provider: provider.provider, model: provider.modelName, repair: !!repairError, compact, elapsedMs: Date.now() - extractionStartedAt, durationMs: Date.now() - callStartedAt, promptChars: callPrompt.length, outputChars: extraction.text.length, finishReason: extraction.finishReason, usage: extraction.usage })
+      if (extraction.finishReason === 'length') throw new Error(truncatedExtraction)
       return SerialDeltaSchema.parse(normalizeSerialDeltaShape(parseJsonObject(extraction.text), segment.sequence))
     }
     let parsedDelta
@@ -154,7 +157,10 @@ async function processOneJob(admin: ReturnType<typeof getSupabaseAdmin>, job: an
       const isSchemaError = error instanceof SyntaxError || error instanceof ZodError ||
         NoObjectGeneratedError.isInstance(error) ||
         (error instanceof Error && /No object generated/i.test(error.message))
-      if (isSchemaError) {
+      if (error instanceof Error && error.message === truncatedExtraction && job.last_error !== truncatedExtraction &&
+        extractionDeadline - Date.now() >= MIN_REPAIR_MS) {
+        parsedDelta = await extractDelta(undefined, true)
+      } else if (isSchemaError) {
         // Try programmatic JSON repair on the raw AI output first
         const rawForRepair = lastRawText || (NoObjectGeneratedError.isInstance(error) ? error.text : '')
         if ((error instanceof SyntaxError || NoObjectGeneratedError.isInstance(error)) && rawForRepair) {

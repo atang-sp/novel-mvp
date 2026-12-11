@@ -29,6 +29,11 @@ function reply(signal, text, finishReason) {
 async function revise(transport, signal) {
   const sandbox = createSandbox({ premise: '档案馆交接场景。', previous: originalText })
   const captures = []
+  const audit = []
+  const from = sandbox.client.from
+  sandbox.client.from = table => table === 'app_error_logs' ? {
+    insert: async row => { audit.push(row); return { error: null } },
+  } : from(table)
   const run = createHarness((url, init, capture) => {
     assert.equal(capture.body.stream, true, 'provider must stream progress through the actual model adapter')
     assert.match(capture.body.messages.at(-1).content, new RegExp(revisionInstruction))
@@ -40,7 +45,7 @@ async function revise(transport, signal) {
   }, { captures, signal, headers: { 'X-Refine-Keepalive': '1' } })
   const result = await response.json()
   assert.equal(sandbox.segments[0].content, originalText)
-  return { result, captures }
+  return { result, captures, audit }
 }
 
 test('an author-directed chapter revision recovers once after partial model output stalls', async () => {
@@ -54,11 +59,19 @@ test('an author-directed chapter revision recovers once after partial model outp
 })
 
 test('a stalled provider returns a timeout without a preview', async () => {
-  const { result, captures } = await revise((_url, { signal }) =>
+  const { result, captures, audit } = await revise((_url, { signal }) =>
     new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true })))
   assert.equal(result.error, 'REFINE_TIMEOUT')
   assert.equal(result.content, undefined)
   assert.equal(captures.length, 2)
+  assert.deepEqual(captures.map(call => call.body.thinking.type), ['enabled', 'disabled'])
+  const timeouts = audit.filter(row => row.error_code === 'REFINE_TIMEOUT')
+  assert.equal(timeouts.length, 1)
+  assert.equal(timeouts[0].provider, 'opencode')
+  assert.equal(timeouts[0].details.model, 'deepseek-v4.1-flash')
+  assert.equal(timeouts[0].details.timeoutKind, 'waiting_for_model')
+  assert.equal(timeouts[0].details.firstProgressMs, null)
+  assert.equal(timeouts[0].details.attempt, 2)
 })
 
 test('a revision cut off by the model length limit never reaches review', async () => {
