@@ -138,6 +138,11 @@ async function main() {
     await page.locator('article').getByText(draftOpening).waitFor()
     assert.equal(await book.action('getCloudDraft', storyId, book.target(6)), null)
     assert.equal((await book.action('getCloudDraft', storyId)).content, book.tailText)
+    assert.equal((await book.withdraw(1)).status, 200)
+    await page.goto(endpoint + '?view=start')
+    await page.locator('article').getByText(contents[1]).waitFor()
+    await page.goto(endpoint)
+    await page.locator('article').getByText(book.tailText).waitFor()
     assert.deepEqual(errors, [])
     console.log('PASS: 390px withdrawal, editing during rebuild, reload, switching between two gaps and book-end, downstream review, explicit refill save')
   } finally {

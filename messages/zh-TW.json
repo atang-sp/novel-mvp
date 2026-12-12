@@ -1171,7 +1171,7 @@
     "configureModel": "設定模型",
     "usersAria": "查看 {count} 位註冊使用者的詳細資訊",
     "totalUsers": "註冊使用者總數",
-    "totalApiUsage": "累計 AI 呼叫次數",
+    "totalApiUsage": "累計生成淨用額（扣除退款）",
     "usageCount": "{count} 次",
     "reports": "公開故事檢舉",
     "noReports": "目前沒有待處理檢舉",
@@ -1417,12 +1417,12 @@
     "title": "統計分析",
     "subtitle": "最近 30 天的使用者與消耗趨勢",
     "totalUsers": "總使用者數",
-    "dau": "日活（DAU）",
-    "mau": "月活（MAU）",
-    "consumed30d": "30 天額度消耗",
+    "dau": "今日登入人數",
+    "mau": "30 天內登入人數",
+    "consumed30d": "30 天生成淨用額",
     "registrationTrend": "註冊趨勢",
-    "consumptionTrend": "額度消耗趨勢",
-    "last30days": "最近 30 天"
+    "consumptionTrend": "生成淨用額趨勢",
+    "last30days": "最近 30 天（UTC）"
   },
   "Mobile": {
     "brand": "窈歌 AI 小說創作",

@@ -1171,7 +1171,7 @@
     "configureModel": "Model settings",
     "usersAria": "View details for {count} registered users",
     "totalUsers": "Registered users",
-    "totalApiUsage": "Total AI requests",
+    "totalApiUsage": "Lifetime generation credits after refunds",
     "usageCount": "{count} requests",
     "reports": "Public story reports",
     "noReports": "No reports to review",
@@ -1417,12 +1417,12 @@
     "title": "Statistics & Analytics",
     "subtitle": "User and consumption trends over the last 30 days",
     "totalUsers": "Total users",
-    "dau": "DAU (today)",
-    "mau": "MAU (30 days)",
-    "consumed30d": "Credits consumed (30d)",
+    "dau": "Signed in today",
+    "mau": "Signed in over 30 days",
+    "consumed30d": "Net generation credits (30 days)",
     "registrationTrend": "Registration Trend",
-    "consumptionTrend": "Credit Consumption Trend",
-    "last30days": "Last 30 days"
+    "consumptionTrend": "Net generation credits after refunds",
+    "last30days": "Last 30 days (UTC)"
   },
   "Mobile": {
     "brand": "Yaoge AI Stories",

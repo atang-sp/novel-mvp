@@ -1,5 +1,6 @@
 import { Users, Zap, MessageSquare } from 'lucide-react'
 import { Link } from '@/i18n/routing'
+import { getAnalyticsData } from './analytics/actions'
 import { InviteCodeManager } from './InviteCodeManager'
 import { getSupabaseAdmin } from '@/lib/supabase-admin'
 import { unpublishReportedStory, retryFailedMemoryJob } from './actions'
@@ -13,31 +14,10 @@ export default async function AdminDashboard() {
 
   const adminSupabase = getSupabaseAdmin()
 
-  let totalUsers = 0
-  try {
-    const { data: usersData, error: usersError } = await adminSupabase.auth.admin.listUsers({
-      page: 1,
-      perPage: 1000,
-    })
-    if (!usersError && usersData?.users) {
-      totalUsers = usersData.total || usersData.users.length
-    }
-  } catch (e) {
-    console.error('Failed to get users', e)
-  }
+  const { totalUsers, lifetimeNetCredits } = await getAnalyticsData()
 
   const { data: reports } = await adminSupabase.from('public_story_reports').select('id, story_id, reason, details, status, created_at').eq('status', 'open').order('created_at', { ascending: false }).limit(50)
   const { data: failedMemoryJobs } = await adminSupabase.from('memory_jobs').select('id, story_id, segment_id, status, attempts, last_error, updated_at').in('status', ['failed', 'permanently_failed']).order('updated_at', { ascending: false }).limit(20)
-
-  let totalConsumed = 0
-  try {
-    const { data: balances } = await adminSupabase.from('user_balances').select('total_consumed')
-    if (balances) {
-      totalConsumed = balances.reduce((sum, b) => sum + (b.total_consumed || 0), 0)
-    }
-  } catch (e) {
-    console.error('Failed to get balances', e)
-  }
 
   let feedbacks: { id: string, user_id: string, story_id: string, feedback_type: string, content: string, created_at: string }[] = []
   try {
@@ -80,7 +60,7 @@ export default async function AdminDashboard() {
             </div>
             <div>
               <p className="text-sm font-medium text-stone-500">{t('totalApiUsage')}</p>
-              <p className="text-2xl font-bold text-stone-900">{t('usageCount', { count: totalConsumed.toLocaleString(locale) })}</p>
+              <p className="text-2xl font-bold text-stone-900">{lifetimeNetCredits.toLocaleString(locale)}</p>
             </div>
           </div>
         </div>

@@ -29,6 +29,7 @@ import InlineReviewCard from './InlineReviewCard'
 import InlineDiff from '@/components/InlineDiff'
 import ParagraphRevisionPanel from './ParagraphRevisionPanel'
 import ChapterPromptPanel, { PromptHistory } from './ChapterPromptPanel'
+import { restoreReaderDraft } from './restore-reader-draft'
 import type { WritingReference } from '@/lib/generation-writing-context'
 import RevisionImpact from './RevisionImpact'
 import { WithdrawChapterDialog, WithdrawnChaptersDialog } from './ChapterWithdrawal'
@@ -51,9 +52,9 @@ import { findUniqueSelectedSpan, replaceSourceSpan } from '@/lib/selection-rewri
 import { applyDraftPatches, refineParagraphSpan, resolveRefinePatch, type DraftPatch, type DraftPatchSource, type RefinePatch } from '@/lib/refine-patch'
 import { paragraphReplacement, shouldApplyParagraphRevision, type ParagraphAssessment, type ParagraphReview } from '@/lib/paragraph-review'
 import { newCriticHistory, paragraphVersionsFor, parseCriticHistory, recordChapterReview, recordParagraphVersion, type CriticHistory } from '@/lib/critic-history'
-import { applyCloudSave, canFastForwardDraft, cloudAsDraft, reconcileStoredDraft, sameDraftContent, samePromptRequests } from '@/lib/draft-sync'
-import { finishContinuation, instructionStateSchema, isChapterScopeStageRedirect, recordContinuationOutput, relocateInstructionState, requestsChapterRemainder, sameInstructionState, stageProgress, type InstructionRange, type InstructionState } from '@/lib/chapter-instructions'
-import { legacyPromptInstruction, promptRequestIdsSchema, type ChapterPromptHistory } from '@/lib/generation-prompt'
+import { applyCloudSave, canFastForwardDraft, cloudAsDraft, sameDraftContent, samePromptRequests } from '@/lib/draft-sync'
+import { finishContinuation, isChapterScopeStageRedirect, recordContinuationOutput, relocateInstructionState, requestsChapterRemainder, sameInstructionState, stageProgress, type InstructionRange, type InstructionState } from '@/lib/chapter-instructions'
+import { legacyPromptInstruction, type ChapterPromptHistory } from '@/lib/generation-prompt'
 import { notifyCredits, watchBatchCredits } from '@/lib/credits-client'
 import { useLocale, useTranslations } from 'next-intl'
 import { fetchChapterBatch, fetchChapterDirectory } from '@/lib/chapter-client'
@@ -352,7 +353,6 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     }
     window.location.replace(url)
   }
-  const deviceKey = 'novel-device-id'
   const deviceId = useRef('')
   const proseRef = useRef<HTMLDivElement | null>(null)
 
@@ -594,82 +594,21 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   useEffect(() => {
     if (restored.current) return
     restored.current = true
-    const restoreDraft = async () => {
-      const selectDraftUnlessChapterRequested = () => { if (!preferInitialChapter) setSelectedId(null) }
-      deviceId.current = crypto.randomUUID()
-      const readLocal = () => {
-        try {
-          deviceId.current = localStorage.getItem(deviceKey) || deviceId.current
-          const raw = localStorage.getItem(storageKey)
-          const stored = raw ? JSON.parse(raw) as Partial<Draft> | null : null
-          if (!stored || typeof stored.id !== 'string' || !/^[0-9a-f-]{36}$/i.test(stored.id) ||
-            typeof stored.content !== 'string' || typeof stored.prompt !== 'string' ||
-            typeof stored.sequence !== 'number' || !Number.isInteger(stored.sequence) || stored.sequence < 1 ||
-            (refill && stored.sequence !== refill.sequence)) return null
-          return { ...stored, id: stored.id, content: stored.content, prompt: stored.prompt, sequence: stored.sequence }
-        } catch { return null }
-      }
-      const local = readLocal()
-      try { localStorage.setItem(deviceKey, deviceId.current) } catch {}
-      let cloud = initialCloudDraft || null
-      let savedLocal = !refill && local && !local.cleanupPending && local.sequence <= latestSequence
-        ? await getCommittedChapter(storyId, local.id, local.content, local.sequence).catch(() => null) : null
-      if (!refill && local?.cleanupPending && local.localDirty === false && !cloud && local.sequence <= latestSequence) {
-        const requests = promptRequestIdsSchema.safeParse(local.prompt_request_ids ?? [])
-        const state = instructionStateSchema.safeParse(local.instruction_state ?? {})
-        try {
-          cloud = await getCloudDraft(storyId)
-          if (!cloud && requests.success && state.success) {
-            savedLocal = await getCommittedChapter(storyId, local.id, local.content, local.sequence, {
-              prompt: local.prompt,
-              promptRequestIds: requests.data,
-              state: relocateInstructionState(state.data, local.content, local.content.trim()) ?? {},
-            })
-          }
-        } catch { /* Keep the local draft when cloud status is unavailable. */ }
-      }
-      if (savedLocal && local) {
-        if (cloud && cloud.id === local.id && cloud.sequence === local.sequence && cloud.content === local.content && cloud.prompt === local.prompt &&
-          samePromptRequests(local.prompt_request_ids, cloud.prompt_request_ids) && sameInstructionState(local.instruction_state, cloud.instruction_state)) {
-          const cleared = await deleteCloudDraft(storyId, cloud.id, cloud.revision).catch(() => false)
-          if (!cleared) {
-            const pending = { ...cloudAsDraft(cloud), cleanupPending: true, syncChoiceRequired: true, localDirty: false }
-            updateLiveDraft(pending); setDraft(pending); selectDraftUnlessChapterRequested(); setNotice(t('cloudDraftChangedAfterSave'))
-          }
-        } else {
-          if (cloud) { const next = cloudAsDraft(cloud); updateLiveDraft(next); setDraft(next); selectDraftUnlessChapterRequested() }
-        }
-      }
-      if (local && !savedLocal && (!initialSegments.some(segment => segment.id === local.id) || local.cleanupPending)) {
-        const storedRequests = promptRequestIdsSchema.safeParse(local.prompt_request_ids)
-        const normalizedLocal: Draft = {
-          id: local.id, content: local.content, prompt: local.prompt, sequence: local.sequence,
-          prompt_request_ids: storedRequests.data ?? [],
-          instruction_state: instructionStateSchema.safeParse(local.instruction_state).data,
-          cloudRevision: Number(local.cloudRevision || 0), deviceId: String(local.deviceId || deviceId.current),
-          localDirty: local.localDirty !== false, cleanupPending: !!local.cleanupPending,
-          syncChoiceRequired: !!local.syncChoiceRequired || (!cloud && Number(local.cloudRevision || 0) > 0),
-        }
-        if (normalizedLocal.syncChoiceRequired) setNotice(cloud ? t(normalizedLocal.cleanupPending ? 'cloudDraftChangedAfterSave' : 'cloudDraftChanged') : t('cloudDraftMissing'))
-        const restoredDraft = normalizedLocal.syncChoiceRequired
-          ? { draft: normalizedLocal, conflict: false }
-          : reconcileStoredDraft(normalizedLocal, cloud)
-        if (cloud && restoredDraft.conflict) {
-          setConflictDialog({
-            local: conflictLocalInfo(normalizedLocal),
-            server: cloud,
-            pendingLocal: normalizedLocal,
-          })
-        }
-        updateLiveDraft(restoredDraft.draft)
-        setDraft(restoredDraft.draft)
-        selectDraftUnlessChapterRequested()
-      } else if (!savedLocal && cloud && !initialSegments.some(segment => segment.id === cloud.id)) {
-        const next = cloudAsDraft(cloud); updateLiveDraft(next); setDraft(next); selectDraftUnlessChapterRequested()
+    deviceId.current = crypto.randomUUID()
+    try {
+      deviceId.current = localStorage.getItem('novel-device-id') || deviceId.current
+      localStorage.setItem('novel-device-id', deviceId.current)
+    } catch {}
+    void restoreReaderDraft({ storageKey, deviceId: deviceId.current, refill, initialCloudDraft, latestSequence, storyId, initialSegments }).then(result => {
+      if (result.notice) setNotice(t(result.notice))
+      if (result.conflict) setConflictDialog(result.conflict)
+      if (result.draft) {
+        updateLiveDraft(result.draft)
+        setDraft(result.draft)
+        if (!preferInitialChapter) setSelectedId(null)
       }
       setDraftReady(true)
-    }
-    void restoreDraft()
+    })
   }, [storageKey, initialSegments, initialCloudDraft, preferInitialChapter, storyId, latestSequence, t, updateLiveDraft, setConflictDialog, refill])
 
   const [localCheckpoint, setLocalCheckpoint] = useState<number | 'failed' | null>(null)
@@ -3187,11 +3126,6 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
 
   return (
     <>
-    {!readingMode && <button type="button" onClick={() => setIsSettingsOpen(true)}
-      className="hidden sm:flex fixed bottom-4 left-4 z-40 items-center gap-1.5 rounded-full border border-amber-300 bg-white/95 px-3 py-2 text-xs font-semibold text-amber-900 shadow-lg backdrop-blur hover:bg-amber-50"
-      aria-label={t('mySettings')}>
-      <BookOpen className="h-3.5 w-3.5" />{t('mySettings')}
-    </button>}
     <div className={isCriticOpen && !readingMode ? 'grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,48rem)_21rem] xl:grid-cols-[minmax(0,48rem)_24rem] lg:items-start lg:justify-center lg:gap-6' : ''}>
     <div className={isCriticOpen ? 'mx-auto w-full max-w-3xl space-y-5 pb-6 lg:pb-24' : 'mx-auto w-full max-w-3xl space-y-5 pb-16 sm:pb-24'}>
       {!readingMode && <div className="flex flex-wrap items-center justify-between gap-3 text-sm text-stone-500">
@@ -3970,7 +3904,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
                   }`}
                 >
                   <BookOpen className="h-3.5 w-3.5" />
-                  {t('memorySettings')}
+                  {t('lorebook')}
                 </button>
                 <span className={`text-xs ${theme === 'night' ? 'text-stone-400' : 'text-stone-500'}`}>
                   {t(writingContinuation ? 'generationLength' : 'length')}：{chapterLengths.initial.range}

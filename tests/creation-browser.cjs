@@ -12,10 +12,7 @@ process.env.LD_LIBRARY_PATH = [path.join(process.env.HOME || '', '.local/lib'), 
   const bundle = await esbuild.build({ stdin: { contents: `
     import React from 'react'; import { createRoot } from 'react-dom/client';
     import StorySetupForm from './src/app/[locale]/stories/new/StorySetupForm';
-    import QuickStoryForm from './src/app/[locale]/stories/new/QuickStoryForm';
-    import AdvancedStoryForm from './src/app/[locale]/stories/new/AdvancedStoryForm';
-    const mode = new URL(location.href).searchParams.get('mode');
-    createRoot(document.getElementById('root')).render(mode === 'quick' ? <QuickStoryForm /> : mode === 'advanced' ? <AdvancedStoryForm /> : <StorySetupForm />);
+    createRoot(document.getElementById('root')).render(<StorySetupForm />);
   `, loader: 'tsx', resolveDir: root }, bundle: true, write: false, format: 'iife', jsx: 'automatic',
   alias: { '@': root + '/src' }, define: { 'process.env.NEXT_PUBLIC_SUPABASE_URL': '"https://fixture.supabase.co"', 'process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY': '"fixture"' },
   plugins: [browserIntlFixture(), { name: 'creation-fixtures', setup(build) {
@@ -23,7 +20,7 @@ process.env.LD_LIBRARY_PATH = [path.join(process.env.HOME || '', '.local/lib'), 
     build.onLoad({ filter: /^routing$/, namespace: 'fixture' }, () => ({ loader: 'js', contents: `
       export const useRouter = () => ({ push: path => { window.pushedPath = path } });
     ` }))
-    build.onResolve({ filter: /stories\/new\/actions$|^\.\/actions$/ }, args => args.importer.endsWith('QuickStoryForm.tsx') || args.importer.endsWith('AdvancedStoryForm.tsx') || args.importer.endsWith('TagStoryForm.tsx') ? { path: 'actions', namespace: 'fixture' } : undefined)
+    build.onResolve({ filter: /stories\/new\/actions$|^\.\/actions$/ }, args => args.importer.endsWith('AdvancedStoryForm.tsx') || args.importer.endsWith('TagStoryForm.tsx') ? { path: 'actions', namespace: 'fixture' } : undefined)
     build.onLoad({ filter: /^actions$/, namespace: 'fixture' }, () => ({ loader: 'js', contents: `
       export async function createStoryForGeneration(data) {
         window.submitted = Object.fromEntries(data.entries());
@@ -50,27 +47,29 @@ process.env.LD_LIBRARY_PATH = [path.join(process.env.HOME || '', '.local/lib'), 
     await page.getByRole('button', { name: '自定义' }).first().click()
     await page.getByPlaceholder('用你自己的文字描述这个维度的设定……').fill('海边城市')
     await page.getByLabel('补充偏好（可选）').fill('加入一场对话')
-    await page.locator('input[name="adult_terms"]').check()
+    await page.getByRole('tab').nth(1).click()
+    await page.getByLabel('创作要求').fill('保留高级模式的创作要求')
+    await page.getByRole('tab').nth(0).click()
+    assert.equal(await page.getByLabel('现代职场', { exact: true }).isChecked(), true)
+    assert.equal(await page.getByLabel('补充偏好（可选）').inputValue(), '加入一场对话')
+    await page.getByRole('tab').nth(1).click()
+    assert.equal(await page.getByLabel('创作要求').inputValue(), '保留高级模式的创作要求')
+    await page.getByRole('tab').nth(0).click()
+    await page.locator('input[name="adult_terms"]:visible').check()
     await page.getByRole('button', { name: /开启创作之旅/ }).click()
     await page.waitForFunction(() => window.pushedPath === '/stories/story-id?init=multi')
     assert.equal(await page.evaluate(() => window.submitted.creationMode), 'tag')
     assert.deepEqual(await page.evaluate(() => window.submittedTags), ['modern_corp', 'cold'])
     assert.equal(await page.evaluate(() => window.submitted.customTag_world), '海边城市')
     assert.equal(await page.evaluate(() => window.submitted.notes), '加入一场对话')
-    await page.goto(`http://127.0.0.1:${server.address().port}/?mode=quick`)
-    await page.getByLabel('补充偏好（可选）').fill('请让角色主动道歉。')
-    await page.locator('input[name="adult_terms"]').check()
-    await page.getByRole('button', { name: /开启创作之旅/ }).click()
-    await page.waitForFunction(() => window.pushedPath === '/stories/story-id?init=multi')
-    assert.equal(await page.evaluate(() => window.submitted.creationMode), 'quick')
-    assert.equal(await page.evaluate(() => window.submitted.notes), '请让角色主动道歉。')
-    await page.goto(`http://127.0.0.1:${server.address().port}/?mode=advanced`)
+    await page.reload()
+    await page.getByRole('tab').nth(1).click()
     assert.equal(await page.getByLabel('创作要求').inputValue(), '')
-    await page.locator('input[name="adult_terms"]').check()
+    await page.locator('input[name="adult_terms"]:visible').check()
     await page.getByRole('button', { name: /开启创作之旅/ }).click()
     assert.equal(await page.getByRole('alert').textContent(), '请输入创作要求。')
     await page.getByLabel('创作要求').fill('成年角色甲和乙在自定义城市相遇。')
-    await page.getByLabel('篇幅').selectOption('short')
+    await page.getByRole('combobox', { name: /篇幅/ }).selectOption('short')
     await page.getByRole('button', { name: /开启创作之旅/ }).click()
     await page.waitForFunction(() => window.pushedPath === '/stories/story-id?init=true')
     assert.equal(await page.evaluate(() => window.submitted.creationMode), 'advanced')

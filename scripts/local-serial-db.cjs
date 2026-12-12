@@ -71,7 +71,7 @@ async function createLocalSerialDb(applicationRoot = root, { beforeReviewMigrati
   try {
     await pg.exec('create extension pgcrypto; create extension pgtap;')
     await pg.exec(`create role anon; create role authenticated; create role service_role;
-      create schema auth; create table auth.users(id uuid primary key, raw_user_meta_data jsonb not null default '{}'::jsonb);
+      create schema auth; create table auth.users(id uuid primary key, created_at timestamptz default now(), last_sign_in_at timestamptz, raw_user_meta_data jsonb not null default '{}'::jsonb);
       create function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid $$;
       create function auth.jwt() returns jsonb language sql stable as $$ select coalesce(nullif(current_setting('request.jwt.claims', true), '')::jsonb, '{}'::jsonb) $$;
       grant usage on schema auth to authenticated, service_role;
@@ -106,6 +106,8 @@ async function createLocalSerialDb(applicationRoot = root, { beforeReviewMigrati
     if (fs.existsSync(path.join(applicationRoot, 'supabase/migrations', generationOutputMigration))) await apply(generationOutputMigration)
     if (fs.existsSync(path.join(applicationRoot, 'supabase/migrations', plotFailureMigration))) await apply(plotFailureMigration)
     if (fs.existsSync(path.join(applicationRoot, 'supabase/migrations', generationCheckpointMigration))) await apply(generationCheckpointMigration)
+    const usageMetricsMigration = '20261212100000_admin_usage_metrics.sql'
+    if (fs.existsSync(path.join(applicationRoot, 'supabase/migrations', usageMetricsMigration))) await apply(usageMetricsMigration)
     return pg
   } catch (error) {
     await pg.close()
@@ -113,4 +115,4 @@ async function createLocalSerialDb(applicationRoot = root, { beforeReviewMigrati
   }
 }
 
-module.exports = { createLocalSerialDb, migrationCount: migrations.length + finalMigrations.length + writingDiagnosticsMigrations.length + 10, reviewMigration }
+module.exports = { createLocalSerialDb, migrationCount: migrations.length + finalMigrations.length + writingDiagnosticsMigrations.length + 11, reviewMigration }

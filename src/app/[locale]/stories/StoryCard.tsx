@@ -159,7 +159,7 @@ export default function StoryCard({ story }: { story: StoryCardItem }) {
 
             {chapterCount > 0 && (
               <Link
-                href={`/stories/${story.id}?chapter=1`}
+                href={`/stories/${story.id}?view=start`}
                 className="inline-flex items-center justify-center rounded-xl border border-stone-200 px-3.5 py-2 text-xs font-medium text-stone-700 hover:bg-stone-100 transition-colors"
               >
                 {t('readFromStart')}

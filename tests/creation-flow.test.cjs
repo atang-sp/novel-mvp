@@ -89,10 +89,11 @@ test('advanced creation saves free-form instructions and rejects whitespace-only
 test('opening links let the reader select generation according to the story mode', () => {
   const library = fs.readFileSync('src/app/[locale]/stories/StoryCard.tsx', 'utf8')
   const advanced = fs.readFileSync('src/app/[locale]/stories/new/AdvancedStoryForm.tsx', 'utf8')
-  const quick = fs.readFileSync('src/app/[locale]/stories/new/QuickStoryForm.tsx', 'utf8')
+  const tag = fs.readFileSync('src/app/[locale]/stories/new/TagStoryForm.tsx', 'utf8')
   assert.match(library, /\?init=multi/)
+  assert.match(library, /\?view=start/)
   assert.match(advanced, /\?init=true/)
-  assert.match(quick, /\?init=multi/)
+  assert.match(tag, /\?init=multi/)
 })
 
 test('deleteStory requires login and validates story id before calling rpc', async () => {
