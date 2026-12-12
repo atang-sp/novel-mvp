@@ -1635,7 +1635,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       const failure = error instanceof ChapterGenerationError ? error : null
       const cause = failure?.transport?.cause ?? error
       if (failure?.code === 'REFILL_TARGET_CHANGED' && refill) setRefillClosed(true)
-      if (!paused.current) {
+      if (!paused.current && !(failure?.status === 409 && failure.code === 'REQUEST_ALREADY_RUNNING')) {
         reportClientError({
           source: 'chapter_generation',
           errorCode: failure?.code ?? 'GENERATION_CONNECTION_INTERRUPTED',
@@ -1855,7 +1855,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       stageController?.abort()
       const failure = cause instanceof ChapterGenerationError ? cause : null
       const transportCause = failure?.transport?.cause ?? cause
-      if (!paused.current) {
+      if (!paused.current && !(failure?.status === 409 && failure.code === 'REQUEST_ALREADY_RUNNING')) {
         reportClientError({
           source: 'stage_generation',
           errorCode: failure?.code ?? 'GENERATION_CONNECTION_INTERRUPTED',
@@ -3018,6 +3018,15 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       setRewriteError(t('replaceFailed'))
     } finally { setRewriteBusy(false) }
   }
+
+  const updateAfterStoryRevision = useCallback((saved: Segment) => {
+    setSegments(previous => previous.map(segment => segment.id === saved.id
+      ? { ...segment, content: saved.content, review_status: saved.review_status } : segment))
+    invalidateDraftReview()
+    setIsPublic(false)
+    setMemoryUpdate({ sequence: latestSequence, status: 'pending', rebuilding: memoryRevision > 0 })
+    setNotice(t('rewriteSaved'))
+  }, [invalidateDraftReview, latestSequence, memoryRevision, t])
   const discardDraft = async () => {
     if (draftText && !confirmDiscard) { setConfirmDiscard(true); return }
     setConfirmDiscard(false)
@@ -4405,7 +4414,7 @@ ${quote}` : quote
         }}
         onClose={() => setIsSettingsOpen(false)} onLorebook={() => { setIsSettingsOpen(false); setIsLorebookOpen(true) }} />}
 
-      <StoryRevisionPanel storyId={storyId} open={isStoryRevisionOpen} onOpenChange={setIsStoryRevisionOpen} />
+      <StoryRevisionPanel storyId={storyId} open={isStoryRevisionOpen} onOpenChange={setIsStoryRevisionOpen} onAdopted={updateAfterStoryRevision} />
 
       {gachaMode && gachaReservation && (
         <GachaPanel

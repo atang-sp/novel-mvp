@@ -16,6 +16,61 @@ if (fs.existsSync(localLib)) {
   process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boolean).join(':');
 }
 
+async function checkStoryRevisionTimeout(browser, origin) {
+  const page = await browser.newPage({ viewport: { width: 1100, height: 900 } });
+  const directive = '让对话更直接。';
+  const reference = '00000000-0000-4000-8000-000000000001';
+  try {
+    await page.goto(origin + '?chapter=1');
+    await page.getByText('已保存 2 章').waitFor();
+    const chapter = await page.evaluate(() => JSON.parse(localStorage.getItem('chapters')).find(item => item.sequence === 1));
+    const revised = chapter.content + '我直接说明了来意。';
+    const refinements = [];
+    const reviews = [];
+    const writes = [];
+    await page.route('**/api/story-revision/scan', route => route.fulfill({ contentType: 'application/x-ndjson', body: [
+      { type: 'finding', sequence: 1, segmentId: chapter.id, affected: true }, { type: 'complete' },
+    ].map(row => JSON.stringify(row) + '\n').join('') }));
+    await page.route(/\/api\/stories\/[^/]+\/chapters\?after=0&limit=1$/, route => route.fulfill({ json: { chapters: [chapter] } }));
+    await page.route('**/api/refine', route => {
+      refinements.push(route.request().postDataJSON());
+      return route.fulfill({ headers: { 'X-Request-Id': reference }, json: refinements.length === 1
+        ? { error: 'REFINE_TIMEOUT' } : { content: revised } });
+    });
+    await page.route('**/api/evaluate', route => {
+      reviews.push(route.request().postDataJSON());
+      return route.fulfill({ json: reviews.length === 1 ? { reviewStatus: 'incomplete', errorCode: 'REVIEW_TIMEOUT' }
+        : { reviewStatus: 'complete', requestAdherence: { followed: true }, needsRevision: false } });
+    });
+    await page.route('**/fixture/replace-saved', route => {
+      writes.push(route.request().postDataJSON());
+      return route.fulfill({ json: { ok: true } });
+    });
+    await page.getByRole('button', { name: '全书修订', exact: true }).first().click();
+    const dialog = page.getByRole('dialog', { name: '全书修订' });
+    await dialog.getByLabel('全局修订指令').fill(directive);
+    await dialog.getByRole('button', { name: '扫描所有章节' }).click();
+    await dialog.getByRole('button', { name: /开始批量修订/ }).click();
+    await dialog.getByRole('alert').filter({ hasText: reference }).waitFor();
+    assert.match(await dialog.getByRole('alert').innerText(), /修订已超时/);
+    assert.equal(await dialog.getByRole('button', { name: '采纳', exact: true }).count(), 0);
+    await dialog.getByRole('button', { name: '重试本章修订', exact: true }).click();
+    const adopt = dialog.getByRole('button', { name: '采纳', exact: true });
+    await adopt.click();
+    await dialog.getByRole('alert').filter({ hasText: 'REVIEW_TIMEOUT' }).waitFor();
+    assert.equal(writes.length, 0);
+    await adopt.click();
+    await dialog.getByText('已采纳', { exact: true }).waitFor();
+    assert.deepEqual(refinements.map(row => row.revisionInstruction), [directive, directive]);
+    assert.equal(reviews[0].revisionId, reviews[1].revisionId);
+    assert.deepEqual(writes.map(row => [row.newContent, row.revision]), [[revised, { id: reviews[1].revisionId, text: directive }]]);
+    await dialog.getByRole('button', { name: '关闭', exact: true }).click();
+    await page.locator('article').getByText('我直接说明了来意。', { exact: false }).waitFor();
+  } finally {
+    await page.close();
+  }
+}
+
 async function checkWithdrawal(browser, fixtureUrl, errors) {
   const withdrawalContext = await browser.newContext({ viewport: { width: 390, height: 844 } });
   const withdrawalPage = await withdrawalContext.newPage();
@@ -121,11 +176,11 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
         if(window.failAfterSave){window.failAfterSave=false;throw new Error('lost save acknowledgement')}
         return saved;
       }
-      export async function replaceSavedSegment(story,id,expectedContent,newContent,adoption){
+      export async function replaceSavedSegment(story,id,expectedContent,newContent,adoption,selectionPatch,revision){
         const all=JSON.parse(localStorage.getItem('chapters'));
         const chapter=all.find(item=>item.id===id);
         if(!chapter||chapter.content!==expectedContent)throw new Error('SOURCE_CHANGED');
-        const response=await fetch('/fixture/replace-saved',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({story,id,sequence:chapter.sequence,newContent,adoption})});
+        const response=await fetch('/fixture/replace-saved',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({story,id,sequence:chapter.sequence,newContent,adoption,revision})});
         if(!response.ok)throw new Error((await response.json()).error);
         chapter.content=newContent;localStorage.setItem('chapters',JSON.stringify(all));return chapter;
       }
@@ -421,6 +476,11 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
     browser = await chromium.launch({ headless: true, args: ['--no-sandbox'] });
     const page = await browser.newPage({ viewport: { width: 1100, height: 900 } });
     const errors = []; page.on('pageerror', error => errors.push(error.stack || error.message));
+    if (process.argv.includes('--story-revision-only')) {
+      await checkStoryRevisionTimeout(browser, `http://127.0.0.1:${server.address().port}`);
+      console.log('PASS: whole-story revision timeout, chapter retry, and guarded candidate adoption.');
+      return;
+    }
     if (process.argv.includes('--withdrawal-only')) {
       await checkWithdrawal(browser, `http://127.0.0.1:${server.address().port}`, errors);
       assert.deepEqual(errors, []);
@@ -1958,6 +2018,7 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
     await versionContext.close();
 
     await checkWithdrawal(browser, fixtureUrl, errors);
+    await checkStoryRevisionTimeout(browser, fixtureUrl);
 
     assert.deepEqual(errors, []);
     console.log('PASS: reader flow, stale review isolation, review preferences, edits during review, local patches and undo, save preflight, Markdown/echo preservation, and draft/saved suggestion adoption. Fixture AI and persistence.');

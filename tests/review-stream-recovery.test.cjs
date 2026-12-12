@@ -114,3 +114,33 @@ test('a transient upstream HTTP failure can recover within the same review', asy
   assert.equal(result.saveReviewReady, true)
   assert.deepEqual(captures.map(call => call.http), [503, 200])
 })
+
+test('a save review recovers non-verbatim quotes and malformed extraction JSON before signing', async t => {
+  for (const [label, malformed] of [['retry only the non-verbatim quote’s source', false], ['retry an unreadable extraction batch', true]]) {
+    await t.test(label, () => reviewAfterExtractionFailure(malformed))
+  }
+})
+
+async function reviewAfterExtractionFailure(malformed) {
+  const sandbox = createSandbox({ premise: '这是一座档案馆。', settings: { creationMode: 'advanced' } })
+  const calls = []
+  const run = createHarness((_url, { signal }, capture) => {
+    if (capture.body.stream) return stream(signal, [JSON.stringify({ ...JSON.parse(report), unlistedRequirements: [] })])
+    const sources = JSON.parse(capture.body.messages.at(-1).content)
+    calls.push(sources)
+    const output = sources.map((source, index) => ({ version: source.version,
+      requirements: calls.length === 1 && index === 1 ? [{ quote: '篡改过的引用。' }] : [],
+    }))
+    return Response.json({ id: 'extraction', model: 'deepseek-v4.1-flash', choices: [{ index: 0,
+      message: { role: 'assistant', content: malformed && calls.length === 1 ? '{"sources":[' : JSON.stringify({ sources: output }) }, finish_reason: 'stop',
+    }] })
+  })
+  const response = await run('evaluate', sandbox, {
+    purpose: 'save', storyId, draftId, sequence: 1, text: chapter, instruction: '语气可以自然些。',
+  }, { captures: [] })
+  const result = await response.json()
+  assert.equal(result.saveReviewReady, true)
+  assert.equal(sandbox.receipts[0]?.p_decision, 'passed')
+  assert.equal(calls[0].length, 2)
+  assert.deepEqual(calls[1], malformed ? calls[0] : [calls[0][1]])
+}

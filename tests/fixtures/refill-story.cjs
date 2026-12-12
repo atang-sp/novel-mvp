@@ -104,6 +104,8 @@ async function createRefillStory({ live = false } = {}) {
     else process.env.OPENCODE_GO_API_KEY = previousKey
     if (previousCron === undefined) delete process.env.CRON_SECRET
     else process.env.CRON_SECRET = previousCron
+    // Let the generation stream's queued diagnostic writes finish before closing PGlite.
+    await db.query('select 1')
     await db.close()
   }
   return { sandbox, db, close, ids, target, action, withdraw, memory, call, captures, tailId, tailText, originalPromptId, oldDirection,

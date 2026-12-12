@@ -31,6 +31,16 @@ export const runtime = 'nodejs'
 const MANUAL_REVISION_BUDGET_MS = 155_000
 const MANUAL_REVISION_IDLE_MS = Number(process.env.MANUAL_REVISION_IDLE_MS) || 45_000
 
+type RefineTiming = {
+  requestId: string
+  attempt: number
+  queueMs: number | null
+  firstProgressMs: number | null
+  lastProgressMs: number | null
+  timeoutKind?: 'request_budget' | 'waiting_for_model' | 'model_stalled' | 'model_deadline'
+  reasoning: 'off' | 'low'
+}
+
 const requestSchema = z.object({
   originalText: z.string().min(1).max(50000),
   revisionBase: z.string().min(1).max(50000).optional(),
@@ -83,7 +93,7 @@ function streamChapterRefinement(
         try {
           const response = await run(signal)
           result = await response.json()
-          if (!response.ok) {
+          if (!response.ok && result.error !== 'REFINE_TIMEOUT') {
             await logAppError({
               requestId: meta.requestId,
               source: 'refine_stream',
@@ -136,14 +146,26 @@ async function generateRequestedRevision(
   options: Pick<Parameters<typeof streamText>[0], 'model' | 'system' | 'temperature' | 'maxOutputTokens'> & { prompt: string },
   requestSignal: AbortSignal,
   startedAt: number,
+  timing: RefineTiming,
+  retryWithoutReasoning?: () => Promise<typeof options.model>,
 ) {
   const remaining = MANUAL_REVISION_BUDGET_MS - (Date.now() - startedAt)
+  timing.timeoutKind = 'request_budget'
   if (remaining <= 0) throw new Error('REFINE_TIMEOUT')
   const deadline = AbortSignal.timeout(remaining)
   const signal = AbortSignal.any([requestSignal, deadline])
-  const release = await acquireAiSlot(undefined, signal)
+  const queuedAt = Date.now()
+  timing.queueMs = null
+  timing.firstProgressMs = null
+  timing.lastProgressMs = null
+  const release = await acquireAiSlot(undefined, signal).finally(() => { timing.queueMs = Date.now() - queuedAt })
+  let model = options.model
   try {
     for (let attempt = 1; attempt <= 2; attempt++) {
+      timing.attempt++
+      timing.firstProgressMs = null
+      timing.lastProgressMs = null
+      timing.timeoutKind = undefined
       const stalled = new AbortController()
       let idleTimer: ReturnType<typeof setTimeout> | undefined
       const resetIdleTimer = () => {
@@ -156,9 +178,13 @@ async function generateRequestedRevision(
       try {
         signal.throwIfAborted()
         const output = streamText({
-          ...options, abortSignal: attemptSignal, maxRetries: 0,
+          ...options, model, abortSignal: attemptSignal, maxRetries: 0,
           onChunk: ({ chunk }) => {
-            if ((chunk.type === 'text-delta' || chunk.type === 'reasoning-delta') && chunk.text.trim()) resetIdleTimer()
+            if ((chunk.type === 'text-delta' || chunk.type === 'reasoning-delta') && chunk.text.trim()) {
+              timing.lastProgressMs = Date.now() - startedAt
+              timing.firstProgressMs ??= timing.lastProgressMs
+              resetIdleTimer()
+            }
           },
           onError: ({ error }) => { providerError = error },
         })
@@ -172,6 +198,8 @@ async function generateRequestedRevision(
         if (isProviderFailure(providerError ?? error)) recordCircuitFailure()
         if (requestSignal.aborted) throw error
         const timedOut = stalled.signal.aborted || deadline.aborted
+        timing.timeoutKind = deadline.aborted ? 'request_budget' : stalled.signal.aborted
+          ? timing.firstProgressMs === null ? 'waiting_for_model' : 'model_stalled' : undefined
         const failure = providerError ?? error
         const retryable = timedOut || (APICallError.isInstance(failure) && failure.isRetryable)
         const code = timedOut ? 'REFINE_TIMEOUT' : 'REFINE_PROVIDER_FAILED'
@@ -179,7 +207,11 @@ async function generateRequestedRevision(
           Date.now() - startedAt + MANUAL_REVISION_IDLE_MS >= MANUAL_REVISION_BUDGET_MS) {
           throw new Error(code)
         }
-        console.warn('[ai.refine.retry]', { scope: 'chapter', attempt, code })
+        console.warn('[ai.refine.retry]', { requestId: timing.requestId, scope: 'chapter', attempt, code, timeoutKind: timing.timeoutKind })
+        if (timing.timeoutKind === 'waiting_for_model' && retryWithoutReasoning) {
+          model = await retryWithoutReasoning()
+          timing.reasoning = 'off'
+        }
       } finally {
         clearTimeout(idleTimer)
       }
@@ -243,6 +275,7 @@ async function refine(
   const errorJson = (code: string, status: number, extra?: Record<string, unknown>) =>
     apiJsonError(code, status, requestId, { includeRequestIdInBody: false, extra })
   const reasoning: 'off' | 'low' = input.revisionInstruction ? 'low' : 'off'
+  const timing: RefineTiming = { requestId, attempt: 0, queueMs: null, firstProgressMs: null, lastProgressMs: null, reasoning }
   try { ai = await getAiModel(reasoning === 'low' ? { reasoning } : undefined) }
   catch (configError) {
     await logAppError({ requestId, source: 'refine', route: '/api/refine', errorCode: 'AI_UNAVAILABLE', httpStatus: 503, userId, storyId: input.storyId, error: configError })
@@ -376,8 +409,11 @@ ${refillGuidance}`
           temperature: 0.3,
           maxOutputTokens: 24000,
         }
+        if (!input.revisionInstruction) timing.attempt++
+        timing.reasoning = reasoning
         const response = input.revisionInstruction
-          ? await generateRequestedRevision(options, signal, startedAt)
+          ? await generateRequestedRevision(options, signal, startedAt, timing, ai.provider === 'opencode'
+            ? async () => (await getAiModel({ reasoning: 'off', modelName: ai.modelName })).model : undefined)
           : await throttledGenerateText({
               ...options, abortSignal: AbortSignal.any([signal, AbortSignal.timeout(90000)]), maxRetries: 1,
             })
@@ -443,6 +479,7 @@ ${refillGuidance}`
     const prompt = `${premise ? `[原始设定]\n${premise}\n` : ''}[作品创作与质检偏好]\n${reviewPreferences || '无'}\n${instructionBlock}${handoff}[全章正文]\n${originalText}\n[编辑建议]\n${feedback}\n[问题类型]\n${issueCode || '文学评价'}\n[定位证据]\n${evidence || '无'}${target ? `\n[只能修改第${paragraph}段，old 必须来自此段，改后仍为一段]\n${originalText.slice(target.start, target.end)}` : ''}\n[本段修改要求]\n${input.revisionInstruction || '无，参考编辑建议'}\n请精确复制要替换的原文字串，保持修改范围之外的章节事实、日期和角色身份。`
     let correction = ''
     for (let attempt = 0; attempt < 2; attempt++) {
+      timing.attempt++
       const response = await throttledGenerateText({
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         model: ai.model as any,
@@ -509,6 +546,9 @@ ${refillGuidance}`
       return errorJson('NO_CHANGE', 422)
     }
     if (error instanceof Error && (error.message === 'REFINE_TIMEOUT' || error.name === 'TimeoutError')) {
+      await logAppError({ requestId, source: 'refine', route: '/api/refine', errorCode: 'REFINE_TIMEOUT', httpStatus: 504,
+        userId, storyId: input.storyId, provider: ai.provider, details: { ...timing, timeoutKind: timing.timeoutKind ?? 'model_deadline',
+          model: ai.modelName, scope: input.scope, elapsedMs: Date.now() - startedAt } })
       diag?.completed('REFINE_TIMEOUT', 504)
       await diag?.flush()
       emitLatency('REFINE_TIMEOUT', 504)

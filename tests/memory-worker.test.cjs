@@ -58,7 +58,7 @@ function workerFixture(delta, { finishReason = 'stop', attempts = 1, onExtract, 
       extractionCalls++
       onExtract?.(maxOutputTokens)
       if (response instanceof Error) throw response
-      return { text: typeof response === 'string' ? response : JSON.stringify(response), finishReason }
+      return { text: typeof response === 'string' ? response : JSON.stringify(response), finishReason: Array.isArray(finishReason) ? finishReason[extractionCalls - 1] : finishReason }
     }, NoObjectGeneratedError: { isInstance: () => false } },
     '@/lib/supabase-admin': { getSupabaseAdmin: () => admin },
     '@/lib/error-rate-alert': { checkAndRecordAlerts: async () => 0 },
@@ -350,4 +350,20 @@ test('worker never commits truncated extraction even if its JSON happens to pars
   assert.equal(fixture.commit, null)
   assert.equal(fixture.retry.status, 'retry')
   assert.match(fixture.retry.last_error, /output truncated/)
+})
+
+test('memory truncation gets one compact re-extraction and commits only its evidenced result', async () => {
+  const evidence = { chapter: 2, quote: '沈见微当面签收' }
+  const limits = []
+  const fixture = workerFixture([
+    { facts: [{ key: 'discarded-partial', value: '签收', evidence }] },
+    { facts: [{ key: 'verified', value: '新凭证已当面签收', evidence }] },
+  ], { finishReason: ['length', 'stop'], onExtract: limit => limits.push(limit) })
+  assert.equal((await runWorker(fixture)).status, 200)
+  assert.deepEqual(limits, [3000, 5000])
+  assert.match(fixture.prompt, /上次输出达到长度上限/)
+  assert.equal(fixture.retry, null)
+  const state = fixture.commit.p_lore_cards.find(card => card.name === '全书连续性档案').entity_state
+  assert.ok(state.facts.some(fact => fact.key === 'verified'))
+  assert.ok(!state.facts.some(fact => fact.key === 'discarded-partial'))
 })

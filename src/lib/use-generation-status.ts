@@ -7,7 +7,8 @@ import type { BrowserGenerationEvent, GenerationCancellation, StoryGenerationSta
 
 type Phase = 'checking' | 'active' | 'unavailable' | 'ready'
 type Attempt = { requestId: string; hasProse: boolean; code: string; confirmMissing: boolean; settled?: boolean }
-type Notice = { requestId?: string; hasProse: boolean; code: string; refunded?: boolean; uncharged?: boolean; canRecoverOutput?: boolean }
+type RecoveredOutput = { content: string; complete: boolean }
+type Notice = { requestId?: string; hasProse: boolean; code: string; refunded?: boolean; uncharged?: boolean; canRecoverOutput?: boolean; recoveredOutput?: RecoveredOutput | null }
 type Cancellation = { requestId: string; phase: 'sending' | 'requested' | 'uncertain'; error?: string }
 export type GenerationStatusView = {
   phase: Phase
@@ -20,6 +21,18 @@ export type GenerationStatusView = {
 const interrupted = 'GENERATION_CONNECTION_INTERRUPTED'
 const checkInterval = 3000
 const waitBeforeSlowPolling = 120_000
+
+export async function readGenerationOutput(storyId: string, requestId: string, signal?: AbortSignal): Promise<RecoveredOutput | null> {
+  const deadline = AbortSignal.timeout(5000)
+  const response = await fetch(`/api/stories/${storyId}/generation-status?requestId=${encodeURIComponent(requestId)}&includeOutput=1`, {
+    cache: 'no-store', signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
+  })
+  if (response.status === 404) return null
+  if (!response.ok) throw new Error('GENERATION_OUTPUT_UNAVAILABLE')
+  const result = await response.json()
+  if (typeof result.content !== 'string' || typeof result.complete !== 'boolean') throw new Error('GENERATION_OUTPUT_UNAVAILABLE')
+  return { content: result.content, complete: result.complete }
+}
 
 export function useGenerationStatus(storyId: string) {
   const storageKey = `novel-generation-attempt:${storyId}`
@@ -222,7 +235,7 @@ export function useGenerationStatus(storyId: string) {
         missingSince = undefined
         const priorNotice = latest.current.notice
         const attemptStatus = status.attempt?.id === attempt?.requestId ? status.attempt : null
-        const notice = cancellationNotice ?? (attempt ? {
+        let notice: Notice | null = cancellationNotice ?? (attempt ? {
           ...attempt,
           code: attemptStatus?.cancellation === 'cancelled' ? 'GENERATION_CANCELLED'
             : attemptStatus?.status === 'succeeded' && [interrupted, 'GENERATION_STOPPED', 'GENERATION_TIMEOUT'].includes(attempt.code)
@@ -233,6 +246,16 @@ export function useGenerationStatus(storyId: string) {
           uncharged: attemptStatus?.status == null,
           canRecoverOutput: attemptStatus?.status === 'succeeded',
         } : priorNotice && ['GENERATION_IN_PROGRESS', 'GENERATION_CANCELLING'].includes(priorNotice.code) ? { ...priorNotice, code: 'GENERATION_AVAILABLE' } : priorNotice)
+        if (notice?.canRecoverOutput && notice.requestId) {
+          const cached = priorNotice?.requestId === notice.requestId ? priorNotice.recoveredOutput : undefined
+          // Try the existing request before re-enabling generation. A transient read failure leaves the manual recovery action available.
+          if (cached === undefined) publish({ phase: 'checking', notice })
+          const recoveredOutput = cached === undefined
+            ? await readGenerationOutput(storyId, notice.requestId, controller.signal).catch(() => undefined)
+            : cached
+          if (controller.signal.aborted) return
+          notice = { ...notice, recoveredOutput }
+        }
         // Retain the request reference after reconciliation so a reload can still recover its text.
         persist(notice?.canRecoverOutput && notice.requestId ? {
           requestId: notice.requestId, code: notice.code, hasProse: notice.hasProse, confirmMissing: false, settled: true,

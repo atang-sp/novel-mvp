@@ -2,7 +2,7 @@ import { readRefillContext, refillHandoffPrompt, refillLore, type RefillHandoff 
 import { type RefillTarget } from '@/lib/refill-target'
 import { applyRetiredPlanDirections, planForSaveReview } from '@/lib/scoped-chapter-plan'
 import { advancedStoryInstruction } from '@/lib/prompts/advanced'
-import { APICallError, generateText, Output, streamText } from 'ai'
+import { APICallError, generateText, NoObjectGeneratedError, Output, streamText } from 'ai'
 import { z } from 'zod'
 import { createHash } from 'node:crypto'
 import { evaluateRequestSchema, revisionGoalSchema, REVIEW_BUDGET_MS, PARAGRAPH_REVIEW_BUDGET_MS, MIN_GENERATION_MS, STREAM_IDLE_MS, MAX_QUEUE_WAIT_MS, PLAN_EVIDENCE_GUIDANCE, preflightMessages, localizedErrorMessage, type Locale } from '@/lib/eval-route-schema'
@@ -24,7 +24,7 @@ import { refineParagraphSpan } from '@/lib/refine-patch'
 import { PARAGRAPH_REVIEW_PROMPT, paragraphReplacement, validateParagraphReview } from '@/lib/paragraph-review'
 import { chapterDirection, instructionStateSchema, instructionsForPrompt, relocateInstructionState, type InstructionSource } from '@/lib/chapter-instructions'
 import { instructionStateForReview, resolveChapterInstructions, type ChapterInstructionInput } from '@/lib/resolve-chapter-instructions'
-import { EXTRACTION_PROMPT, REQUIREMENT_REVIEW_PROMPT, REQUIREMENT_SOURCE_REVIEW_PROMPT, addAuthorRequirements, extractAuthorRequirements, hash, requirementChecklistVersion, reviewOriginalRequirements, verifiedPlanOverrides, type Requirement } from '@/lib/author-requirements'
+import { EXTRACTION_PROMPT, RequirementExtractionError, REQUIREMENT_REVIEW_PROMPT, REQUIREMENT_SOURCE_REVIEW_PROMPT, addAuthorRequirements, extractAuthorRequirements, hash, requirementChecklistVersion, reviewOriginalRequirements, verifiedPlanOverrides, type Requirement } from '@/lib/author-requirements'
 import { ESTABLISHED_FACT_REVIEW_PROMPT, FACT_COMPARISON_INSTRUCTIONS, requiredFactChecks, type FactReviewSources } from '@/lib/established-fact-review'
 import { assessFactEvidence, FACT_EVIDENCE_SUPPLEMENT_PROMPT } from '@/lib/fact-evidence-supplement'
 import { issueChapterReceipt } from '@/lib/chapter-receipt'
@@ -441,21 +441,30 @@ export async function POST(request: Request) {
       ? advanced ? advancedSerialPromptState(reviewState, parsed.data.sequence!, 4000)
         : serialPromptState(ignoreOldPlan ? { ...reviewState, chapterPlans: [] } : reviewState, parsed.data.sequence!, 4000)
       : undefined
-    const extractRequirements = (sources: typeof effective.sources) => sources.length === 0 ? Promise.resolve([]) : extractAuthorRequirements(getSupabaseAdmin(), sources, async missing => {
+    const extractRequirements = (sources: typeof effective.sources) => sources.length === 0 ? Promise.resolve([]) : extractAuthorRequirements(getSupabaseAdmin(), sources, async (missing, retry) => {
       const remaining = Math.min(60000, reviewDeadline - Date.now() - MIN_GENERATION_MS)
       if (remaining <= 0) throw new Error('Requirement extraction budget exhausted')
       const signal = AbortSignal.any([request.signal, AbortSignal.timeout(remaining)])
-      const release = await acquireAiSlot(Math.min(MAX_QUEUE_WAIT_MS, remaining), request.signal)
+      signal.throwIfAborted()
+      if (retry) console.warn('[ai.evaluate.requirements_retry]', { requestId, failures: retry })
+      const release = await acquireAiSlot(Math.min(MAX_QUEUE_WAIT_MS, remaining), signal)
       try {
+        signal.throwIfAborted()
         modelCalls++
         const response = await generateText({
           model: ai.model as Parameters<typeof generateText>[0]['model'],
-          output: Output.json(), system: EXTRACTION_PROMPT, prompt: JSON.stringify(missing),
+          output: Output.json(),
+          system: retry ? `${EXTRACTION_PROMPT} The previous output failed verification. Include each input version exactly once. Copy every quote directly from that source without editing spacing, punctuation or wording.` : EXTRACTION_PROMPT,
+          prompt: JSON.stringify(missing),
           temperature: 0, maxRetries: 0, maxOutputTokens: 8000, abortSignal: signal,
         })
+        if (response.finishReason === 'length') return undefined
         if (response.finishReason !== 'stop') throw new Error('Requirement extraction incomplete')
-        const extracted = parseJsonObject(response.text) as { sources?: unknown }
-        return extracted.sources
+        const extracted = parseJsonObject(response.text) as { sources?: unknown } | null
+        return extracted?.sources
+      } catch (error) {
+        if (error instanceof SyntaxError || NoObjectGeneratedError.isInstance(error)) return undefined
+        throw error
       } finally { release() }
     })
     const canSupplementRequirements = effective.sources.length > 0 && !paragraph
@@ -1089,6 +1098,7 @@ ${JSON.stringify(scopedReviewPlan.promptScopes)}
         phase,
         purpose: parsed.data.purpose || 'legacy',
         classifiedCode: classified.code,
+        ...(error instanceof RequirementExtractionError && { extractionFailures: error.failures.slice(0, 12) }),
         retryable: classified.retryable,
         elapsedMs: Date.now() - startedAt,
         budgetLeftMs: reviewDeadline - Date.now(),

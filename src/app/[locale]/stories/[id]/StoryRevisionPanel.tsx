@@ -6,8 +6,11 @@ import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Textarea } from '@/components/ui/textarea'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { readApiError } from '@/lib/client-error-report'
 import ChapterRevisionDiff from './ChapterRevisionDiff'
 import { tryReplaceSavedSegment } from './actions'
+import type { Segment } from './reader-types'
+import { requestChapterReview } from './reader-utils'
 
 type ScanFinding = {
   sequence: number
@@ -24,16 +27,21 @@ type RevisionItem = ScanFinding & {
   revisionStatus: 'pending' | 'revising' | 'revised' | 'failed' | 'skipped' | 'adopted'
   originalContent?: string
   revisedContent?: string
+  revisionId?: string
+  revisionFailure?: { code: string; requestId?: string }
+  adoptionError?: string
 }
 
 type Phase = 'input' | 'scan' | 'review' | 'execute' | 'adopt'
 
-export default function StoryRevisionPanel({ storyId, open, onOpenChange }: {
+export default function StoryRevisionPanel({ storyId, open, onOpenChange, onAdopted }: {
   storyId: string
   open: boolean
   onOpenChange: (open: boolean) => void
+  onAdopted: (saved: Segment) => void
 }) {
   const t = useTranslations('StoryRevision')
+  const tReader = useTranslations('Reader')
   const locale = useLocale()
 
   const [phase, setPhase] = useState<Phase>('input')
@@ -44,6 +52,7 @@ export default function StoryRevisionPanel({ storyId, open, onOpenChange }: {
   const [revisionDone, setRevisionDone] = useState(0)
   const [paused, setPaused] = useState(false)
   const [expandedChapter, setExpandedChapter] = useState<number | null>(null)
+  const [adopting, setAdopting] = useState(false)
 
   const abortRef = useRef<AbortController | null>(null)
   const pausedRef = useRef(false)
@@ -57,6 +66,7 @@ export default function StoryRevisionPanel({ storyId, open, onOpenChange }: {
     setRevisionDone(0)
     setPaused(false)
     setExpandedChapter(null)
+    setAdopting(false)
     abortRef.current?.abort()
     abortRef.current = null
   }, [])
@@ -152,6 +162,8 @@ export default function StoryRevisionPanel({ storyId, open, onOpenChange }: {
       if ((error as Error).name === 'AbortError') return
       setScanError(t('scanFailed'))
       setPhase('input')
+    } finally {
+      if (controller.signal.aborted && abortRef.current === controller) setPhase('input')
     }
   }, [directive, storyId, locale, t])
 
@@ -169,15 +181,17 @@ export default function StoryRevisionPanel({ storyId, open, onOpenChange }: {
     ))
   }, [])
 
-  const startRevision = useCallback(async () => {
+  const startRevision = useCallback(async (onlySequence?: number) => {
+    const selected = items.filter(item => item.selected && item.affected &&
+      (onlySequence === undefined || item.sequence === onlySequence) &&
+      ['failed', 'pending'].includes(item.revisionStatus))
+    if (!selected.length) return
     setPhase('execute')
-    setRevisionDone(0)
+    let done = items.filter(item => item.selected && item.affected && item.revisionStatus !== 'pending' && !selected.includes(item)).length
+    setRevisionDone(done)
     setPaused(false)
     const controller = new AbortController()
     abortRef.current = controller
-
-    const selected = items.filter(item => item.selected && item.affected)
-    let done = 0
 
     for (const item of selected) {
       if (controller.signal.aborted) break
@@ -188,18 +202,21 @@ export default function StoryRevisionPanel({ storyId, open, onOpenChange }: {
       if (controller.signal.aborted) break
 
       setItems(prev => prev.map(it =>
-        it.sequence === item.sequence ? { ...it, revisionStatus: 'revising' } : it
+        it.sequence === item.sequence ? { ...it, revisionStatus: 'revising', revisionFailure: undefined } : it
       ))
 
+      let requestId: string | undefined
+      const timeout = AbortSignal.timeout(180_000)
+      const signal = AbortSignal.any([controller.signal, timeout])
       try {
         const chapterResponse = await fetch(
           `/api/stories/${storyId}/chapters?after=${item.sequence - 1}&limit=1`,
-          { signal: controller.signal }
+          { signal }
         )
         if (!chapterResponse.ok) throw new Error('CHAPTERS_UNAVAILABLE')
         const chapterBody = await chapterResponse.json()
         const chapter = chapterBody.chapters?.[0]
-        if (!chapter?.content || chapter.sequence !== item.sequence) throw new Error('CHAPTER_NOT_FOUND')
+        if (!chapter?.content || chapter.id !== item.segmentId || chapter.sequence !== item.sequence) throw new Error('CHAPTER_NOT_FOUND')
 
         const scanContext = [
           item.detail || '',
@@ -209,7 +226,7 @@ export default function StoryRevisionPanel({ storyId, open, onOpenChange }: {
         const refineResponse = await fetch('/api/refine', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'X-Refine-Keepalive': '1' },
-          signal: controller.signal,
+          signal,
           body: JSON.stringify({
             scope: 'chapter',
             storyId,
@@ -223,29 +240,31 @@ export default function StoryRevisionPanel({ storyId, open, onOpenChange }: {
           }),
         })
 
-        if (!refineResponse.ok) {
-          const error = await refineResponse.json().catch(() => null)
-          throw new Error(error?.error || 'REFINE_FAILED')
-        }
+        const { code, details, requestId: responseId } = await readApiError(refineResponse, 'REFINE_INCOMPLETE')
+        requestId = responseId
+        controller.signal.throwIfAborted()
+        timeout.throwIfAborted()
+        if (!refineResponse.ok || details?.error || details?.errorCode) throw new Error(code)
+        const content = typeof details?.content === 'string' ? details.content.trim() : ''
+        if (!content) throw new Error('REFINE_INCOMPLETE')
+        if (content === chapter.content) throw new Error('NO_CHANGE')
 
-        const text = await refineResponse.text()
-        const revisedContent = text.trim()
-        let parsed: { content?: string } | null = null
-        try { parsed = JSON.parse(revisedContent) } catch { /* not JSON */ }
-        const content = parsed?.content || revisedContent
-
-        if (!content || content === chapter.content) throw new Error('NO_CHANGE')
-
+        const revisionId = crypto.randomUUID()
         setItems(prev => prev.map(it =>
           it.sequence === item.sequence
-            ? { ...it, revisionStatus: 'revised', originalContent: chapter.content, revisedContent: content }
+            ? { ...it, revisionStatus: 'revised', originalContent: chapter.content, revisedContent: content, revisionId }
             : it
         ))
       } catch (error) {
-        if ((error as Error).name === 'AbortError') break
-        console.error('[story-revision.revise]', item.sequence, error)
+        if (abortRef.current !== controller) return
+        if (controller.signal.aborted) {
+          setItems(prev => prev.map(it => it.sequence === item.sequence ? { ...it, revisionStatus: 'pending' } : it))
+          break
+        }
+        const code = timeout.aborted ? 'REFINE_TIMEOUT'
+          : error instanceof Error ? error.message : 'REFINE_INCOMPLETE'
         setItems(prev => prev.map(it =>
-          it.sequence === item.sequence ? { ...it, revisionStatus: 'failed' } : it
+          it.sequence === item.sequence ? { ...it, revisionStatus: 'failed', revisionFailure: { code, requestId } } : it
         ))
       }
 
@@ -253,41 +272,53 @@ export default function StoryRevisionPanel({ storyId, open, onOpenChange }: {
       setRevisionDone(done)
     }
 
-    if (!controller.signal.aborted) {
+    if (abortRef.current === controller) {
       setPhase('adopt')
     }
   }, [items, storyId, directive, locale])
 
-  const adoptChapter = useCallback(async (item: RevisionItem) => {
-    if (!item.originalContent || !item.revisedContent) return
+  const adopt = useCallback(async (candidates: RevisionItem[]) => {
+    if (adopting) return
+    const controller = new AbortController()
+    abortRef.current = controller
+    setAdopting(true)
     try {
-      const result = await tryReplaceSavedSegment(
-        storyId, item.segmentId, item.originalContent, item.revisedContent
-      )
-      if (!result.ok) {
+      for (const item of candidates) {
+        if (controller.signal.aborted) break
+        if (!item.originalContent || !item.revisedContent || !item.revisionId) continue
+        const revision = { id: item.revisionId, text: directive.trim() }
         setItems(prev => prev.map(it =>
-          it.sequence === item.sequence
-            ? { ...it, revisionStatus: 'failed' }
-            : it
+          it.sequence === item.sequence ? { ...it, adoptionError: undefined } : it
         ))
-        return
+        try {
+          const review = await requestChapterReview(JSON.stringify({ storyId, locale,
+            sequence: item.sequence, replacementSegmentId: item.segmentId, text: item.revisedContent,
+            revisionId: revision.id, instruction: revision.text, revisionScope: 'chapter',
+          }), controller.signal)
+          if (!review || controller.signal.aborted) break
+          if ('error' in review) throw new Error(review.error)
+          const { revisionGoal, revisionAdoptionReady, requestAdherence, reviewStatus, needsRevision, errorCode } = review.result
+          const goalMet = revisionGoal ? revisionGoal.status === 'met' : requestAdherence?.followed
+          if (reviewStatus !== 'complete' || !(revisionAdoptionReady ?? goalMet) || needsRevision || errorCode) {
+            throw new Error(errorCode || 'REVIEW_REQUIRED')
+          }
+          const result = await tryReplaceSavedSegment(storyId, item.segmentId, item.originalContent, item.revisedContent,
+            undefined, undefined, revision)
+          if (!result.ok) throw new Error(result.error)
+          onAdopted(result.segment)
+          setItems(prev => prev.map(it =>
+            it.revisionId === revision.id ? { ...it, revisionStatus: 'adopted' } : it
+          ))
+        } catch (error) {
+          if (controller.signal.aborted) break
+          const adoptionError = error instanceof Error ? error.message : 'SAVE_WRITE_FAILED'
+          setItems(prev => prev.map(it => it.revisionId === revision.id ? { ...it, adoptionError } : it))
+        }
       }
-      setItems(prev => prev.map(it =>
-        it.sequence === item.sequence ? { ...it, revisionStatus: 'adopted' } : it
-      ))
-    } catch {
-      setItems(prev => prev.map(it =>
-        it.sequence === item.sequence ? { ...it, revisionStatus: 'failed' } : it
-      ))
+    } finally {
+      if (abortRef.current === controller) setAdopting(false)
     }
-  }, [storyId])
-
-  const adoptAll = useCallback(async () => {
-    const toAdopt = items.filter(it => it.revisionStatus === 'revised')
-    for (const item of toAdopt) {
-      await adoptChapter(item)
-    }
-  }, [items, adoptChapter])
+  }, [adopting, directive, locale, storyId, onAdopted])
 
   const skipChapter = useCallback((sequence: number) => {
     setItems(prev => prev.map(it =>
@@ -300,7 +331,6 @@ export default function StoryRevisionPanel({ storyId, open, onOpenChange }: {
 
   const selectedCount = items.filter(it => it.selected && it.affected).length
   const revisedCount = items.filter(it => it.revisionStatus === 'revised').length
-  const adoptedCount = items.filter(it => it.revisionStatus === 'adopted').length
 
   const severityVariant = (severity?: string): 'default' | 'secondary' | 'destructive' | 'outline' => {
     if (severity === 'major') return 'destructive'
@@ -421,7 +451,7 @@ export default function StoryRevisionPanel({ storyId, open, onOpenChange }: {
               ))}
             </ul>
             <div className="flex gap-2">
-              <Button type="button" variant="outline" onClick={() => { abortRef.current?.abort(); setPhase('adopt') }}>{t('cancel')}</Button>
+              <Button type="button" variant="outline" onClick={() => abortRef.current?.abort()}>{t('cancel')}</Button>
               <Button type="button" variant="outline" onClick={() => setPaused(p => !p)}>{paused ? t('resume') : t('pause')}</Button>
             </div>
           </div>
@@ -432,8 +462,8 @@ export default function StoryRevisionPanel({ storyId, open, onOpenChange }: {
           <div className="space-y-3">
             {revisedCount > 0 && (
               <div className="flex items-center gap-2">
-                <Button type="button" onClick={() => void adoptAll()} disabled={revisedCount === 0}>
-                  {t('adoptAll')} ({revisedCount - adoptedCount})
+                <Button type="button" onClick={() => void adopt(items.filter(item => item.revisionStatus === 'revised'))} disabled={adopting}>
+                  {t('adoptAll')} ({revisedCount})
                 </Button>
               </div>
             )}
@@ -450,16 +480,26 @@ export default function StoryRevisionPanel({ storyId, open, onOpenChange }: {
                         : t('pending')}
                     </span>
                   </div>
+                  {(item.revisionStatus === 'pending' || item.revisionFailure) && (
+                    <div className="space-y-2">
+                      {item.revisionFailure && <p role="alert" className="text-red-700">
+                        {item.revisionFailure.code === 'REFINE_TIMEOUT' ? tReader('revisionTimedOut') : t('revisionFailed')}
+                        {item.revisionFailure.requestId && tReader('requestRef', { id: item.revisionFailure.requestId })}
+                      </p>}
+                      <Button type="button" size="sm" variant="outline" disabled={adopting} onClick={() => void startRevision(item.sequence)}>{t('retryRevision')}</Button>
+                    </div>
+                  )}
                   {item.revisionStatus === 'revised' && (
                     <div className="flex gap-2">
-                      <Button type="button" size="sm" onClick={() => void adoptChapter(item)}>{t('adoptChapter')}</Button>
-                      <Button type="button" size="sm" variant="outline" onClick={() => skipChapter(item.sequence)}>{t('skipChapter')}</Button>
+                      <Button type="button" size="sm" disabled={adopting} onClick={() => void adopt([item])}>{t('adoptChapter')}</Button>
+                      <Button type="button" size="sm" variant="outline" disabled={adopting} onClick={() => skipChapter(item.sequence)}>{t('skipChapter')}</Button>
                       <Button type="button" size="sm" variant="ghost"
                         onClick={() => setExpandedChapter(expandedChapter === item.sequence ? null : item.sequence)}>
                         {expandedChapter === item.sequence ? t('hideDiff') : t('viewDiff')}
                       </Button>
                     </div>
                   )}
+                  {item.adoptionError && <p role="alert" className="text-red-700">{t('adoptFailed', { error: item.adoptionError })}</p>}
                   {expandedChapter === item.sequence && item.originalContent && item.revisedContent && (
                     <ChapterRevisionDiff before={item.originalContent} after={item.revisedContent} />
                   )}
