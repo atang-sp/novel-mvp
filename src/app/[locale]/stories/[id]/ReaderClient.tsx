@@ -223,7 +223,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   // Discard draft confirmation state
   const [confirmDiscard, setConfirmDiscard] = useState(false)
   const [showStudioForPast, setShowStudioForPast] = useState(false)
-  const [immersiveReviewPending, setImmersiveReviewPending] = useState<{ draft: Draft; result: EvalResult } | null>(null)
+  const [immersiveReviewPending, setImmersiveReviewPending] = useState<{ draft: Draft; result: EvalResult; version: number } | null>(null)
   const [evalResult, setEvalResult] = useState<EvalResult | null>(null)
   const [evaluatedContent, setEvaluatedContent] = useState<string | null>(null)
   const [evaluatedSourceId, setEvaluatedSourceId] = useState<string | null>(null)
@@ -498,6 +498,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       draftVersion.current++
       saveReviewedVersion.current = null
       unreviewedSaveVersion.current = null
+      setImmersiveReviewPending(null)
     }
     liveDraft.current = next
   }, [])
@@ -522,6 +523,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     setEvaluatedContent(null)
     setEvaluatedSourceId(null)
     setSaveRequiresReview(true)
+    setImmersiveReviewPending(null)
     try { localStorage.removeItem(`novel_eval_${storyId}`) } catch {}
   }, [storyId])
 
@@ -1467,7 +1469,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
             setCandidateBaseOffset(0)
           }
         } else {
-          setImmersiveReviewPending({ draft: current, result: review ?? incompleteReview(t('immersiveQcWarning')) })
+          setImmersiveReviewPending({ draft: current, result: review ?? incompleteReview(t('immersiveQcWarning')), version: draftVersion.current })
         }
       } finally {
         reviewAndSaveInFlight.current = false
@@ -1514,6 +1516,14 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const immersiveReviewSkip = useCallback(async () => {
     const pending = immersiveReviewPending
     if (!pending || isSaving || isGenerating || reviewAndSaveInFlight.current) return
+    const current = liveDraft.current
+    if (pending.version !== draftVersion.current ||
+        !current || current.id !== pending.draft.id ||
+        current.content !== pending.draft.content) {
+      setImmersiveReviewPending(null)
+      setNotice(t('draftChangedDuringReview'))
+      return
+    }
     setImmersiveReviewPending(null)
     unreviewedSaveVersion.current = draftVersion.current
     reviewAndSaveInFlight.current = true
@@ -1529,7 +1539,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     } finally {
       reviewAndSaveInFlight.current = false
     }
-  }, [immersiveReviewPending, isGenerating, isSaving, persistDraft])
+  }, [immersiveReviewPending, isGenerating, isSaving, persistDraft, t])
 
   const immersiveReviewShowDetails = useCallback(() => {
     if (!immersiveReviewPending) return
