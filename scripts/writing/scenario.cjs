@@ -160,6 +160,9 @@ async function runScenario({ origin, storyId, fresh, trace, evidence, readStored
   async function open() {
     current = await fresh()
     await current.page.goto(url, { waitUntil: 'domcontentloaded' })
+    // This scenario exercises staged writing and the full review panel.
+    await button(current.page, '作品菜单').click({ timeout: browserTimeout })
+    await current.page.getByRole('menuitem', { name: '专业创作模式', exact: true }).click({ timeout: browserTimeout })
     onPage?.(current.page)
     return current.page
   }
