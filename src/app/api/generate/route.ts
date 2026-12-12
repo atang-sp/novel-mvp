@@ -254,7 +254,7 @@ export async function POST(request: Request) {
     const authorInstruction = advancedStoryInstruction(settings, story.premise || '')
     const missingPlan = !existingPlan && !inheritedPlan
     const chapterLength = chapterLengths[input.length]
-    const contLength = input.continuationLength && hasProse ? continuationLengthTarget(input.continuationLength as ContinuationLength) : null
+    const contLength = input.continuationLength ? continuationLengthTarget(input.continuationLength as ContinuationLength) : null
     const lengthRange = contLength ? contLength.range : chapterLength.range
     const redirect = Boolean(input.refreshPlan || requestsChapterPlanChange(latestDirection) || instructionState?.planRefreshPending)
     const scopedRefresh = hasProse && redirect && Boolean(latestDirection)
