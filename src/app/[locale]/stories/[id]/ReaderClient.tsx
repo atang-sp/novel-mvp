@@ -8,7 +8,7 @@ import { AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFoo
 import { Textarea } from '@/components/ui/textarea'
 import { trySaveSegment, saveDraftToCloud, resolveDraftConflict, deleteCloudDraft, getCloudDraft, tryReplaceSavedSegment, retryMemoryUpdate, forceSkipMemory, wakeStuckMemoryJob, getCommittedChapter, getStoryShareStatus, getChapterVersions } from './actions'
 import ReactMarkdown from 'react-markdown'
-import { BookOpen, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Loader2, Square, RotateCcw, Check, Copy, Share2, Download, Dices, Sparkles, MessageSquare, MessageSquareQuote, Ellipsis, Flame, FoldVertical, UnfoldVertical, Save, Maximize2 } from 'lucide-react'
+import { AlertTriangle, BookOpen, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Loader2, Square, RotateCcw, Check, Copy, Share2, Download, Dices, Sparkles, MessageSquare, MessageSquareQuote, Ellipsis, Flame, FoldVertical, UnfoldVertical, Save, Wand2, Maximize2 } from 'lucide-react'
 import ProgressStatus from '@/components/ProgressStatus'
 import { chapterLengths, continuationLengths, type ChapterLength, type ContinuationLength, DEFAULT_CONTINUATION_LENGTH } from '@/lib/chapter-lengths'
 import { ChapterGenerationError, generationTransportError, readWithIdleTimeout, requestChapter, requireGenerationResponse } from '@/lib/chapter-generation-client'
@@ -136,6 +136,12 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       return cached ? Number(cached) : 0
     } catch { return 0 }
   })
+  const [candidateBaseOffset, setCandidateBaseOffset] = useState(() => {
+    try {
+      return Number(localStorage.getItem(`novel_candidates_base_${storyId}`)) || 0
+    } catch { return 0 }
+  })
+  const regenerateMode = useRef(false)
   const [draft, setDraft] = useState<Draft | null>(null)
   const [confirmUnreviewed, setConfirmUnreviewed] = useState<DraftPatchSource | null>(null)
   const [splitPreview, setSplitPreview] = useState<SplitPreview | null>(null)
@@ -217,6 +223,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   // Discard draft confirmation state
   const [confirmDiscard, setConfirmDiscard] = useState(false)
   const [showStudioForPast, setShowStudioForPast] = useState(false)
+  const [immersiveReviewPending, setImmersiveReviewPending] = useState<{ draft: Draft; result: EvalResult } | null>(null)
   const [evalResult, setEvalResult] = useState<EvalResult | null>(null)
   const [evaluatedContent, setEvaluatedContent] = useState<string | null>(null)
   const [evaluatedSourceId, setEvaluatedSourceId] = useState<string | null>(null)
@@ -318,12 +325,14 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       if (draftCandidates.length) {
         localStorage.setItem(`novel_candidates_${storyId}`, JSON.stringify(draftCandidates))
         localStorage.setItem(`novel_candidates_idx_${storyId}`, String(activeCandidateIndex))
+        localStorage.setItem(`novel_candidates_base_${storyId}`, String(candidateBaseOffset))
       } else {
         localStorage.removeItem(`novel_candidates_${storyId}`)
         localStorage.removeItem(`novel_candidates_idx_${storyId}`)
+        localStorage.removeItem(`novel_candidates_base_${storyId}`)
       }
     } catch {}
-  }, [draftCandidates, activeCandidateIndex, storyId])
+  }, [draftCandidates, activeCandidateIndex, candidateBaseOffset, storyId])
 
   useEffect(() => {
     try { localStorage.setItem('novel_reader_mode', readerMode) } catch {}
@@ -1436,25 +1445,30 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       return
     }
 
-    // Immersive mode: save directly with background QC
+    // Immersive mode: run QC first, then save or prompt author
     if (isImmersive) {
-      unreviewedSaveVersion.current = draftVersion.current
       reviewAndSaveInFlight.current = true
       const current = { ...draft, content: draftText }
+      const version = draftVersion.current
       try {
-        if (await persistDraft(current, true)) {
-          setEvalResult(null)
-          setEvaluatedContent(null)
-          setEvaluatedSourceId(null)
-          setDraftCandidates([])
-          setActiveCandidateIndex(0)
+        const review = await runEvaluation(draftText, undefined, current, undefined, 'save')
+        const latest = liveDraft.current
+        if (draftVersion.current !== version || !latest || latest.id !== current.id || latest.sequence !== current.sequence || latest.content !== current.content) {
+          setNotice(t('draftChangedDuringReview'))
+          return
         }
-        // Run evaluation in background (non-blocking) for quality signals
-        runEvaluation(draftText, undefined, undefined, undefined, 'critique').then(result => {
-          if (result?.needsRevision && result.final_score <= 60) {
-            setNotice(t('immersiveQcWarning'))
+        if (review?.reviewStatus === 'complete' && !review.needsRevision && review.saveReviewReady === true) {
+          if (await persistDraft(current)) {
+            setEvalResult(null)
+            setEvaluatedContent(null)
+            setEvaluatedSourceId(null)
+            setDraftCandidates([])
+            setActiveCandidateIndex(0)
+            setCandidateBaseOffset(0)
           }
-        }).catch(() => {})
+        } else {
+          setImmersiveReviewPending({ draft: current, result: review ?? incompleteReview(t('immersiveQcWarning')) })
+        }
       } finally {
         reviewAndSaveInFlight.current = false
       }
@@ -1482,6 +1496,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         setEvaluatedSourceId(null)
         setDraftCandidates([])
         setActiveCandidateIndex(0)
+        setCandidateBaseOffset(0)
       }
     } finally {
       reviewAndSaveInFlight.current = false
@@ -1495,6 +1510,35 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     const current = getDraftSource()
     if (current?.content.trim()) setConfirmUnreviewed(current)
   }, [chapterHeadings, getDraftSource, isGenerating, isSaving, memoryUpdate, t, refillClosed])
+
+  const immersiveReviewSkip = useCallback(async () => {
+    const pending = immersiveReviewPending
+    if (!pending || isSaving || isGenerating || reviewAndSaveInFlight.current) return
+    setImmersiveReviewPending(null)
+    unreviewedSaveVersion.current = draftVersion.current
+    reviewAndSaveInFlight.current = true
+    try {
+      if (await persistDraft(pending.draft, true)) {
+        setEvalResult(null)
+        setEvaluatedContent(null)
+        setEvaluatedSourceId(null)
+        setDraftCandidates([])
+        setActiveCandidateIndex(0)
+        setCandidateBaseOffset(0)
+      }
+    } finally {
+      reviewAndSaveInFlight.current = false
+    }
+  }, [immersiveReviewPending, isGenerating, isSaving, persistDraft])
+
+  const immersiveReviewShowDetails = useCallback(() => {
+    if (!immersiveReviewPending) return
+    setEvalResult(immersiveReviewPending.result)
+    setEvaluatedContent(immersiveReviewPending.draft.content)
+    setEvaluatedSourceId(immersiveReviewPending.draft.id)
+    setImmersiveReviewPending(null)
+    setIsCriticOpen(true)
+  }, [immersiveReviewPending])
 
   const confirmDirectSave = () => {
     const current = liveDraft.current
@@ -1582,8 +1626,9 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
 
   const handleGenerate = useCallback(async (resume = false, customInstruction?: string, overrideGoal = false) => {
     if (refillClosed || !generation.canGenerate() || generating.current || pendingConflict.current || refinementController.current || reviewAndSaveInFlight.current || isSaving || saveError || chapterHeadings.length || memoryUpdate?.status === 'pending' || memoryUpdate?.status === 'failed' || (draft && !resume)) return
-    if (resume && draft && draft.content.length >= MAX_CHAPTER_LENGTH) {
-      setNotice(t(draft.content.length > MAX_CHAPTER_LENGTH ? 'draftOverLengthLimit' : 'chapterLengthLimit'))
+    const activeDraft = resume ? (liveDraft.current ?? draft) : draft
+    if (resume && activeDraft && activeDraft.content.length >= MAX_CHAPTER_LENGTH) {
+      setNotice(t(activeDraft.content.length > MAX_CHAPTER_LENGTH ? 'draftOverLengthLimit' : 'chapterLengthLimit'))
       return
     }
     evaluationRequestId.current += 1
@@ -1598,16 +1643,16 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     setSelectedId(null)
     setCopied(false)
     const requestedInstruction = (customInstruction || instruction).trim()
-    const continuing = Boolean(draft && (draft.content.trim() || draft.prompt_request_ids.length > 0))
+    const continuing = Boolean(activeDraft && (activeDraft.content.trim() || activeDraft.prompt_request_ids.length > 0))
     const defaultInstruction = advanced ? '' : t('defaultPrompt')
-    const previousPrompt = legacyPromptInstruction(draft?.prompt ?? null)
+    const previousPrompt = legacyPromptInstruction(activeDraft?.prompt ?? null)
     const basePrompt = (continuing ? previousPrompt : requestedInstruction || previousPrompt) || ''
     const supplementalInstruction = continuing ? requestedInstruction : ''
     const newChapterGoal = !continuing && Boolean(requestedInstruction)
-    const goalCleared = !newChapterGoal && (draft?.instruction_state?.chapterGoalCleared || (continuing && overrideGoal))
+    const goalCleared = !newChapterGoal && (activeDraft?.instruction_state?.chapterGoalCleared || (continuing && overrideGoal))
     const effectiveGoal = goalCleared ? '' : basePrompt
     const prompt = supplementalInstruction || effectiveGoal || defaultInstruction
-    const requestDraft: Draft = draft ? { ...draft, prompt: basePrompt, localDirty: draft.localDirty || basePrompt !== draft.prompt } : {
+    const requestDraft: Draft = activeDraft ? { ...activeDraft, prompt: basePrompt, localDirty: activeDraft.localDirty || basePrompt !== activeDraft.prompt } : {
       id: crypto.randomUUID(), sequence: activeWritingSequence ?? allocatedSequence + 1, prompt: basePrompt, content: '',
       prompt_request_ids: [], cloudRevision: 0, deviceId: deviceId.current || crypto.randomUUID(), localDirty: true,
     }
@@ -1657,7 +1702,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         refreshPlan: overrideGoal || undefined,
         legacyInstruction: basePrompt, promptRequestIds: requestDraft.prompt_request_ids, instructionState: nextInstructionState,
         length, sequence: requestDraft.sequence, continuation: resume ? requestDraft.content : undefined,
-        ...(resume && continuationLength !== 'standard' ? { continuationLength } : {}),
+        ...(resume || (isImmersive && !continuing) ? { continuationLength } : {}),
       }, controller.signal, text => {
         if (!generation.isReading(requestId) || !text.trim() || liveDraft.current?.id !== requestDraft.id) return
         const start = requestDraft.content.length
@@ -1682,18 +1727,25 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
           rawDraft = { ...rawDraft, instruction_state: finishContinuation(rawDraft.instruction_state), localDirty: true }
           installDraft(rawDraft)
         }
-        // Capture candidate for "换一个" support
+        // Capture candidate for "换一个" support (round-based)
         const newContent = rawDraft.content.slice(requestDraft.content.length)
         if (newContent.trim()) {
-          setDraftCandidates(prev => {
-            const candidate: DraftCandidate = {
-              id: requestId, content: newContent, requestId,
-              instruction: prompt, timestamp: Date.now(),
-            }
-            const next = [...prev, candidate]
-            setActiveCandidateIndex(next.length - 1)
-            return next
-          })
+          const candidate: DraftCandidate = {
+            id: requestId, content: newContent, requestId,
+            instruction: prompt, timestamp: Date.now(),
+          }
+          if (regenerateMode.current) {
+            setDraftCandidates(prev => {
+              const next = [...prev, candidate]
+              setActiveCandidateIndex(next.length - 1)
+              return next
+            })
+          } else {
+            setCandidateBaseOffset(requestDraft.content.length)
+            setDraftCandidates([candidate])
+            setActiveCandidateIndex(0)
+          }
+          regenerateMode.current = false
         }
         if (paused.current) return
         const echo = continuationEchoPatch(rawDraft.content, requestDraft.content.length, requestDraft.content)
@@ -1732,19 +1784,19 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         setNextWritingReferences([])
       }
       notifyCredits('settled')
+      regenerateMode.current = false
       generating.current = false
       setIsGenerating(false)
     }
-  }, [advanced, chapterHeadings, continuationLength, continueThroughEnd, commitDraftPatch, draft, generation, getDraftSource, installDraft, instruction, isSaving, length, memoryUpdate?.status, nextWritingReferences, runEvaluation, saveError, allocatedSequence, storyId, t, activeWritingSequence, checkpointLocal, refill, refillClosed, syncCloudDraft])
+  }, [advanced, chapterHeadings, continuationLength, continueThroughEnd, commitDraftPatch, draft, generation, getDraftSource, installDraft, instruction, isImmersive, isSaving, length, memoryUpdate?.status, nextWritingReferences, runEvaluation, saveError, allocatedSequence, storyId, t, activeWritingSequence, checkpointLocal, refill, refillClosed, syncCloudDraft])
 
   const handleRegenerate = useCallback(() => {
     if (!draft || !draftCandidates.length) return
-    const currentCandidate = draftCandidates[activeCandidateIndex]
-    if (!currentCandidate) return
-    const baseContent = draft.content.slice(0, draft.content.length - currentCandidate.content.length)
+    const baseContent = draft.content.slice(0, candidateBaseOffset)
     installDraft({ ...draft, content: baseContent, localDirty: true })
-    requestAnimationFrame(() => void handleGenerate(true))
-  }, [draft, draftCandidates, activeCandidateIndex, installDraft, handleGenerate])
+    regenerateMode.current = true
+    void handleGenerate(true)
+  }, [draft, draftCandidates, candidateBaseOffset, installDraft, handleGenerate])
 
   const handleMultiStage = useCallback(async (resume?: Draft, overrideGoal = false) => {
     if (!generation.canGenerate() || generating.current || pendingConflict.current || reviewAndSaveInFlight.current || isSaving || saveError || chapterHeadings.length) return
@@ -4007,7 +4059,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
               saveReviewReady: Boolean(currentEvalResult?.saveReviewReady),
             })
             const primaryDisabled = (!!refill && !memoryReady) || busy || Boolean(conflictDialog) || !draftReady || !!chapterHeadings.length || (!saveError && (generationBlocked || !memoryReady))
-            const runWritingAction = () => draft ? (saveError ? void retryDraftSave() : hasStagedProgress ? void handleMultiStage(draft) : void handleGenerate(true)) : !refill && !allocatedSequence && !advanced ? void handleMultiStage() : void handleGenerate()
+            const runWritingAction = () => draft ? (saveError ? void retryDraftSave() : hasStagedProgress ? void handleMultiStage(draft) : void handleGenerate(true)) : !refill && !allocatedSequence && !advanced ? (continuationLength === 'long' ? void handleMultiStage() : void handleGenerate()) : void handleGenerate()
 
             if (isImmersive) return (
           <div className="space-y-3">
@@ -4082,7 +4134,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
                   {tGeneration(cancellingGeneration ? 'cancelling' : 'cancel')}
                 </Button>
               ) : (
-                <Button onClick={() => draft?.syncChoiceRequired ? void resaveCloudDraft() : runWritingAction()}
+                <Button onClick={() => draft?.syncChoiceRequired ? void resaveCloudDraft() : primaryStudioAction === 'completeChapter' ? void handleAcceptAndSave() : runWritingAction()}
                   disabled={primaryDisabled} size="sm"
                   className={`h-9 flex-[2] text-sm font-semibold text-white shadow-xs ${
                     theme === 'night' ? 'bg-amber-600 hover:bg-amber-500' : 'bg-stone-900 hover:bg-stone-800'
@@ -4121,6 +4173,38 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
                 </DropdownMenuContent>
               </DropdownMenu>
             </div>
+            {/* Immersive QC review pending prompt */}
+            {immersiveReviewPending && (
+              <div className={`flex flex-col gap-2 rounded-lg border p-3 text-xs ${
+                theme === 'night' ? 'border-amber-800 bg-amber-950/40 text-stone-300' : 'border-amber-200 bg-amber-50 text-stone-700'
+              }`}>
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${theme === 'night' ? 'text-amber-400' : 'text-amber-600'}`} />
+                  <span>{immersiveReviewPending.result.feedback || t('immersiveQcWarning')}</span>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <button type="button" onClick={immersiveReviewShowDetails}
+                    className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 font-medium transition-colors ${
+                      theme === 'night' ? 'bg-stone-800 text-stone-300 hover:bg-stone-700' : 'bg-stone-200 text-stone-600 hover:bg-stone-300'
+                    }`}>
+                    <BookOpen className="h-3 w-3" />{t('immersiveQcDetails')}
+                  </button>
+                  <button type="button" onClick={() => { immersiveReviewShowDetails(); setReaderMode('professional') }}
+                    className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 font-medium transition-colors ${
+                      theme === 'night' ? 'bg-amber-700 text-white hover:bg-amber-600' : 'bg-amber-100 text-amber-700 hover:bg-amber-200'
+                    }`}>
+                    <Wand2 className="h-3 w-3" />{t('immersiveQcFix')}
+                  </button>
+                  <button type="button" onClick={() => void immersiveReviewSkip()}
+                    disabled={isSaving}
+                    className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 font-medium transition-colors ${
+                      theme === 'night' ? 'bg-stone-800 text-stone-400 hover:text-stone-200' : 'bg-stone-100 text-stone-500 hover:bg-stone-200'
+                    }`}>
+                    {t('immersiveQcSkip')}
+                  </button>
+                </div>
+              </div>
+            )}
             {/* Credit cost hints */}
             {!isGenerating && !isSaving && (
               <p className={`text-[10px] text-center ${theme === 'night' ? 'text-stone-600' : 'text-stone-400'}`}>
@@ -4140,7 +4224,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
                     setActiveCandidateIndex(idx)
                     const candidate = draftCandidates[idx]
                     if (candidate && draft) {
-                      const base = draft.content.slice(0, draft.content.length - (draftCandidates[activeCandidateIndex]?.content.length || 0))
+                      const base = draft.content.slice(0, candidateBaseOffset)
                       installDraft({ ...draft, content: base + candidate.content, localDirty: true })
                     }
                   }}
@@ -4156,7 +4240,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
                     setActiveCandidateIndex(idx)
                     const candidate = draftCandidates[idx]
                     if (candidate && draft) {
-                      const base = draft.content.slice(0, draft.content.length - (draftCandidates[activeCandidateIndex]?.content.length || 0))
+                      const base = draft.content.slice(0, candidateBaseOffset)
                       installDraft({ ...draft, content: base + candidate.content, localDirty: true })
                     }
                   }}
