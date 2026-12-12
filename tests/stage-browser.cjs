@@ -176,6 +176,12 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
   let browser
   try {
     browser = await chromium.launch({ headless: true, args: ['--no-sandbox'] })
+    const _newContext = browser.newContext.bind(browser)
+    browser.newContext = async (opts) => {
+      const ctx = await _newContext(opts)
+      await ctx.addInitScript(() => localStorage.setItem('novel_reader_mode', 'professional'))
+      return ctx
+    }
     const page = await browser.newPage()
     const errors = []; page.on('pageerror', error => errors.push(error.message))
     const firstChapterInstruction = '用第三人称写，最后一句保留“灯灭了。”'

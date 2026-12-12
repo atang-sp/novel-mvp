@@ -10,7 +10,7 @@ import { trySaveSegment, saveDraftToCloud, resolveDraftConflict, deleteCloudDraf
 import ReactMarkdown from 'react-markdown'
 import { BookOpen, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Loader2, Square, RotateCcw, Check, Copy, Share2, Download, Dices, Sparkles, MessageSquare, MessageSquareQuote, Ellipsis, Flame, FoldVertical, UnfoldVertical, Save, Maximize2 } from 'lucide-react'
 import ProgressStatus from '@/components/ProgressStatus'
-import { chapterLengths, type ChapterLength } from '@/lib/chapter-lengths'
+import { chapterLengths, continuationLengths, type ChapterLength, type ContinuationLength, DEFAULT_CONTINUATION_LENGTH } from '@/lib/chapter-lengths'
 import { ChapterGenerationError, generationTransportError, readWithIdleTimeout, requestChapter, requireGenerationResponse } from '@/lib/chapter-generation-client'
 import { readApiError, reportClientError } from '@/lib/client-error-report'
 import { useGenerationStatus } from '@/lib/use-generation-status'
@@ -61,7 +61,8 @@ import { fetchChapterBatch, fetchChapterDirectory } from '@/lib/chapter-client'
 import { selectPrimaryStudioAction } from '@/lib/reader-studio'
 import ReadingModeBar from '@/components/ReadingModeBar'
 import FeedbackDialog from './FeedbackDialog'
-import type { Segment, Draft, SplitPreview, GachaReservation, GachaRun, RewriteMode, EditSelection, RewritePreview, ParkedRevision, DraftPatchUndo, ParagraphTarget, ParagraphCandidate, ChapterPlanSummary, ChapterCandidate, MemoryUpdate, PendingConflict, PendingChapterReview } from './reader-types'
+import type { Segment, Draft, SplitPreview, GachaReservation, GachaRun, RewriteMode, EditSelection, RewritePreview, ParkedRevision, DraftPatchUndo, ParagraphTarget, ParagraphCandidate, ChapterPlanSummary, ChapterCandidate, MemoryUpdate, PendingConflict, PendingChapterReview, DraftCandidate } from './reader-types'
+import { flavorPresets, getFlavorLabel } from '@/lib/flavor-presets'
 import { revisionCandidate, draftInstructionContext, incompleteReview, requestChapterReview, conflictLocalInfo } from './reader-utils'
 
 export default function ReaderClient({ storyId, title, initialSegments, initialChapterCount, initialLatestSequence, initialAllocatedSequence, memoryRevision = 0, initialCloudDraft, premise, initialOutline = '', initialChapterPlan = null, initialReviewPreferencesVersion = 0, advanced = false, initAutoStart, initMultiStage, initialChapter, preferInitialChapter = false, initialIsPublic = false, initialMemoryUpdate = null, refill }: {
@@ -122,6 +123,19 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     refill ? null : (initialSegments.find(segment => segment.sequence === initialChapter) || initialSegments.at(-1))?.id || null)
   const [instruction, setInstruction] = useState('')
   const length: ChapterLength = 'initial'
+  const [continuationLength, setContinuationLength] = useState<ContinuationLength>(DEFAULT_CONTINUATION_LENGTH)
+  const [draftCandidates, setDraftCandidates] = useState<DraftCandidate[]>(() => {
+    try {
+      const cached = localStorage.getItem(`novel_candidates_${storyId}`)
+      return cached ? JSON.parse(cached) : []
+    } catch { return [] }
+  })
+  const [activeCandidateIndex, setActiveCandidateIndex] = useState(() => {
+    try {
+      const cached = localStorage.getItem(`novel_candidates_idx_${storyId}`)
+      return cached ? Number(cached) : 0
+    } catch { return 0 }
+  })
   const [draft, setDraft] = useState<Draft | null>(null)
   const [confirmUnreviewed, setConfirmUnreviewed] = useState<DraftPatchSource | null>(null)
   const [splitPreview, setSplitPreview] = useState<SplitPreview | null>(null)
@@ -169,6 +183,14 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const [theme, setTheme] = useState<'paper' | 'eye' | 'night'>('paper')
   const [fontSize, setFontSize] = useState<'sm' | 'base' | 'lg'>('base')
   const [readingMode, setReadingMode] = useState(false)
+  const [readerMode, setReaderMode] = useState<'immersive' | 'professional'>(() => {
+    try {
+      const stored = localStorage.getItem('novel_reader_mode')
+      if (stored === 'immersive' || stored === 'professional') return stored
+    } catch {}
+    return 'immersive'
+  })
+  const isImmersive = readerMode === 'immersive'
   const [gachaMode, setGachaMode] = useState(false)
   const [gachaPrompt, setGachaPrompt] = useState('')
   const [gachaReservation, setGachaReservation] = useState<GachaRun | null>(null)
@@ -290,6 +312,23 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       } catch {}
     }
   }, [evaluatedContent, evaluatedSourceId, evalResult, storyId, memoryRevision])
+
+  useEffect(() => {
+    try {
+      if (draftCandidates.length) {
+        localStorage.setItem(`novel_candidates_${storyId}`, JSON.stringify(draftCandidates))
+        localStorage.setItem(`novel_candidates_idx_${storyId}`, String(activeCandidateIndex))
+      } else {
+        localStorage.removeItem(`novel_candidates_${storyId}`)
+        localStorage.removeItem(`novel_candidates_idx_${storyId}`)
+      }
+    } catch {}
+  }, [draftCandidates, activeCandidateIndex, storyId])
+
+  useEffect(() => {
+    try { localStorage.setItem('novel_reader_mode', readerMode) } catch {}
+  }, [readerMode])
+
   const [isCriticOpen, setIsCriticOpen] = useState(false)
   const evaluationRequestId = useRef(0)
   const [requirementChecklist, setRequirementChecklist] = useState<{ checklist: RequirementChecklist; previous?: RequirementConfirmation } | null>(null)
@@ -1396,6 +1435,32 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       setNotice(t('draftOverLengthLimit'))
       return
     }
+
+    // Immersive mode: save directly with background QC
+    if (isImmersive) {
+      unreviewedSaveVersion.current = draftVersion.current
+      reviewAndSaveInFlight.current = true
+      const current = { ...draft, content: draftText }
+      try {
+        if (await persistDraft(current, true)) {
+          setEvalResult(null)
+          setEvaluatedContent(null)
+          setEvaluatedSourceId(null)
+          setDraftCandidates([])
+          setActiveCandidateIndex(0)
+        }
+        // Run evaluation in background (non-blocking) for quality signals
+        runEvaluation(draftText, undefined, undefined, undefined, 'critique').then(result => {
+          if (result?.needsRevision && result.final_score <= 60) {
+            setNotice(t('immersiveQcWarning'))
+          }
+        }).catch(() => {})
+      } finally {
+        reviewAndSaveInFlight.current = false
+      }
+      return
+    }
+
     unreviewedSaveVersion.current = null
     reviewAndSaveInFlight.current = true
     const current = { ...draft, content: draftText }
@@ -1415,11 +1480,13 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         setEvalResult(null)
         setEvaluatedContent(null)
         setEvaluatedSourceId(null)
+        setDraftCandidates([])
+        setActiveCandidateIndex(0)
       }
     } finally {
       reviewAndSaveInFlight.current = false
     }
-  }, [chapterHeadings, draft, draftText, evalResult, evaluatedContent, evaluatedSourceId, isEvaluating, isGenerating, isRefining, isSaving, memoryUpdate, persistDraft, runEvaluation, t, refill, refillClosed])
+  }, [chapterHeadings, draft, draftText, evalResult, evaluatedContent, evaluatedSourceId, isEvaluating, isGenerating, isImmersive, isRefining, isSaving, memoryUpdate, persistDraft, runEvaluation, t, refill, refillClosed])
 
   const handleDirectSave = useCallback(() => {
     if (refillClosed || isSaving || isGenerating || refinementController.current || reviewAndSaveInFlight.current) return
@@ -1590,6 +1657,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         refreshPlan: overrideGoal || undefined,
         legacyInstruction: basePrompt, promptRequestIds: requestDraft.prompt_request_ids, instructionState: nextInstructionState,
         length, sequence: requestDraft.sequence, continuation: resume ? requestDraft.content : undefined,
+        ...(resume && continuationLength !== 'standard' ? { continuationLength } : {}),
       }, controller.signal, text => {
         if (!generation.isReading(requestId) || !text.trim() || liveDraft.current?.id !== requestDraft.id) return
         const start = requestDraft.content.length
@@ -1613,6 +1681,19 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         if (rawDraft.instruction_state?.unfinishedContinuation) {
           rawDraft = { ...rawDraft, instruction_state: finishContinuation(rawDraft.instruction_state), localDirty: true }
           installDraft(rawDraft)
+        }
+        // Capture candidate for "换一个" support
+        const newContent = rawDraft.content.slice(requestDraft.content.length)
+        if (newContent.trim()) {
+          setDraftCandidates(prev => {
+            const candidate: DraftCandidate = {
+              id: requestId, content: newContent, requestId,
+              instruction: prompt, timestamp: Date.now(),
+            }
+            const next = [...prev, candidate]
+            setActiveCandidateIndex(next.length - 1)
+            return next
+          })
         }
         if (paused.current) return
         const echo = continuationEchoPatch(rawDraft.content, requestDraft.content.length, requestDraft.content)
@@ -1654,7 +1735,16 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       generating.current = false
       setIsGenerating(false)
     }
-  }, [advanced, chapterHeadings, continueThroughEnd, commitDraftPatch, draft, generation, getDraftSource, installDraft, instruction, isSaving, length, memoryUpdate?.status, nextWritingReferences, runEvaluation, saveError, allocatedSequence, storyId, t, activeWritingSequence, checkpointLocal, refill, refillClosed, syncCloudDraft])
+  }, [advanced, chapterHeadings, continuationLength, continueThroughEnd, commitDraftPatch, draft, generation, getDraftSource, installDraft, instruction, isSaving, length, memoryUpdate?.status, nextWritingReferences, runEvaluation, saveError, allocatedSequence, storyId, t, activeWritingSequence, checkpointLocal, refill, refillClosed, syncCloudDraft])
+
+  const handleRegenerate = useCallback(() => {
+    if (!draft || !draftCandidates.length) return
+    const currentCandidate = draftCandidates[activeCandidateIndex]
+    if (!currentCandidate) return
+    const baseContent = draft.content.slice(0, draft.content.length - currentCandidate.content.length)
+    installDraft({ ...draft, content: baseContent, localDirty: true })
+    requestAnimationFrame(() => void handleGenerate(true))
+  }, [draft, draftCandidates, activeCandidateIndex, installDraft, handleGenerate])
 
   const handleMultiStage = useCallback(async (resume?: Draft, overrideGoal = false) => {
     if (!generation.canGenerate() || generating.current || pendingConflict.current || reviewAndSaveInFlight.current || isSaving || saveError || chapterHeadings.length) return
@@ -2640,10 +2730,11 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     ? visibleRevision.current.id === selection.segmentId && visibleRevision.current.content === selection.source
     : visibleRevision.current.id === selection.draftId && isCurrentDraftSelection(selection)
 
-  const startSelectionRewrite = async (mode: RewriteMode, wholeChapter = false) => {
+  const startSelectionRewrite = async (mode: RewriteMode, wholeChapter = false, instructionOverride?: string) => {
+    const effectiveInstruction = instructionOverride ?? revisionInstruction
     const selection = wholeChapter && (selectedChapter || draft) ? wholeChapterSelection() : editSelection
     if (!selection?.span || !selection.source.trim() || (selectedChapter && !selectedChapter.content) ||
-      rewriteRequest.current || rewriteBusy || (mode === 'custom' && !revisionInstruction.trim())) return
+      rewriteRequest.current || rewriteBusy || (mode === 'custom' && !effectiveInstruction.trim())) return
     if (selection.segmentId
       ? selectedChapter?.id !== selection.segmentId || selectedChapter.content !== selection.source
       : !isCurrentDraftSelection(selection)) {
@@ -2670,9 +2761,9 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
           storyId, sequence: selectedChapter?.sequence || draft?.sequence, replacementSegmentId: selection.segmentId || undefined, scope: 'chapter',
           originalText: selection.source, feedback: '无额外质检建议',
           ...(!selection.segmentId && { ...draftInstructionContext(draft), refill }),
-          revisionInstruction, locale,
+          revisionInstruction: effectiveInstruction, locale,
         } : {
-          storyId, mode, instruction: revisionInstruction, selectedText: selection.text,
+          storyId, mode, instruction: effectiveInstruction, selectedText: selection.text,
           sequence: selectedChapter?.sequence || draft?.sequence, replacementSegmentId: selection.segmentId || undefined,
           ...(!selection.segmentId && { ...draftInstructionContext(draft), refill, content: selection.source }),
           selectionStart: selection.span.start, selectionEnd: selection.span.end,
@@ -3126,14 +3217,14 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
 
   return (
     <>
-    <div className={isCriticOpen && !readingMode ? 'grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,48rem)_21rem] xl:grid-cols-[minmax(0,48rem)_24rem] lg:items-start lg:justify-center lg:gap-6' : ''}>
-    <div className={isCriticOpen ? 'mx-auto w-full max-w-3xl space-y-5 pb-6 lg:pb-24' : 'mx-auto w-full max-w-3xl space-y-5 pb-16 sm:pb-24'}>
+    <div className={isCriticOpen && !readingMode && !isImmersive ? 'grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,48rem)_21rem] xl:grid-cols-[minmax(0,48rem)_24rem] lg:items-start lg:justify-center lg:gap-6' : ''}>
+    <div className={isCriticOpen && !isImmersive ? 'mx-auto w-full max-w-3xl space-y-5 pb-6 lg:pb-24' : 'mx-auto w-full max-w-3xl space-y-5 pb-16 sm:pb-24'}>
       {!readingMode && <div className="flex flex-wrap items-center justify-between gap-3 text-sm text-stone-500">
-        <div className="flex items-center gap-2">
+        {!isImmersive && <div className="flex items-center gap-2">
           <span className="flex items-center gap-1.5"><BookOpen aria-hidden="true" className="h-4 w-4" /> {t('savedCount', { count: chapterCount.toLocaleString(locale) })}</span>
           <span className="text-stone-300">·</span>
           <span>{visibleText.length.toLocaleString(locale)} {locale === 'en' ? 'characters' : locale === 'zh-TW' ? '字元' : '字符'} · {draft && !selectedChapter ? t('draftUnsaved') : t('savedText')}</span>
-        </div>
+        </div>}
 
         <div className="flex flex-wrap items-center gap-2">
           {/* 阅读器背景色切换 */}
@@ -3183,6 +3274,25 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
             </button>
           </div>
 
+          {/* Immersive mode: compact ... menu for professional features */}
+          {isImmersive && (
+            <DropdownMenu>
+              <DropdownMenuTrigger className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-stone-200 bg-white text-stone-500 hover:text-stone-700 shadow-2xs">
+                <Ellipsis className="h-4 w-4" />
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem onClick={() => setIsSettingsOpen(true)}>{t('mySettings')}</DropdownMenuItem>
+                <DropdownMenuItem onClick={() => setIsLorebookOpen(true)}>{t('lorebook')}</DropdownMenuItem>
+                <DropdownMenuItem onClick={() => setIsExportOpen(true)}>{t('export')}</DropdownMenuItem>
+                <DropdownMenuItem onClick={() => setIsShareOpen(true)}>{isPublic ? t('publicShared') : t('share')}</DropdownMenuItem>
+                <DropdownMenuItem onClick={() => setReaderMode('professional')}>{t('professionalMode')}</DropdownMenuItem>
+                <DropdownMenuItem onClick={() => setReadingMode(true)}>{t('readingMode')}</DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )}
+
+          {/* Professional mode: full toolbar */}
+          {!isImmersive && <>
           <Button
             id="story-settings-btn"
             variant="outline"
@@ -3314,12 +3424,21 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
           <Button
             variant="outline"
             size="sm"
+            onClick={() => setReaderMode('immersive')}
+            className="h-8 gap-1.5 text-xs text-stone-700"
+          >
+            {t('immersiveMode')}
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
             onClick={() => setReadingMode(true)}
             className="reading-mode-entry gap-1.5 rounded-full bg-background px-3 text-xs shadow-md"
             title={t('enterReadingMode')}
           >
             <Maximize2 className="h-3.5 w-3.5" /> {t('readingMode')}
           </Button>
+          </>}
         </div>
       </div>}
 
@@ -3753,7 +3872,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         </article>
       )}
 
-      {!readingMode && !showRevisionForm && rewriteFeedback}
+      {!readingMode && !isImmersive && !showRevisionForm && rewriteFeedback}
       {!readingMode && rewritePreview && <section ref={rewritePreviewRef} tabIndex={-1} aria-label={t(rewritePreview.wholeChapter ? 'chapterRevisionPreview' : 'rewritePreview')} className="space-y-3 rounded-xl border border-amber-200 bg-amber-50 p-4">
         <h3 className="text-sm font-semibold text-amber-950">{t(rewritePreview.wholeChapter ? 'chapterRevisionPreview' : 'rewritePreview')}</h3>
         {rewritePreview.wholeChapter ? <>
@@ -3889,6 +4008,215 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
             })
             const primaryDisabled = (!!refill && !memoryReady) || busy || Boolean(conflictDialog) || !draftReady || !!chapterHeadings.length || (!saveError && (generationBlocked || !memoryReady))
             const runWritingAction = () => draft ? (saveError ? void retryDraftSave() : hasStagedProgress ? void handleMultiStage(draft) : void handleGenerate(true)) : !refill && !allocatedSequence && !advanced ? void handleMultiStage() : void handleGenerate()
+
+            if (isImmersive) return (
+          <div className="space-y-3">
+            {/* Immersive mode: simplified instruction + actions */}
+            {plotSuggestions.length > 0 && !draft && !busy && (
+              <div className="flex flex-wrap gap-2">
+                <span className="text-[10px] uppercase text-stone-400 font-semibold tracking-wider self-center mr-1">{t('inspiration')}</span>
+                {plotSuggestions.map((suggestion, idx) => (
+                  <button key={idx} onClick={() => setInstruction(suggestion)}
+                    className={`text-xs px-3 py-1.5 rounded-full transition-colors text-left flex items-center ${
+                      theme === 'night'
+                        ? 'bg-stone-800 hover:bg-stone-700 text-stone-300'
+                        : 'bg-stone-100 hover:bg-stone-200 text-stone-600'
+                    }`}>
+                    <Sparkles className="w-3 h-3 mr-1.5 text-stone-400" />
+                    {suggestion}
+                  </button>
+                ))}
+              </div>
+            )}
+            <div className="flex items-center gap-2">
+              <Textarea
+                id="chapter-instruction"
+                value={instruction}
+                onChange={event => setInstruction(event.target.value)}
+                maxLength={4000}
+                rows={1}
+                placeholder={t('immersiveInstructionPlaceholder')}
+                disabled={busy || !!chapterHeadings.length}
+                className={`flex-1 min-w-0 resize-none text-sm ${
+                  theme === 'night'
+                    ? 'bg-stone-900 border-stone-700 text-stone-200 placeholder:text-stone-500'
+                    : 'bg-stone-50 border-stone-200 text-stone-900'
+                }`}
+              />
+              <button
+                type="button"
+                onClick={handleFetchSuggestions}
+                disabled={fetchingSuggestions || !draftReady}
+                className={`shrink-0 p-2 rounded-lg transition-colors ${
+                  theme === 'night' ? 'text-stone-400 hover:text-stone-200' : 'text-stone-400 hover:text-stone-600'
+                }`}
+                title={t('plotDirection')}
+              >
+                <Dices className="h-4 w-4" />
+              </button>
+            </div>
+            {/* Continuation length selector */}
+            <div className="flex items-center gap-1.5">
+              {(Object.keys(continuationLengths) as ContinuationLength[]).map(key => (
+                <button key={key} type="button"
+                  onClick={() => setContinuationLength(key)}
+                  className={`rounded-full px-3 py-1 text-xs font-medium transition-colors ${
+                    continuationLength === key
+                      ? theme === 'night' ? 'bg-amber-600 text-white' : 'bg-stone-900 text-white'
+                      : theme === 'night' ? 'bg-stone-800 text-stone-400 hover:text-stone-200' : 'bg-stone-100 text-stone-500 hover:bg-stone-200'
+                  }`}>
+                  {continuationLengths[key].range}
+                </button>
+              ))}
+            </div>
+            <div className="flex items-center gap-2">
+              <Button onClick={handleFetchSuggestions} variant="outline" size="sm" disabled={fetchingSuggestions || !draftReady || busy}
+                className={`h-9 flex-1 text-xs ${theme === 'night' ? 'border-stone-700 text-stone-300' : ''}`}>
+                {fetchingSuggestions ? <Loader2 aria-hidden="true" className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : <Sparkles aria-hidden="true" className="mr-1.5 h-3.5 w-3.5" />}
+                {t('inspiration')}
+              </Button>
+              {isGenerating ? (
+                <Button variant="outline" size="sm" onClick={cancelGeneration} disabled={cancellingGeneration}
+                  className={`h-9 flex-1 ${theme === 'night' ? 'border-stone-700 text-stone-300' : ''}`}>
+                  <Square aria-hidden="true" className="mr-1.5 h-3 w-3" />
+                  {tGeneration(cancellingGeneration ? 'cancelling' : 'cancel')}
+                </Button>
+              ) : (
+                <Button onClick={() => draft?.syncChoiceRequired ? void resaveCloudDraft() : runWritingAction()}
+                  disabled={primaryDisabled} size="sm"
+                  className={`h-9 flex-[2] text-sm font-semibold text-white shadow-xs ${
+                    theme === 'night' ? 'bg-amber-600 hover:bg-amber-500' : 'bg-stone-900 hover:bg-stone-800'
+                  }`}>
+                  {isSaving && <Loader2 aria-hidden="true" className="mr-1.5 h-3.5 w-3.5 animate-spin" />}
+                  {primaryStudioAction === 'completeChapter' ? t('immersiveSave') : writingActionLabel}
+                </Button>
+              )}
+              <DropdownMenu>
+                <DropdownMenuTrigger className={`inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border text-sm ${
+                  theme === 'night' ? 'border-stone-700 text-stone-300 hover:bg-stone-800' : 'border-stone-200 text-stone-500 hover:bg-stone-100'
+                }`}>
+                  <Ellipsis className="h-4 w-4" />
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  {draft && hasDraftProse && <>
+                    <DropdownMenuItem onClick={openDraftEditor}>{t('editDraft')}</DropdownMenuItem>
+                    <DropdownMenuItem onClick={() => void handleAcceptAndSave()} disabled={busy || !memoryReady}>
+                      {t('completeNumberedChapter', { sequence: (draft.sequence || 0).toLocaleString(locale) })}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onClick={() => void handleDirectSave()} disabled={busy || !memoryReady}>
+                      {t('directSave')}
+                    </DropdownMenuItem>
+                  </>}
+                  {!refill && !draft && !saveError && (
+                    <DropdownMenuItem onClick={handleGachaMode} disabled={generationBlocked || isSaving || gachaStarting || !draftReady}>
+                      {t('gachaCost')}
+                    </DropdownMenuItem>
+                  )}
+                  {draft && hasDraftProse && draftCanSplit && paragraphSpans.length > 1 && (
+                    <DropdownMenuItem onClick={() => setChoosingSplit(value => !value)}>
+                      {t(choosingSplit ? 'cancelSplitSelection' : 'chooseSplit')}
+                    </DropdownMenuItem>
+                  )}
+                  <DropdownMenuItem onClick={() => setReaderMode('professional')}>{t('professionalMode')}</DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </div>
+            {/* Credit cost hints */}
+            {!isGenerating && !isSaving && (
+              <p className={`text-[10px] text-center ${theme === 'night' ? 'text-stone-600' : 'text-stone-400'}`}>
+                {hasDraftProse
+                  ? `${t('continueCost')} · ${t('gachaCost')}`
+                  : `${t('continueCost')} · ${t('gachaCost')}`}
+              </p>
+            )}
+            {/* Candidate switching bar */}
+            {draftCandidates.length > 1 && hasDraftProse && !isGenerating && (
+              <div className={`flex items-center justify-center gap-3 py-1.5 rounded-lg ${
+                theme === 'night' ? 'bg-stone-800/60' : 'bg-stone-50'
+              }`}>
+                <button type="button" disabled={activeCandidateIndex <= 0}
+                  onClick={() => {
+                    const idx = activeCandidateIndex - 1
+                    setActiveCandidateIndex(idx)
+                    const candidate = draftCandidates[idx]
+                    if (candidate && draft) {
+                      const base = draft.content.slice(0, draft.content.length - (draftCandidates[activeCandidateIndex]?.content.length || 0))
+                      installDraft({ ...draft, content: base + candidate.content, localDirty: true })
+                    }
+                  }}
+                  className={`p-1 rounded ${theme === 'night' ? 'text-stone-400 hover:text-stone-200 disabled:text-stone-600' : 'text-stone-400 hover:text-stone-600 disabled:text-stone-300'}`}>
+                  <ChevronLeft className="h-4 w-4" />
+                </button>
+                <span className={`text-xs font-medium ${theme === 'night' ? 'text-stone-300' : 'text-stone-600'}`}>
+                  {activeCandidateIndex + 1} / {draftCandidates.length}
+                </span>
+                <button type="button" disabled={activeCandidateIndex >= draftCandidates.length - 1}
+                  onClick={() => {
+                    const idx = activeCandidateIndex + 1
+                    setActiveCandidateIndex(idx)
+                    const candidate = draftCandidates[idx]
+                    if (candidate && draft) {
+                      const base = draft.content.slice(0, draft.content.length - (draftCandidates[activeCandidateIndex]?.content.length || 0))
+                      installDraft({ ...draft, content: base + candidate.content, localDirty: true })
+                    }
+                  }}
+                  className={`p-1 rounded ${theme === 'night' ? 'text-stone-400 hover:text-stone-200 disabled:text-stone-600' : 'text-stone-400 hover:text-stone-600 disabled:text-stone-300'}`}>
+                  <ChevronRight className="h-4 w-4" />
+                </button>
+                <button type="button" disabled={busy || generationBlocked || !draftReady}
+                  onClick={handleRegenerate} title={t('regenerateCost')}
+                  className={`text-xs font-medium px-2.5 py-1 rounded-full transition-colors ${
+                    theme === 'night' ? 'bg-stone-700 text-stone-200 hover:bg-stone-600' : 'bg-stone-200 text-stone-700 hover:bg-stone-300'
+                  }`}>
+                  <RotateCcw className="inline h-3 w-3 mr-1" />
+                  {t('regenerate')}
+                </button>
+              </div>
+            )}
+            {/* Single regenerate button when only one candidate */}
+            {draftCandidates.length === 1 && hasDraftProse && !isGenerating && (
+              <div className="flex items-center justify-center gap-3">
+                <button type="button" disabled={busy || generationBlocked || !draftReady}
+                  onClick={handleRegenerate} title={t('regenerateCost')}
+                  className={`text-xs font-medium px-3 py-1.5 rounded-full transition-colors inline-flex items-center gap-1.5 ${
+                    theme === 'night' ? 'bg-stone-800 text-stone-300 hover:bg-stone-700' : 'bg-stone-100 text-stone-600 hover:bg-stone-200'
+                  }`}>
+                  <RotateCcw className="h-3 w-3" />
+                  {t('regenerate')}
+                </button>
+              </div>
+            )}
+            {/* Flavor chips — SP-specific post-generation seasoning */}
+            {hasDraftProse && !isGenerating && !rewriteBusy && (
+              <div className="flex flex-wrap items-center justify-center gap-1.5 pt-1">
+                <span className={`text-[11px] mr-0.5 ${theme === 'night' ? 'text-stone-500' : 'text-stone-400'}`}>
+                  {t('flavorLabel')}
+                </span>
+                {flavorPresets.map(preset => (
+                  <button key={preset.id} type="button" title={t('flavorCost')}
+                    disabled={rewriteBusy || isGenerating || !draftReady}
+                    onClick={() => {
+                      const mode: RewriteMode = preset.id === 'pressure' || preset.id === 'sensory' || preset.id === 'show'
+                        ? preset.id : 'custom'
+                      void startSelectionRewrite(mode, true, preset.instruction)
+                    }}
+                    className={`text-[11px] px-2 py-0.5 rounded-full border transition-colors inline-flex items-center gap-1 ${
+                      theme === 'night'
+                        ? 'border-stone-700 text-stone-400 hover:bg-stone-800 hover:text-stone-200'
+                        : 'border-stone-200 text-stone-500 hover:bg-stone-100 hover:text-stone-700'
+                    }`}>
+                    <span>{preset.emoji}</span>
+                    <span>{getFlavorLabel(preset, locale)}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+            {!hasDraftProse && <p className={`text-[11px] text-center ${theme === 'night' ? 'text-stone-500' : 'text-stone-400'}`}>
+              {t('studioHint')}
+            </p>}
+          </div>
+            )
+
             return (
           <div className="space-y-3">
             <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
@@ -4215,7 +4543,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         onOutput={generation.provideOutput} recoveryResult={generationRecovery?.requestId === generationStatus.notice?.requestId ? generationRecovery?.result : undefined}
         hasProse={Boolean(draft?.prompt_request_ids.includes(generationStatus.notice?.requestId ?? ''))} />}
 
-      {!readingMode && showRevisionForm && <section className="space-y-2 rounded-xl border p-4">
+      {!readingMode && !isImmersive && showRevisionForm && <section className="space-y-2 rounded-xl border p-4">
         <label htmlFor="revision-instruction" className="text-sm font-medium">{t('revisionInstruction')}</label>
         <Textarea id="revision-instruction" maxLength={4000} value={revisionInstruction} onChange={event => setRevisionInstruction(event.target.value)} placeholder={t('revisionPlaceholder')} />
         <p className="text-xs text-stone-500">{revisionInstruction.length}/4000</p>
@@ -4239,7 +4567,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
           <Textarea readOnly aria-label={t('revisionEditCandidate')} value={parkedRevision.replacement} rows={5} />
         </details>}
       </section>}
-      {!readingMode && selectedChapter && !rewritePreview && <section className="space-y-3">
+      {!readingMode && !isImmersive && selectedChapter && !rewritePreview && <section className="space-y-3">
         <div className="flex flex-wrap gap-2">
           <Button type="button" variant="outline" disabled={rewriteBusy} onClick={() => {
             setRewriteBusy(true)
@@ -4277,7 +4605,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         </div>}
       </section>}
     </div>
-    {!readingMode && <CriticPanel
+    {!readingMode && !isImmersive && <CriticPanel
       evalReport={currentEvalResult}
       isEvaluating={isEvaluating}
       isRefining={isRefining}

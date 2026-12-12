@@ -2,16 +2,18 @@
 
 import { useState } from 'react'
 import { useTranslations } from 'next-intl'
+import QuickStartForm from './QuickStartForm'
 import TagStoryForm from './TagStoryForm'
 import AdvancedStoryForm from './AdvancedStoryForm'
 
-type Mode = 'tag' | 'advanced'
+type Mode = 'quick-start' | 'tag' | 'advanced'
 
 export default function StorySetupForm() {
   const t = useTranslations('StorySetupForm')
-  const [mode, setMode] = useState<Mode>('tag')
+  const [mode, setMode] = useState<Mode>('quick-start')
 
   const tabs: { id: Mode; label: string; desc: string }[] = [
+    { id: 'quick-start', label: t('quickStartTab'), desc: t('quickStartDesc') },
     { id: 'tag', label: t('tagTab'), desc: t('quickModeDesc') },
     { id: 'advanced', label: t('advancedTab'), desc: t('advancedModeDesc') },
   ]
@@ -37,6 +39,7 @@ export default function StorySetupForm() {
         ))}
       </div>
 
+      <div hidden={mode !== 'quick-start'}><QuickStartForm /></div>
       <div hidden={mode !== 'tag'}><TagStoryForm /></div>
       <div hidden={mode !== 'advanced'}><AdvancedStoryForm /></div>
     </div>

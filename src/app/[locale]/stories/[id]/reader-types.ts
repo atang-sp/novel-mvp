@@ -64,6 +64,14 @@ export type ParagraphCandidate = ParagraphComparison & {
   assessment?: ParagraphAssessment
 }
 
+export type DraftCandidate = {
+  id: string
+  content: string
+  requestId: string
+  instruction: string
+  timestamp: number
+}
+
 export type ChapterPlanSummary = { chapter: number; objective: string; beats: string[]; requiredPayoffs: string[] }
 export type ChapterCandidate = { source: DraftPatchSource; content: string; beforeScore?: number; score: number; review?: EvalResult; prompt?: string }
 

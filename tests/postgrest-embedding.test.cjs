@@ -294,7 +294,7 @@ test('embedded PostgREST queries avoid PGRST201 ambiguity across StoriesPage, su
       const StoriesPage = loadTS('src/app/[locale]/stories/page.tsx', {
         '@/utils/supabase/server': { createClient: async () => client },
         '@/i18n/routing': { Link: 'a' },
-        'lucide-react': { BookOpen: 'svg', Feather: 'svg', Plus: 'svg', Sparkles: 'svg' },
+        'lucide-react': { ArrowRight: 'svg', BookOpen: 'svg', Dices: 'svg', Feather: 'svg', Plus: 'svg', Sparkles: 'svg' },
         './StoryCard': () => null,
         'next/navigation': { redirect: url => { throw new Error(`UNEXPECTED_REDIRECT:${url}`) } },
         'next-intl/server': {
@@ -309,6 +309,8 @@ test('embedded PostgREST queries avoid PGRST201 ambiguity across StoriesPage, su
       const tree = await StoriesPage()
       assert(!renderedKeys.some(entry => entry.key === 'loadErrorTitle'),
         `StoriesPage rendered error state: ${JSON.stringify(renderedKeys)}`)
+      assert(renderedKeys.some(entry => entry.key === 'continueReading'),
+        'StoriesPage should render the continue-reading section')
       const findCards = node => {
         if (!node || typeof node !== 'object') return
         if (Array.isArray(node)) { node.forEach(findCards); return }
@@ -316,9 +318,15 @@ test('embedded PostgREST queries avoid PGRST201 ambiguity across StoriesPage, su
         if (node.props?.children) findCards(node.props.children)
       }
       findCards(tree)
-      assert.equal(capturedCards.length, 1)
-      assert.equal(capturedCards[0].id, storyId)
-      assert.ok(capturedCards[0].chapterCount >= 0, 'story card receives a chapter count')
+      const findLinks = (node, found = []) => {
+        if (!node || typeof node !== 'object') return found
+        if (Array.isArray(node)) { node.forEach(n => findLinks(n, found)); return found }
+        if (node.props?.href && typeof node.props.href === 'string' && node.props.href.includes(storyId)) found.push(node)
+        if (node.props?.children) findLinks(node.props.children, found)
+        return found
+      }
+      const storyLinks = findLinks(tree)
+      assert.ok(storyLinks.length >= 1, 'StoriesPage renders at least one link to the story')
     })
 
     await t.test('/api/suggest-plot resolves story context without PGRST201', async () => {

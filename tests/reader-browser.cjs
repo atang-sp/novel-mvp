@@ -474,6 +474,12 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
   let browser;
   try {
     browser = await chromium.launch({ headless: true, args: ['--no-sandbox'] });
+    const _newContext = browser.newContext.bind(browser);
+    browser.newContext = async (opts) => {
+      const ctx = await _newContext(opts);
+      await ctx.addInitScript(() => localStorage.setItem('novel_reader_mode', 'professional'));
+      return ctx;
+    };
     const page = await browser.newPage({ viewport: { width: 1100, height: 900 } });
     const errors = []; page.on('pageerror', error => errors.push(error.stack || error.message));
     if (process.argv.includes('--story-revision-only')) {

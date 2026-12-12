@@ -23,7 +23,7 @@ async function createStoryRecord(formData: FormData): Promise<{ id: string } | {
   if (String(formData.get('adult_terms')) !== '2026-09-21') return { error: t('acceptTerms') }
 
   const mode = String(formData.get('creationMode') || 'advanced')
-  if (mode !== 'quick' && mode !== 'advanced' && mode !== 'tag') return { error: t('invalidMode') }
+  if (mode !== 'quick' && mode !== 'advanced' && mode !== 'tag' && mode !== 'quick-start') return { error: t('invalidMode') }
   if (!['zh', 'zh-TW', 'en', 'ja'].includes(language)) return { error: t('invalidMode') }
   const requestedId = formData.get('storyId')
   if (requestedId && !z.string().uuid().safeParse(requestedId).success) return { error: t('createFailed') }
@@ -61,6 +61,15 @@ async function createStoryRecord(formData: FormData): Promise<{ id: string } | {
     background = buildTagStoryPrompt(tagIds, title, notes, language, customTexts)
     characterCards = ''
     opening = tagStoryOpening(language)
+  } else if (mode === 'quick-start') {
+    const { buildQuickStartPrompt, tagStoryOpening } = await import('@/lib/tag-story-presets')
+    const quickStartTagIds = formData.getAll('quickStartTags').map(String)
+    const userPremise = String(formData.get('premise') || '').trim()
+    if (!userPremise) return { error: t('missingPrompt') }
+    title = title || userPremise.slice(0, 20) + (userPremise.length > 20 ? '…' : '')
+    background = buildQuickStartPrompt(userPremise, quickStartTagIds, language)
+    characterCards = ''
+    opening = tagStoryOpening(language)
   }
   if (mode === 'advanced' && ![background, characterCards, opening].some(value => value.trim())) return { error: t('missingPrompt') }
   const premise = mode === 'advanced' && !characterCards.trim() && !opening.trim()
@@ -92,6 +101,7 @@ async function createStoryRecord(formData: FormData): Promise<{ id: string } | {
           storyLength,
           ...(mode === 'quick' ? { pairingId, styleId, elementIds, notes } : {}),
           ...(mode === 'tag' ? { tagIds: formData.getAll('tagIds').map(String), notes } : {}),
+          ...(mode === 'quick-start' ? { quickStartTags: formData.getAll('quickStartTags').map(String) } : {}),
           characterCards,
           opening,
           background,
@@ -136,6 +146,7 @@ export async function createStory(_previousState: { error: string }, formData: F
   const result = await createStoryRecord(formData)
   if ('error' in result) return result
   const language = String(formData.get('language') || 'zh')
-  const init = String(formData.get('creationMode') || 'advanced') === 'advanced' ? 'true' : 'multi'
+  const creationMode = String(formData.get('creationMode') || 'advanced')
+  const init = creationMode === 'advanced' ? 'true' : 'multi'
   redirect(`/${language}/stories/${result.id}?init=${init}`)
 }
