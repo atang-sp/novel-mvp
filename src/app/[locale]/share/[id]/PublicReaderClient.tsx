@@ -220,7 +220,7 @@ export default function PublicReaderClient({
             variant="outline"
             size="sm"
             onClick={() => setReadingMode(true)}
-            className="h-8 gap-1.5 text-xs text-stone-700 hover:text-stone-950"
+            className="reading-mode-entry gap-1.5 rounded-full bg-background px-3 text-xs shadow-md"
             title={t('enterReadingMode')}
           >
             <Maximize2 className="h-3.5 w-3.5" /> {t('readingMode')}
