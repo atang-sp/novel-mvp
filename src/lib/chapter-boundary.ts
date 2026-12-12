@@ -4,21 +4,22 @@ import { proseParagraphSpans } from './prose-paragraphs'
 
 export function sameChapterContinuationTask(sequence: number, locale = 'zh'): string {
   if (locale === 'zh-TW') {
-    return `嚴格遵循作者本次續寫要求（包括場景切換、時間推進或劇情轉向），從已有正文末尾自然銜接繼續撰寫；只輸出新增正文，不要輸出任何章節標題或「第X章」字樣，也不要擅自開啟下一章編號（如第${sequence + 1}章）。`
+    return `嚴格遵循作者本次續寫要求（包括場景切換、時間推進或劇情轉向），從已有正文末尾自然銜接繼續撰寫；除非作者另有要求，沿用正文的小節層級、編號樣式和分段方式。先接完當前小節，確需新開同級小節時才順延末號（如 1、2、3 之後接 4）；原文無編號則維持無編號。自然段之間留一個空行。只輸出新增正文，不要輸出任何章節標題或「第X章」字樣，也不要擅自開啟下一章編號（如第${sequence + 1}章）。`
   }
   if (locale === 'en') {
-    return `Continue chapter ${sequence} naturally from the end of the supplied prose, strictly following the author's latest continuation directions (including any scene changes, time jumps, or plot turns). Output only the newly written body text. Omit chapter titles and numbers, and do not start chapter ${sequence + 1}.`
+    return `Continue chapter ${sequence} naturally from the end of the supplied prose, strictly following the author's latest continuation directions (including any scene changes, time jumps, or plot turns). Unless the author requests otherwise, retain the existing section hierarchy and numbering style. Continue the current section until a new one is needed, then use the next number (4 after 1, 2, 3). Keep unnumbered prose unnumbered. Separate natural paragraphs with a blank line. Output only the newly written body text. Omit chapter titles and numbers, and do not start chapter ${sequence + 1}.`
   }
   if (locale === 'ja') {
-    return `今回の作者の続筆指示（場面転換、時間経過、展開の変更を含む）を厳密に守り、既存の本文の末尾から自然に書き継いでください。新規の本文のみを出力し、章タイトルや章番号（第${sequence + 1}章など）は出力しないでください。`
+    return `今回の作者の続筆指示（場面転換、時間経過、展開の変更を含む）を厳密に守り、既存の本文の末尾から自然に書き継いでください。作者の指定がない限り、本文の見出し階層と番号形式を維持してください。現在の節を書き継ぎ、新しい同階層の節が必要なときだけ次の番号（1、2、3 の次は 4）を使い、番号のない本文には番号を付けません。段落間には空行を入れてください。新規の本文のみを出力し、章タイトルや章番号（第${sequence + 1}章など）は出力しないでください。`
   }
-  return `严格遵循作者本次续写要求（包括场景切换、时间推进或剧情转向），从已有正文末尾自然衔接继续撰写；只输出新增正文，不要输出任何章节标题或“第X章”字样，也不要擅自开启下一章编号（如第${sequence + 1}章）。`
+  return `严格遵循作者本次续写要求（包括场景切换、时间推进或剧情转向），从已有正文末尾自然衔接继续撰写；除非作者另有要求，沿用正文的小节层级、编号样式和分段方式。先接完当前小节，确需新开同级小节时才顺延末号（如 1、2、3 之后接 4）；原文无编号则保持无编号。自然段之间留一个空行。只输出新增正文，不要输出任何章节标题或“第X章”字样，也不要擅自开启下一章编号（如第${sequence + 1}章）。`
 }
 
 export function appendChapterProse(existing: string, addition: string, sequence: number) {
   const firstLine = addition.match(/^[^\r\n]*/)?.[0] ?? ''
+  const startsNumberedSection = /^[ \t]*(?:[0-9０-９]+|[一二三四五六七八九十百]+)(?:[、．]|\.[ \t]+)/.test(firstLine)
   const separator = existing && existing.length + addition.length + 2 <= MAX_CHAPTER_LENGTH &&
-    !/(?:\r|\n)$/.test(existing) && nextChapterHeadings(firstLine, sequence).length ? '\n\n' : ''
+    !/(?:\r|\n)$/.test(existing) && (startsNumberedSection || nextChapterHeadings(firstLine, sequence).length) ? '\n\n' : ''
   return existing + separator + addition
 }
 

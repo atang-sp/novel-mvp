@@ -92,6 +92,21 @@ const chapters = Array.from({ length: 1201 }, (_, index) => ({ id: `chapter-${in
       await page.goto(`http://127.0.0.1:${server.address().port}/${mode}/`)
       const selector = mode === 'private' ? '#chapter-select' : '#public-chapter-select'
       await page.locator(selector).waitFor()
+      const readerStyles = await page.addStyleTag({ path: path.join(root, 'src/app/globals.css') })
+      const tallChapter = await page.addStyleTag({ content: 'article { min-height: 400vh }' })
+      for (const width of [390, 1280]) {
+        await page.setViewportSize({ width, height: 800 })
+        await page.evaluate(() => window.scrollTo(0, document.querySelector('article').getBoundingClientRect().top + scrollY + 1600))
+        const entry = page.getByTitle('进入阅读模式')
+        const box = await entry.boundingBox()
+        assert.ok(box && box.y >= 0 && box.y + box.height <= 800 && box.height >= 44)
+        await entry.click()
+        await page.waitForSelector('html.reading-mode')
+        await page.keyboard.press('Escape')
+        await entry.waitFor()
+      }
+      await tallChapter.evaluate(element => element.remove())
+      await readerStyles.evaluate(element => element.remove())
       assert.equal(await page.locator(`${selector} option`).count(), 200)
       if (mode === 'private') {
         await page.getByRole('button', { name: '生成提示词', exact: true }).click()

@@ -63,3 +63,10 @@ test('splitting at a heading preserves both bodies and projects author instructi
   assert.equal(partitionChapter(prefix + next, 1, prefix.length + 2, [], {}), null)
   assert.equal(partitionChapter(prefix + heading, 1, prefix.length, [], {}), null)
 })
+
+test('a numbered continuation starts a separate paragraph after completed prose', () => {
+  const existing = '1、来信\n\n2、启程\n\n3、抵达\n\n她推开了门。'
+  const addition = '4、重逢\n\n屋里的人站了起来。'
+  assert.equal(appendChapterProse(existing, addition, 1), existing + '\n\n' + addition)
+  assert.equal(appendChapterProse(existing, '\n\n' + addition, 1), existing + '\n\n' + addition)
+})

@@ -38,6 +38,14 @@
   background-size: 200% 100%;
   animation: writing-shimmer 2s linear infinite;
 }
+.reading-mode-entry {
+  position: fixed;
+  right: max(0.75rem, env(safe-area-inset-right));
+  bottom: calc(1rem + env(safe-area-inset-bottom));
+  z-index: 20;
+  min-height: 44px;
+}
+
 /* Reading mode: hide site chrome for immersive reading */
 html.reading-mode header,
 html.reading-mode footer.site-footer,
