@@ -104,6 +104,8 @@ async function main() {
     const refillUrl = page.url()
     const fullDraft = draftOpening + '\n\n' + draftEnding
     await fillByHand(fullDraft)
+    await page.getByRole('button', { name: 'Story menu' }).click()
+    await page.getByRole('menuitem', { name: 'Professional Mode' }).click()
     assert.equal(await page.locator('#writing-actions button').isDisabled(), true)
     await page.reload()
     await page.locator('article').getByText(draftOpening).waitFor()

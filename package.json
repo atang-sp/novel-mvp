@@ -1,6 +1,6 @@
 {
   "name": "novel-mvp",
-  "version": "1.5.0",
+  "version": "1.5.1",
   "private": true,
   "engines": {
     "node": ">=22.14.0"
@@ -11,7 +11,7 @@
     "start": "next start",
     "lint": "eslint src --max-warnings=0",
     "test": "node --test tests/*.test.cjs",
-    "test:ui": "node tests/reader-browser.cjs && node tests/long-reader-browser.cjs",
+    "test:ui": "node tests/reader-browser.cjs --immersive && node tests/reader-browser.cjs && node tests/long-reader-browser.cjs",
     "test:p0-ui": "node tests/creation-browser.cjs && node tests/stage-browser.cjs && node tests/generation-status-browser.cjs && node tests/lorebook-browser.cjs && node tests/balance-browser.cjs && node tests/refill-browser.cjs",
     "test:db": "supabase test db",
     "test:db:local": "node scripts/verify_serial_db_local.cjs",
