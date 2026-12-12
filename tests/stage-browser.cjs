@@ -178,6 +178,7 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
     browser = await chromium.launch({ headless: true, args: ['--no-sandbox'] })
     const page = await browser.newPage()
     const errors = []; page.on('pageerror', error => errors.push(error.message))
+    await page.addInitScript(() => localStorage.setItem('novel_reader_mode', 'professional'));
     const firstChapterInstruction = '用第三人称写，最后一句保留“灯灭了。”'
     await page.goto(`http://127.0.0.1:${server.address().port}/?manual`)
     await page.locator('#chapter-instruction').fill(firstChapterInstruction)
