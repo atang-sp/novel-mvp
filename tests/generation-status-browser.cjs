@@ -464,6 +464,12 @@ async function exercise(browser, bundle, css, mode, beforeProse, { continuous = 
     postcss([tailwindcss()]).process('@tailwind base; @tailwind utilities;', { from: undefined }).then(result => result.css),
   ])
   const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH })
+  const _newContext = browser.newContext.bind(browser)
+  browser.newContext = async (opts) => {
+    const ctx = await _newContext(opts)
+    await ctx.addInitScript(() => localStorage.setItem('novel_reader_mode', 'professional'))
+    return ctx
+  }
   try {
     if (backgroundOnly || !checkpointOnly) {
       await exercise(browser, bundle, css, 'continuation', false, { background: 'stalled' })
@@ -484,6 +490,12 @@ async function exercise(browser, bundle, css, mode, beforeProse, { continuous = 
     await browser.close()
   }
   const crashBrowser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH })
+  const _crashNewContext = crashBrowser.newContext.bind(crashBrowser)
+  crashBrowser.newContext = async (opts) => {
+    const ctx = await _crashNewContext(opts)
+    await ctx.addInitScript(() => localStorage.setItem('novel_reader_mode', 'professional'))
+    return ctx
+  }
   try {
     await exercise(crashBrowser, bundle, css, 'stage', false, { continuous: true, forceTermination: true })
   } finally {

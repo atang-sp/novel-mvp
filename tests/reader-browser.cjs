@@ -21,7 +21,6 @@ async function checkStoryRevisionTimeout(browser, origin) {
   const directive = '让对话更直接。';
   const reference = '00000000-0000-4000-8000-000000000001';
   try {
-    await page.addInitScript(() => localStorage.setItem('novel_reader_mode', 'professional'));
     await page.goto(origin + '?chapter=1');
     await page.getByText('已保存 2 章').waitFor();
     const chapter = await page.evaluate(() => JSON.parse(localStorage.getItem('chapters')).find(item => item.sequence === 1));
@@ -475,6 +474,12 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
   let browser;
   try {
     browser = await chromium.launch({ headless: true, args: ['--no-sandbox'] });
+    const _newContext = browser.newContext.bind(browser);
+    browser.newContext = async (opts) => {
+      const ctx = await _newContext(opts);
+      await ctx.addInitScript(() => localStorage.setItem('novel_reader_mode', 'professional'));
+      return ctx;
+    };
     const page = await browser.newPage({ viewport: { width: 1100, height: 900 } });
     const errors = []; page.on('pageerror', error => errors.push(error.stack || error.message));
     if (process.argv.includes('--story-revision-only')) {
@@ -489,7 +494,6 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
       return;
     }
     page.on('console', message => { if (message.type() === 'error') console.error('browser console:', message.text()); });
-    await page.addInitScript(() => localStorage.setItem('novel_reader_mode', 'professional'));
     await page.goto(`http://127.0.0.1:${server.address().port}`);
     await page.getByText('已保存 2 章').waitFor({ timeout: 10000 }).catch(async error => {
       console.error('reader did not mount:', await page.locator('body').innerText(), errors);
@@ -1947,7 +1951,6 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
         },
       });
     });
-    await mobilePage.addInitScript(() => localStorage.setItem('novel_reader_mode', 'professional'));
     await mobilePage.goto(fixtureUrl);
     await mobilePage.getByText('已保存 2 章').waitFor();
     assert.equal(await mobilePage.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
@@ -2001,12 +2004,9 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
     const versionContext = await browser.newContext();
     const versionPage = await versionContext.newPage();
     versionPage.on('pageerror', error => errors.push(error.stack || error.message));
-    await versionPage.addInitScript(() => {
-      localStorage.setItem('novel_reader_mode', 'professional');
-      localStorage.setItem('chapterVersions', JSON.stringify([
-        { id: 'ver-old-1', content: '这是旧版本正文，包含被删掉的旧线索。', created_at: '2026-12-01T10:00:00.000Z' },
-      ]));
-    });
+    await versionPage.addInitScript(() => localStorage.setItem('chapterVersions', JSON.stringify([
+      { id: 'ver-old-1', content: '这是旧版本正文，包含被删掉的旧线索。', created_at: '2026-12-01T10:00:00.000Z' },
+    ])));
     await versionPage.goto(fixtureUrl);
     await versionPage.getByText('已保存 2 章').waitFor();
     await versionPage.getByRole('button', { name: '查看历史版本' }).click();
