@@ -48,17 +48,18 @@ export default async function StoriesPage() {
   let latestContent: string | null = null
   let latestSequence = 0
   if (latestStoryId) {
-    const { data: seg } = await supabase
-      .from('story_segments')
-      .select('content, sequence')
-      .eq('story_id', latestStoryId)
-      .order('sequence', { ascending: false })
-      .limit(1)
-      .single()
-    if (seg) {
-      latestContent = seg.content || null
-      latestSequence = seg.sequence || 0
-    }
+    try {
+      const { data: segs } = await supabase
+        .from('story_segments')
+        .select('content, sequence')
+        .eq('story_id', latestStoryId)
+        .order('sequence', { ascending: false })
+      const seg = segs?.[0]
+      if (seg) {
+        latestContent = seg.content || null
+        latestSequence = seg.sequence || 0
+      }
+    } catch { /* gracefully degrade — preview is optional */ }
   }
   const enrichedStories = storyList.map((story, idx) => ({
     ...story,

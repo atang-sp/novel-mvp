@@ -183,7 +183,13 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const [theme, setTheme] = useState<'paper' | 'eye' | 'night'>('paper')
   const [fontSize, setFontSize] = useState<'sm' | 'base' | 'lg'>('base')
   const [readingMode, setReadingMode] = useState(false)
-  const [readerMode, setReaderMode] = useState<'immersive' | 'professional'>('immersive')
+  const [readerMode, setReaderMode] = useState<'immersive' | 'professional'>(() => {
+    try {
+      const stored = localStorage.getItem('novel_reader_mode')
+      if (stored === 'immersive' || stored === 'professional') return stored
+    } catch {}
+    return 'immersive'
+  })
   const isImmersive = readerMode === 'immersive'
   const [gachaMode, setGachaMode] = useState(false)
   const [gachaPrompt, setGachaPrompt] = useState('')
@@ -318,6 +324,11 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       }
     } catch {}
   }, [draftCandidates, activeCandidateIndex, storyId])
+
+  useEffect(() => {
+    try { localStorage.setItem('novel_reader_mode', readerMode) } catch {}
+  }, [readerMode])
+
   const [isCriticOpen, setIsCriticOpen] = useState(false)
   const evaluationRequestId = useRef(0)
   const [requirementChecklist, setRequirementChecklist] = useState<{ checklist: RequirementChecklist; previous?: RequirementConfirmation } | null>(null)
