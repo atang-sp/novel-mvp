@@ -9,7 +9,7 @@ const { modelResponse } = require('./browser-fixture.cjs')
 const samples = require('../../tests/fixtures/writing-cases.cjs')
 const arm = process.argv[2]
 const live = process.argv.includes('--live')
-assert(['standard','length','progression'].includes(arm))
+assert(['standard','length','progression','paced'].includes(arm))
 const folder = artifactDir(live ? 'flow-length' : 'flow-length-fixture')
 if (!live) process.env.OPENCODE_GO_API_KEY = 'fixture'
 
@@ -32,10 +32,13 @@ async function runCase(id) {
       const previous = JSON.parse(fs.readFileSync(path.join(folder,id+'-standard.json'))).captures[0].body
       const expected = JSON.parse(JSON.stringify(previous).replace('600–1000','4000–5000 字'))
       expected.max_tokens = 16384
-      if (arm === 'progression') {
+      if (arm === 'progression' || arm === 'paced') {
         const system = row.body.messages.find(x => x.role === 'system').content
         assert.match(system,/行动与后果/)
-        assert.equal(system.split('\n').filter(line => !line.startsWith('篇幅只计新增正文')).join('\n'),expected.messages.find(x=>x.role==='system').content)
+        const reference = arm === 'paced' ? JSON.parse(fs.readFileSync(path.join(folder,id+'-progression.json'))).captures.at(-1).body : expected
+        const prefix = arm === 'paced' ? '作者未指定时，按新增约4500字' : '篇幅只计新增正文'
+        assert.ok(system.includes(prefix))
+        assert.equal(system.split('\n').filter(line => !line.startsWith(prefix)).join('\n'),reference.messages.find(x=>x.role==='system').content)
         expected.messages.find(x=>x.role==='system').content = system
       }
       assert.deepEqual(row.body, expected)

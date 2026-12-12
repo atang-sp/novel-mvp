@@ -258,7 +258,11 @@ async function refine(
 ) {
   const startedAt = Date.now()
   const diag = input.storyId
-    ? operationDiagnostics({ requestId, storyId: input.storyId, userId }, 'refine', startedAt)
+    ? operationDiagnostics({ requestId, storyId: input.storyId, userId }, 'refine', startedAt, {
+        kind: input.scope === 'passage' ? input.singleIssue ? 'issue' : 'passage'
+          : input.singleIssue ? 'chapter_issue' : input.revisionInstruction ? 'manual_chapter' : 'auto_chapter',
+        characters: input.originalText.length,
+      })
     : null
   const emitLatency = (resultCode: string, httpStatus: number) => {
     void recordLatencyMetric({
@@ -477,6 +481,7 @@ ${refillGuidance}`
         ? `[本章创作指令]\n${input.instruction}\n`
         : ''
     const prompt = `${premise ? `[原始设定]\n${premise}\n` : ''}[作品创作与质检偏好]\n${reviewPreferences || '无'}\n${instructionBlock}${handoff}[全章正文]\n${originalText}\n[编辑建议]\n${feedback}\n[问题类型]\n${issueCode || '文学评价'}\n[定位证据]\n${evidence || '无'}${target ? `\n[只能修改第${paragraph}段，old 必须来自此段，改后仍为一段]\n${originalText.slice(target.start, target.end)}` : ''}\n[本段修改要求]\n${input.revisionInstruction || '无，参考编辑建议'}\n请精确复制要替换的原文字串，保持修改范围之外的章节事实、日期和角色身份。`
+    diag?.modelStarted()
     let correction = ''
     for (let attempt = 0; attempt < 2; attempt++) {
       timing.attempt++
@@ -578,5 +583,8 @@ ${refillGuidance}`
     await diag?.flush()
     emitLatency('REFINE_INCOMPLETE', 503)
     return errorJson('REFINE_INCOMPLETE', 503)
+  } finally {
+    diag?.progress(timing.firstProgressMs, timing.lastProgressMs, timing.queueMs, timing.timeoutKind)
+    await diag?.flush()
   }
 }

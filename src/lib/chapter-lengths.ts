@@ -40,5 +40,5 @@ export function generationTarget(direction: string, existing: number, locale: st
   const range = (min === max ? String(max) : `${min}–${max}`) + ' ' + unit
   const tokens = max === chapterLengths.initial.max ? chapterLengths.initial.tokens
     : Math.min(32768, Math.max(1024, Math.ceil(max * 2.6)))
-  return { range, tokens, remaining, nearLimit: remaining < Math.ceil(chapterLengths.initial.max / 0.9) }
+  return { range, tokens, useDefaultLength: target === chapterLengths.initial && max === target.max, remaining, nearLimit: remaining < Math.ceil(chapterLengths.initial.max / 0.9) }
 }

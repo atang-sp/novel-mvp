@@ -3,7 +3,7 @@
 import React, { useMemo, useState } from 'react'
 import { AlertTriangle, CheckCircle2, XCircle, RotateCcw, ChevronDown, ChevronUp, Wand2, ShieldAlert, BookOpen, Flame, Check, ChevronRight, Copy, Save, Settings2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { CRITIC_RUBRIC_VERSION, checkNeedsRevision, type EvalResult } from '@/lib/eval-judge'
+import { CRITIC_RUBRIC_VERSION, hasSaveReceipt, type EvalResult } from '@/lib/eval-judge'
 import { reviewReportText } from '@/lib/review-report'
 import InlineDiff from '@/components/InlineDiff'
 import { useLocale, useTranslations } from 'next-intl'
@@ -23,6 +23,7 @@ interface CriticPanelProps {
   onClose: () => void
   onStopRefine?: () => void
   stopRefineLabel?: string
+  onDeepReview?: () => void
   onRefine: () => void
   onReEvaluate: () => void
   onEditRequirements?: () => void
@@ -59,6 +60,7 @@ export default function CriticPanel({
   refineFailed = false,
   isOpen,
   onClose,
+  onDeepReview,
   onRefine,
   onStopRefine,
   stopRefineLabel,
@@ -102,8 +104,8 @@ export default function CriticPanel({
   const rubricIncomplete = evalReport?.rubricIncomplete === true
   const scorePending = evalReport?.scorePending === true || rubricIncomplete
   const isLegacy = !!evalReport && evalReport.rubricVersion !== CRITIC_RUBRIC_VERSION
-  const isPassing = evalReport?.reviewStatus === 'complete' &&
-    !(evalReport.needsRevision ?? checkNeedsRevision(evalReport))
+  const isPassing = hasSaveReceipt(evalReport)
+  const awaitingEvidence = !isPassing && !isIncomplete && !evalReport?.needsRevision
   const violations = (evalReport?.evaluations || []).filter(e => e.violated)
   const passings = (evalReport?.evaluations || []).filter(e => !e.violated)
 
@@ -210,7 +212,7 @@ export default function CriticPanel({
               <Copy className="w-3.5 h-3.5 mr-1" />导出
             </Button>
           )}
-          {(!evalReport || isIncomplete || scorePending || isLegacy || (refillChapter && !isPassing)) && <Button
+          {(!evalReport || isIncomplete || (awaitingEvidence && canRefine) || (scorePending && !evalReport.coreReview) || isLegacy || (refillChapter && !isPassing)) && <Button
             id="critic-re-eval-btn" variant="ghost" size="sm" onClick={onReEvaluate} disabled={actionsDisabled}
             className="h-7 px-2 text-xs text-stone-500 hover:text-stone-900 dark:hover:text-stone-100"
             title={evalReport && isLegacy && !isIncomplete ? t('updateRubric') : evalReport ? retryLabel : t('generateParagraphComments')}>
@@ -275,6 +277,7 @@ export default function CriticPanel({
       {!isEvaluating && evalReport && (
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4 sm:p-5">
           {evalReport.instructionHistoryIncomplete && <p className="text-xs text-stone-600 dark:text-stone-400">{t('instructionHistoryIncomplete')}</p>}
+          {evalReport.requestId && !isPassing && <small>{tReader('requestRef', {id:evalReport.requestId})}</small>}
           {evalReport.errorCode === 'REQUIREMENTS_UNVERIFIED' && <p className="text-xs">{t('requirementsUnverified')}</p>}
 
           {/* SECTION 1: Score & Verdict Summary */}
@@ -288,13 +291,13 @@ export default function CriticPanel({
                 {isPassing ? (
                   <><CheckCircle2 className="w-4 h-4 text-emerald-500" /><span className="text-emerald-700 dark:text-emerald-400">{scorePending ? t('reviewPassed') : t('passed', { score: finalScore })}</span></>
                 ) : (
-                  <><AlertTriangle className="w-4 h-4 text-rose-500" /><span className="text-rose-700 dark:text-rose-400">{isIncomplete ? t('incomplete') : scorePending ? t('changesRequired') : violations.length ? t('violations', { score: finalScore }) : t('reviewNeedsRevision', { score: finalScore })}</span></>
+                  <><AlertTriangle className="w-4 h-4 text-rose-500" /><span className="text-rose-700 dark:text-rose-400">{isIncomplete ? t('incomplete') : awaitingEvidence ? t(canRefine ? 'reportOnly' : 'critiqueDone') : scorePending ? t('changesRequired') : violations.length ? t('violations', { score: finalScore }) : t('reviewNeedsRevision', { score: finalScore })}</span></>
                 )}
               </div>
               {!isIncomplete && <p className="text-xs text-stone-600 dark:text-stone-400">
                 {isPassing
                   ? violations.length ? t('passedWithNotes', { count: violations.length }) : t('passedDescription')
-                  : scorePending ? t('partialScoringDescription') : violations.length ? t('violationDescription', { count: violations.length }) : t('reviewNeedsRevisionDescription')}
+                  : awaitingEvidence ? (canRefine ? tReader('reviewRequired') : '') : scorePending ? t('partialScoringDescription') : violations.length ? t('violationDescription', { count: violations.length }) : t('reviewNeedsRevisionDescription')}
               </p>}
               {literaryScores && (
                 <div className="flex gap-3 mt-1.5 text-[11px] text-stone-500 dark:text-stone-400">
@@ -321,7 +324,8 @@ export default function CriticPanel({
           )}
 
           {/* SECTION 2: One-click fix all — prominent CTA */}
-          {!isPassing && evalReport.reviewStatus === 'complete' && canRefine && !isLegacy && (
+          {evalReport.coreReview && onDeepReview && <Button size="sm" variant="outline" disabled={actionsDisabled} onClick={onDeepReview}>{t('deepReview')}</Button>}
+          {evalReport.needsRevision && evalReport.reviewStatus === 'complete' && canRefine && !isLegacy && (
             <Button
               id="critic-auto-refine-btn" onClick={onRefine} disabled={actionsDisabled}
               className="w-full h-12 bg-gradient-to-r from-rose-600 via-rose-500 to-amber-600 hover:from-rose-500 hover:to-amber-500 text-white font-semibold text-sm shadow-lg shadow-rose-500/25 transition-all active:scale-[0.98] rounded-xl flex items-center justify-center gap-2.5">
@@ -336,11 +340,11 @@ export default function CriticPanel({
           {/* Save / secondary actions */}
           <div className="flex flex-col gap-2">
             {onAcceptAndSave && (
-              <Button id="critic-accept-save-btn" onClick={onAcceptAndSave} disabled={actionsDisabled || !isPassing}
+              <Button id="critic-accept-save-btn" onClick={onAcceptAndSave} disabled={actionsDisabled || (!isPassing && !awaitingEvidence) || !!evalReport.errorCode || !!evalReport.requirementConflict}
                 variant={isPassing ? 'default' : 'outline'}
                 className={`w-full h-10 text-xs sm:text-sm font-medium rounded-xl flex items-center justify-center gap-1.5 ${isPassing ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-md shadow-emerald-600/20' : ''}`}>
                 <Check className="w-4 h-4" />
-                {isSaving ? t('saving') : refillChapter ? tReader(evalReport.saveReviewReady ? 'refillSaveChapter' : 'refillReviewChapter', { chapter: refillChapter }) : t('save')}
+                {isSaving ? t('saving') : refillChapter ? tReader(evalReport.saveReviewReady ? 'refillSaveChapter' : 'refillReviewChapter', { chapter: refillChapter }) : isPassing ? t('save') : tReader('reviewAndSave')}
               </Button>
             )}
             {onDirectSave && !isPassing && (
@@ -415,7 +419,7 @@ export default function CriticPanel({
               {[...evalReport.requirementFindings].sort((left, right) =>
                 Number(left.status === 'met') - Number(right.status === 'met')).map(finding => {
                 const key = `req-${finding.id}`
-                const expanded = issueDetailsExpanded.has(key)
+                const expanded = finding.status === 'met' ? issueDetailsExpanded.has(key) : !issueDetailsExpanded.has(key)
                 return (
                   <div key={finding.id} className={`rounded-lg border p-2 ${finding.status === 'met' ? '' : 'border-amber-400'}`}>
                     <button type="button" className="w-full text-left flex items-center gap-2" onClick={() => toggleIssueDetail(key)}>
@@ -429,6 +433,7 @@ export default function CriticPanel({
                       {onLocateRequirement && finding.sourceKey && finding.range === null &&
                         <Button type="button" variant="outline" size="sm" disabled={isSaving || isRefining}
                           onClick={() => onLocateRequirement(finding)}>{tChecklist('locateScope')}</Button>}
+                      {finding.status === 'unverified' && <p>{t(`gap.${finding.factEvidenceGap ? 'fact' : finding.gap ?? 'uncertain'}`)}</p>}
                       {finding.detail && <p>{finding.detail}</p>}
                       {finding.status === 'unmet' && onOpenRevision && <Button type="button" variant="outline" size="sm"
                         className="mt-2" disabled={actionsDisabled} onClick={() => onOpenRevision(finding.quote)}>{t('reviseForRequirement')}</Button>}

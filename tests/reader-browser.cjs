@@ -269,7 +269,7 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
   let reviewedWrites = 0;
   const sendReview = (res, result) => {
     const input = reviewInputs.get(res);
-    if (input?.purpose === 'save' && result.reviewStatus === 'complete' && result.needsRevision === false) {
+    if (!result.errorCode && !result.requirementConflict && input?.purpose === 'save' && result.reviewStatus === 'complete' && result.needsRevision === false) {
       result = { ...result, saveReviewReady: true };
     }
     if (input?.replacementSegmentId && result.reviewStatus === 'complete' &&
@@ -417,6 +417,7 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
       reviewInputs.set(res, input);
       if (reviewDelay) { pendingReviews.push({ res, input }); return; }
       if (reviewMode === 'saved-blocking' && input.revisionSuggestion) { sendReview(res, savedBlockingReport()); return; }
+      if (reviewMode === 'unknown') { sendReview(res, {...reviewPayload(), feedback: '待补证', errorCode:'REQUIREMENTS_UNVERIFIED'}); return; }
       if (reviewMode === 'passes') { sendReview(res, reviewPayload()); return; }
       if (reviewMode === 'lower-same-blocker') {
         sendReview(res, { ...reviewPayload(65), needsRevision: true,
@@ -527,8 +528,10 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
       await generate('继续写第 3 章');
       assert.equal(lastRequest.continuationLength, undefined);
       assert.equal(lastRequest.continuation, base);
+      assert.equal(reviews,0,'writing, switching and undo do not run chapter review');
       await save();
       await button('创作第 4 章').waitFor();
+      assert.deepEqual(reviewRequests.map(req=>req.purpose),['save']);
       assert.equal(requests, 4);
       assert.deepEqual(await modes(), ['ordinary']);
       await generate('创作第 4 章');
@@ -546,9 +549,18 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
       assert.deepEqual(await modes(), ['ordinary', 'confirmed-unreviewed']);
       assert.match(await page.evaluate(() => JSON.parse(localStorage.chapters).at(-1).content), /第6次请求/);
       await generate('创作第 5 章');
+      reviewMode = 'unknown';
+      const fixesBefore = chapterRefinements.length + passageRequests.length;
       await save();
+      await button('重新质检并保存').waitFor();
+      assert.equal(await button('AI 修复').count(),0);
+      assert.deepEqual(await modes(), ['ordinary','confirmed-unreviewed']);
       await button('查看详情').click();
       await page.locator('#critic-toggle-btn').waitFor();
+      await page.locator('#critic-re-eval-btn').waitFor();
+      assert.equal(await page.locator('#critic-auto-refine-btn').count(),0);
+      assert.doesNotMatch(await page.locator('body').innerText(),/修订已通过|已通过保存审核|本章质检通过/);
+      assert.equal(chapterRefinements.length + passageRequests.length,fixesBefore);
       assert.deepEqual(errors, []);
       reviewMode = 'passes';
       const quick = await browser.newPage({ viewport: { width: 390, height: 800 } });
@@ -716,8 +728,10 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
     assert.ok(reviews > 0);
     reviewMode = 'incomplete';
     await page.getByRole('button', { name: '创作第 8 章' }).click();
-    await page.getByRole('button', { name: '未完成评审' }).waitFor();
+    const incompleteBefore = reviews;
     await page.getByRole('button', { name: /^完成第 \d+ 章$/ }).click();
+    await page.getByRole('button', { name: '未完成评审' }).waitFor();
+    assert.equal(reviews, incompleteBefore+1);
     await page.getByRole('button', { name: /^完成第 \d+ 章$/ }).waitFor({ timeout: 15000 });
     assert.equal(await count(), 7);
     reviewMode = 'complete';
@@ -813,7 +827,8 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
     });
     const chapterReview = page.locator('#critic-panel');
     await chapterReview.getByText('第十三章的复核').waitFor();
-    await chapterReview.getByText('本章质检通过（91 分）').waitFor();
+    await chapterReview.getByText('点评已完成').waitFor();
+    assert.doesNotMatch(await chapterReview.innerText(),/本章已通过保存审核/);
     await chapterReview.getByRole('button', { name: '高级诊断信息' }).click();
     await chapterReview.locator('blockquote').filter({ hasText: '复核期间的新编辑。' }).waitFor();
     await chapterReview.getByText('这一句准确交代了编辑发生的时点。').waitFor();

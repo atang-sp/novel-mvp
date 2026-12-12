@@ -281,18 +281,18 @@ test('JSON mode reviews the whole supported chapter, including text after charac
   assert.equal((await params.output.responseFormat).type, 'json')
 })
 
-test('complete story review keeps unmet plot findings and never writes a passing receipt', async () => {
+test('complete story review retains advisory plan findings and issues a receipt', async () => {
   const review = validReview()
   review.plotEvidence = {quote: '', resolvedPromises: [], localArcPayoffQuote: ''}
   review.planEvidence = {objectiveQuote: '', beats: [{beat: '检查原始凭证', quote: ''}], requiredPayoffs: []}
   let receipts = 0
   const result = await evaluate(review, chapter, 'zh', {storyContext: true, receipt: () => { receipts++ }})
   assert.equal(result.reviewStatus, 'complete')
-  assert.equal(result.needsRevision, true)
+  assert.equal(result.needsRevision, false)
   assert.equal(result.errorCode, undefined)
   assert.ok(!result.continuityIssues.some(issue => issue.code === 'NO_PLOT_PROGRESS'))
   assert.ok(result.continuityIssues.some(issue => issue.code === 'PLAN_NOT_FULFILLED'))
-  assert.equal(receipts, 0)
+  assert.equal(receipts, 1)
 })
 
 test('a valid full review still issues a receipt for the exact reviewed content', async () => {
@@ -534,8 +534,9 @@ test('cross-chapter continuity feedback blocks saving only with quotes from both
     assert.equal(result.paragraphComments.length, Number(blocks))
     assert.match(fixture.prompt, /陈恪把木尺收进抽屉/)
     assert.match(fixture.prompt, /priorQuote/)
-    assert.equal(fixture.receipt === null, blocks)
-    assert.equal(result.saveReviewReady, blocks ? undefined : true)
+    assert.equal(fixture.receipt === null, notes.length > 0)
+    if (notes.length && !blocks) assert.equal(result.errorCode, "REQUIREMENTS_UNVERIFIED")
+    assert.equal(result.saveReviewReady, notes.length ? undefined : true)
   }
 })
 
@@ -644,7 +645,7 @@ test('saved preferences and equivalent narrative outcomes apply to save prefligh
     assert.match(fixture.prompt, /以不同方式实现了同等叙事效果/)
     assert.ok(fixture.prompt.includes(premise) && fixture.prompt.includes(preferences))
     assert.match(fixture.system, /偏好.*可以明确放宽原始设定里的写法要求/)
-    assert.match(fixture.system, /心理深度看因果和变化/)
+    assert.match(fixture.system, /不做文学评分/)
     assert.ok(fixture.receipt)
   }
 })
@@ -659,7 +660,7 @@ test('repetition with a cited narrative cost stays advisory', async () => {
   assert.equal(result.paragraphComments[0].severity, 'major')
   assert.equal(result.literaryScores.prose, 73)
   assert.equal(result.saveReviewReady, true)
-  assert.match(fixture.system, /复用的信息、压力或结果/)
+  assert.equal(result.coreReview, true)
 })
 
 test('style preferences and unverified citations do not create blocking findings', async () => {
@@ -678,7 +679,8 @@ test('style preferences and unverified citations do not create blocking findings
   const result = await fixture.run()
   assert.equal(result.requestAdherence, undefined)
   assert.deepEqual(result.paragraphComments, [])
-  assert.equal(result.saveReviewReady, true)
+  assert.equal(result.errorCode, 'REQUIREMENTS_UNVERIFIED')
+  assert.equal(fixture.receipt, null)
 })
 
 test('an unmet explicit chapter requirement blocks even with story preferences', async () => {
@@ -693,7 +695,7 @@ test('an unmet explicit chapter requirement blocks even with story preferences',
   assert.equal(fixture.receipt, null)
 })
 
-test('a change of direction proves plot progress while a missing short-term goal still blocks', async () => {
+test('a change of direction proves plot progress while a missing generated goal remains advisory', async () => {
   const direction = '我怕打草惊蛇，决定撤回原来的调查申请。'
   const fixture = contextualReview({ text: `${chapter}\n\n${direction}`, objective: '建立明确的短期目标',
     modelReview: {
@@ -704,8 +706,8 @@ test('a change of direction proves plot progress while a missing short-term goal
   const result = await fixture.run()
   assert.equal(result.plotEvidence.quote, direction)
   assert.deepEqual(result.continuityIssues.map(issue => issue.code), ['PLAN_NOT_FULFILLED'])
-  assert.equal(result.needsRevision, true)
-  assert.equal(fixture.receipt, null)
+  assert.equal(result.needsRevision, false)
+  assert.equal(fixture.receipt.p_decision, 'passed')
 })
 
 test('the continuity rubric distinguishes a rule change and a finding corrected by new evidence', async () => {
@@ -919,7 +921,8 @@ test('a verified author change can cover an old plan item and records its basis'
     })
     const result = await fixture.run()
     assert.equal(result.planOverrides.length, forged ? 0 : 1)
-    assert.equal(!!result.saveReviewReady, !forged)
+    assert.equal(result.saveReviewReady, true)
+    assert.equal(result.continuityIssues.some(item => item.code === 'PLAN_NOT_FULFILLED'), forged)
   }
 })
 
@@ -950,7 +953,8 @@ test('a real length or format constraint cannot cover an unrelated chapter plan 
   })
   const result = await fixture.run()
   assert.deepEqual(result.planOverrides, [])
-  assert.equal(fixture.receipt, null)
+  assert.equal(fixture.receipt.p_decision, 'passed')
+  assert.ok(result.continuityIssues.some(issue => !issue.blocking && issue.code === 'PLAN_NOT_FULFILLED'))
 })
 
 test('a continuation can supersede a future plan item with proof inside its range, while due promises still block', async () => {
@@ -975,7 +979,7 @@ test('a continuation can supersede a future plan item with proof inside its rang
     })
     const review = await fixture.run()
     assert.equal(review.planOverrides?.length, variant === 'valid' || variant === 'due' ? 1 : 0, variant)
-    assert.equal(fixture.receipt?.p_decision === 'passed', variant === 'valid' || variant === 'fulfilled', variant)
+    assert.equal(fixture.receipt?.p_decision === 'passed', variant !== 'due', variant)
     if (variant === 'due') assert.ok(review.continuityIssues.some(issue => issue.code === 'OVERDUE_PROMISE'))
   }
 })
@@ -1000,7 +1004,7 @@ test('a soft whole-chapter goal has its own adoption verdict and a saved edit st
     assert.equal(review.revisionAdoptionReady, passes)
     assert.equal(fixture.receipt?.p_decision === 'passed', replacement && passes)
   }
-  const blocked = contextualReview({ replacement: true, text, objective: '保全账本原件', requirements: [],
+  const blocked = contextualReview({ replacement: true, text, promises:[{id:'due',dueChapter:1,description:'保全账本原件',evidence:{chapter:1,quote:'把账本收好。'}}], objective: '保全账本原件', requirements: [],
     requestInput: { revisionScope: 'chapter', revisionId: draftId, instruction: goal },
     modelReview: { revisionGoal, planEvidence: { objectiveQuote: '', beats: [{ beat: '核对原始凭证', quote: chapter }], requiredPayoffs: [] } },
   })
@@ -1008,4 +1012,25 @@ test('a soft whole-chapter goal has its own adoption verdict and a saved edit st
   assert.equal(review.revisionGoal?.status, 'met')
   assert.equal(review.revisionAdoptionReady, false)
   assert.equal(blocked.receipt, null)
+})
+
+test('save issues a receipt for a static scene when only generated beats are missing', async () => {
+  const fixture = contextualReview({requestInput:{purpose:'save'}, modelReview:{
+    plotEvidence:{quote:'',resolvedPromises:[]},
+    planEvidence:{objectiveQuote:'',beats:[],requiredPayoffs:[]},
+  }})
+  const result = await fixture.run()
+  assert.equal(result.needsRevision,false)
+  assert.equal(result.saveReviewReady,true)
+  assert.equal(fixture.receipt.p_decision,'passed')
+  assert.ok(result.continuityIssues.some(row=>row.code==='PLAN_NOT_FULFILLED' && !row.blocking))
+})
+
+test('a completed report alone or contradictory evidence cannot certify a save', () => {
+  const {hasSaveReceipt} = loadTS('src/lib/eval-judge.ts')
+  const ok = {reviewStatus:'complete',needsRevision:false,saveReviewReady:true}
+  assert.equal(hasSaveReceipt(ok),true)
+  for(const fields of [{saveReviewReady:undefined},{errorCode:'REQUIREMENTS_UNVERIFIED'},
+    {requirementConflict:{}},{requirementFindings:[{status:'unverified'}]},{needsRevision:true},
+    {continuityIssues:[{blocking:true}]},{reviewStatus:'incomplete'}]) assert.equal(hasSaveReceipt({...ok,...fields}),false)
 })

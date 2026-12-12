@@ -378,6 +378,8 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
     assert.deepEqual(requests.slice(beforeAdvanced).map(item => item.stage), [1])
     assert.equal(requests.at(-1).partial, '现有的高级小说草稿。')
     assert.equal(requests.at(-1).instruction, '继续用第一人称。')
+    await recoveryPage.locator('#critic-toggle-btn').click()
+    await recoveryPage.getByText('通过', {exact:true}).last().waitFor()
     assert.equal(reviewed.at(-1).instruction, '继续用第一人称。')
     await recoveryContext.close()
     const continuationsContext = await browser.newContext()
@@ -393,6 +395,9 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
       assert.equal(chapterRequests.length, priorGeneration + 1)
       assert.equal(chapterRequests.at(-1).supplementalInstruction, instruction)
     }
+    assert.equal(reviewed.at(-1).instruction, '继续用第一人称。', 'continuations must not start a review')
+    await continuations.locator('#critic-toggle-btn').click()
+    await continuations.getByText('通过', {exact:true}).last().waitFor()
     const scopedReview = reviewed.at(-1)
     const [first, second] = chapterRequests.slice(-2)
     const ranges = scopedReview.instructionState.ranges
@@ -428,6 +433,8 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
     const beforeClearedReview = reviewRequests
     await clearedGoalPage.getByRole('button', { name: /^(接着写本章|继续写第 \d+ 章)$/ }).last().click()
     await clearedGoalPage.waitForFunction(() => /我走进灯塔/.test(document.querySelector('article')?.textContent || ''))
+    assert.equal(reviewRequests, beforeClearedReview)
+    await clearedGoalPage.locator('#critic-toggle-btn').click()
     await clearedGoalPage.getByText('通过', { exact: true }).last().waitFor()
     assert.ok(reviewRequests > beforeClearedReview)
     assert.equal(chapterRequests.at(-1).instructionState.chapterGoalCleared, true)

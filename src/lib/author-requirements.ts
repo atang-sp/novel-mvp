@@ -30,6 +30,7 @@ export type RequirementFinding = {
   evidence?: string
   factChecks?: FactCheck[]
   factEvidenceGap?: FactEvidenceGap
+  gap?: 'scope' | 'missing' | 'duplicate' | 'quote' | 'uncertain' | 'override'
   override?: { id: string; quote: string }
 }
 
@@ -375,7 +376,11 @@ export function verifyRequirementFindings(requirements: Requirement[], reported:
     const finding = { id, sourceKey: source.key, source: source.kind, quote, range: source.range }
     const matching = rows.filter(row => row.id === id)
     const row = matching.length === 1 ? matching[0] : undefined
-    const pending = (detail = ''): RequirementFinding => ({ ...finding, status: 'unverified', detail })
+    const pending = (detail = ''): RequirementFinding => ({
+      ...finding, status: 'unverified', detail,
+      gap: !source.range ? 'scope' : matching.length > 1 ? 'duplicate' : !row ? 'missing'
+        : row.overrideId ? 'override' : row.status === 'unverified' ? 'uncertain' : 'quote',
+    })
     if (source.range === null) return pending()
     const scoped = source.range === 'chapter' ? content : content.slice(source.range.start, source.range.end)
     let checkedText = [scoped]

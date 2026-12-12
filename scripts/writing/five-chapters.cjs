@@ -100,7 +100,7 @@ const actions = new Set(['saveDraftToCloud', 'getCloudDraft', 'deleteCloudDraft'
 const routeFor = pathname => ({
   '/api/generate': 'generate', '/api/generate/stage': 'stage', '/api/evaluate': 'evaluate', '/api/refine': 'refine',
   '/api/revision-impact': 'revisionImpact', '/api/memory': 'memoryStatus',
-}[pathname] ?? (pathname.endsWith('/commit') ? 'commit' : pathname.endsWith('/draft') ? 'draft' :
+}[pathname] ?? (pathname.endsWith('/generation-status') ? 'generationStatus' : pathname.endsWith('/generation-events') ? 'generationEvent' : pathname.endsWith('/commit') ? 'commit' : pathname.endsWith('/draft') ? 'draft' :
   pathname.endsWith('/chapters') ? 'chapters' : pathname.endsWith('/draft/prompts') ? 'draftPrompts' :
   pathname.endsWith('/prompts') ? 'chapterPrompts' : null))
 
@@ -188,6 +188,8 @@ async function main() {
     const origin = `http://127.0.0.1:${server.address().port}`
     const url = `${origin}/zh/stories/${storyId}`
     await page.goto(url)
+    await button(page, '作品菜单').click()
+    await page.getByRole('menuitem', {name:'专业创作模式', exact:true}).click()
     const readMemory = async () => (await database.db.query('select last_memory_sequence, settings from public.stories where id=$1', [storyId])).rows[0]
     async function memory(sequence, expectedCount) {
       const before = await fetch(`${origin}/api/memory?storyId=${storyId}&sequence=${sequence}`).then(response => response.json())
@@ -220,10 +222,14 @@ async function main() {
       const label = resume ? `继续写第 ${sequence} 章` : sequence === 1 ? '开始第一章（三阶段）' : `创作第 ${sequence} 章`
       await button(page, label).click()
       await page.locator('article').getByText(expected, { exact: false }).first().waitFor()
-      await reviewed(from, row => row.input.purpose === 'save' && row.input.text.includes(expected))
+      await button(page, `完成第 ${sequence} 章`).waitFor()
+      assert.equal(reviewTrace(evidence.trace,from).length,0)
     }
     const save = async (sequence, expected) => {
+      const from = evidence.trace.length
       await button(page, `完成第 ${sequence} 章`).click()
+      await reviewed(from, row => row.input.purpose === 'save' && row.input.text.includes(expected))
+      assert.equal(reviewTrace(evidence.trace,from).length,1)
       const stored = await until(async () => {
         await confirm()
         const { rows } = await database.db.query('select id, sequence, content, review_status from public.story_segments where story_id=$1 and sequence=$2',
@@ -303,6 +309,7 @@ async function main() {
     evidence.steps.push('hold chapter five until the promise is fulfilled')
     const fromFifth = evidence.trace.length
     await write(5, fifth)
+    await button(page,'完成第 5 章').click()
     const blocked = await reviewed(fromFifth, row => row.input.purpose === 'save' && row.input.sequence === 5)
     assert.equal(blocked.result.saveReviewReady, undefined)
     assert(blocked.result.continuityIssues.some(row => row.code === 'OVERDUE_PROMISE' && row.blocking))

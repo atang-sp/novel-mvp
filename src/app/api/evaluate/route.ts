@@ -9,7 +9,7 @@ import { evaluateRequestSchema, revisionGoalSchema, REVIEW_BUDGET_MS, PARAGRAPH_
 import { createClient } from '@/utils/supabase/server'
 import { getSupabaseAdmin } from '@/lib/supabase-admin'
 import { getAiModel } from '@/lib/ai-provider'
-import { CRITIC_CHAPTER_PROMPT, calibrateLiteraryScores, checkNeedsRevision, missingPlanEvidenceIssues, reviewParagraphs, validateCriticChapter, type ReviewSources } from '@/lib/eval-judge'
+import { CORE_CHAPTER_PROMPT, CRITIC_CHAPTER_PROMPT, calibrateLiteraryScores, checkNeedsRevision, missingPlanEvidenceIssues, reviewParagraphs, validateCriticChapter, type ReviewSources } from '@/lib/eval-judge'
 import { hasRequiredLocalArc, inspectChapter, parseJsonObject, serialPromptState, advancedSerialPromptState, SerialStateSchema, type ContinuityIssue, type SerialState } from '@/lib/serial-continuity'
 import { acquireAiRequestGuard } from '@/lib/ai-request-guard'
 import { acquireAiSlot, AiThrottleTimeoutError, recordCircuitSuccess, recordCircuitFailure, isProviderFailure } from '@/lib/ai-throttle'
@@ -84,7 +84,12 @@ export async function POST(request: Request) {
   const diagScope: OperationScope | null = parsed.data.storyId
     ? { requestId, storyId: parsed.data.storyId, userId: user.id }
     : null
-  const diag = diagScope ? operationDiagnostics(diagScope, 'eval', startedAt) : null
+  let firstProgress: number | null = null
+  let lastProgress: number | null = null
+  const diag = diagScope ? operationDiagnostics(diagScope, 'eval', startedAt, {
+    kind: parsed.data.revisionId || parsed.data.revisionOriginal ? 'revision_check' : parsed.data.purpose ?? 'legacy',
+    characters: rawText.length,
+  }) : null
   try {
   if (!savePreflight) {
     const acquired = await acquireAiRequestGuard(user.id, 'evaluate')
@@ -620,6 +625,8 @@ export async function POST(request: Request) {
             setCode: code => { failureCode = code },
             onChunk: ({ chunk }) => {
               if ((chunk.type === 'text-delta' || chunk.type === 'reasoning-delta') && chunk.text.trim()) {
+                lastProgress = Date.now() - startedAt
+                firstProgress ??= lastProgress
                 if (chunk.type === 'text-delta') firstTextMs ??= Date.now() - attemptStartedAt
                 startIdleTimer()
               }
@@ -784,6 +791,7 @@ requestAdherence 必须在指定范围内逐项核查上述要求。范围外原
     const sourceReviewOutput = effective.sources.length
       ? '\n返回逐条核查 requirementFindings，并必须返回 unlistedRequirements 数组。回看指令原文后确实没有漏列项时填 []。'
       : ''
+    const coreReview = savePreflight && !manualRevisionInstruction && !revisionSuggestion
     const reviewPrompt = `[用户保存的原始设定]
 ${savedPremise || '无'}
 
@@ -821,7 +829,7 @@ ${JSON.stringify(requirements.map(item => {
 ${effective.sources.length ? REQUIREMENT_SOURCE_REVIEW_PROMPT : ''}
 ${REQUIREMENT_REVIEW_PROMPT}
 ${focusedReferences.length ? '逐条核查有 referenceIds 的条目时，须比对这些对象的当前原文。用已核实条目的 quote，设定卡使用 value。对象或来源无法确定时填 unverified。' : ''}
-${reviewFactRequirements ? ESTABLISHED_FACT_REVIEW_PROMPT + '\n' : ''}只给有明确问题的段落写批注，最多 12 条，严重问题优先；每个有批注的段落给一次三项评分。引用从目标段逐字复制，优先用 30 字以内的原句。
+${reviewFactRequirements ? ESTABLISHED_FACT_REVIEW_PROMPT + '\n' : ''}只给有明确问题的段落写批注，最多 12 条，严重问题优先；${coreReview ? '' : '每个有批注的段落给一次三项评分。'}引用从目标段逐字复制，优先用 30 字以内的原句。
 plotEvidence.quote 复制能证明剧情推进的原句，找不到时留空。${advanced ? '作者允许静态场景、抒情和氛围段落。仅缺少情节推进不足以判为硬伤。' : ''}人物的认知、关系、风险或行动方向发生实质变化，也可作为推进证据。resolvedPromises 只填写已兑现承诺的原 ID 和原句。
 ${chapterPlan ? `
 本章有计划，须填写 planEvidence。objectiveQuote 引用目标推进或完成的原句。beats 和 requiredPayoffs 按计划原文顺序逐项列出，beat/payoff 字段与计划完全一致。找不到证据的 quote 留空。${PLAN_EVIDENCE_GUIDANCE}
@@ -833,11 +841,12 @@ ${JSON.stringify(scopedReviewPlan.promptScopes)}
 计划节拍：${JSON.stringify(chapterPlan.beats)}
 必需回收点：${JSON.stringify(chapterPlan.requiredPayoffs)}` : ''}`
     let reported: { requirementFindings?: unknown; unlistedRequirements?: unknown; requirementConflict?: unknown; planOverrides?: unknown; revisionGoal?: unknown } = {}
+    let evidenceGap = false
     let refillHandoffIssues: ContinuityIssue[] = []
     const reviewScopedRequirements = savePreflight && effective.sources.length > 0 &&
       (scopedReviewPlan?.hasScopedPlan || focusedReferences.some(item => item.kind !== 'promise'))
-    const checklistOutput = reviewScopedRequirements
-      ? '先完整输出 requirementFindings（逐个填写清单 ID）及 unlistedRequirements（无漏项用 []），再输出评分、计划和批注。两数组是必填字段。\n' : ''
+    const checklistOutput = effective.sources.length
+      ? '先完整输出 requirementFindings（逐个填写清单 ID）及 unlistedRequirements（无漏项用 []），再输出核查结果、计划证据和批注。两数组是必填字段。\n' : ''
     let correction = ''
     phase = 'review'
     diag?.modelStarted()
@@ -846,7 +855,7 @@ ${JSON.stringify(scopedReviewPlan.promptScopes)}
       const response = streamText({
         model: ai.model,
         output: Output.json(),
-        system: `${checklistOutput}${CRITIC_CHAPTER_PROMPT}\n\n${languageInstruction}${factOutputGuidance}${sourceReviewOutput}`,
+        system: `${checklistOutput}${coreReview ? CORE_CHAPTER_PROMPT : CRITIC_CHAPTER_PROMPT}\n\n${languageInstruction}${factOutputGuidance}${sourceReviewOutput}`,
         prompt: [reviewPrompt, refillGuidance, refillHandoff && (outputLocale === 'en'
           ? 'Return refillHandoffIssues (an array, empty if consistent). For each definite transition conflict give detail, draftQuote copied verbatim from this chapter, and nextQuote copied verbatim from the transition target. Allow an explained transition.'
           : '返回 refillHandoffIssues 数组，无衔接冲突则为空。每个明确冲突包括 detail、逐字引用本章的 draftQuote、逐字引用后章衔接目标的 nextQuote。允许正文明确交代过渡。'), correction].filter(Boolean).join('\n\n'),
@@ -886,7 +895,11 @@ ${JSON.stringify(scopedReviewPlan.promptScopes)}
       setCode('REVIEW_INVALID_JSON')
       const parsedReview: unknown = JSON.parse(clean.trim())
       setCode('REVIEW_INVALID_EVIDENCE')
-      const reviewed = validateCriticChapter(parsedReview, rawText, chapterPlan, reviewSources, reviewingSavedText)
+      const reportedComments = (parsedReview as { paragraphComments?: unknown })?.paragraphComments
+      if (coreReview && !Array.isArray(reportedComments)) throw new Error('Missing continuity check')
+      const blockers = Array.isArray(reportedComments) ? reportedComments.filter(item => item?.severity === 'blocking').length : 0
+      const reviewed = validateCriticChapter(parsedReview, rawText, chapterPlan, reviewSources, reviewingSavedText || coreReview)
+      evidenceGap = blockers !== reviewed.paragraphComments?.filter(item => item.severity === 'blocking').length
       const adherence = reviewed.requestAdherence
       if (manualRevisionInstruction && !parsed.data.revisionId && (!adherence || (!adherence.followed && adherence.basis?.source !== 'instruction'))) {
         throw new Error('Missing verified adherence verdict for the requested revision')
@@ -919,7 +932,7 @@ ${JSON.stringify(scopedReviewPlan.promptScopes)}
       return reviewed
     }, failedCode => {
       if (failedCode === 'REVIEW_OUTPUT_TRUNCATED' || failedCode === 'REVIEW_INVALID_JSON' || failedCode === 'REVIEW_INVALID_EVIDENCE') {
-        correction = `\n\n[重试提醒] 返回完整 JSON。literaryScores 包含三个 0–100 整数。${chapterPlan ? 'planEvidence 按计划原文逐项列出节拍与回收点，缺少证据时填空字符串。' : ''}${reviewScopedRequirements ? '必须填写 requirementFindings 及 unlistedRequirements 数组。' : ''}所有引用逐字复制原文，resolvedPromises 只列可核证的已兑现承诺。${isChapterRevision ? '返回 revisionGoal，判定为 met 时逐字引用改稿。' : manualRevisionInstruction ? '返回 requestAdherence，未落实时逐字引用本次要求并使用 basis.source="instruction"。' : ''}解释和引文保持简短，批注只列最重要的问题。`
+        correction = `\n\n[重试提醒] 返回完整 JSON。${coreReview ? '完整核查硬性条件，逐字核对冲突双方引文。' : 'literaryScores 包含三个 0–100 整数。'}${chapterPlan ? 'planEvidence 按计划原文逐项列出节拍与回收点，缺少证据时填空字符串。' : ''}${reviewScopedRequirements ? '必须填写 requirementFindings 及 unlistedRequirements 数组。' : ''}所有引用逐字复制原文，resolvedPromises 只列可核证的已兑现承诺。${isChapterRevision ? '返回 revisionGoal，判定为 met 时逐字引用改稿。' : manualRevisionInstruction ? '返回 requestAdherence，未落实时逐字引用本次要求并使用 basis.source="instruction"。' : ''}解释和引文保持简短，批注只列最重要的问题。`
       }
     })
     phase = 'validation'
@@ -1014,7 +1027,11 @@ ${JSON.stringify(scopedReviewPlan.promptScopes)}
       if (!advanced && hasRequiredLocalArc(serialState) && parsed.data.sequence >= serialState.localArc.dueChapter && !serialState.localArc.resolvedBy &&
         (!evidence.localArcPayoffQuote || !rawText.includes(evidence.localArcPayoffQuote))) continuityIssues.push({ code: 'LOCAL_ARC_OPEN', detail: serialState.localArc.goal, blocking: true })
     }
-    const requirementsUnverified = !sourceReview.complete || evalResult.requirementFindings.some(item => item.status === 'unverified')
+    const requirementsUnverified = evidenceGap || !sourceReview.complete || evalResult.requirementFindings.some(item => item.status === 'unverified')
+    const gap = evalResult.requirementFindings.find(item => item.status === 'unverified')
+    diag?.validated(sourceReview.conflict ? 'conflict' : evidenceGap ? 'conflict_quote' : !sourceReview.complete
+      ? Array.isArray(reported.unlistedRequirements) ? 'invalid_source' : 'missing_coverage'
+      : gap?.factEvidenceGap ? `fact:${gap.factEvidenceGap}` : gap ? gap.gap ?? 'unknown' : 'verified')
     const requirementReviewComplete = !requirementsUnverified && !sourceReview.conflict
     const reviewStatus = contextComplete ? 'complete' : 'incomplete'
     if (!contextComplete) continuityIssues.push({ code: 'MISSING_CONTEXT', detail: advanced ? '缺少前情，未完成连续性评审' : '缺少全书计划或前情，未完成连续性评审', blocking: true })
@@ -1027,6 +1044,7 @@ ${JSON.stringify(scopedReviewPlan.promptScopes)}
     const canIssueSaveReceipt = canSave && requirementReviewComplete
     if (softRevision) evalResult.revisionAdoptionReady = revisionVerified && (!parsed.data.replacementSegmentId || canSave)
     const adoptionReceipt = !!revisionSuggestion && reviewStatus === 'complete' && !!chapterId
+    let passedReceiptIssued = false
     if ((canIssueSaveReceipt || adoptionReceipt) && contextComplete && !reviewingSavedText && !parsed.data.revisionOriginal &&
       parsed.data.storyId && parsed.data.sequence && chapterId) {
       phase = 'receipt'
@@ -1041,6 +1059,7 @@ ${JSON.stringify(scopedReviewPlan.promptScopes)}
         await reviewPreferencesAreCurrent()
         throw new Error('Review context changed during evaluation')
       }
+      passedReceiptIssued = canIssueSaveReceipt
     } else if (!await reviewPreferencesAreCurrent()) {
       throw new Error('Review preferences changed during evaluation')
     }
@@ -1053,10 +1072,11 @@ ${JSON.stringify(scopedReviewPlan.promptScopes)}
       needsRevision,
       reviewPreferencesVersion,
       errorCode: requirementsUnverified && !sourceReview.conflict ? 'REQUIREMENTS_UNVERIFIED' : undefined,
-      retryable: !sourceReview.conflict && (!sourceReview.complete ||
+      retryable: !sourceReview.conflict && (evidenceGap || !sourceReview.complete ||
         evalResult.requirementFindings.some(item => item.status === 'unverified' && item.range !== null)),
       ...(checklistVersion && { requirementSources: { version: checklistVersion, sources: effective.sources } }),
-      saveReviewReady: (savePreflight && canIssueSaveReceipt && contextComplete) || undefined,
+      requestId, coreReview, reviewContextVersion: reviewedContextVersion,
+      saveReviewReady: (savePreflight && passedReceiptIssued) || undefined,
     }), requestId)
   } catch (error) {
     if (error instanceof AiThrottleTimeoutError) failureCode = 'REVIEW_THROTTLED'
@@ -1122,6 +1142,7 @@ ${JSON.stringify(scopedReviewPlan.promptScopes)}
   } finally {
     await guard?.release()
     const evalHttpStatus = resultCode === 'NOT_COMPLETED' ? 500 : 200
+    diag?.progress(firstProgress, lastProgress, null, phase)
     diag?.completed(resultCode, evalHttpStatus)
     await diag?.flush()
     void recordLatencyMetric({

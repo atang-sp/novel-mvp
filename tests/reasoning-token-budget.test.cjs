@@ -369,7 +369,7 @@ test('legacy length hints cannot shorten a new chapter or subtract previous pros
 
 test('long drafts leave room for a natural stop and staged openings share one target', () => {
   const {generationTarget} = loadTS('src/lib/chapter-lengths.ts')
-  assert.deepEqual(generationTarget('', 48000, 'zh'), {remaining:2000,nearLimit:true,range:'1800 字',tokens:4680})
+  assert.deepEqual(generationTarget('', 48000, 'zh'), {remaining:2000,useDefaultLength:false,nearLimit:true,range:'1800 字',tokens:4680})
   assert.equal(generationTarget('只写300字', 48000, 'en').range,'300 characters')
   assert.equal(generationTarget('回到2020年', 20000, 'ja').range,'4000–5000 文字')
   assert.equal(stageLengthTarget('initial',3,0,'写900字').range,'300')

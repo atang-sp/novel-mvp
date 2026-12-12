@@ -340,6 +340,11 @@ export async function POST(request: Request) {
     const system = [
       baseSystem,
       sceneProgression(locale),
+      target.useDefaultLength && (locale === 'en'
+        ? 'Unless directed otherwise, plan about 4500 new characters privately. Give the response to each decision room to unfold before moving on. Do not stop at the first beat.'
+        : locale === 'ja' ? '作者の指定がなければ、追加の本文約4500文字を目安に配分する。最初の展開で止めず、選択への反応とその先まで描く。'
+          : locale === 'zh-TW' ? '作者未指定時，以新增約4500字安排場景。第一個節拍完成後，繼續寫出對方的回應、試探和決定帶來的實際變化。不要輸出篇幅規劃。'
+            : '作者未指定时，按新增约4500字预先分配场景篇幅，直接写正文。不要在第一个节拍完成时停笔，留足篇幅让人物在互动中试探、做决定、面对结果。慢场景可以留在原地，细写态度和关系怎样逐步变化。'),
       continuationTask,
       latestDirection ? localizedContinuationPriorityNote(locale) : '',
     ].filter(Boolean).join('\n')

@@ -202,10 +202,14 @@ async function runScenario({ origin, storyId, fresh, trace, evidence, readStored
     assert.deepEqual(received.instruction_state, expected.instruction_state)
     return received
   }
-  async function continueToReview(name) {
+  async function continueWriting(name, critique = false) {
     const from = trace.length
     await button(page, name).click()
-    return confirmReview(page, trace, from, row => row.input.purpose === 'save')
+    await button(page, chapterDone).waitFor({timeout:browserTimeout})
+    assert.equal(reviewTrace(trace, from).length, 0)
+    if (!critique) return
+    await page.locator('#critic-toggle-btn').click()
+    return confirmReview(page, trace, from, row => row.input.purpose === 'critique')
   }
   const instruction = () => page.locator('#chapter-instruction')
   let { firstDraft: first, localDraft: partial, stagedDraft: staged } = evidence
@@ -229,7 +233,7 @@ async function runScenario({ origin, storyId, fresh, trace, evidence, readStored
     evidence.localDraft = partial
     await restored(partial)
     evidence.step = 'resume-local-redirection'
-    await continueToReview(continueStage)
+    await continueWriting(continueStage)
     staged = await cloud(draft => !draft.instruction_state.stage && draft.prompt_request_ids.length > partial.prompt_request_ids.length)
     assert(staged.content.startsWith(first.content.trimEnd()))
     assert(staged.instruction_state.ranges[localId].end > partial.instruction_state.ranges[localId].end, 'Paused local scope must extend upon resume')
@@ -251,7 +255,7 @@ async function runScenario({ origin, storyId, fresh, trace, evidence, readStored
   if (!redirected) {
     await instruction().fill(through, { timeout: 235000 })
     await page.getByLabel('此要求持续到本章结束').check()
-    await continueToReview(continueChapter)
+    await continueWriting(continueChapter)
     redirected = await cloud(draft => draft.prompt_request_ids.length === staged.prompt_request_ids.length + 1)
     evidence.redirectedDraft = redirected
   }
@@ -261,7 +265,7 @@ async function runScenario({ origin, storyId, fresh, trace, evidence, readStored
   let complete = evidence.completeDraft
   let afterContinuation = evidence.continuedReview
   if (!complete) {
-    afterContinuation = await continueToReview(continueChapter)
+    afterContinuation = await continueWriting(continueChapter,true)
     complete = await cloud(draft => draft.prompt_request_ids.length === redirected.prompt_request_ids.length + 1)
     evidence.completeDraft = complete
     evidence.continuedReview = afterContinuation
