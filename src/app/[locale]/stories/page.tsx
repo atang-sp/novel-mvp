@@ -21,7 +21,7 @@ export default async function StoriesPage() {
 
   const { data: stories, error } = await supabase
     .from('stories')
-    .select('id, title, premise, long_term_outline, is_public, updated_at, story_segments!story_segments_story_id_fkey(content, sequence, count)')
+    .select('id, title, premise, long_term_outline, is_public, updated_at, story_segments!story_segments_story_id_fkey(count)')
     .eq('user_id', user.id)
     .order('updated_at', { ascending: false })
 
@@ -43,20 +43,29 @@ export default async function StoriesPage() {
     )
   }
 
-  const enrichedStories = (stories || []).map(story => {
-    const segments = story.story_segments || []
-    const countEntry = segments.find((s: Record<string, unknown>) => typeof s.count === 'number')
-    const chapterCount = countEntry?.count ?? segments.length ?? 0
-    const latestSegment = segments
-      .filter((s: Record<string, unknown>) => typeof s.sequence === 'number' && typeof s.content === 'string')
-      .sort((a: Record<string, unknown>, b: Record<string, unknown>) => ((b.sequence as number) || 0) - ((a.sequence as number) || 0))[0] as { content?: string; sequence?: number } | undefined
-    return {
-      ...story,
-      chapterCount: chapterCount as number,
-      latestContent: latestSegment?.content || null,
-      latestSequence: latestSegment?.sequence || 0,
+  const storyList = stories || []
+  const latestStoryId = storyList[0]?.id
+  let latestContent: string | null = null
+  let latestSequence = 0
+  if (latestStoryId) {
+    const { data: seg } = await supabase
+      .from('story_segments')
+      .select('content, sequence')
+      .eq('story_id', latestStoryId)
+      .order('sequence', { ascending: false })
+      .limit(1)
+      .single()
+    if (seg) {
+      latestContent = seg.content || null
+      latestSequence = seg.sequence || 0
     }
-  })
+  }
+  const enrichedStories = storyList.map((story, idx) => ({
+    ...story,
+    chapterCount: (story.story_segments?.[0]?.count ?? 0) as number,
+    latestContent: idx === 0 ? latestContent : null,
+    latestSequence: idx === 0 ? latestSequence : 0,
+  }))
 
   const totalChapters = enrichedStories.reduce((sum, s) => sum + s.chapterCount, 0)
   const latestStory = enrichedStories[0] || null
