@@ -513,10 +513,10 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
       };
       const modes = () => page.evaluate(() => window.saveModes || []);
       await generate('创作第 3 章');
-      assert.equal(lastRequest.continuationLength, 'standard');
-      await button('200–400 字').click();
+      assert.equal(lastRequest.continuationLength, undefined);
+      assert.equal(await button('200–400 字').count(), 0);
       await generate('继续写第 3 章');
-      assert.equal(lastRequest.continuationLength, 'short');
+      assert.equal(lastRequest.continuationLength, undefined);
       const base = lastRequest.continuation;
       await generate('换一个');
       assert.equal(lastRequest.continuation, base);
@@ -524,9 +524,8 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
       await button('上一个候选').click();
       await page.getByText(/第2次请求的第一段/).first().waitFor();
       await button('撤销上次续写').click();
-      await button('1500–2500 字').click();
       await generate('继续写第 3 章');
-      assert.equal(lastRequest.continuationLength, 'long');
+      assert.equal(lastRequest.continuationLength, undefined);
       assert.equal(lastRequest.continuation, base);
       await save();
       await button('创作第 4 章').waitFor();
@@ -558,7 +557,7 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
       await quick.goto(new URL('/?quick', page.url()).href);
       await quick.getByRole('button', { name: '换一个' }).waitFor();
       assert.equal(requests, openingNumber);
-      assert.equal(lastRequest.continuationLength, 'short');
+      assert.equal(lastRequest.continuationLength, undefined);
       assert.equal(lastRequest.stage, undefined);
       await quick.route('**/api/suggest-plot', route => {
         assert.match(route.request().postDataJSON().draftTail, new RegExp(`第${openingNumber}次请求`));
@@ -576,6 +575,7 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
       const response = quick.waitForResponse('**/api/rewrite-selection');
       await quick.getByRole('button', { name: /柔情/ }).click();
       await response;
+      assert.equal(lastRequest.continuationLength, undefined);
       assert.match(selection.selectedText, new RegExp(`第${openingNumber + 1}次请求`));
       assert.doesNotMatch(selection.selectedText, new RegExp(`第${openingNumber}次请求`));
       await quick.close();

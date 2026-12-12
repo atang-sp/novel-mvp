@@ -779,6 +779,7 @@
     "changeSequence": "改为第 {sequence} 章",
     "generationError": "生成失败，请稍后重试。",
     "generationOutputLimit": "本次输出已达到长度上限，正文已保留。点击“接着写本章”即可续写。",
+    "spaceRemaining": "本章还可写 {count} 字。请先分章或指定较短篇幅，避免中途截断。",
     "chapterLengthLimit": "已触及本章正文长度上限。可以保存已有正文，或删减后再续写。",
     "draftOverLengthLimit": "这份草稿超过本章的正文长度上限。请先删减，再保存或续写。",
     "generationNoBody": "本次没有收到正文。可以重试本章，或切换为短章。",

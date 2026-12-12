@@ -779,6 +779,7 @@
     "changeSequence": "Change to Chapter {sequence}",
     "generationError": "Generation failed. Please try again later.",
     "generationOutputLimit": "This response reached its output limit. Your text is saved; continue this chapter to keep writing.",
+    "spaceRemaining": "{count} characters left. Split the chapter or request a shorter passage to avoid a cutoff.",
     "chapterLengthLimit": "This chapter has reached its length limit. Save the draft or shorten it before continuing.",
     "draftOverLengthLimit": "This draft exceeds the chapter length limit. Shorten it before saving or continuing.",
     "generationNoBody": "No chapter text was received. Retry this chapter or choose a shorter length.",

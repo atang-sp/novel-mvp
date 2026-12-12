@@ -12,7 +12,7 @@ import { getAiModel } from '@/lib/ai-provider'
 import { DEFAULT_GENERATION_TEMPERATURE } from '@/lib/ai-config'
 import { acquireAiSlot, AiThrottleTimeoutError } from '@/lib/ai-throttle'
 import { chapterStreamResponse, GenerationMessage, streamFinishErrorCode } from '@/lib/chapter-stream'
-import { chapterLengths, continuationLengthTarget, outputTokenBudget, type ContinuationLength } from '@/lib/chapter-lengths'
+import { generationTarget, outputTokenBudget } from '@/lib/chapter-lengths'
 import { MAX_CHAPTER_LENGTH, chapterLengthLimit } from '@/lib/chapter-limits'
 import { getPromptProvider } from '@/lib/prompts'
 import { activeLorePrompt, formatPinnedLorePrefix } from '@/lib/lore-activation'
@@ -50,6 +50,7 @@ const requestSchema = z.object({
   instructionState: instructionStateSchema.optional(),
   legacyInstruction: z.string().max(4000).optional(),
   length: z.enum(['initial', 'standard', 'short']).transform(() => 'initial' as const),
+  // Accepted for older clients. The previous defaults were sent even without a user choice.
   continuationLength: z.enum(['short', 'standard', 'long']).optional(),
   sequence: z.number().int().min(1).max(1000000),
   continuation: z.string().max(MAX_CHAPTER_LENGTH).optional(),
@@ -62,6 +63,13 @@ const requestSchema = z.object({
   if (value.refill && (!value.draftId || value.reservationId || value.variant)) context.addIssue({ code: 'custom', message: 'Refill requires a chapter draft' })
   if (Boolean(value.reservationId) !== Boolean(value.variant)) context.addIssue({ code: 'custom', message: 'reservationId and variant must be supplied together' })
 })
+
+function sceneProgression(locale: string) {
+  if (locale === 'en') return 'Follow the latest requested length and pace, including a quiet scene. Count only new prose. Skip completed beats. Develop the next compatible beat through interaction, choices, actions and consequences. Avoid recap, repeated feelings, padding, forced twists or a formulaic ending. Output only new prose in this chapter.'
+  if (locale === 'ja') return '分量と速度は作者の最新の指定を優先し、静かな場面も尊重する。新規本文だけを数え、済んだ展開を繰り返さない。対話と選択、行動とその結果を丁寧に描く。水増しや感情の反復、無理な逆転や締めを避け、この章の新規本文だけを出力する。'
+  if (locale === 'zh-TW') return '篇幅只計新增正文，優先遵從作者最新的篇幅與節奏要求，尊重慢寫。略過計畫中已發生的事，展開相容的後續互動、選擇、行動與後果。避免重述、反覆抒情、湊字、強加衝突或反轉、刻意收尾。只輸出本章新增正文。'
+  return '篇幅只计新增正文，优先遵从作者最新的篇幅与节奏要求，尊重慢写。略过计划中已发生的事，展开相容的后续互动、选择、行动与后果。避免重述、反复抒情、凑字、强加冲突或反转、刻意收尾。只输出本章新增正文。'
+}
 
 function localizedHandoffReminder(locale: string): string {
   if (locale === 'en') {
@@ -253,9 +261,9 @@ export async function POST(request: Request) {
     }
     const authorInstruction = advancedStoryInstruction(settings, story.premise || '')
     const missingPlan = !existingPlan && !inheritedPlan
-    const chapterLength = chapterLengths[input.length]
-    const contLength = input.continuationLength ? continuationLengthTarget(input.continuationLength as ContinuationLength) : null
-    const lengthRange = contLength ? contLength.range : chapterLength.range
+    const locale = (settings.language as string) || 'zh'
+    const target = generationTarget(hasProse ? latestDirection : input.instruction, existingLength, locale)
+    const lengthRange = target.range
     const redirect = Boolean(input.refreshPlan || requestsChapterPlanChange(latestDirection) || instructionState?.planRefreshPending)
     const scopedRefresh = hasProse && redirect && Boolean(latestDirection)
     const refreshPlan = Boolean(redirect ||
@@ -304,7 +312,6 @@ export async function POST(request: Request) {
     if (!serialState.success) {
       return run.reject('CHAPTER_PLAN_UNAVAILABLE', 503)
     }
-    const locale = (settings.language as string) || 'zh'
     const currentSources = applyRetiredPlanDirections(planSources, ensuredPlan.planChanges?.retiredDirections)
     effectiveOriginalGoal = currentSources.find(source => source.kind === 'chapter')?.text.trim() || ''
     activeDirections = formatWritingDirections(currentSources.filter(source => source.kind !== 'chapter'),
@@ -332,6 +339,7 @@ export async function POST(request: Request) {
     const continuationTask = hasProse ? sameChapterContinuationTask(input.sequence, locale) : ''
     const system = [
       baseSystem,
+      sceneProgression(locale),
       continuationTask,
       latestDirection ? localizedContinuationPriorityNote(locale) : '',
     ].filter(Boolean).join('\n')
@@ -514,7 +522,7 @@ export async function POST(request: Request) {
       system, prompt,
     })
     if (!recorded) return run.reject(promptSnapshotUnavailable, 503, { retryable: true })
-    const maxOutputTokens = outputTokenBudget(contLength ? contLength.tokens : chapterLength.tokens, reasoning)
+    const maxOutputTokens = outputTokenBudget(target.tokens, reasoning)
     await run.beforeModel()
     const modelAbort = new AbortController()
     const result = streamText({

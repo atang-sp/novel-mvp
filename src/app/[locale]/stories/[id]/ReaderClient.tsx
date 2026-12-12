@@ -10,7 +10,7 @@ import { trySaveSegment, saveDraftToCloud, resolveDraftConflict, deleteCloudDraf
 import ReactMarkdown from 'react-markdown'
 import { AlertTriangle, BookOpen, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Loader2, Square, RotateCcw, Check, Copy, Share2, Download, Dices, Sparkles, MessageSquare, MessageSquareQuote, Ellipsis, Flame, FoldVertical, UnfoldVertical, Save, Wand2, Maximize2 } from 'lucide-react'
 import ProgressStatus from '@/components/ProgressStatus'
-import { chapterLengths, continuationLengths, type ChapterLength, type ContinuationLength, DEFAULT_CONTINUATION_LENGTH } from '@/lib/chapter-lengths'
+import { generationTarget, type ChapterLength } from '@/lib/chapter-lengths'
 import { ChapterGenerationError, generationTransportError, readWithIdleTimeout, requestChapter, requireGenerationResponse } from '@/lib/chapter-generation-client'
 import { readApiError, reportClientError } from '@/lib/client-error-report'
 import { useGenerationStatus } from '@/lib/use-generation-status'
@@ -125,7 +125,6 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const [instruction, setInstruction] = useState('')
   const length: ChapterLength = 'initial'
   const [flavorScope, setFlavorScope] = useState<'last' | 'next' | 'chapter'>('last')
-  const [continuationLength, setContinuationLength] = useState<ContinuationLength>(initQuickStart ? 'short' : DEFAULT_CONTINUATION_LENGTH)
   const roundKey = `novel-round-v2:${storyId}`
   const [round, setRound] = useState<CandidateRound | null>(() => {
     try {
@@ -1680,7 +1679,6 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         refreshPlan: overrideGoal || undefined,
         legacyInstruction: basePrompt, promptRequestIds: requestDraft.prompt_request_ids, instructionState: nextInstructionState,
         length, sequence: requestDraft.sequence, continuation: resume ? requestDraft.content : undefined,
-        ...(resume || initQuickStart || (isImmersive && !continuing) ? { continuationLength } : {}),
       }, controller.signal, text => {
         if (!generation.isReading(requestId) || !text.trim() || liveDraft.current?.id !== requestDraft.id) return
         const start = requestDraft.content.length
@@ -1759,7 +1757,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       generating.current = false
       setIsGenerating(false)
     }
-  }, [advanced, initQuickStart, chapterHeadings, continuationLength, continueThroughEnd, commitDraftPatch, draft, generation, getDraftSource, installDraft, instruction, isImmersive, isSaving, length, memoryUpdate?.status, nextWritingReferences, runEvaluation, saveError, allocatedSequence, storyId, t, activeWritingSequence, checkpointLocal, refill, refillClosed, syncCloudDraft])
+  }, [advanced, chapterHeadings, continueThroughEnd, commitDraftPatch, draft, generation, getDraftSource, installDraft, instruction, isSaving, length, memoryUpdate?.status, nextWritingReferences, runEvaluation, saveError, allocatedSequence, storyId, t, activeWritingSequence, checkpointLocal, refill, refillClosed, syncCloudDraft])
 
   const handleRegenerate = () => {
     if (!currentRound || !activeChoice || busy || draft?.syncChoiceRequired) return
@@ -2583,6 +2581,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const paragraphSpans = useMemo(() => proseParagraphSpans(visibleText), [visibleText])
   const memoryReady = !refillClosed && (!memoryUpdate || memoryUpdate.status === 'complete')
   const hasDraftProse = !!draftText.trim()
+  const targetLength = generationTarget(instruction, draftText.length, locale)
   const writingContinuation = hasDraftProse && !draftStage
   const writingActionLabel = (() => {
     if (isSaving) return t('saving')
@@ -3530,6 +3529,13 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         saveLocalDraft={preserveWithdrawalDraft} onChanged={reloadAfterWithdrawal} onClose={() => setWithdrawalTarget(null)} />}
       {withdrawnOpen && <WithdrawnChaptersDialog storyId={storyId} onRefill={switchWritingTarget}
         saveLocalDraft={preserveWithdrawalDraft} onChanged={reloadAfterWithdrawal} onClose={() => setWithdrawnOpen(false)} />}
+      {!readingMode && !selectedChapter && targetLength.nearLimit && <div role="status" className="flex flex-wrap items-center gap-2 text-sm">
+        {t('spaceRemaining', { count: targetLength.remaining })}
+        {draftCanSplit && paragraphSpans.length > 1 && !chapterHeadings.length && (
+          <Button size="sm" variant="outline" disabled={busy || isRefining || isEvaluating}
+            onClick={() => setChoosingSplit(value => !value)}>{t(choosingSplit ? 'cancelSplitSelection' : 'chooseSplit')}</Button>
+        )}
+      </div>}
       {!readingMode && isSplitting && <p role="status" className="text-sm">{t('reviewingSplit')}</p>}
       {!readingMode && busy && !isSplitting && <ProgressStatus compact label={statusLabel} activeText={!!draftText && !isSaving}
         hint={isSaving ? t('savingCurrent') : draftText ? t('streamingHint') : t('connectingHint')} />}
@@ -4097,20 +4103,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
                 <Dices className="h-4 w-4" />
               </button>
             </div>
-            {/* Continuation length selector */}
-            <div className="flex items-center gap-1.5">
-              {(Object.keys(continuationLengths) as ContinuationLength[]).map(key => (
-                <button key={key} type="button"
-                  onClick={() => setContinuationLength(key)}
-                  className={`rounded-full px-3 py-1 text-xs font-medium transition-colors ${
-                    continuationLength === key
-                      ? theme === 'night' ? 'bg-amber-600 text-white' : 'bg-stone-900 text-white'
-                      : theme === 'night' ? 'bg-stone-800 text-stone-400 hover:text-stone-200' : 'bg-stone-100 text-stone-500 hover:bg-stone-200'
-                  }`}>
-                  {continuationLengths[key].range}
-                </button>
-              ))}
-            </div>
+            <span className="text-xs text-stone-500">{t('generationLength')} · {targetLength.range}</span>
             <div className="flex items-center gap-2">
               <Button onClick={handleFetchSuggestions} variant="outline" size="sm" disabled={fetchingSuggestions || !draftReady || busy}
                 className={`h-9 flex-1 text-xs ${theme === 'night' ? 'border-stone-700 text-stone-300' : ''}`}>
@@ -4319,7 +4312,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
                   {t('lorebook')}
                 </button>
                 <span className={`text-xs ${theme === 'night' ? 'text-stone-400' : 'text-stone-500'}`}>
-                  {t(writingContinuation ? 'generationLength' : 'length')}：{chapterLengths.initial.range}
+                  {t(writingContinuation ? 'generationLength' : 'length')}：{targetLength.range}
                 </span>
               </div>
             </div>

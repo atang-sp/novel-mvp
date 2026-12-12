@@ -352,3 +352,26 @@ test('/api/refine expands paragraph maxOutputTokens when revisionInstruction ena
   assert.equal(guidedRes.status, 200)
   assert.equal(calls[1].maxOutputTokens, 5000 + LOW_REASONING_TOKEN_RESERVE)
 })
+
+test('legacy length hints cannot shorten a new chapter or subtract previous prose from a continuation', async () => {
+  for (const input of [{continuationLength:'short'}, {continuationLength:'standard', continuation:'前文。'.repeat(5500)},
+    {continuationLength:'long',instruction:'只写300字，慢慢谈'}]) {
+    const f = createGenerateFixture({input,parts:[{type:'text-delta',text:'新正文。'},{type:'finish',finishReason:'stop'}]})
+    const response = await f.route.POST(f.request)
+    assert.equal(response.status,200)
+    await response.text()
+    const call = f.streamCalls[0]
+    assert.match(call.prompt, input.instruction ? /"lengthRange":"300 字"/ : /4000–5000 字/)
+    if (!input.instruction) assert.equal(call.maxOutputTokens,12288)
+    assert.match(call.system,/行动.*后果/)
+  }
+})
+
+test('long drafts leave room for a natural stop and staged openings share one target', () => {
+  const {generationTarget} = loadTS('src/lib/chapter-lengths.ts')
+  assert.deepEqual(generationTarget('', 48000, 'zh'), {remaining:2000,nearLimit:true,range:'1800 字',tokens:4680})
+  assert.equal(generationTarget('只写300字', 48000, 'en').range,'300 characters')
+  assert.equal(generationTarget('回到2020年', 20000, 'ja').range,'4000–5000 文字')
+  assert.equal(stageLengthTarget('initial',3,0,'写900字').range,'300')
+  assert.equal(stageLengthTarget('initial',2,400,'写900字').range,'250')
+})

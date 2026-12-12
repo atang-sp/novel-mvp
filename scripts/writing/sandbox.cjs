@@ -74,6 +74,7 @@ function createSandbox({ premise, previous, facts = [], promises = [], settings 
       case 'mark_generation_running': return ok('claimed')
       case 'check_rate_limit': return ok(true)
       case 'mark_generation_output':
+      case 'record_latency_metric': return ok(true)
       case 'record_generation_diagnostic': return ok(true)
       case 'settle_generation': return ok('settled')
       case 'record_generation_prompt_snapshot':
