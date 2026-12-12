@@ -52,7 +52,7 @@ import { findUniqueSelectedSpan, replaceSourceSpan } from '@/lib/selection-rewri
 import { applyDraftPatches, refineParagraphSpan, resolveRefinePatch, type DraftPatch, type DraftPatchSource, type RefinePatch } from '@/lib/refine-patch'
 import { paragraphReplacement, shouldApplyParagraphRevision, type ParagraphAssessment, type ParagraphReview } from '@/lib/paragraph-review'
 import { newCriticHistory, paragraphVersionsFor, parseCriticHistory, recordChapterReview, recordParagraphVersion, type CriticHistory } from '@/lib/critic-history'
-import { applyCloudSave, canFastForwardDraft, cloudAsDraft, sameDraftContent, samePromptRequests } from '@/lib/draft-sync'
+import { createDraftCheckpoint, applyCloudSave, canFastForwardDraft, cloudAsDraft, sameDraftContent, samePromptRequests } from '@/lib/draft-sync'
 import { finishContinuation, isChapterScopeStageRedirect, recordContinuationOutput, relocateInstructionState, requestsChapterRemainder, sameInstructionState, stageProgress, type InstructionRange, type InstructionState } from '@/lib/chapter-instructions'
 import { legacyPromptInstruction, type ChapterPromptHistory } from '@/lib/generation-prompt'
 import { notifyCredits, watchBatchCredits } from '@/lib/credits-client'
@@ -302,6 +302,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const paused = useRef(false)
   const refillStorage = refill ? `:${refill.sequence}:${refill.segmentId}:${refill.visibilityVersion}` : ''
   const storageKey = `novel-draft:${storyId}${refillStorage}`
+  const checkpoints = useMemo(() => createDraftCheckpoint(storageKey), [storageKey])
   const [generationStatus, generation] = useGenerationStatus(storyId, storageKey)
   const [generationRecovery, setGenerationRecovery] = useState<{ requestId: string; result: 'restored' | 'review' } | null>(null)
   const settledRecovery = useRef<string | null>(null)
@@ -333,7 +334,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
 
   const preserveWithdrawalDraft = () => {
     try {
-      if (liveDraft.current) localStorage.setItem(storageKey, JSON.stringify(liveDraft.current))
+      if (liveDraft.current) checkpoints.write(liveDraft.current)
       if (instruction || continueThroughEnd != null) sessionStorage.setItem(withdrawalDraftInputKey, JSON.stringify({ instruction, continueThroughEnd }))
       return true
     } catch { return false }
@@ -599,7 +600,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       deviceId.current = localStorage.getItem('novel-device-id') || deviceId.current
       localStorage.setItem('novel-device-id', deviceId.current)
     } catch {}
-    void restoreReaderDraft({ storageKey, deviceId: deviceId.current, refill, initialCloudDraft, latestSequence, storyId, initialSegments }).then(result => {
+    void restoreReaderDraft({ readCheckpoint: checkpoints.capture, deviceId: deviceId.current, refill, initialCloudDraft, latestSequence, storyId, initialSegments }).then(result => {
       if (result.notice) setNotice(t(result.notice))
       if (result.conflict) setConflictDialog(result.conflict)
       if (result.draft) {
@@ -609,21 +610,20 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       }
       setDraftReady(true)
     })
-  }, [storageKey, initialSegments, initialCloudDraft, preferInitialChapter, storyId, latestSequence, t, updateLiveDraft, setConflictDialog, refill])
+  }, [checkpoints, initialSegments, initialCloudDraft, preferInitialChapter, storyId, latestSequence, t, updateLiveDraft, setConflictDialog, refill])
 
   const [localCheckpoint, setLocalCheckpoint] = useState<number | 'failed' | null>(null)
   const [cloudSaveFailed, setCloudSaveFailed] = useState(false)
   const [cloudSaving, setCloudSaving] = useState(false)
   const checkpointLocal = useCallback(() => {
     try {
-      if (liveDraft.current) localStorage.setItem(storageKey, JSON.stringify(liveDraft.current))
-      else localStorage.removeItem(storageKey)
+      checkpoints.write(liveDraft.current)
       generation.checkpoint()
       setLocalCheckpoint(liveDraft.current ? draftVersion.current : null)
     } catch {
       setLocalCheckpoint('failed')
     }
-  }, [generation, storageKey])
+  }, [generation, checkpoints])
 
   const syncCloudDraft = useCallback(async (allowFastForward = true) => {
     if (cloudSyncInFlight.current) await cloudSyncInFlight.current
@@ -828,7 +828,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         return
       }
       try {
-        if (liveDraft.current) localStorage.setItem(storageKey, JSON.stringify(liveDraft.current))
+        if (liveDraft.current) checkpoints.write(liveDraft.current)
       } catch {
         event.preventDefault()
         setNotice(t('refreshSaveFailed'))
@@ -836,7 +836,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     }
     window.addEventListener('novel:before-refresh', prepareRefresh)
     return () => window.removeEventListener('novel:before-refresh', prepareRefresh)
-  }, [draftReady, isGenerating, isSaving, isRefining, isEvaluating, storageKey, t])
+  }, [draftReady, isGenerating, isSaving, isRefining, isEvaluating, checkpoints, t])
 
   useEffect(() => {
     if (!memorySequence || memoryStatus === 'complete') return
@@ -1153,14 +1153,14 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     setPlotSuggestions([])
     setMemoryUpdate({ sequence: saved.sequence, status: 'pending' })
     try {
-      if (!remainingDraft) localStorage.removeItem(storageKey)
-      else localStorage.setItem(storageKey, JSON.stringify(liveDraft.current))
+      if (!remainingDraft) checkpoints.write(null)
+      else checkpoints.write(liveDraft.current)
     } catch { /* Chapter is already committed. */ }
     committingDraft.current = false
     setIsSaving(false)
     if (!nextDraft) void fetchSuggestions(saved.id)
     return true
-  }, [generation, installDraft, storyId, storageKey, selectChapter, fetchSuggestions, isPublic, latestSequence, t, updateLiveDraft, setConflictDialog, refill, refillClosed, checkpointLocal, syncCloudDraft])
+  }, [generation, installDraft, storyId, checkpoints, selectChapter, fetchSuggestions, isPublic, latestSequence, t, updateLiveDraft, setConflictDialog, refill, refillClosed, checkpointLocal, syncCloudDraft])
 
   const runEvaluation = useCallback(async (text: string, saved?: { id: string; sequence: number }, draftTarget?: Pick<Draft, 'id' | 'sequence' | 'content' | 'prompt' | 'prompt_request_ids' | 'instruction_state'>, signal?: AbortSignal, purpose: EvaluationPurpose = 'critique', publish = true): Promise<EvalResult | null> => {
     const requestId = publish ? ++evaluationRequestId.current : evaluationRequestId.current
@@ -1952,7 +1952,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         if (current.cleanupPending && sameDraftContent(current, cloud)) {
           if (!await deleteCloudDraft(storyId, cloud.id, cloud.revision, refill)) throw new Error('cloud draft changed')
           setDraft(null); updateLiveDraft(null); setNotice('')
-          try { localStorage.removeItem(storageKey) } catch { /* Keep saved chapter. */ }
+          try { checkpoints.write(null) } catch { /* Keep saved chapter. */ }
         } else {
           setConflictDialog({ local: conflictLocalInfo(current), server: cloud,
             pendingLocal: current })
@@ -1961,7 +1961,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       }
       if (current.cleanupPending) {
         setDraft(null); updateLiveDraft(null); setNotice('')
-        try { localStorage.removeItem(storageKey) } catch { /* Keep saved chapter. */ }
+        try { checkpoints.write(null) } catch { /* Keep saved chapter. */ }
         return
       }
       const result = await saveDraftToCloud(storyId, { ...current, cloudRevision: 0 }, refill)
@@ -3058,7 +3058,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     setDraft(null); setNotice(''); setSaveError('')
     updateLiveDraft(null)
     if (!refill) void openChapter(latestSequence)
-    try { localStorage.removeItem(storageKey) } catch { /* No stored draft. */ }
+    try { checkpoints.write(null) } catch { /* No stored draft. */ }
     discardingDraft.current = false
   }
   const copyDraft = async () => {

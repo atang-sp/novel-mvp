@@ -74,3 +74,40 @@ export function applyCloudSave<T extends DraftVersion>(current: T | null, sent: 
     sameInstructionState(latest.instruction_state, sent.instruction_state)
   return { ...current, cloudRevision: revision, localDirty: !unchanged }
 }
+
+// Compare against the exact snapshot read before async recovery. A missing key
+// can also mean another tab committed or discarded its draft.
+export function createDraftCheckpoint(key: string) {
+  const privateKey = key + ':tab'
+  let baseline: string | null | undefined
+  let isolated = false
+  return {
+    capture() {
+      baseline = localStorage.getItem(key)
+      const own = sessionStorage.getItem(privateKey)
+      isolated = own !== null
+      return own ?? baseline
+    },
+    write(draft: DraftVersion | null) {
+      const next = draft && JSON.stringify(draft)
+      const current = localStorage.getItem(key)
+      if (isolated && current === next) {
+        baseline = current
+        sessionStorage.removeItem(privateKey)
+        isolated = false
+        return
+      }
+      if (isolated || current !== baseline) {
+        if (next === null) sessionStorage.removeItem(privateKey)
+        else if (isolated || draft?.localDirty) {
+          sessionStorage.setItem(privateKey, next)
+          isolated = true
+        }
+        return
+      }
+      if (next === null) localStorage.removeItem(key)
+      else localStorage.setItem(key, next)
+      baseline = next
+    },
+  }
+}

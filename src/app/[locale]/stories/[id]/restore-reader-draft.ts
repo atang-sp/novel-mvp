@@ -12,8 +12,8 @@ type Restored = {
   conflict?: PendingConflict
 }
 
-export async function restoreReaderDraft({ storageKey, deviceId, refill, initialCloudDraft, latestSequence, storyId, initialSegments }: {
-  storageKey: string
+export async function restoreReaderDraft({ readCheckpoint, deviceId, refill, initialCloudDraft, latestSequence, storyId, initialSegments }: {
+  readCheckpoint: () => string | null
   deviceId: string
   refill?: RefillTarget & { sequence: number }
   initialCloudDraft?: CloudDraft | null
@@ -23,7 +23,7 @@ export async function restoreReaderDraft({ storageKey, deviceId, refill, initial
 }): Promise<Restored> {
   const readLocal = () => {
     try {
-      const raw = localStorage.getItem(storageKey)
+      const raw = readCheckpoint()
       const stored = raw ? JSON.parse(raw) as Partial<Draft> | null : null
       if (!stored || typeof stored.id !== 'string' || !/^[0-9a-f-]{36}$/i.test(stored.id) ||
         typeof stored.content !== 'string' || typeof stored.prompt !== 'string' ||

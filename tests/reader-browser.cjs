@@ -2017,6 +2017,61 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
     await versionPage.getByRole('region', { name: '整章修订预览' }).waitFor();
     await versionContext.close();
 
+    // --- Dual-tab checkpoint guard regression ---
+    const tabGuardDraft = {
+      id: '00000000-0000-4000-8000-000000000099', sequence: 2, prompt: '双标签测试',
+      content: '标签A的旧正文。', cloudRevision: 0, deviceId: 'tab-guard-test',
+      localDirty: false, prompt_request_ids: [],
+    };
+    const tabGuardContext = await browser.newContext();
+    const tabA = await tabGuardContext.newPage();
+    tabA.on('pageerror', error => errors.push(error.stack || error.message));
+    await tabA.addInitScript(draft => {
+      localStorage.setItem('novel-draft:00000000-0000-4000-8000-000000000001', JSON.stringify(draft));
+    }, tabGuardDraft);
+    await tabA.goto(fixtureUrl);
+    await tabA.getByText('标签A的旧正文。').waitFor();
+
+    const tabB = await tabGuardContext.newPage();
+    tabB.on('pageerror', error => errors.push(error.stack || error.message));
+    await tabB.goto(fixtureUrl);
+    await tabB.getByText('标签A的旧正文。').waitFor();
+
+    // Let both tabs settle their initial idle checkpoints
+    await delay(500);
+
+    // Simulate a write from another tab without checkpoint metadata.
+    await tabB.evaluate(() => {
+      const key = 'novel-draft:00000000-0000-4000-8000-000000000001';
+      const draft = JSON.parse(localStorage.getItem(key));
+      draft.content = '标签B的全新正文。';
+      draft.localDirty = true;
+      localStorage.setItem(key, JSON.stringify(draft));
+    });
+
+    // Verify Tab B's content is stored
+    const afterTabB = await tabB.evaluate(() =>
+      JSON.parse(localStorage.getItem('novel-draft:00000000-0000-4000-8000-000000000001')));
+    assert.equal(afterTabB.content, '标签B的全新正文。');
+
+    // Wait for any pending idle timers to settle before the visibility change
+    await delay(500);
+
+    // Tab A goes hidden — trigger visibilitychange with document.hidden = true
+    await tabA.evaluate(() => {
+      Object.defineProperty(document, 'hidden', { value: true, writable: true, configurable: true });
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await delay(300);
+
+    // The critical assertion: Tab B's content must still be in localStorage, not overwritten by Tab A
+    const afterTabAHidden = await tabA.evaluate(() =>
+      JSON.parse(localStorage.getItem('novel-draft:00000000-0000-4000-8000-000000000001')));
+    assert.equal(afterTabAHidden.content, '标签B的全新正文。',
+      'stale tab must not overwrite a newer checkpoint from another tab');
+    await tabGuardContext.close();
+    console.log('PASS: dual-tab checkpoint guard prevents stale overwrite');
+
     await checkWithdrawal(browser, fixtureUrl, errors);
     await checkStoryRevisionTimeout(browser, fixtureUrl);
 
