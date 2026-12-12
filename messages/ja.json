@@ -1639,6 +1639,8 @@
     "recoverOutput": "生成された本文を見る",
     "loadingOutput": "本文を取得しています…",
     "hideOutput": "生成された本文を閉じる",
+    "restoredToDraft": "復元した本文を下書きに追加しました。",
+    "reviewRecovery": "現在の下書きは生成時の版と異なります。復元した本文を確認し、必要な箇所をコピーしてください。",
     "recoveredOutput": "生成された本文です。不足している箇所を下書きにコピーできます。",
     "recoveredPartialOutput": "復元できた本文の一部です。不足している箇所を下書きにコピーできます。",
     "copyOutput": "本文をコピー",

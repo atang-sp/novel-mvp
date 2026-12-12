@@ -1639,6 +1639,8 @@
     "recoverOutput": "查看本次生成正文",
     "loadingOutput": "正在取回正文…",
     "hideOutput": "收起生成正文",
+    "restoredToDraft": "已将取回的正文补回草稿。",
+    "reviewRecovery": "当前草稿与本次生成的版本不一致。请对照下方正文，选择需要补回的段落。",
     "recoveredOutput": "本次生成正文，可复制缺失部分到草稿。",
     "recoveredPartialOutput": "本次保留的部分正文，可复制缺失部分到草稿。",
     "copyOutput": "复制正文",

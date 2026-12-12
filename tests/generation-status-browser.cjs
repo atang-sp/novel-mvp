@@ -13,14 +13,16 @@ const original = '草稿中原有的正文。'
 const partial = '浏览器收到的新正文。'
 const unseen = '连接断开后生成的正文。'
 const continuation = '人工接写后新增的正文。'
+const authorRevision = '作者删掉了断流前收到的半句。'
 const checkpointOnly = process.env.DRAFT_CHECKPOINT_REGRESSION === '1'
+const backgroundOnly = process.env.GENERATION_BACKGROUND_REGRESSION === '1'
 const checkpointLine = index => `第${index}次抵达的正文。`
 const draftKey = `novel-draft:${storyId}`
 const attemptKey = `novel-generation-attempt:${storyId}`
 const draftButton = /^(重试本章|接着写本章|继续写第 \d+ 章|继续当前阶段)$/
 const plan = { chapter: 1, objective: '核对登记后交接', beats: ['检查回执'], requiredPayoffs: [] }
 
-async function exercise(browser, bundle, css, mode, beforeProse, { continuous = false, forceTermination = false } = {}) {
+async function exercise(browser, bundle, css, mode, beforeProse, { continuous = false, forceTermination = false, authorEdit = false, reopen = false, background } = {}) {
   const local = await createWritingDb()
   const { readGenerationDiagnostics } = require('./load-ts.cjs')('src/lib/read-generation-diagnostics.ts', {
     '@/lib/supabase-admin': { getSupabaseAdmin: () => local.admin },
@@ -38,6 +40,8 @@ async function exercise(browser, bundle, css, mode, beforeProse, { continuous = 
   const providerStarted = Promise.withResolvers()
   const rejected = Promise.withResolvers()
   const firstEmptyStatus = Promise.withResolvers()
+  const firstResponseDrained = Promise.withResolvers()
+  const checkedAfterBackground = Promise.withResolvers()
   const delayReservation = mode === 'continuation' && beforeProse
   const attemptChecks = []
   const captures = []
@@ -46,6 +50,7 @@ async function exercise(browser, bundle, css, mode, beforeProse, { continuous = 
   let reviews = 0
   let statusFails = false
   let failReports = false
+  let holdFirstResponse = false
   let cutPartial
   let cloudDraft = null
   const phase = page => page.locator('[data-generation-notice]')
@@ -97,19 +102,21 @@ async function exercise(browser, bundle, css, mode, beforeProse, { continuous = 
         const first = generation && submissions.length === 1
         const options = { captures, url: url.href, headers: req.headers }
         const response = await run(route, sandbox, input, options)
-        if (route === 'generationStatus' && url.searchParams.has('requestId')) {
+        if (route === 'generationStatus' && url.searchParams.has('requestId') && !url.searchParams.has('includeOutput')) {
           const status = await response.clone().json()
           attemptChecks.push({ ms: performance.now(), active: Boolean(status.active) })
           if (delayReservation && !submissions.length && !status.active && !status.attempt) firstEmptyStatus.resolve()
+          if (background && url.searchParams.get('requestId') === submissions[0]) checkedAfterBackground.resolve(status)
         }
         if (route === 'generationEvent') reports.push(input.event)
         if (generation && response.status === 409) rejected.resolve(await response.clone().json())
         if (first && !beforeProse) cutPartial = () => res.destroy()
         if (!res.destroyed) res.writeHead(response.status, Object.fromEntries(response.headers))
         for await (const chunk of response.body ?? []) {
-          if (!res.destroyed) res.write(chunk)
+          if (!res.destroyed && !(first && holdFirstResponse)) res.write(chunk)
         }
-        if (!res.destroyed) res.end()
+        if (!res.destroyed && !(first && holdFirstResponse)) res.end()
+        if (first) firstResponseDrained.resolve()
         return
       }
       if (url.pathname === '/api/evaluate') {
@@ -170,7 +177,7 @@ async function exercise(browser, bundle, css, mode, beforeProse, { continuous = 
       }, { key: draftKey, seed: { id: draftId, sequence: staged ? 1 : 2, prompt: '', content, instruction_state,
         prompt_request_ids: [], localDirty: true, cloudRevision: 0, deviceId: 'fixture' } })
     }
-    const page = await context.newPage()
+    let page = await context.newPage()
     const initial = mode === 'next' ? page.getByRole('button', { name: '创作第 2 章' }) : page.getByRole('button', { name: draftButton }).last()
     await page.goto(origin)
     let detachedRequest
@@ -199,6 +206,54 @@ async function exercise(browser, bundle, css, mode, beforeProse, { continuous = 
     }
     await initial.click()
     await providerStarted.promise
+    if (background) {
+      const article = page.locator('article')
+      await article.getByText(partial, { exact: false }).waitFor()
+      const cdp = await context.newCDPSession(page)
+      const setHidden = hidden => page.evaluate(value => {
+        // A headless test cannot switch the phone's foreground app. Drive its visibility event explicitly.
+        Object.defineProperty(document, 'hidden', { configurable: true, value })
+        document.dispatchEvent(new Event('visibilitychange'))
+      }, hidden)
+      await setHidden(true)
+      await cdp.send('Page.setWebLifecycleState', { state: 'frozen' })
+      holdFirstResponse = background !== 'healthy'
+      if (background === 'stalled') {
+        proceeds.resolve()
+        await firstResponseDrained.promise
+        assert.equal((await readDiagnostics(submissions[0])).ledger.status, 'succeeded')
+      }
+      await cdp.send('Page.setWebLifecycleState', { state: 'active' })
+      const resumedAt = performance.now()
+      await setHidden(false)
+      if (background !== 'stalled') {
+        let timer
+        try {
+          const status = await Promise.race([checkedAfterBackground.promise, new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error('No generation status check after returning to the foreground')), 8000)
+          })])
+          assert.equal(status.active?.id, submissions[0])
+        } finally { clearTimeout(timer) }
+      }
+      if (holdFirstResponse) {
+        proceeds.resolve()
+        await article.getByText(unseen, { exact: false }).waitFor({ timeout: 8000 })
+        await phase(page).getByText('已将取回的正文补回草稿。').waitFor()
+        assert.equal(reviews, 0)
+      } else {
+        const completed = page.waitForResponse(response => response.url().endsWith('/api/evaluate') && response.ok())
+        proceeds.resolve()
+        await article.getByText(unseen, { exact: false }).waitFor({ timeout: 8000 })
+        await completed
+        await page.waitForFunction(key => sessionStorage.getItem(key) === null, attemptKey)
+      }
+      assert.equal(submissions.length, 1)
+      const diagnostic = await readDiagnostics(submissions[0])
+      assert.equal(diagnostic.credits, -1)
+      assert.equal(diagnostic.events.some(row => row.event === 'browser_disconnected' || row.event === 'browser_left'), false)
+      console.log(`PASS: ${mode}, foreground return with a ${background} connection (${Math.round(performance.now() - resumedAt)} ms)`)
+      return
+    }
     if (!beforeProse) {
       await page.locator('article').getByText(partial, { exact: false }).waitFor()
       if (continuous) {
@@ -304,10 +359,40 @@ async function exercise(browser, bundle, css, mode, beforeProse, { continuous = 
     assert.equal(await page.locator('#writing-actions button').isDisabled(), true)
     assert.equal(submissions.length, count)
     assert.equal(reviews, 0)
+    if (continuous) {
+      // The provider has not finished, and the dropped HTTP stream cannot deliver these chunks.
+      await page.locator('article').getByText(checkpointLine(65), { exact: false }).waitFor({ timeout: 12_000 })
+      assert.equal((await readDiagnostics(firstId)).ledger.status, 'running')
+      assert.equal(await page.locator('#writing-actions button').isDisabled(), true)
+    }
+    if (authorEdit) {
+      await page.getByRole('button', { name: '直接编辑草稿' }).click()
+      await page.getByRole('textbox', { name: '编辑未提交章节草稿' }).fill(original + authorRevision)
+      await page.getByRole('button', { name: '完成编辑 · 请重新质检' }).click()
+    }
+    if (reopen) {
+      await page.close()
+      page = await context.newPage()
+      await page.goto(origin)
+      await page.locator('[data-generation-notice=active]').getByText(firstId).waitFor()
+    }
+
+    const retryFinalRead = mode === 'next' && !beforeProse && !reopen
+    let finalReadFailed = false
+    if (retryFinalRead) {
+      await page.route('**/generation-status?*includeOutput=1', async route => {
+        const response = await route.fetch()
+        if (!finalReadFailed && response.ok() && (await response.json()).complete) {
+          finalReadFailed = true
+          await route.fulfill({ status: 503, json: { error: 'GENERATION_OUTPUT_UNAVAILABLE' } })
+        } else await route.fulfill({ response })
+      })
+    }
 
     proceeds.resolve()
     await detachedRequest
-    await page.locator('[data-generation-notice=ready]').getByText(/后台已结算/).waitFor({ timeout: 8000 })
+    await page.locator('[data-generation-notice=ready]').getByText(authorEdit ? /当前草稿与本次生成的版本不一致/ : /已将取回的正文补回草稿/).waitFor({ timeout: 8000 })
+    if (retryFinalRead) assert.equal(finalReadFailed, true)
     assert.equal(submissions.length, count)
     assert.equal(reviews, 0)
     const diagnostic = await readDiagnostics(firstId)
@@ -322,18 +407,34 @@ async function exercise(browser, bundle, css, mode, beforeProse, { continuous = 
     assert.equal(events.find(row => row.event === 'settlement').outcome, 'succeeded')
     assert.ok(events.find(row => row.event === 'first_prose').elapsed_ms >= 0)
     assert.equal(events.some(row => row.event === 'browser_finished'), false)
-    if (beforeProse) assert.equal(await page.locator('article').getByText(partial, { exact: false }).count(), 0)
-    assert.equal(await page.locator('article').getByText(unseen, { exact: false }).count(), 0)
+    const article = page.locator('article')
+    if (authorEdit) {
+      await article.getByText(authorRevision, { exact: false }).waitFor()
+      assert.equal(await article.getByText(unseen, { exact: false }).count(), 0)
+    } else {
+      await article.getByText(unseen, { exact: false }).waitFor()
+      assert.equal(await article.getByText(partial, { exact: false }).count(), 1)
+      await page.waitForFunction(({ key, text }) => JSON.parse(localStorage.getItem(key))?.content.includes(text), { key: draftKey, text: unseen })
+      await page.locator('[data-draft-checkpoint]').getByText(/云端已同步$/).waitFor()
+      assert.equal(cloudDraft.content.split(unseen).length, 2)
+      assert.deepEqual(cloudDraft.prompt_request_ids, [firstId])
+      if (staged) assert.deepEqual(cloudDraft.instruction_state.stage, { number: 3, offset: cloudDraft.content.length })
+    }
     const recovered = phase(page).getByRole('textbox', { name: /本次生成正文/ })
+    if (!authorEdit) await phase(page).getByRole('button', { name: '查看本次生成正文' }).click()
     await recovered.waitFor({ timeout: 6000 })
     const output = await recovered.inputValue()
     assert.ok(output.startsWith(partial) && output.endsWith(unseen), output)
     await page.reload()
+    if (!authorEdit) {
+      await phase(page).getByText('已将取回的正文补回草稿。').waitFor()
+      await phase(page).getByRole('button', { name: '查看本次生成正文' }).click()
+    }
     await recovered.waitFor({ timeout: 6000 })
     assert.equal(await recovered.inputValue(), output)
     await phase(page).getByRole('button', { name: '复制正文' }).click()
     assert.equal(await page.evaluate(() => navigator.clipboard.readText()), output)
-    assert.equal(await page.locator('article').getByText(unseen, { exact: false }).count(), 0)
+    assert.equal(await article.getByText(unseen, { exact: false }).count(), authorEdit ? 0 : 1)
     assert.equal(submissions.length, count)
     assert.equal(reviews, 0)
     const review = page.waitForResponse(response => response.url().endsWith('/api/evaluate') && response.ok()).catch(error => error)
@@ -345,7 +446,7 @@ async function exercise(browser, bundle, css, mode, beforeProse, { continuous = 
     assert.ok(submissions.length > count)
     const completed = await readDiagnostics(submissions.at(-1))
     assert.ok(completed.events.some(row => row.event === 'browser_finished'))
-    console.log(`PASS: ${mode}, disconnect ${beforeProse ? 'before the response' : 'after prose'}, reload, settlement and manual continuation`)
+    console.log(`PASS: ${mode}, disconnect ${beforeProse ? 'before the response' : 'after prose'}, ${authorEdit ? 'preserved author edits' : 'restored draft'}, ${reopen ? 'new tab' : 'reload'}, settlement and manual continuation`)
   } finally {
     proceeds.resolve()
     await other?.close()
@@ -364,10 +465,19 @@ async function exercise(browser, bundle, css, mode, beforeProse, { continuous = 
   ])
   const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH })
   try {
+    if (backgroundOnly || !checkpointOnly) {
+      await exercise(browser, bundle, css, 'continuation', false, { background: 'stalled' })
+      await exercise(browser, bundle, css, 'continuation', false, { background: 'delayed' })
+      await exercise(browser, bundle, css, 'stage', false, { background: 'stalled' })
+      await exercise(browser, bundle, css, 'next', false, { background: 'healthy' })
+    }
+    if (backgroundOnly) return
     if (!checkpointOnly) {
       for (const mode of ['next', 'continuation', 'stage']) {
         for (const beforeProse of [true, false]) await exercise(browser, bundle, css, mode, beforeProse)
       }
+      await exercise(browser, bundle, css, 'continuation', false, { authorEdit: true })
+      await exercise(browser, bundle, css, 'next', false, { reopen: true })
     }
     await exercise(browser, bundle, css, 'continuation', false, { continuous: true })
   } finally {

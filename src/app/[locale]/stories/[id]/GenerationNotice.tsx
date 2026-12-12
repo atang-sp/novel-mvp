@@ -3,6 +3,7 @@
 import { useState } from 'react'
 import { useLocale, useTranslations } from 'next-intl'
 import { readGenerationOutput, type GenerationStatusView } from '@/lib/use-generation-status'
+import type { GenerationOutput } from '@/lib/generation-draft-recovery'
 
 const messages: Record<string, string> = {
   GENERATION_IN_PROGRESS: 'active',
@@ -64,15 +65,16 @@ const unchargedFailureCodes = new Set([
 
 type OutputView = { requestId: string; loading?: boolean; missing?: boolean; content?: string; complete?: boolean }
 
-export default function GenerationNotice({ storyId, status, retryStatus, hasProse, cancel, isGenerating }: {
+export default function GenerationNotice({ storyId, status, retryStatus, hasProse, cancel, isGenerating, onOutput, recoveryResult }: {
   storyId: string; status: GenerationStatusView; retryStatus: () => void; hasProse: boolean; cancel: () => void; isGenerating: boolean
+  onOutput: (requestId: string, output: GenerationOutput) => void; recoveryResult?: 'restored' | 'review'
 }) {
   const t = useTranslations('GenerationStatus')
   const locale = useLocale()
   const [copied, setCopied] = useState('')
   const [copyFailed, setCopyFailed] = useState('')
   const [recovery, setRecovery] = useState<OutputView | null>(null)
-  const [hiddenOutput, setHiddenOutput] = useState<string | undefined>()
+  const [outputVisibility, setOutputVisibility] = useState<{ requestId: string; visible: boolean }>()
   const [outputCopied, setOutputCopied] = useState('')
   const { phase, notice, loginExpired, cancellation, active } = status
   if (!notice && phase !== 'unavailable' && !cancellation) return null
@@ -87,10 +89,11 @@ export default function GenerationNotice({ storyId, status, retryStatus, hasPros
   const signIn = loginExpired || code === 'UNAUTHORIZED' || cancellation?.error === 'UNAUTHORIZED'
   const helpHref = signIn ? `/${locale}/login` : code === 'INSUFFICIENT_CREDITS' || code === 'TERMS_ACCEPTANCE_REQUIRED' ? `/${locale}/account` : null
   const showNotCharged = phase === 'ready' && notice?.uncharged && !notice.hasProse && unchargedFailureCodes.has(code)
-  const automatic: OutputView | null = requestId && notice?.requestId === requestId && notice.recoveredOutput !== undefined
+  const automatic: OutputView | null = phase === 'ready' && requestId && notice?.requestId === requestId && notice.recoveredOutput !== undefined
     ? { requestId, ...(notice.recoveredOutput ?? { missing: true }) } : null
-  const availableOutput = recovery && recovery.requestId === requestId ? recovery : automatic
-  const output = hiddenOutput && hiddenOutput === requestId ? null : availableOutput
+  const availableOutput = automatic?.content ? automatic : recovery && recovery.requestId === requestId ? recovery : automatic
+  const outputVisible = outputVisibility?.requestId === requestId ? outputVisibility?.visible : recoveryResult !== 'restored'
+  const output = outputVisible ? availableOutput : null
   const outputId = `recovered-generation-output-${storyId}`
   const recoverOutput = async (id: string) => {
     setRecovery({ requestId: id, loading: true })
@@ -98,6 +101,7 @@ export default function GenerationNotice({ storyId, status, retryStatus, hasPros
     try {
       const result = await readGenerationOutput(storyId, id)
       setRecovery({ requestId: id, ...(result ?? { missing: true }) })
+      if (result) onOutput(id, result)
     } catch {
       setRecovery({ requestId: id })
     }
@@ -108,7 +112,8 @@ export default function GenerationNotice({ storyId, status, retryStatus, hasPros
       <section data-generation-notice={phase} aria-label={t('title')}
         className="fixed inset-x-3 bottom-[max(0.75rem,env(safe-area-inset-bottom))] z-30 max-h-[45vh] overflow-y-auto rounded-lg border border-amber-300 bg-amber-50 px-3 py-2.5 text-sm text-amber-950 shadow-lg sm:static sm:shadow-none">
         <div role="status" aria-live="polite">
-          <p>{t(message)}{(phase === 'unavailable' || uncertain) && signIn ? ` ${t('loginExpired')}` : ''}</p>
+          <p>{t(phase === 'ready' && recoveryResult === 'restored' ? 'restoredToDraft' : message)}{(phase === 'unavailable' || uncertain) && signIn ? ` ${t('loginExpired')}` : ''}</p>
+          {phase === 'ready' && recoveryResult === 'review' && <p>{t('reviewRecovery')}</p>}
           {uncertain && cancellation?.error === 'CANCELLATION_RATE_LIMITED' && <p>{t('cancelRateLimited')}</p>}
           {uncertain && cancellation?.error === 'CANCELLATION_NOT_SUPPORTED' && <p>{t('cancelUnsupported')}</p>}
           {hasProse && notice?.hasProse && <p>{t('preserved')}</p>}
@@ -117,11 +122,8 @@ export default function GenerationNotice({ storyId, status, retryStatus, hasPros
         <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
           {phase === 'ready' && notice?.canRecoverOutput && requestId &&
             <button type="button" disabled={output?.loading} className={actionClass} onClick={() => {
-              if (output?.content) setHiddenOutput(requestId)
-              else {
-                setHiddenOutput(undefined)
-                if (!availableOutput?.content) void recoverOutput(requestId)
-              }
+              setOutputVisibility({ requestId, visible: !output?.content })
+              if (!output?.content && !availableOutput?.content) void recoverOutput(requestId)
             }}>{t(output?.loading ? 'loadingOutput' : output?.content ? 'hideOutput' : 'recoverOutput')}</button>}
           {!isGenerating && !isCancelling && !signIn && (active?.canCancel || uncertain) &&
             <button type="button" onClick={cancel} className={actionClass}>{t(uncertain ? 'retryCancel' : 'cancel')}</button>}

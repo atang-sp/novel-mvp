@@ -1639,6 +1639,8 @@
     "recoverOutput": "View generated prose",
     "loadingOutput": "Retrieving prose…",
     "hideOutput": "Hide generated prose",
+    "restoredToDraft": "Recovered prose has been added to your draft.",
+    "reviewRecovery": "The draft differs from the version used for this generation. Compare the recovered prose and copy the passages you need.",
     "recoveredOutput": "Generated prose. You can copy missing passages into your draft.",
     "recoveredPartialOutput": "Recovered partial prose. You can copy missing passages into your draft.",
     "copyOutput": "Copy prose",

@@ -44,20 +44,29 @@ export async function readWithIdleTimeout<T>(
   read: () => Promise<T>,
   idleMs: number,
   onIdle: () => void,
+  signal?: AbortSignal,
 ): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined
+  let onAbort: (() => void) | undefined
+  signal?.throwIfAborted()
   try {
     return await Promise.race([
-      read(),
       new Promise<never>((_resolve, reject) => {
+        // Some browsers keep an outstanding stream read pending after aborting the fetch.
+        if (signal) {
+          onAbort = () => reject(signal.reason)
+          signal.addEventListener('abort', onAbort, { once: true })
+        }
         timer = setTimeout(() => {
           onIdle()
           reject(new ChapterGenerationError('GENERATION_TIMEOUT', 408))
         }, idleMs)
       }),
+      read(),
     ])
   } finally {
     if (timer !== undefined) clearTimeout(timer)
+    if (onAbort) signal?.removeEventListener('abort', onAbort)
   }
 }
 
@@ -85,7 +94,7 @@ export async function requestChapter(body: { requestId: string } & Record<string
   let text = ''
   try {
     for (;;) {
-      const { done, value } = await readWithIdleTimeout(() => reader.read(), CLIENT_STREAM_IDLE_MS, () => idleAbort.abort())
+      const { done, value } = await readWithIdleTimeout(() => reader.read(), CLIENT_STREAM_IDLE_MS, () => idleAbort.abort(), signal)
         .catch((error: unknown) => {
           if (signal.aborted) throw error
           throw generationTransportError(body.requestId, idleAbort.signal.aborted ? 'stream_idle' : 'stream_read', error, 200)
