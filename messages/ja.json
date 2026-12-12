@@ -1171,7 +1171,7 @@
     "configureModel": "モデル設定",
     "usersAria": "登録ユーザー {count} 人の詳細を表示",
     "totalUsers": "登録ユーザー総数",
-    "totalApiUsage": "AI呼び出しの累計回数",
+    "totalApiUsage": "累計生成クレジット純使用量（返金控除後）",
     "usageCount": "{count} 回",
     "reports": "公開ストーリーの通報",
     "noReports": "未処理の通報はありません",
@@ -1417,12 +1417,12 @@
     "title": "統計分析",
     "subtitle": "過去30日間のユーザーとクレジット消費トレンド",
     "totalUsers": "ユーザー総数",
-    "dau": "DAU（本日）",
-    "mau": "MAU（30日間）",
-    "consumed30d": "30日間のクレジット消費",
+    "dau": "本日のログイン人数",
+    "mau": "30日間のログイン人数",
+    "consumed30d": "30日間の生成クレジット純使用量",
     "registrationTrend": "登録トレンド",
-    "consumptionTrend": "クレジット消費トレンド",
-    "last30days": "過去30日間"
+    "consumptionTrend": "生成クレジット純使用量の推移",
+    "last30days": "直近30日間（UTC）"
   },
   "TagWizard": {
     "title": "クイック設定",

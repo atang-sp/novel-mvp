@@ -37,8 +37,8 @@ export default function StorySetupForm() {
         ))}
       </div>
 
-      {mode === 'tag' && <TagStoryForm />}
-      {mode === 'advanced' && <AdvancedStoryForm />}
+      <div hidden={mode !== 'tag'}><TagStoryForm /></div>
+      <div hidden={mode !== 'advanced'}><AdvancedStoryForm /></div>
     </div>
   )
 }

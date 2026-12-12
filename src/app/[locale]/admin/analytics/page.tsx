@@ -37,21 +37,21 @@ export default async function AdminAnalyticsPage() {
               <Activity className="w-4 h-4 text-emerald-600" />
               <span className="text-xs font-medium text-stone-500">{t('dau')}</span>
             </div>
-            <p className="text-2xl font-bold text-stone-900">{data.dau.toLocaleString(locale)}</p>
+            <p className="text-2xl font-bold text-stone-900">{data.signedInToday.toLocaleString(locale)}</p>
           </div>
           <div className="bg-white rounded-2xl border border-stone-200 p-5 shadow-sm">
             <div className="flex items-center gap-2 mb-2">
               <TrendingUp className="w-4 h-4 text-violet-600" />
               <span className="text-xs font-medium text-stone-500">{t('mau')}</span>
             </div>
-            <p className="text-2xl font-bold text-stone-900">{data.mau.toLocaleString(locale)}</p>
+            <p className="text-2xl font-bold text-stone-900">{data.signedIn30d.toLocaleString(locale)}</p>
           </div>
           <div className="bg-white rounded-2xl border border-stone-200 p-5 shadow-sm">
             <div className="flex items-center gap-2 mb-2">
               <Zap className="w-4 h-4 text-amber-600" />
               <span className="text-xs font-medium text-stone-500">{t('consumed30d')}</span>
             </div>
-            <p className="text-2xl font-bold text-stone-900">{data.totalConsumed.toLocaleString(locale)}</p>
+            <p className="text-2xl font-bold text-stone-900">{data.netCredits30d.toLocaleString(locale)}</p>
           </div>
         </div>
 

@@ -18,11 +18,11 @@ export async function GET() {
   const lines: string[] = []
   lines.push('metric,value')
   lines.push(`total_users,${data.totalUsers}`)
-  lines.push(`dau,${data.dau}`)
-  lines.push(`mau,${data.mau}`)
-  lines.push(`consumed_30d,${data.totalConsumed}`)
+  lines.push(`signed_in_today,${data.signedInToday}`)
+  lines.push(`signed_in_30d,${data.signedIn30d}`)
+  lines.push(`net_generation_credits_30d,${data.netCredits30d}`)
   lines.push('')
-  lines.push('date,new_registrations,credits_consumed')
+  lines.push('date,new_registrations,net_generation_credits')
   for (let i = 0; i < data.registrationTrend.length; i++) {
     const reg = data.registrationTrend[i]
     const con = data.consumptionTrend[i]

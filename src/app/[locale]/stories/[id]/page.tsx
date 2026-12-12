@@ -53,15 +53,16 @@ export default async function StoryReaderPage({
   const requestedChapter = Number(query.chapter)
   const explicitChapter = !refill && query.chapter !== undefined
   if (explicitChapter && (!Number.isSafeInteger(requestedChapter) || requestedChapter < 1 || requestedChapter > latestSequence)) notFound()
+  const readFromStart = !refill && !explicitChapter && query.view === 'start'
   const target = explicitChapter ? requestedChapter : latestSequence
   // Fetch one bounded directory window around the requested chapter.
   let directory
-  try { directory = await listChapterDirectory(supabase, id, target === latestSequence
+  try { directory = await listChapterDirectory(supabase, id, readFromStart ? { after: 0 } : target === latestSequence
     ? { before: latestSequence + 1 } : { after: Math.max(0, target - 100) }) }
   catch {
     return <div className="p-8 text-red-500">{t('loadSegmentsFailed')}</div>
   }
-  const selected = !refill ? directory.find(segment => segment.sequence === target) : undefined
+  const selected = readFromStart ? directory[0] : !refill ? directory.find(segment => segment.sequence === target) : undefined
   if (explicitChapter && !selected) notFound()
   const { data: body, error: bodyError } = selected
     ? await supabase.from('story_segments').select('id, sequence, title, content, review_status, visibility_version').eq('story_id', id).eq('id', selected.id).single()
@@ -123,8 +124,8 @@ export default async function StoryReaderPage({
         initialOutline={authorOutline(story.settings || {}, story.long_term_outline)}
         initialChapterPlan={refill ? refillPlan : tailPlan}
         initialReviewPreferencesVersion={story.review_preferences_version}
-        initialChapter={Number(query.chapter) || undefined}
-        preferInitialChapter={query.view === 'chapter'}
+        initialChapter={selected?.sequence}
+        preferInitialChapter={Boolean(selected) && (readFromStart || query.view === 'chapter')}
         advanced={advanced}
         initAutoStart={!refill && query.init === 'true'}
         initMultiStage={!refill && (query.init === 'multi' || query.init === 'true')}

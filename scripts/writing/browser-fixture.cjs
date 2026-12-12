@@ -76,7 +76,7 @@ async function bundleReader() {
   alias: { '@': applicationRoot + '/src' },
   define: { 'process.env.NEXT_PUBLIC_SUPABASE_URL': '"http://127.0.0.1:54321"', 'process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY': '"fixture"' },
   plugins: [browserIntl(), { name: 'server-actions', setup(build) {
-    build.onResolve({ filter: /actions$/ }, args => /(?:ReaderClient|DraftConflictHistory|StoryShareModal|StoryRevisionPanel|FeedbackDialog)\.tsx$/.test(args.importer)
+    build.onResolve({ filter: /actions$/ }, args => /(?:ReaderClient|DraftConflictHistory|StoryShareModal|StoryRevisionPanel|FeedbackDialog)\.tsx$|\/restore-reader-draft\.ts$/.test(args.importer)
       ? { path: 'actions', namespace: 'writing' } : undefined)
     build.onLoad({ filter: /.*/, namespace: 'writing' }, () => ({ loader: 'js', contents: `
       const call = async (name, args) => (await fetch('/writing-action/' + name, {
