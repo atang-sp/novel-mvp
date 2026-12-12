@@ -64,12 +64,14 @@ export type ParagraphCandidate = ParagraphComparison & {
   assessment?: ParagraphAssessment
 }
 
-export type DraftCandidate = {
-  id: string
-  content: string
-  requestId: string
+export type DraftCandidate = Pick<Draft, 'content' | 'prompt' | 'instruction_state' | 'prompt_request_ids'> & {
   instruction: string
-  timestamp: number
+}
+
+export type CandidateRound = {
+  base: Draft
+  choices: DraftCandidate[]
+  index: number
 }
 
 export type ChapterPlanSummary = { chapter: number; objective: string; beats: string[]; requiredPayoffs: string[] }

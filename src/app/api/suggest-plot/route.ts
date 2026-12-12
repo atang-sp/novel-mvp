@@ -12,7 +12,7 @@ import { classifyAiProviderError, logAppError } from '@/lib/app-error-log'
 export const runtime = 'nodejs'
 export const maxDuration = 75
 
-const schema = z.object({ storyId: z.string().uuid(), segmentId: z.string().uuid(), retryFailed: z.boolean().optional() })
+const schema = z.object({ storyId: z.string().uuid(), segmentId: z.string().uuid().optional(), draftTail: z.string().max(3000).optional(), retryFailed: z.boolean().optional() })
 const suggestionSchema = z.object({ suggestions: z.array(z.string().trim().min(1).max(500)).min(1).max(5) })
 const failureSchema = z.object({ error: z.string().min(1), requestId: z.string().uuid(), httpStatus: z.number().int().min(400).max(599) })
 const modelBudgetMs = (maxDuration - 10) * 1000
@@ -29,7 +29,15 @@ export async function POST(request: Request) {
   const parsed = schema.safeParse(await request.json().catch(() => null))
   if (!parsed.success) return apiJsonError('INVALID_REQUEST', 400, requestId)
 
-  const { data: segment, error: segmentError } = await supabase.from('story_segments').select('id, content, story_id, stories!story_segments_story_id_fkey!inner(settings,premise,chapter_visibility_revision)').eq('id', parsed.data.segmentId).eq('story_id', parsed.data.storyId).single()
+  const { draftTail, segmentId } = parsed.data
+  if ((draftTail === undefined && !segmentId) || (draftTail !== undefined && segmentId)) return apiJsonError('INVALID_REQUEST', 400, requestId)
+  // Never read or populate the saved chapter cache with an unsaved draft.
+  const readDraftContext = async () => {
+    const { data, error } = await supabase.from('stories').select('settings,premise,chapter_visibility_revision')
+      .eq('id', parsed.data.storyId).eq('user_id', user.id).single()
+    return { data: data && { id: parsed.data.storyId, content: draftTail || data.premise || '', stories: data }, error }
+  }
+  const { data: segment, error: segmentError } = draftTail !== undefined ? await readDraftContext() : await supabase.from('story_segments').select('id, content, story_id, stories!story_segments_story_id_fkey!inner(settings,premise,chapter_visibility_revision)').eq('id', segmentId!).eq('story_id', parsed.data.storyId).single()
   if (segmentError && segmentError.code !== 'PGRST116') {
     await logAppError({
       requestId,
@@ -51,7 +59,7 @@ export async function POST(request: Request) {
   const prompts = getPromptProvider(typeof settings.language === 'string' ? settings.language : 'zh')
   const authorInstruction = advancedStoryInstruction(settings, firstStory?.premise || '')
   const admin = getSupabaseAdmin()
-  const { data: claimed, error: claimError } = await admin.rpc('claim_plot_suggestion_with_failure', {
+  const { data: claimed, error: claimError } = draftTail !== undefined ? { data: { state: 'claimed' }, error: null } : await admin.rpc('claim_plot_suggestion_with_failure', {
     p_segment_id: segment.id, p_user_id: user.id, p_retry_failed: parsed.data.retryFailed || false,
   }).single()
   if (claimError?.code === '42501') return apiJsonError('CHAPTER_UNAVAILABLE', 409, requestId)
@@ -79,7 +87,7 @@ export async function POST(request: Request) {
       { status: failure.httpStatus }), failure.requestId)
   }
   const finish = (suggestions: string[], failure?: { error: string; httpStatus: number }) =>
-    admin.rpc('finish_plot_suggestion', {
+    draftTail !== undefined ? Promise.resolve({ data: true, error: null }) : admin.rpc('finish_plot_suggestion', {
       p_segment_id: segment.id, p_user_id: user.id, p_token: claim.token, p_suggestions: suggestions,
       p_success: !failure, p_failure: failure ? { ...failure, requestId } : null,
     })

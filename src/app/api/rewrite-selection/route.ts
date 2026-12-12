@@ -31,7 +31,7 @@ const schema = z.object({
   content: z.string().max(50000).optional(),
   selectionStart: z.number().int().min(0).max(50000).optional(),
   selectionEnd: z.number().int().min(1).max(50000).optional(),
-  selectedText: z.string().trim().min(2).max(2000),
+  selectedText: z.string().trim().min(2).max(3000),
   before: z.string().max(300),
   after: z.string().max(300),
   mode: z.enum(['pressure', 'sensory', 'show', 'custom']),
@@ -130,7 +130,7 @@ export async function POST(request: Request) {
         getEditorialDisciplineRule('zh') +
         (authorInstruction !== undefined ? '同时严格尊重作者创作要求中的题材、文风与边界设定。' : ''),
       prompt: `${authorInstruction === undefined ? '' : `【作者创作要求】\n${authorInstruction}\n\n`}${preferenceBlock}${directionsBlock}${handoff}【局部改写任务】\n${instructions[input.mode]}\n\n【选中片段前文】\n${input.before || '无'}\n\n【仅改写这段】\n${input.selectedText}\n\n【选中片段后文】\n${input.after || '无'}\n\n【用户本次要求（包括需保留内容）】\n${input.instruction || '无'}\n\n仅输出选中片段的替换文本。`,
-      temperature: 0.5, maxOutputTokens: 2000, maxRetries: 0,
+      temperature: 0.5, maxOutputTokens: input.selectedText.length > 1000 ? 6400 : 2000, maxRetries: 0,
       abortSignal: signal,
     })
     if (result.finishReason === 'length') return Response.json({ error: 'REFINE_TRUNCATED' }, { status: 502 })

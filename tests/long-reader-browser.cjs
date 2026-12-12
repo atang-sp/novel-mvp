@@ -129,7 +129,10 @@ const chapters = Array.from({ length: 1201 }, (_, index) => ({ id: `chapter-${in
       await page.getByRole('button', { name: /跳转|Go/, exact: true }).click()
       await page.getByText('第1001章唯一正文。').waitFor()
       assert.ok(calls.some(call => call.after === 1000 && call.limit === 1))
-      await page.getByRole('button', { name: /导出/ }).first().click()
+      if (mode === 'private') {
+        await page.getByRole('button', { name: '作品菜单' }).click()
+        await page.getByRole('menuitem', { name: /导出/ }).click()
+      } else await page.getByRole('button', { name: /导出/ }).first().click()
       const downloadPromise = page.waitForEvent('download')
       await page.getByRole('button', { name: /TXT|纯文本/ }).click()
       const download = await downloadPromise

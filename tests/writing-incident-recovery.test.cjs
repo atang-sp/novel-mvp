@@ -55,8 +55,8 @@ function suggestionRoute(t, generate, { setupMs = 0 } = {}) {
       logAppError: async row => { logs.push(row) },
     },
   })
-  const run = (id = requestId) => route.POST(new Request('https://fixture.test/api/suggest-plot', {
-    method: 'POST', headers: { 'X-Request-Id': id }, body: JSON.stringify({ storyId, segmentId }),
+  const run = (id = requestId, source = { segmentId }) => route.POST(new Request('https://fixture.test/api/suggest-plot', {
+    method: 'POST', headers: { 'X-Request-Id': id }, body: JSON.stringify({ storyId, ...source }),
   }))
   return { run, calls, settlements, logs }
 }
@@ -292,4 +292,17 @@ test('running checkpoints and settled prose are owner-only, monotonic, and expir
   await local.db.exec('select public.cleanup_generation_outputs()')
   assert.deepEqual((await local.db.query('select request_id from public.generation_outputs')).rows.map(row => row.request_id).sort(),
     [partialId, crashedId].sort())
+})
+
+test('draft inspiration uses the unsaved ending and never writes to a chapter cache', async t => {
+  const fixture = suggestionRoute(t, (_, __, prompt) => {
+    assert.match(prompt, /旧友拿出信封/)
+    return { object: { suggestions: ['先看看邮戳'] } }
+  })
+  const draftTail = '旧友拿出信封'
+  const response = await fixture.run(requestId, { draftTail })
+  assert.equal(response.status, 200)
+  assert.deepEqual((await response.json()).suggestions, ['先看看邮戳'])
+  assert.deepEqual(fixture.settlements, [])
+  assert.equal((await fixture.run(requestId, { draftTail, segmentId })).status, 400)
 })

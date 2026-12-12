@@ -64,7 +64,7 @@ export default function QuickStartForm() {
     try {
       const result = await createStoryForGeneration(new FormData(event.currentTarget))
       if ('error' in result) throw new Error(result.error)
-      router.push(`/stories/${result.id}?init=multi`)
+      router.push(`/stories/${result.id}?init=quick`)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : t('createError'))
       setPending(false)

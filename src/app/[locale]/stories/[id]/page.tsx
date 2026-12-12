@@ -127,7 +127,8 @@ export default async function StoryReaderPage({
         initialChapter={selected?.sequence}
         preferInitialChapter={Boolean(selected) && (readFromStart || query.view === 'chapter')}
         advanced={advanced}
-        initAutoStart={!refill && query.init === 'true'}
+        initQuickStart={!refill && query.init === 'quick'}
+        initAutoStart={!refill && (query.init === 'true' || query.init === 'quick')}
         initMultiStage={!refill && (query.init === 'multi' || query.init === 'true')}
         initialIsPublic={!!story.is_public}
         initialMemoryUpdate={memoryPending ? { sequence: latestSequence, rebuilding, status: failedMemory ? 'failed' : 'pending', failedSequence: failedMemory?.sequence } : null}

@@ -151,13 +151,14 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
     const memoryParam = new URL(location.href).searchParams.get('memory');
     const withdrawalRevision = Number(localStorage.getItem('fixture-withdrawal-revision') || 0);
     const withdrawalPending = localStorage.getItem('fixture-withdrawal-pending') === 'true';
-    const initial=JSON.parse(localStorage.getItem('chapters') || '[{"id":"one","sequence":1,"content":"第一章正文。"},{"id":"two","sequence":2,"content":"第二章正文。"}]');
+    const quick = location.search === '?quick';
+    const initial=quick ? [] : JSON.parse(localStorage.getItem('chapters') || '[{"id":"one","sequence":1,"content":"第一章正文。"},{"id":"two","sequence":2,"content":"第二章正文。"}]');
     const cloudDraft = new URL(location.href).searchParams.has('cloud') ? {
       id: '00000000-0000-4000-8000-000000000006', sequence: 3, prompt: '',
       content: '另一台设备已经保存的草稿。', revision: 2, device_id: 'cloud-device',
     } : null;
     localStorage.setItem('chapters',JSON.stringify(initial));
-    createRoot(document.getElementById('root')).render(<><RefreshPageButton /><Reader storyId="00000000-0000-4000-8000-000000000001" title="测试小说" initialSegments={initial} memoryRevision={withdrawalRevision} initialCloudDraft={cloudDraft} premise="两位成年朋友在雨夜重逢。" initAutoStart={false} initialMemoryUpdate={withdrawalPending ? {sequence:7,status:'pending',rebuilding:true} : memoryParam === 'pending' ? {sequence:2,status:'pending'} : ['failed','prior'].includes(memoryParam) ? {sequence:2,status:'failed',failedSequence:memoryParam === 'prior' ? 1 : 2} : null} initialIsPublic={localStorage.getItem('public') === 'true'} initialChapter={Number(new URL(location.href).searchParams.get('chapter')) || undefined} preferInitialChapter={new URL(location.href).searchParams.get('view') === 'chapter'}/></>);
+    createRoot(document.getElementById('root')).render(<><RefreshPageButton /><Reader storyId="00000000-0000-4000-8000-000000000001" title="测试小说" initialSegments={initial} memoryRevision={withdrawalRevision} initialCloudDraft={cloudDraft} premise="两位成年朋友在雨夜重逢。" initQuickStart={quick} initAutoStart={quick} initialMemoryUpdate={withdrawalPending ? {sequence:7,status:'pending',rebuilding:true} : memoryParam === 'pending' ? {sequence:2,status:'pending'} : ['failed','prior'].includes(memoryParam) ? {sequence:2,status:'failed',failedSequence:memoryParam === 'prior' ? 1 : 2} : null} initialIsPublic={localStorage.getItem('public') === 'true'} initialChapter={Number(new URL(location.href).searchParams.get('chapter')) || undefined} preferInitialChapter={new URL(location.href).searchParams.get('view') === 'chapter'}/></>);
   `, loader: 'tsx', resolveDir: root }, bundle: true, write: false, format: 'iife', jsx: 'automatic', alias: { '@': root + '/src' }, define: { 'process.env.NEXT_PUBLIC_SUPABASE_URL': '"http://127.0.0.1:54321"', 'process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY': '"test-key"' }, plugins: [browserIntlFixture(), { name: 'mock-save', setup(build) {
     build.onResolve({ filter: /actions$/ }, args => /(?:ReaderClient|DraftConflictHistory|StoryShareModal|StoryRevisionPanel|FeedbackDialog)\.tsx$|\/restore-reader-draft\.ts$/.test(args.importer) ? { path: 'save', namespace: 'fixture' } : undefined);
     build.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({ loader: 'js', contents: `
@@ -477,7 +478,7 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
     const _newContext = browser.newContext.bind(browser);
     browser.newContext = async (opts) => {
       const ctx = await _newContext(opts);
-      await ctx.addInitScript(() => localStorage.setItem('novel_reader_mode', 'professional'));
+      if (!process.argv.includes('--immersive')) await ctx.addInitScript(() => localStorage.setItem('novel_reader_mode', 'professional'));
       return ctx;
     };
     const page = await browser.newPage({ viewport: { width: 1100, height: 900 } });
@@ -495,6 +496,107 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
     }
     page.on('console', message => { if (message.type() === 'error') console.error('browser console:', message.text()); });
     await page.goto(`http://127.0.0.1:${server.address().port}`);
+    if (process.argv.includes('--immersive')) {
+      releaseFirstResponse();
+      page.setDefaultTimeout(8000);
+      const button = name => page.getByRole('button', { name, exact: true }).first();
+      const generate = async name => {
+        const before = requests;
+        await button(name).click();
+        await button('取消生成').waitFor({ state: 'hidden' });
+        await button('换一个').waitFor();
+        assert.equal(requests, before + 1);
+      };
+      const save = async () => {
+        await button('创作菜单').click();
+        await page.getByRole('menuitem', { name: /^完成第/ }).click();
+      };
+      const modes = () => page.evaluate(() => window.saveModes || []);
+      await generate('创作第 3 章');
+      assert.equal(lastRequest.continuationLength, 'standard');
+      await button('200–400 字').click();
+      await generate('继续写第 3 章');
+      assert.equal(lastRequest.continuationLength, 'short');
+      const base = lastRequest.continuation;
+      await generate('换一个');
+      assert.equal(lastRequest.continuation, base);
+      await page.getByText('2 / 2', { exact: true }).last().waitFor();
+      await button('上一个候选').click();
+      await page.getByText(/第2次请求的第一段/).first().waitFor();
+      await button('撤销上次续写').click();
+      await button('1500–2500 字').click();
+      await generate('继续写第 3 章');
+      assert.equal(lastRequest.continuationLength, 'long');
+      assert.equal(lastRequest.continuation, base);
+      await save();
+      await button('创作第 4 章').waitFor();
+      assert.equal(requests, 4);
+      assert.deepEqual(await modes(), ['ordinary']);
+      await generate('创作第 4 章');
+      reviewMode = 'needs-revision';
+      await save();
+      await button('查看详情').waitFor();
+      await generate('继续写第 4 章');
+      assert.equal(await button('查看详情').count(), 0);
+      await save();
+      await button('跳过质检保存').click();
+      await button('确认跳过并保存').waitFor();
+      assert.deepEqual(await modes(), ['ordinary']);
+      await button('确认跳过并保存').click();
+      await button('创作第 5 章').waitFor();
+      assert.deepEqual(await modes(), ['ordinary', 'confirmed-unreviewed']);
+      assert.match(await page.evaluate(() => JSON.parse(localStorage.chapters).at(-1).content), /第6次请求/);
+      await generate('创作第 5 章');
+      await save();
+      await button('查看详情').click();
+      await page.locator('#critic-toggle-btn').waitFor();
+      assert.deepEqual(errors, []);
+      reviewMode = 'passes';
+      const quick = await browser.newPage({ viewport: { width: 390, height: 800 } });
+      quick.setDefaultTimeout(7000);
+      const openingNumber = requests + 1;
+      await quick.goto(new URL('/?quick', page.url()).href);
+      await quick.getByRole('button', { name: '换一个' }).waitFor();
+      assert.equal(requests, openingNumber);
+      assert.equal(lastRequest.continuationLength, 'short');
+      assert.equal(lastRequest.stage, undefined);
+      await quick.route('**/api/suggest-plot', route => {
+        assert.match(route.request().postDataJSON().draftTail, new RegExp(`第${openingNumber}次请求`));
+        return route.fulfill({ json: ['旧友拿出信封'] });
+      });
+      await quick.getByRole('button', { name: '灵感', exact: true }).click();
+      await quick.getByRole('button', { name: '旧友拿出信封' }).click();
+      await quick.getByRole('button', { name: '继续写第 1 章' }).first().click();
+      await quick.getByRole('button', { name: '换一个' }).waitFor();
+      let selection;
+      await quick.route('**/api/rewrite-selection', route => {
+        selection = route.request().postDataJSON();
+        return route.fulfill({ json: { replacement: '他接过信封。' } });
+      });
+      const response = quick.waitForResponse('**/api/rewrite-selection');
+      await quick.getByRole('button', { name: /柔情/ }).click();
+      await response;
+      assert.match(selection.selectedText, new RegExp(`第${openingNumber + 1}次请求`));
+      assert.doesNotMatch(selection.selectedText, new RegExp(`第${openingNumber}次请求`));
+      await quick.close();
+      const edited = await browser.newPage();
+      edited.setDefaultTimeout(7000);
+      await edited.goto(new URL('/?quick', page.url()).href);
+      await edited.getByRole('button', { name: '换一个' }).waitFor();
+      const output = requests;
+      mode = 'insufficient';
+      const denied = edited.waitForResponse('**/api/generate');
+      await edited.getByRole('button', { name: '换一个' }).click();
+      assert.equal((await denied).status(), 402);
+      await edited.getByRole('button', { name: '直接编辑草稿' }).click();
+      const editor = edited.locator('#draft-editor');
+      assert.match(await editor.inputValue(), new RegExp(`第${output}次请求`));
+      await editor.fill('这是手动修改的正文。');
+      assert.equal(await edited.getByRole('button', { name: '换一个' }).count(), 0);
+      await edited.close();
+      console.log('PASS: immersive continuation, candidates, undo, reviewed and confirmed saves, stale review, details');
+      return;
+    }
     await page.getByText('已保存 2 章').waitFor({ timeout: 10000 }).catch(async error => {
       console.error('reader did not mount:', await page.locator('body').innerText(), errors);
       throw error;
