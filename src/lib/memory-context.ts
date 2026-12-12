@@ -37,6 +37,33 @@ export function authorOutline(settings: Record<string, unknown>, legacyOutline?:
   return legacyOutline?.trim() || ''
 }
 
+const LEGACY_OUTLINE_CHAPTER = /^第\d+章[：:]/
+
+/** Compress a long legacy outline by keeping a one-line skeleton for older
+ *  chapters and full text for the most recent ones. */
+export function compressLegacyOutline(legacy: string, recentCount = 10): string {
+  const lines = legacy.split('\n')
+  const chapterIndices: number[] = []
+  for (let i = 0; i < lines.length; i++) {
+    if (LEGACY_OUTLINE_CHAPTER.test(lines[i])) chapterIndices.push(i)
+  }
+
+  if (chapterIndices.length === 0) {
+    return `${legacy.slice(0, 2000)}\n…\n${recentOutline(legacy, 5000)}`
+  }
+
+  const cutIndex = chapterIndices.length > recentCount
+    ? chapterIndices[chapterIndices.length - recentCount]
+    : 0
+
+  const olderText = lines.slice(0, cutIndex)
+    .map(line => LEGACY_OUTLINE_CHAPTER.test(line) ? line.slice(0, 100) : line)
+    .join('\n')
+  const recentText = lines.slice(cutIndex).join('\n')
+
+  return `${olderText}\n…\n${recentText}`
+}
+
 export function writingOutline(settings: Record<string, unknown>, outline?: string | null, localeInput?: string): string {
   const locale = normalizePromptLocale(localeInput)
   const labels = {
@@ -47,7 +74,7 @@ export function writingOutline(settings: Record<string, unknown>, outline?: stri
   }[locale]
   if (typeof settings.authorOutline !== 'string') {
     const legacy = authorOutline(settings, outline)
-    const context = legacy.length <= 50000 ? legacy : `${legacy.slice(0, 46000)}\n…\n${recentOutline(legacy)}`
+    const context = legacy.length <= 50000 ? legacy : compressLegacyOutline(legacy)
     return context ? `${labels.legacy}\n${context}` : ''
   }
   const author = settings.authorOutline.trim()
@@ -81,7 +108,30 @@ export function memoryLoreContext(cards: LoreCard[], maxChars = 4000): string {
 
 const writingTerms = new Intl.Segmenter(undefined, { granularity: 'word' })
 
-export function writingMemory(state: SerialState, sequence: number, focusText: string, advanced = false) {
+function selectWorldRules(
+  rules: { id: string; rule: string; source: string }[],
+  maxChars = 2500,
+) {
+  const sorted = [...rules].sort((a, b) =>
+    (a.source === 'premise' ? 0 : 1) - (b.source === 'premise' ? 0 : 1),
+  )
+  const selected: typeof rules = []
+  let total = 0
+  for (const r of sorted) {
+    const len = r.rule.length + 2
+    if (total + len > maxChars) continue
+    selected.push(r)
+    total += len
+  }
+  return selected
+}
+
+export type ContextBudgetOverrides = {
+  maxDuePromises?: number
+  maxWorldRuleChars?: number
+}
+
+export function writingMemory(state: SerialState, sequence: number, focusText: string, advanced = false, budgets?: ContextBudgetOverrides) {
   const focus = focusText.toLocaleLowerCase()
   const terms = new Set([...writingTerms.segment(focus)].filter(part => part.isWordLike && part.segment.length > 1)
     .map(part => part.segment))
@@ -127,7 +177,11 @@ export function writingMemory(state: SerialState, sequence: number, focusText: s
     .sort((left, right) => left.dueChapter - right.dueChapter)
     .map(item => ({ dueChapter: item.dueChapter, description: item.description.slice(0, 280) }))
 
-  const worldRules = state.worldRules.map(r => ({ id: r.id, rule: r.rule.slice(0, 300), source: r.source }))
+  const maxDue = budgets?.maxDuePromises ?? 8
+  const worldRules = selectWorldRules(
+    state.worldRules.map(r => ({ id: r.id, rule: r.rule.slice(0, 300), source: r.source })),
+    budgets?.maxWorldRuleChars,
+  )
 
   return {
     handoff,
@@ -142,7 +196,7 @@ export function writingMemory(state: SerialState, sequence: number, focusText: s
       facts: select(facts, item => item.key + ' ' + item.value, 1800),
       timeline: select(timeline, item => item.key + ' ' + item.value, 600),
       openThreads: select(unresolved, item => item.key + ' ' + item.value, 700),
-      duePromises: promises.filter(item => item.dueChapter <= sequence),
+      duePromises: promises.filter(item => item.dueChapter <= sequence).slice(-maxDue),
       upcomingPromises: promises.filter(item => item.dueChapter > sequence).slice(0, 6),
     },
   }

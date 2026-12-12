@@ -31,6 +31,7 @@ import { chapterGenerationRun, generationInterruption } from '@/lib/chapter-gene
 import { generationCancelled } from '@/lib/generation-cancellation'
 import { generationDiagnostics, reservationRejection, unassociatedGenerationRejection } from '@/lib/generation-diagnostics'
 import { recordLatencyMetric } from '@/lib/latency-metrics'
+import { measureContextSections } from '@/lib/context-budget'
 
 const requestIdentity = z.object({ requestId: z.string().uuid(), storyId: z.string().uuid() })
 
@@ -383,6 +384,24 @@ export async function POST(request: Request) {
           locale,
         })
       : ''
+
+    const contextMeasurement = measureContextSections([
+      { label: 'system', content: system, priority: 1 },
+      { label: 'outline', content: outline, priority: 3 },
+      { label: 'memory', content: formattedMemory, priority: 2 },
+      { label: 'lore', content: loreText, priority: 3 },
+      { label: 'existingProse', content: existingProseText, priority: 2 },
+      { label: 'priorText', content: priorText, priority: 2 },
+      { label: 'chapterPlan', content: chapterPlanText, priority: 3 },
+      { label: 'activeDirections', content: activeDirections, priority: 1 },
+      { label: 'latestDirection', content: latestDirection, priority: 1 },
+    ])
+    console.info('[ai.generate.context]', {
+      requestId: input.requestId,
+      sequence: input.sequence,
+      totalChars: contextMeasurement.totalChars,
+      sections: contextMeasurement.sections.map(s => ({ label: s.label, chars: s.chars })),
+    })
 
     const prompt = (
       authorInstruction !== undefined
