@@ -4,11 +4,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { notifyCredits } from './credits-client'
 import { flushGenerationEvents, reportGenerationEvent } from './generation-events-client'
 import type { BrowserGenerationEvent, GenerationCancellation, StoryGenerationStatus } from './generation-status'
+import { snapshotGenerationDraft, type DraftRecovery, type GenerationOutput } from './generation-draft-recovery'
 
 type Phase = 'checking' | 'active' | 'unavailable' | 'ready'
-type Attempt = { requestId: string; hasProse: boolean; code: string; confirmMissing: boolean; settled?: boolean }
-type RecoveredOutput = { content: string; complete: boolean }
-type Notice = { requestId?: string; hasProse: boolean; code: string; refunded?: boolean; uncharged?: boolean; canRecoverOutput?: boolean; recoveredOutput?: RecoveredOutput | null }
+type Attempt = { requestId: string; hasProse: boolean; code: string; confirmMissing: boolean; settled?: boolean; recovery?: DraftRecovery; target?: string; fromShared?: boolean }
+type Notice = { requestId?: string; hasProse: boolean; code: string; refunded?: boolean; uncharged?: boolean; canRecoverOutput?: boolean; recoveredOutput?: GenerationOutput | null }
 type Cancellation = { requestId: string; phase: 'sending' | 'requested' | 'uncertain'; error?: string }
 export type GenerationStatusView = {
   phase: Phase
@@ -21,8 +21,9 @@ export type GenerationStatusView = {
 const interrupted = 'GENERATION_CONNECTION_INTERRUPTED'
 const checkInterval = 3000
 const waitBeforeSlowPolling = 120_000
+const outputRetentionMs = 7 * 24 * 60 * 60 * 1000
 
-export async function readGenerationOutput(storyId: string, requestId: string, signal?: AbortSignal): Promise<RecoveredOutput | null> {
+export async function readGenerationOutput(storyId: string, requestId: string, signal?: AbortSignal): Promise<GenerationOutput | null> {
   const deadline = AbortSignal.timeout(5000)
   const response = await fetch(`/api/stories/${storyId}/generation-status?requestId=${encodeURIComponent(requestId)}&includeOutput=1`, {
     cache: 'no-store', signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
@@ -34,9 +35,10 @@ export async function readGenerationOutput(storyId: string, requestId: string, s
   return { content: result.content, complete: result.complete }
 }
 
-export function useGenerationStatus(storyId: string) {
+export function useGenerationStatus(storyId: string, draftStorageKey: string) {
   const storageKey = `novel-generation-attempt:${storyId}`
   const cancellationKey = `${storageKey}:cancellation`
+  const recoveryKey = `${draftStorageKey}:generation-recovery`
   const cancelling = useRef<Cancellation | null>(null)
   const [cancellation, setCancellation] = useState<Cancellation | null>(null)
   const persistCancellation = useCallback((next: Cancellation | null) => {
@@ -60,28 +62,69 @@ export function useGenerationStatus(storyId: string) {
     setView(next)
   }, [])
 
-  const persist = useCallback((attempt: Attempt | null) => {
+  const persist = useCallback((attempt: Attempt | null, start = false) => {
+    const previous = pending.current
     pending.current = attempt
     try {
       if (attempt) sessionStorage.setItem(storageKey, JSON.stringify(attempt))
       else sessionStorage.removeItem(storageKey)
     } catch { /* Keep the attempt for the lifetime of this page. */ }
-  }, [storageKey])
+    try {
+      const shared = JSON.parse(localStorage.getItem(recoveryKey) || 'null') as Attempt | null
+      if (attempt?.recovery && attempt.target === draftStorageKey && (start || shared?.requestId === attempt.requestId)) {
+        localStorage.setItem(recoveryKey, JSON.stringify(attempt))
+      } else if (!attempt?.recovery && shared && shared.requestId === previous?.requestId) {
+        localStorage.removeItem(recoveryKey)
+      }
+    } catch { /* Session recovery still works with local storage disabled. */ }
+  }, [draftStorageKey, recoveryKey, storageKey])
 
-  const begin = useCallback((requestId: string, controller: AbortController) => {
+  const begin = useCallback((requestId: string, controller: AbortController, recovery: DraftRecovery) => {
     polling.current?.pause()
     if (cancelling.current) persistCancellation(null)
     reading.current = { requestId, controller }
-    persist({ requestId, hasProse: false, code: interrupted, confirmMissing: true })
+    persist({ requestId, hasProse: false, code: interrupted, confirmMissing: true, recovery, target: draftStorageKey }, true)
     publish({ phase: 'ready', notice: null })
-  }, [persist, persistCancellation, publish])
+  }, [draftStorageKey, persist, persistCancellation, publish])
 
-  const proseWritten = useCallback((requestId: string) => {
+  const proseWritten = useCallback((requestId: string, draft: DraftRecovery['expected']) => {
     const attempt = pending.current
-    if (attempt?.requestId === requestId && !attempt.hasProse) {
-      persist({ ...attempt, hasProse: true, confirmMissing: false })
-    }
+    if (attempt?.requestId !== requestId || !attempt.recovery) return
+    pending.current = { ...attempt, hasProse: true, confirmMissing: false,
+      recovery: { ...attempt.recovery, expected: snapshotGenerationDraft(draft) } }
+  }, [])
+
+  const checkpoint = useCallback(() => {
+    if (pending.current?.recovery) persist(pending.current)
   }, [persist])
+
+  const forgetDraft = useCallback((id: string) => {
+    const attempt = pending.current
+    if (attempt?.recovery?.base.id === id) persist({ ...attempt, recovery: undefined })
+  }, [persist])
+
+  const recoveryFor = useCallback((requestId: string, active: boolean) => {
+    const attempt = pending.current
+    if (attempt?.requestId !== requestId || attempt.target !== draftStorageKey || !attempt.recovery ||
+      !(Date.now() - attempt.recovery.startedAt < outputRetentionMs)) return
+    if (attempt.fromShared) {
+      if (active) return
+      try {
+        const shared = JSON.parse(localStorage.getItem(recoveryKey) || 'null') as Attempt | null
+        if (shared?.requestId !== requestId) return
+      } catch { return }
+    }
+    return attempt.recovery
+  }, [draftStorageKey, recoveryKey])
+
+  const provideOutput = useCallback((requestId: string, recoveredOutput: GenerationOutput) => {
+    const current = latest.current
+    if (current.phase === 'ready' && current.notice?.requestId === requestId) {
+      publish({ ...current, notice: { ...current.notice, recoveredOutput } })
+    }
+  }, [publish])
+
+  const isReading = useCallback((requestId: string) => reading.current?.requestId === requestId, [])
 
   const finish = useCallback((requestId: string) => {
     if (reading.current?.requestId !== requestId) return false
@@ -89,6 +132,7 @@ export function useGenerationStatus(storyId: string) {
     if (cancelling.current) {
       polling.current?.check()
     } else {
+      polling.current?.pause()
       persist(null)
     }
     reportGenerationEvent(storyId, requestId, 'browser_finished')
@@ -147,7 +191,13 @@ export function useGenerationStatus(storyId: string) {
         ...savedCancellation,
         phase: savedCancellation.phase === 'sending' ? 'uncertain' : savedCancellation.phase,
       })
-      const stored = JSON.parse(sessionStorage.getItem(storageKey) || 'null') as Attempt | null
+      let stored = JSON.parse(sessionStorage.getItem(storageKey) || 'null') as Attempt | null
+      if (!stored?.requestId) {
+        const shared = JSON.parse(localStorage.getItem(recoveryKey) || 'null') as Attempt | null
+        if (shared?.requestId && shared.recovery && Date.now() - shared.recovery.startedAt < outputRetentionMs) {
+          stored = { ...shared, fromShared: true }
+        } else if (shared) localStorage.removeItem(recoveryKey)
+      }
       if (stored?.requestId) {
         pending.current = stored
         publish({ phase: 'checking', notice: stored })
@@ -159,19 +209,24 @@ export function useGenerationStatus(storyId: string) {
     let waitStarted: number | undefined
     let missingSince: number | undefined
     let missingRequest: string | undefined
+    let retriedOutput: string | undefined
+    let resumedRequestId: string | undefined
     const pause = () => {
       window.clearTimeout(timer)
       inFlight?.abort()
       inFlight = undefined
     }
     const query = async () => {
-      if ((reading.current && !cancelling.current) || document.hidden) return
+      const stream = reading.current
+      const reconcilingStream = Boolean(stream && stream.requestId === resumedRequestId && !cancelling.current)
+      if (document.hidden || (stream && !reconcilingStream && !cancelling.current) || (reconcilingStream && inFlight)) return
       pause()
       const controller = new AbortController()
       inFlight = controller
-      const attempt = pending.current
+      let attempt = pending.current
       const cancellationAtQuery = cancelling.current
-      const requestId = cancellationAtQuery?.requestId ?? (latest.current.active?.cancelRequested ? latest.current.active.id : attempt?.requestId)
+      const requestId = cancellationAtQuery?.requestId ?? (reconcilingStream ? stream?.requestId
+        : latest.current.active?.cancelRequested ? latest.current.active.id : attempt?.requestId)
       let loginExpired = false
       try {
         const suffix = requestId ? `?requestId=${encodeURIComponent(requestId)}` : ''
@@ -183,6 +238,18 @@ export function useGenerationStatus(storyId: string) {
         const status = await response.json() as StoryGenerationStatus
         if (status.active === undefined || status.attempt === undefined) throw new Error('GENERATION_STATUS_UNAVAILABLE')
         if (controller.signal.aborted) return
+        if (reconcilingStream && stream && reading.current === stream) {
+          const state = status.attempt?.id === stream.requestId ? status.attempt.status : null
+          if (state !== 'succeeded' && state !== 'refunded' && state !== 'failed') {
+            // Resuming a hidden page must not abort a model request that is still producing text.
+            timer = window.setTimeout(() => void query(), checkInterval)
+            return
+          }
+          reading.current = null
+          resumedRequestId = undefined
+          attempt = pending.current
+          stream.controller.abort()
+        }
         const cancelResult = status.attempt?.cancellation
         const cancellationNotice: Notice | undefined = cancelResult === 'cancelled' ||
           (cancelResult === 'already_settled' && Boolean(cancellationAtQuery)) ? {
@@ -208,7 +275,14 @@ export function useGenerationStatus(storyId: string) {
             requestId: active.id, hasProse: Boolean(attempt?.requestId === active.id && attempt.hasProse),
             code: active.cancelRequested ? 'GENERATION_CANCELLING' : 'GENERATION_IN_PROGRESS',
           }
-          publish({ phase: 'active', active, notice: active.cancelRequested ? activeNotice : attempt ?? activeNotice })
+          const currentNotice = active.cancelRequested ? activeNotice : attempt ?? activeNotice
+          const previousOutput = latest.current.active?.id === active.id ? latest.current.notice?.recoveredOutput : undefined
+          publish({ phase: 'active', active, notice: { ...currentNotice, recoveredOutput: previousOutput } })
+          if (!reading.current && !cancellationAtQuery && !active.cancelRequested && active.status === 'running' && recoveryFor(active.id, true)) {
+            const output = await readGenerationOutput(storyId, active.id, controller.signal).catch(() => undefined)
+            if (controller.signal.aborted) return
+            if (output) publish({ phase: 'active', active, notice: { ...currentNotice, recoveredOutput: output } })
+          }
           const delay = status.active.cancelRequested ? 1000
             : Date.now() - waitStarted >= waitBeforeSlowPolling ? 10_000 : checkInterval
           timer = window.setTimeout(() => void query(), delay)
@@ -234,6 +308,7 @@ export function useGenerationStatus(storyId: string) {
         waitStarted = undefined
         missingSince = undefined
         const priorNotice = latest.current.notice
+        const priorPhase = latest.current.phase
         const attemptStatus = status.attempt?.id === attempt?.requestId ? status.attempt : null
         let notice: Notice | null = cancellationNotice ?? (attempt ? {
           ...attempt,
@@ -247,7 +322,7 @@ export function useGenerationStatus(storyId: string) {
           canRecoverOutput: attemptStatus?.status === 'succeeded',
         } : priorNotice && ['GENERATION_IN_PROGRESS', 'GENERATION_CANCELLING'].includes(priorNotice.code) ? { ...priorNotice, code: 'GENERATION_AVAILABLE' } : priorNotice)
         if (notice?.canRecoverOutput && notice.requestId) {
-          const cached = priorNotice?.requestId === notice.requestId ? priorNotice.recoveredOutput : undefined
+          const cached = priorPhase === 'ready' && priorNotice?.requestId === notice.requestId ? priorNotice.recoveredOutput : undefined
           // Try the existing request before re-enabling generation. A transient read failure leaves the manual recovery action available.
           if (cached === undefined) publish({ phase: 'checking', notice })
           const recoveredOutput = cached === undefined
@@ -257,14 +332,21 @@ export function useGenerationStatus(storyId: string) {
           notice = { ...notice, recoveredOutput }
         }
         // Retain the request reference after reconciliation so a reload can still recover its text.
+        const awaitingSettlement = attemptStatus?.status === 'running' || attemptStatus?.status === 'reserved' || attemptStatus?.status === 'refund_pending'
         persist(notice?.canRecoverOutput && notice.requestId ? {
+          ...(pending.current?.requestId === notice.requestId ? pending.current : undefined),
           requestId: notice.requestId, code: notice.code, hasProse: notice.hasProse, confirmMissing: false, settled: true,
-        } : null)
+        } : awaitingSettlement ? attempt : null)
         publish({ phase: 'ready', notice })
         if (cancelling.current?.phase === 'requested') timer = window.setTimeout(() => void query(), 1000)
+        else if (awaitingSettlement) timer = window.setTimeout(() => void query(), 10_000)
+        else if (notice?.canRecoverOutput && notice.requestId && notice.recoveredOutput === undefined && retriedOutput !== notice.requestId) {
+          retriedOutput = notice.requestId
+          timer = window.setTimeout(() => void query(), checkInterval)
+        }
       } catch {
         if (!controller.signal.aborted) {
-          publish({ phase: 'unavailable', notice: attempt ?? latest.current.notice, loginExpired })
+          if (!reconcilingStream || !reading.current) publish({ phase: 'unavailable', notice: attempt ?? latest.current.notice, loginExpired })
           if (!loginExpired && (cancelling.current || attempt)) {
             timer = window.setTimeout(() => void query(), cancelling.current ? checkInterval : 10_000)
           }
@@ -282,16 +364,24 @@ export function useGenerationStatus(storyId: string) {
       current.controller.abort()
     }
     const refresh = () => {
-      if (document.hidden) { pause(); return }
+      if (document.hidden) {
+        resumedRequestId = reading.current?.requestId
+        pause()
+        return
+      }
       void query()
       flushGenerationEvents()
+    }
+    const refreshVisibility = () => {
+      if (!document.hidden) resumedRequestId = reading.current?.requestId
+      refresh()
     }
     polling.current = { check: () => void query(), pause }
     window.addEventListener('focus', refresh)
     window.addEventListener('online', refresh)
-    window.addEventListener('pageshow', refresh)
+    window.addEventListener('pageshow', refreshVisibility)
     window.addEventListener('pagehide', leave)
-    document.addEventListener('visibilitychange', refresh)
+    document.addEventListener('visibilitychange', refreshVisibility)
     refresh()
     return () => {
       pause()
@@ -299,13 +389,13 @@ export function useGenerationStatus(storyId: string) {
       polling.current = null
       window.removeEventListener('focus', refresh)
       window.removeEventListener('online', refresh)
-      window.removeEventListener('pageshow', refresh)
+      window.removeEventListener('pageshow', refreshVisibility)
       window.removeEventListener('pagehide', leave)
-      document.removeEventListener('visibilitychange', refresh)
+      document.removeEventListener('visibilitychange', refreshVisibility)
     }
-  }, [cancellationKey, persist, persistCancellation, publish, storageKey, storyId])
+  }, [cancellationKey, persist, persistCancellation, publish, recoveryFor, recoveryKey, storageKey, storyId])
 
-  const controls = useMemo(() => ({ begin, proseWritten, finish, fail, cancel, check, canGenerate }),
-    [begin, proseWritten, finish, fail, cancel, check, canGenerate])
+  const controls = useMemo(() => ({ begin, proseWritten, checkpoint, forgetDraft, recoveryFor, provideOutput, isReading, finish, fail, cancel, check, canGenerate }),
+    [begin, proseWritten, checkpoint, forgetDraft, recoveryFor, provideOutput, isReading, finish, fail, cancel, check, canGenerate])
   return [{ ...view, cancellation }, controls] as const
 }

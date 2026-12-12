@@ -207,7 +207,18 @@ test('chapter transport distinguishes dropped headers, dropped body, and EOF wit
   await assert.rejects(requestChapter({ requestId }, signal, text => received.push(text)), check('stream_eof', 200))
 })
 
-test('recovery binds the text to the settled owner request and expires it after seven days', async t => {
+test('foreground reconciliation releases a pending browser stream read immediately', async () => {
+  const { readWithIdleTimeout } = loadTS('src/lib/chapter-generation-client.ts')
+  const controller = new AbortController()
+  const reason = new Error('The original generation has settled')
+  let timedOut = false
+  const reading = readWithIdleTimeout(() => new Promise(() => {}), 100, () => { timedOut = true }, controller.signal)
+  controller.abort(reason)
+  await assert.rejects(reading, error => error === reason)
+  assert.equal(timedOut, false)
+})
+
+test('running checkpoints and settled prose are owner-only, monotonic, and expire after seven days', async t => {
   const { createWritingDb } = require('../scripts/writing/local-db.cjs')
   const { createSandbox, owner, storyId: ownedStory } = require('../scripts/writing/sandbox.cjs')
   const local = await createWritingDb()
@@ -219,6 +230,7 @@ test('recovery binds the text to the settled owner request and expires it after 
     p_request_id: id, p_story_id: ownedStory, p_user_id: owner, p_max_duration: 240,
   })
   const confirm = (id, output) => ({ p_request_id: id, p_output: output })
+  const checkpoint = (id, output) => local.admin.rpc('checkpoint_generation_output', confirm(id, output))
   const settle = (id, reason, output) => local.admin.rpc('settle_cancellable_generation', {
     p_request_id: id, p_error_code: reason, p_output: output,
   })
@@ -229,26 +241,34 @@ test('recovery binds the text to the settled owner request and expires it after 
 
   assert.equal((await reserve(id)).data, 'claimed')
   assert.equal((await local.client.rpc('confirm_generation_prose', confirm(id, '伪造正文'))).error?.code, '42501')
+  assert.equal((await local.client.rpc('checkpoint_generation_output', confirm(id, '伪造正文'))).error?.code, '42501')
+  assert.equal((await checkpoint(id, '还没有首段。')).data, false)
   assert.equal((await local.admin.rpc('confirm_generation_prose', confirm(id, '第一段。'))).data.confirmed, true)
-  assert.deepEqual(await read(id), { data: null, error: null })
-  assert.equal((await settle(id, 'finish:stop', '第一段。离线后的第二段。')).data.ledgerStatus, 'succeeded')
-  assert.equal((await settle(id, 'timeout', '第一段。')).data.ledgerStatus, 'succeeded')
-  assert.deepEqual((await read(id)).data, { content: '第一段。离线后的第二段。', complete: true })
-  assert.deepEqual(await read(id, crypto.randomUUID()), { data: null, error: null })
+  assert.deepEqual((await read(id)).data, { content: '第一段。', complete: false })
+  assert.equal((await checkpoint(id, '第一段。离线后的第二段。')).data, true)
+  assert.equal((await checkpoint(id, '第一段。离线后的第二段。')).data, false)
+  assert.equal((await checkpoint(id, '第一段。')).data, false)
+  assert.equal((await checkpoint(id, '这是一份更长但属于另一笔写作尝试的正文。')).data, false)
+  assert.deepEqual((await read(id)).data, { content: '第一段。离线后的第二段。', complete: false })
   await local.db.transaction(async tx => {
     await tx.exec('set local role authenticated')
     await tx.query("select set_config('request.jwt.claim.sub', $1, true)", [crypto.randomUUID()])
     const result = await tx.query('select public.read_story_generation_output($1, $2) as output', [ownedStory, id])
     assert.equal(result.rows[0].output, null)
   })
+  assert.equal((await settle(id, 'finish:stop', '第一段。离线后的第二段。')).data.ledgerStatus, 'succeeded')
+  assert.equal((await settle(id, 'timeout', '第一段。')).data.ledgerStatus, 'succeeded')
+  assert.equal((await checkpoint(id, '第一段。离线后的第二段。迟到的第三段。')).data, false)
+  assert.deepEqual((await read(id)).data, { content: '第一段。离线后的第二段。', complete: true })
+  assert.deepEqual(await read(id, crypto.randomUUID()), { data: null, error: null })
 
   const partialId = crypto.randomUUID()
   assert.equal((await reserve(partialId)).data, 'claimed')
   assert.equal((await local.admin.rpc('confirm_generation_prose', confirm(partialId, '取消前的正文。'))).data.confirmed, true)
+  assert.equal((await checkpoint(partialId, '取消前的正文。第二段也已保存。')).data, true)
   assert.equal((await cancel(partialId)).data.result, 'requested')
-  // The previous checkpoint is recoverable even when only the existing sweeper settles the request.
   assert.equal((await settle(partialId, 'GENERATION_CANCELLED')).data.ledgerStatus, 'succeeded')
-  assert.deepEqual((await read(partialId)).data, { content: '取消前的正文。', complete: false })
+  assert.deepEqual((await read(partialId)).data, { content: '取消前的正文。第二段也已保存。', complete: false })
 
   const emptyId = crypto.randomUUID()
   assert.equal((await reserve(emptyId)).data, 'claimed')
@@ -257,8 +277,19 @@ test('recovery binds the text to the settled owner request and expires it after 
   assert.equal((await settle(emptyId, 'GENERATION_CANCELLED')).data.ledgerStatus, 'refunded')
   assert.deepEqual(await read(emptyId), { data: null, error: null })
 
+  const crashedId = crypto.randomUUID()
+  assert.equal((await reserve(crashedId)).data, 'claimed')
+  assert.equal((await local.admin.rpc('confirm_generation_prose', confirm(crashedId, '已写出的首段。'))).data.confirmed, true)
+  const savedBeforeCrash = '已写出的首段。进程中止前保存的第二段。'
+  assert.equal((await checkpoint(crashedId, savedBeforeCrash)).data, true)
+  assert.equal((await local.admin.rpc('settle_generation', {
+    p_request_id: crashedId, p_had_output: true, p_error_code: 'stale_stream_reconciled',
+  })).data, 'succeeded')
+  assert.deepEqual((await read(crashedId)).data, { content: savedBeforeCrash, complete: false })
+
   await local.db.query("update public.generation_outputs set updated_at = now() - interval '8 days' where request_id=$1", [id])
   assert.deepEqual(await read(id), { data: null, error: null })
   await local.db.exec('select public.cleanup_generation_outputs()')
-  assert.equal((await local.db.query('select request_id from public.generation_outputs')).rows[0].request_id, partialId)
+  assert.deepEqual((await local.db.query('select request_id from public.generation_outputs')).rows.map(row => row.request_id).sort(),
+    [partialId, crashedId].sort())
 })

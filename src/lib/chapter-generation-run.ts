@@ -10,6 +10,8 @@ function databaseProse(text: string) {
   return text.replaceAll('\0', '\ufffd').toWellFormed()
 }
 
+const checkpointInterval = 2000
+
 export function chapterGenerationRun({
   admin, requestId, baseSignal, diagnostics, cancellable, existingLength, supplementalInstruction,
 }: {
@@ -30,10 +32,36 @@ export function chapterGenerationRun({
   let releaseSlot: (() => void) | undefined
   let settlement: Promise<boolean> | undefined
   let circuitRecorded = false
+  let checkpointLength = 0
+  let checkpointTimer: ReturnType<typeof setTimeout> | undefined
+  let checkpointWrite: Promise<void> | undefined
+  let settling = false
+
+  const queueCheckpoint = () => {
+    if (!watcher || settling || checkpointWrite || checkpointTimer || output.length <= checkpointLength) return
+    checkpointTimer = setTimeout(() => {
+      checkpointTimer = undefined
+      const snapshot = output
+      checkpointWrite = Promise.resolve().then(() => admin.rpc('checkpoint_generation_output', {
+        p_request_id: requestId, p_output: databaseProse(snapshot),
+      }).abortSignal(AbortSignal.timeout(3000))).then(({ error }) => {
+        if (error) throw error
+        checkpointLength = snapshot.length
+      }).catch(() => {
+        console.warn('[generation.output.checkpoint_failed]', { requestId })
+      }).finally(() => {
+        checkpointWrite = undefined
+        queueCheckpoint()
+      })
+    }, checkpointInterval)
+  }
 
   const settle = (reason: string) => settlement ??= (async () => {
+    settling = true
+    clearTimeout(checkpointTimer)
     releaseSlot?.()
     try {
+      await checkpointWrite
       if (hasProse && supplementalInstruction) {
         await finalizeGenerationPromptScope(admin, requestId, existingLength + characters)
       }
@@ -69,6 +97,7 @@ export function chapterGenerationRun({
         text = whitespace + accepted
         if (watcher) {
           await watcher.confirmProse(databaseProse(text))
+          checkpointLength = text.length
         } else {
           void Promise.resolve(admin.rpc('mark_generation_output', { p_request_id: requestId }))
             .then(({ error }) => { if (error) throw error })
@@ -81,7 +110,10 @@ export function chapterGenerationRun({
         whitespace += accepted
         text = ''
       }
-      if (watcher) output += text
+      if (watcher) {
+        output += text
+        queueCheckpoint()
+      }
       characters += accepted.length
       return { text, truncated }
     },

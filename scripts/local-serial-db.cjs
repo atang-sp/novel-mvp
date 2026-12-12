@@ -63,6 +63,7 @@ const writingDiagnosticsMigrations = [
   '20261206500000_fix_latency_metrics_privileges.sql',
 ]
 const plotFailureMigration = '20261211000000_plot_suggestion_failure_details.sql'
+const generationCheckpointMigration = '20261212000000_checkpoint_generation_output.sql'
 const root = path.resolve(__dirname, '..')
 
 async function createLocalSerialDb(applicationRoot = root, { beforeReviewMigration } = {}) {
@@ -104,6 +105,7 @@ async function createLocalSerialDb(applicationRoot = root, { beforeReviewMigrati
     }
     if (fs.existsSync(path.join(applicationRoot, 'supabase/migrations', generationOutputMigration))) await apply(generationOutputMigration)
     if (fs.existsSync(path.join(applicationRoot, 'supabase/migrations', plotFailureMigration))) await apply(plotFailureMigration)
+    if (fs.existsSync(path.join(applicationRoot, 'supabase/migrations', generationCheckpointMigration))) await apply(generationCheckpointMigration)
     return pg
   } catch (error) {
     await pg.close()
@@ -111,4 +113,4 @@ async function createLocalSerialDb(applicationRoot = root, { beforeReviewMigrati
   }
 }
 
-module.exports = { createLocalSerialDb, migrationCount: migrations.length + finalMigrations.length + writingDiagnosticsMigrations.length + 9, reviewMigration }
+module.exports = { createLocalSerialDb, migrationCount: migrations.length + finalMigrations.length + writingDiagnosticsMigrations.length + 10, reviewMigration }

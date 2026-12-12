@@ -14,6 +14,7 @@ import { chapterLengths, type ChapterLength } from '@/lib/chapter-lengths'
 import { ChapterGenerationError, generationTransportError, readWithIdleTimeout, requestChapter, requireGenerationResponse } from '@/lib/chapter-generation-client'
 import { readApiError, reportClientError } from '@/lib/client-error-report'
 import { useGenerationStatus } from '@/lib/use-generation-status'
+import { matchesGenerationDraft, recoverGenerationDraft, snapshotGenerationDraft } from '@/lib/generation-draft-recovery'
 import GenerationNotice from './GenerationNotice'
 import { MAX_CHAPTER_LENGTH, chapterLengthLimit, chapterTextWithinLimit } from '@/lib/chapter-limits'
 import StoryExportModal from '@/components/StoryExportModal'
@@ -298,7 +299,12 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const reviewAndSaveInFlight = useRef(false)
   const generating = useRef(false)
   const paused = useRef(false)
-  const [generationStatus, generation] = useGenerationStatus(storyId)
+  const refillStorage = refill ? `:${refill.sequence}:${refill.segmentId}:${refill.visibilityVersion}` : ''
+  const storageKey = `novel-draft:${storyId}${refillStorage}`
+  const [generationStatus, generation] = useGenerationStatus(storyId, storageKey)
+  const [generationRecovery, setGenerationRecovery] = useState<{ requestId: string; result: 'restored' | 'review' } | null>(null)
+  const settledRecovery = useRef<string | null>(null)
+  const { phase: generationPhase, notice: generationNotice, active: activeGeneration, cancellation: generationCancellation } = generationStatus
   const generationBlocked = generationStatus.phase !== 'ready'
   const tGeneration = useTranslations('GenerationStatus')
   const cancellingGeneration = generationStatus.active?.cancelRequested ||
@@ -312,8 +318,6 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const cloudSyncInFlight = useRef<Promise<boolean> | null>(null)
   const committingDraft = useRef(false)
   const discardingDraft = useRef(false)
-  const refillStorage = refill ? `:${refill.sequence}:${refill.segmentId}:${refill.visibilityVersion}` : ''
-  const storageKey = `novel-draft:${storyId}${refillStorage}`
   const withdrawalDraftInputKey = `novel-withdrawal-draft-input:${storyId}${refillStorage}`
   useEffect(() => {
     try {
@@ -675,13 +679,14 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     try {
       if (liveDraft.current) localStorage.setItem(storageKey, JSON.stringify(liveDraft.current))
       else localStorage.removeItem(storageKey)
+      generation.checkpoint()
       setLocalCheckpoint(liveDraft.current ? draftVersion.current : null)
     } catch {
       setLocalCheckpoint('failed')
     }
-  }, [storageKey])
+  }, [generation, storageKey])
 
-  const syncCloudDraft = useCallback(async () => {
+  const syncCloudDraft = useCallback(async (allowFastForward = true) => {
     if (cloudSyncInFlight.current) await cloudSyncInFlight.current
     if (cloudSyncInFlight.current) return cloudSyncInFlight.current
     const pending = liveDraft.current
@@ -700,7 +705,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         setCloudSaveFailed(false)
         if (sameDraftContent(latest, server)) {
           installDraft(applyCloudSave(latest, latest, server.revision)!)
-        } else if (canFastForwardDraft(latest, server)) {
+        } else if (allowFastForward && canFastForwardDraft(latest, server)) {
           installDraft({ ...latest, cloudRevision: server.revision, localDirty: true })
         } else {
           setConflictDialog({
@@ -731,6 +736,51 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     cloudSyncInFlight.current = upload
     return upload
   }, [installDraft, storyId, t, setConflictDialog, refill, refillClosed])
+
+  useEffect(() => {
+    const requestId = generationNotice?.requestId
+    const output = generationNotice?.recoveredOutput
+    const waiting = generationPhase === 'active'
+    if (!draftReady || !requestId || settledRecovery.current === requestId || !output || (!waiting && generationPhase !== 'ready') ||
+      (waiting && activeGeneration?.id !== requestId) || activeGeneration?.cancelRequested || generationCancellation ||
+      ['GENERATION_CANCELLED', 'GENERATION_ALREADY_SETTLED'].includes(generationNotice.code) ||
+      generating.current || isGenerating || isSaving || isRefining || reviewAndSaveInFlight.current ||
+      cloudSaving || cloudSyncInFlight.current || discardingDraft.current || committingDraft.current) return
+    const recovery = generation.recoveryFor(requestId, waiting)
+    if (!recovery) return
+
+    const showOutcome = (result: 'restored' | 'review') => {
+      if (!waiting) setGenerationRecovery(previous => previous?.requestId === requestId && previous.result === result
+        ? previous : { requestId, result })
+    }
+    const current = liveDraft.current
+    if (!current || refillClosed || current.syncChoiceRequired || current.cleanupPending || pendingConflict.current || editingDraft ||
+      !matchesGenerationDraft(current, recovery.expected)) {
+      showOutcome('review')
+      return
+    }
+    const next = recoverGenerationDraft(recovery, requestId, output, !waiting)
+    if (!next) { showOutcome('review'); return }
+    if (!matchesGenerationDraft(current, next)) {
+      try {
+        const stored = localStorage.getItem(storageKey)
+        // The same browser may have another tab editing this draft.
+        if (!stored || !matchesGenerationDraft(JSON.parse(stored), recovery.expected)) {
+          showOutcome('review')
+          return
+        }
+      } catch { showOutcome('review'); return }
+      invalidateDraftReview()
+      installDraft({ ...current, ...next, localDirty: true })
+      generation.proseWritten(requestId, next)
+      checkpointLocal()
+      // Treat a concurrent revision as a conflict, even if it is a prefix of the recovered draft.
+      void syncCloudDraft(false)
+    }
+    if (!waiting) settledRecovery.current = requestId
+    showOutcome('restored')
+  }, [activeGeneration, checkpointLocal, cloudSaving, draft, draftReady, editingDraft, generation, generationCancellation, generationNotice, generationPhase, installDraft,
+    invalidateDraftReview, isGenerating, isRefining, isSaving, refillClosed, storageKey, syncCloudDraft])
 
   const switchWritingTarget = async (target?: RefillTarget) => {
     const savedLocally = preserveWithdrawalDraft()
@@ -1121,6 +1171,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       setIsSaving(false)
       return false
     }
+    generation.forgetDraft(finished.id)
     if (refill) {
       updateLiveDraft(null)
       checkpointLocal()
@@ -1170,7 +1221,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     setIsSaving(false)
     if (!nextDraft) void fetchSuggestions(saved.id)
     return true
-  }, [installDraft, storyId, storageKey, selectChapter, fetchSuggestions, isPublic, latestSequence, t, updateLiveDraft, setConflictDialog, refill, refillClosed, checkpointLocal, syncCloudDraft])
+  }, [generation, installDraft, storyId, storageKey, selectChapter, fetchSuggestions, isPublic, latestSequence, t, updateLiveDraft, setConflictDialog, refill, refillClosed, checkpointLocal, syncCloudDraft])
 
   const runEvaluation = useCallback(async (text: string, saved?: { id: string; sequence: number }, draftTarget?: Pick<Draft, 'id' | 'sequence' | 'content' | 'prompt' | 'prompt_request_ids' | 'instruction_state'>, signal?: AbortSignal, purpose: EvaluationPurpose = 'critique', publish = true): Promise<EvalResult | null> => {
     const requestId = publish ? ++evaluationRequestId.current : evaluationRequestId.current
@@ -1585,7 +1636,11 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     const previousRequestId = requestDraft.prompt_request_ids[0]
     const appendedRequests = [...requestDraft.prompt_request_ids, requestId]
     const controller = new AbortController()
-    generation.begin(requestId, controller)
+    const base = snapshotGenerationDraft(requestDraft)
+    const throughEnd = supplementalInstruction || nextWritingReferences.length
+      ? Boolean(supplementalInstruction) && (overrideGoal || (continueThroughEnd ?? requestsChapterRemainder(supplementalInstruction))) : undefined
+    generation.begin(requestId, controller, { base, expected: base, startedAt: Date.now(), instructionState: nextInstructionState, throughEnd })
+    checkpointLocal()
     notifyCredits('reserved')
     try {
       await requestChapter({
@@ -1597,16 +1652,17 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         legacyInstruction: basePrompt, promptRequestIds: requestDraft.prompt_request_ids, instructionState: nextInstructionState,
         length, sequence: requestDraft.sequence, continuation: resume ? requestDraft.content : undefined,
       }, controller.signal, text => {
-        if (!text.trim() || liveDraft.current?.id !== requestDraft.id) return
+        if (!generation.isReading(requestId) || !text.trim() || liveDraft.current?.id !== requestDraft.id) return
         const start = requestDraft.content.length
         const accepted = chapterTextWithinLimit(text, MAX_CHAPTER_LENGTH - start)
         if (accepted.trim()) {
           const content = appendChapterProse(requestDraft.content, accepted, requestDraft.sequence)
           const instructionState = recordContinuationOutput(nextInstructionState,
             { start: content.length - accepted.length, end: content.length },
-            supplementalInstruction || nextWritingReferences.length ? { id: requestId, throughEnd: Boolean(supplementalInstruction) && (overrideGoal || (continueThroughEnd ?? requestsChapterRemainder(supplementalInstruction))) } : undefined)
-          installDraft({ ...requestDraft, content, instruction_state: instructionState, prompt_request_ids: appendedRequests, localDirty: true })
-          generation.proseWritten(requestId)
+            throughEnd === undefined ? undefined : { id: requestId, throughEnd })
+          const next = { ...requestDraft, content, instruction_state: instructionState, prompt_request_ids: appendedRequests, localDirty: true }
+          installDraft(next)
+          generation.proseWritten(requestId, next)
         }
         if (accepted.length < text.length) {
           controller.abort()
@@ -1632,6 +1688,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       }
       generation.fail(requestId, 'GENERATION_CONNECTION_INTERRUPTED', false, 'browser_disconnected')
     } catch (error) {
+      if (!generation.isReading(requestId)) return
       const failure = error instanceof ChapterGenerationError ? error : null
       const cause = failure?.transport?.cause ?? error
       if (failure?.code === 'REFILL_TARGET_CHANGED' && refill) setRefillClosed(true)
@@ -1733,7 +1790,13 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         }
         const requestId = crypto.randomUUID()
         currentRequestId = requestId
-        generation.begin(requestId, controller)
+        const base = snapshotGenerationDraft(workingDraft)
+        const throughEnd = stageSupplement || nextWritingReferences.length
+          ? Boolean(stageSupplement) && (overrideGoal || (continueThroughEnd ?? (startStage >= 2 ? isChapterScopeStageRedirect(stageSupplement) : requestsChapterRemainder(stageSupplement)))) : undefined
+        const nextStage = !advanced && stage < 3 ? stage === 1 ? 2 : 3 : undefined
+        generation.begin(requestId, controller, { base, expected: base, startedAt: Date.now(), instructionState: stageInstructionState,
+          throughEnd, stage: { next: nextStage } })
+        checkpointLocal()
         if (stageSupplement) {
           setContinuationTextByRequestId(current => ({ ...current, [requestId]: stageSupplement }))
         }
@@ -1759,7 +1822,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         let finished = false
         let stageOutput = ''
         const consumeLine = (line: string, atEnd = false) => {
-          if (!line.trim()) return
+          if (!generation.isReading(requestId) || !line.trim()) return
           let event: { type: 'delta' | 'finish' | 'error' | 'ping'; text?: string; code?: string; message?: string }
           try { event = JSON.parse(line) }
           catch (error) { throw generationTransportError(requestId, atEnd ? 'stream_eof' : 'stream_read', error, response.status) }
@@ -1776,13 +1839,13 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
               const nextContent = appendChapterProse(stageBase, accepted, workingDraft.sequence)
               const instructionState = recordContinuationOutput(stageInstructionState,
                 { start: nextContent.length - accepted.length, end: nextContent.length },
-                stageSupplement || nextWritingReferences.length ? { id: requestId, throughEnd: Boolean(stageSupplement) && (overrideGoal || (continueThroughEnd ?? (startStage >= 2 ? isChapterScopeStageRedirect(stageSupplement) : requestsChapterRemainder(stageSupplement)))) } : undefined)
+                throughEnd === undefined ? undefined : { id: requestId, throughEnd })
               workingDraft = {
                 ...workingDraft, content: nextContent,
                 instruction_state: instructionState, prompt_request_ids: requests, localDirty: true,
               }
               installDraft(workingDraft)
-              generation.proseWritten(requestId)
+              generation.proseWritten(requestId, workingDraft)
             }
             if (accepted.length < stageOutput.length) throw new ChapterGenerationError(chapterLengthLimit, 200, false, requestId)
           } else if (event.type === 'finish') finished = true
@@ -1795,6 +1858,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
               () => reader.read(),
               60_000,
               () => { idle = true; controller.abort() },
+              controller.signal,
             ).catch((error: unknown) => {
               if (controller.signal.aborted && !idle) throw error
               throw generationTransportError(requestId, idle ? 'stream_idle' : 'stream_read', error, response.status)
@@ -1853,6 +1917,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     } catch (cause) {
       rememberEchoUndo()
       stageController?.abort()
+      if (currentRequestId && !generation.isReading(currentRequestId)) return
       const failure = cause instanceof ChapterGenerationError ? cause : null
       const transportCause = failure?.transport?.cause ?? cause
       if (!paused.current && !(failure?.status === 409 && failure.code === 'REQUEST_ALREADY_RUNNING')) {
@@ -1883,7 +1948,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       generating.current = false
       setIsGenerating(false)
     }
-  }, [advanced, chapterHeadings, commitDraftPatch, continueThroughEnd, generation, getDraftSource, installDraft, instruction, isSaving, length, nextWritingReferences, runEvaluation, saveError, allocatedSequence, memoryUpdate, storyId, t])
+  }, [advanced, chapterHeadings, checkpointLocal, commitDraftPatch, continueThroughEnd, generation, getDraftSource, installDraft, instruction, isSaving, length, nextWritingReferences, runEvaluation, saveError, allocatedSequence, memoryUpdate, storyId, t])
 
   const handleFetchSuggestions = useCallback(() => {
     if (fetchingSuggestions || latestSequence === 0) return
@@ -3042,6 +3107,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
           return
         }
       }
+      if (current) generation.forgetDraft(current.id)
     } catch {
       setNotice(t('draftDeleteFailed'))
       discardingDraft.current = false
@@ -4212,6 +4278,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       )}
 
       {!readingMode && <GenerationNotice storyId={storyId} status={generationStatus} retryStatus={generation.check} cancel={cancelGeneration} isGenerating={isGenerating}
+        onOutput={generation.provideOutput} recoveryResult={generationRecovery?.requestId === generationStatus.notice?.requestId ? generationRecovery?.result : undefined}
         hasProse={Boolean(draft?.prompt_request_ids.includes(generationStatus.notice?.requestId ?? ''))} />}
 
       {!readingMode && showRevisionForm && <section className="space-y-2 rounded-xl border p-4">
