@@ -41,6 +41,18 @@ This skill automates the end-to-end process of committing changes, creating a Pu
    - Repeat the review step until there are no issues.
 4. **If no issues are found**, proceed to the next step.
 
+### 3.5. Verify CI
+1. Wait for all CI checks to pass on the PR:
+   ```bash
+   gh pr checks --watch
+   ```
+2. If any check fails, do NOT proceed to merge. Fix the issue first.
+3. For manual releases on main, verify the latest CI run:
+   ```bash
+   bash scripts/check-ci-gate.sh
+   ```
+   Only proceed if the script exits 0.
+
 ### 4. Merge
 1. Merge the PR using the CLI:
    ```bash

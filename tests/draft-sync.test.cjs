@@ -70,3 +70,33 @@ test('a cloud checkpoint cannot replace a newer chapter instruction with identic
   assert.equal(result.conflict, true)
   assert.equal(result.draft.prompt, 'Use first person')
 })
+
+test('stale writes and deletes preserve the other tab, including prompt-only edits', t => {
+  const { createDraftCheckpoint } = require('./load-ts.cjs')('src/lib/draft-sync.ts')
+  for (const name of ['localStorage', 'sessionStorage']) {
+    const data = new Map()
+    global[name] = {
+      getItem: key => data.get(key) ?? null,
+      setItem: (key, value) => data.set(key, value),
+      removeItem: key => data.delete(key),
+    }
+    t.after(() => { delete global[name] })
+  }
+  const tab = createDraftCheckpoint('draft')
+  tab.capture()
+  tab.write(local)
+  const other = JSON.stringify({ ...local, prompt: '另一条指令' })
+  localStorage.setItem('draft', other)
+  tab.write({ ...local, localDirty: false })
+  assert.equal(sessionStorage.getItem('draft:tab'), null)
+  tab.write(local)
+  const refreshed = createDraftCheckpoint('draft')
+  assert.equal(refreshed.capture(), JSON.stringify(local))
+  refreshed.write(null)
+  assert.equal(localStorage.getItem('draft'), other)
+  assert.equal(sessionStorage.getItem('draft:tab'), null)
+  tab.capture()
+  localStorage.removeItem('draft')
+  tab.write(local)
+  assert.equal(localStorage.getItem('draft'), null)
+})
