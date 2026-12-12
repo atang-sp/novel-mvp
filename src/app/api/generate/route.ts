@@ -12,7 +12,7 @@ import { getAiModel } from '@/lib/ai-provider'
 import { DEFAULT_GENERATION_TEMPERATURE } from '@/lib/ai-config'
 import { acquireAiSlot, AiThrottleTimeoutError } from '@/lib/ai-throttle'
 import { chapterStreamResponse, GenerationMessage, streamFinishErrorCode } from '@/lib/chapter-stream'
-import { chapterLengths, outputTokenBudget } from '@/lib/chapter-lengths'
+import { chapterLengths, continuationLengthTarget, outputTokenBudget, type ContinuationLength } from '@/lib/chapter-lengths'
 import { MAX_CHAPTER_LENGTH, chapterLengthLimit } from '@/lib/chapter-limits'
 import { getPromptProvider } from '@/lib/prompts'
 import { activeLorePrompt, formatPinnedLorePrefix } from '@/lib/lore-activation'
@@ -50,6 +50,7 @@ const requestSchema = z.object({
   instructionState: instructionStateSchema.optional(),
   legacyInstruction: z.string().max(4000).optional(),
   length: z.enum(['initial', 'standard', 'short']).transform(() => 'initial' as const),
+  continuationLength: z.enum(['short', 'standard', 'long']).optional(),
   sequence: z.number().int().min(1).max(1000000),
   continuation: z.string().max(MAX_CHAPTER_LENGTH).optional(),
   reservationId: z.string().uuid().optional(),
@@ -253,7 +254,8 @@ export async function POST(request: Request) {
     const authorInstruction = advancedStoryInstruction(settings, story.premise || '')
     const missingPlan = !existingPlan && !inheritedPlan
     const chapterLength = chapterLengths[input.length]
-    const lengthRange = chapterLength.range
+    const contLength = input.continuationLength && hasProse ? continuationLengthTarget(input.continuationLength as ContinuationLength) : null
+    const lengthRange = contLength ? contLength.range : chapterLength.range
     const redirect = Boolean(input.refreshPlan || requestsChapterPlanChange(latestDirection) || instructionState?.planRefreshPending)
     const scopedRefresh = hasProse && redirect && Boolean(latestDirection)
     const refreshPlan = Boolean(redirect ||
@@ -512,7 +514,7 @@ export async function POST(request: Request) {
       system, prompt,
     })
     if (!recorded) return run.reject(promptSnapshotUnavailable, 503, { retryable: true })
-    const maxOutputTokens = outputTokenBudget(chapterLength.tokens, reasoning)
+    const maxOutputTokens = outputTokenBudget(contLength ? contLength.tokens : chapterLength.tokens, reasoning)
     await run.beforeModel()
     const modelAbort = new AbortController()
     const result = streamText({

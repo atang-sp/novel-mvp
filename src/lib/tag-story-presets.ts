@@ -274,3 +274,70 @@ export function getTagCategories(locale = 'zh'): TagCategory[] {
   const t = (key: string) => getLocalizedMessage(locale, 'TagWizard', key)
   return tagCategories.map(category => ({ ...category, label: t('category_' + category.id), description: t(category.multiSelect ? 'multi' : 'single'), options: category.options.map(option => ({ ...option, label: t('option_' + option.id) })) }))
 }
+
+// --- Quick-start simplified tags for one-sentence story creation ---
+
+export type QuickStartTag = {
+  id: string
+  label: string
+  group: 'atmosphere' | 'tone'
+  prompt: string
+}
+
+const quickStartTags: QuickStartTag[] = [
+  { id: 'qs_modern', label: '现代都市', group: 'atmosphere', prompt: '现代都市背景。' },
+  { id: 'qs_ancient', label: '古风', group: 'atmosphere', prompt: '古代背景，礼教森严。' },
+  { id: 'qs_wuxia', label: '武侠', group: 'atmosphere', prompt: '武侠江湖门派背景。' },
+  { id: 'qs_xianxia', label: '修仙', group: 'atmosphere', prompt: '修仙宗门背景。' },
+  { id: 'qs_fantasy', label: '奇幻', group: 'atmosphere', prompt: '架空异世界或西方奇幻背景。' },
+  { id: 'qs_military', label: '军营', group: 'atmosphere', prompt: '军警或特殊部队背景。' },
+  { id: 'qs_school', label: '校园', group: 'atmosphere', prompt: '精英学院背景。所有角色均为成年人。' },
+  { id: 'qs_gentle', label: '温柔克制', group: 'tone', prompt: '整体氛围温柔克制，重视情感细节和心理描写。' },
+  { id: 'qs_strict', label: '严厉', group: 'tone', prompt: '整体氛围严厉压迫，强调规矩和权威。' },
+  { id: 'qs_angst_comfort', label: '先虐后甜', group: 'tone', prompt: '先经历痛苦和冲突，后有温情安抚和关系修复。' },
+  { id: 'qs_slow_burn', label: '慢热铺垫', group: 'tone', prompt: '节奏缓慢细腻，注重情感积累和铺垫。' },
+  { id: 'qs_intense', label: '直接激烈', group: 'tone', prompt: '直接切入核心冲突，节奏紧凑激烈。' },
+]
+
+const quickStartTagsLocalized: Record<string, Partial<Record<string, string>>> = {
+  en: {
+    qs_modern: 'Modern Urban', qs_ancient: 'Historical', qs_wuxia: 'Wuxia',
+    qs_xianxia: 'Xianxia', qs_fantasy: 'Fantasy', qs_military: 'Military',
+    qs_school: 'Academy', qs_gentle: 'Gentle', qs_strict: 'Strict',
+    qs_angst_comfort: 'Angst to Comfort', qs_slow_burn: 'Slow Burn', qs_intense: 'Intense',
+  },
+  'zh-TW': {
+    qs_modern: '現代都市', qs_ancient: '古風', qs_wuxia: '武俠',
+    qs_xianxia: '修仙', qs_fantasy: '奇幻', qs_military: '軍營',
+    qs_school: '校園', qs_gentle: '溫柔克制', qs_strict: '嚴厲',
+    qs_angst_comfort: '先虐後甜', qs_slow_burn: '慢熱鋪墊', qs_intense: '直接激烈',
+  },
+  ja: {
+    qs_modern: '現代都市', qs_ancient: '古風', qs_wuxia: '武侠',
+    qs_xianxia: '仙侠', qs_fantasy: 'ファンタジー', qs_military: '軍営',
+    qs_school: '学園', qs_gentle: '穏やか', qs_strict: '厳格',
+    qs_angst_comfort: '苦→甘', qs_slow_burn: 'スローバーン', qs_intense: '激烈',
+  },
+}
+
+export function getQuickStartTags(locale = 'zh'): QuickStartTag[] {
+  const labels = quickStartTagsLocalized[locale]
+  if (!labels) return quickStartTags
+  return quickStartTags.map(tag => ({ ...tag, label: labels[tag.id] || tag.label }))
+}
+
+export function buildQuickStartPrompt(premise: string, tagIds: string[], locale: string = 'zh'): string {
+  const baseLocale = locale === 'zh-TW' ? 'zh' : locale
+  const strings = localizedBuildStrings[locale] || localizedBuildStrings[baseLocale] || localizedBuildStrings['zh']
+  const selectedTags = quickStartTags.filter(t => tagIds.includes(t.id))
+
+  const parts = [strings.declaration]
+  if (selectedTags.length > 0) {
+    parts.push(selectedTags.map(t => t.prompt).join(' '))
+  }
+  parts.push('')
+  parts.push(premise)
+  parts.push('')
+  parts.push(strings.closing)
+  return parts.join('\n')
+}

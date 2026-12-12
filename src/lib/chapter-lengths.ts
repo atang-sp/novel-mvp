@@ -3,6 +3,14 @@ export const chapterLengths = {
 } as const
 export type ChapterLength = keyof typeof chapterLengths
 
+export const continuationLengths = {
+  short:    { label: '短续写', range: '200–400 字',  min: 200,  max: 400,  tokens: 1024 },
+  standard: { label: '标准续写', range: '600–1000 字', min: 600,  max: 1000, tokens: 2560 },
+  long:     { label: '长续写', range: '1500–2500 字', min: 1500, max: 2500, tokens: 6400 },
+} as const
+export type ContinuationLength = keyof typeof continuationLengths
+export const DEFAULT_CONTINUATION_LENGTH: ContinuationLength = 'standard'
+
 // OpenAI-compatible reasoning models share maxOutputTokens across thinking and visible text.
 export const LOW_REASONING_TOKEN_RESERVE = 4096
 
@@ -17,4 +25,9 @@ export function stageLengthTarget(length: ChapterLength, remainingStages: number
   const max = Math.max(min, 120, Math.round((chapter.max - existingLength) / remainingStages))
   const tokens = Math.min(chapter.tokens, Math.max(512, Math.ceil(max * 2.6)))
   return { range: min === max ? String(max) : `${min}–${max}`, tokens }
+}
+
+export function continuationLengthTarget(length: ContinuationLength) {
+  const config = continuationLengths[length]
+  return { range: `${config.min}–${config.max}`, tokens: config.tokens, min: config.min, max: config.max }
 }
