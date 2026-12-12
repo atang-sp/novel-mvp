@@ -22,10 +22,13 @@ export function applyDraftPatches(current: DraftPatchSource, source: DraftPatchS
 }
 
 // Use the reviewer's blank-line paragraph numbering, preserving raw source offsets.
-export function refineParagraphSpan(source: string, paragraph: number): SourceSpan | null {
+export function refineParagraphSpan(source: string, paragraph: number, last = paragraph): SourceSpan | null {
   if (!Number.isInteger(paragraph) || paragraph < 1) return null
-  const span = proseParagraphSpans(source)[paragraph - 1]
-  if (!span) return null
+  const spans = proseParagraphSpans(source)
+  const first = spans[paragraph - 1]
+  const final = spans[last - 1]
+  if (!first || !final || last < paragraph) return null
+  const span = { start: first.start, end: final.end }
   const chunk = source.slice(span.start, span.end)
   const start = span.start + chunk.length - chunk.trimStart().length
   return { start, end: span.start + chunk.trimEnd().length }
@@ -42,8 +45,8 @@ function uniqueSpan(source: string, old: string): SourceSpan | null {
   return findUniqueSelectedSpan(source, old)
 }
 
-export function resolveRefinePatch(source: string, fix: RefinePatch, paragraph?: number): RefinePatch | null {
-  const scope = paragraph === undefined ? { start: 0, end: source.length } : refineParagraphSpan(source, paragraph)
+export function resolveRefinePatch(source: string, fix: RefinePatch, paragraph?: number, last?: number): RefinePatch | null {
+  const scope = paragraph === undefined ? { start: 0, end: source.length } : refineParagraphSpan(source, paragraph, last)
   if (!scope) return null
   const span = uniqueSpan(source.slice(scope.start, scope.end), fix.old)
   if (!span) return null

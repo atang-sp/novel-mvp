@@ -21,7 +21,7 @@ export function operationDiagnostics(
   scope: OperationScope,
   operation: 'eval' | 'refine',
   startedAt: number,
-  input?: { kind: string; characters: number },
+  input?: { kind: string; characters: number; trace?: string },
 ) {
   const pending: Promise<unknown>[] = []
   const prefix = operation
@@ -37,7 +37,7 @@ export function operationDiagnostics(
     )
   }
 
-  record(`${prefix}_started`, { outcome: input ? `${input.kind}:${input.characters}` : operation }, startedAt)
+  record(`${prefix}_started`, { outcome: input ? `${input.kind}:${input.characters}${input.trace ? ':' + input.trace : ''}` : operation }, startedAt)
 
   return {
     contextLoaded: (elapsed?: number) =>

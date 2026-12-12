@@ -1,105 +1,117 @@
-const {test} = require('node:test')
+const { test } = require('node:test')
 const assert = require('node:assert/strict')
-const {refineUntilStable} = require('./load-ts.cjs')('src/lib/refine-review.ts')
-const review = (score, pass=false) => ({reviewStatus:'complete', needsRevision:!pass, final_score:score, evaluations:[], feedback:'fix'})
-const initial = {content:'initial', review:review(4)}
-function fixture(scores) {
-  let calls=0, best=initial
-  return {
-    options: {
-      checkActive:()=>{},
-      revise:async current => { calls++; assert.equal(current,best); return 'revision '+calls },
-      evaluate:async()=>review(scores[calls-1],scores[calls-1]===100),
-      onBest: current => {best=current},
-    },
-    calls:()=>calls,
-    best:()=>best,
-  }
+const load = require('./load-ts.cjs')
+const { locateRepair, repairOnce, batchIssues } = load('src/lib/review-repair.ts')
+const { chapterParts } = load('src/lib/chapter-parts.ts')
+const { requestRevision } = load('src/lib/request-revision.ts')
+const content = '开头。\r\n\r\n他拿红伞。\n\n她在西门。\n\n尾声。'
+const rows = ['红伞','西门'].map(evidence=>locateRepair(content,{feedback:'纠错',evidence}))
+const red = {old:'红伞',replacement:'黑伞'}
+async function run(request, initial=rows, only, signal=new AbortController().signal) {
+  const events = []
+  const preview = await repairOnce(content,initial,{signal,request,only,publish:(rows,text)=>events.push({rows,text})})
+  return {preview,events,rows:events.at(-1).rows}
 }
-test('continues beyond three rounds while improving, until approval', async()=>{
-  const f=fixture([50,70,82,88,95,100])
-  const result=await refineUntilStable(initial,f.options)
-  assert.equal(result.rounds,6)
-  assert.equal(result.best.review.needsRevision,false)
-})
-test('three consecutive failures stop, preserving best content and report together',async()=>{
-  const f=fixture([82,60,82,70])
-  const result=await refineUntilStable(initial,f.options)
-  assert.equal(result.rounds,4)
-  assert.equal(result.best.content,'revision 1')
-  assert.equal(result.best.review.final_score,82)
-})
-test('improvement resets stagnation counter',async()=>{
-  const f=fixture([82,60,70,90,80,85,88])
-  const result=await refineUntilStable(initial,f.options)
-  assert.equal(result.rounds,7)
-  assert.equal(result.best.review.final_score,90)
-})
-test('repeated no-op output stops without performing fake reviews',async()=>{
-  let calls=0
-  const result=await refineUntilStable(initial,{checkActive:()=>{},revise:async()=>{calls++;throw new Error('NO_CHANGE')},evaluate:async()=>assert.fail(),onBest:()=>assert.fail()})
+test('timeout is not retried, successful edits publish before other work',async()=>{
+  let calls = 0
+  const result = await run(async()=>{if (++calls === 1) return red; throw new Error('REFINE_TIMEOUT')})
+  assert.equal(calls,2)
+  assert.equal(result.rows[1].error,'REFINE_TIMEOUT')
+  assert.equal(result.events[1].text,content.replace('红伞','黑伞'))
+  assert.equal(result.preview,result.events[1].text)
+  const retry = await run(async row=>{assert.equal(row.first,3); calls++;return {old:'西门',replacement:'东门'}},result.rows,1)
   assert.equal(calls,3)
-  assert.equal(result.best,initial)
+  assert.equal(retry.preview,content.replace('红伞','黑伞').replace('西门','东门'))
 })
-test('incomplete review and cancellation cannot replace the best draft',async()=>{
-  const f=fixture([82,90]);f.options.evaluate=async()=>null
-  await assert.rejects(refineUntilStable(initial,f.options),/REVIEW_INCOMPLETE/)
-  assert.equal(f.best(),initial)
-  f.options.checkActive=()=>{throw new Error('cancelled')}
-  await assert.rejects(refineUntilStable(initial,f.options),/cancelled/)
-  assert.equal(f.calls(),1)
-})
-test('isolated review failures retry the existing candidate before generating another',async()=>{
-  let calls=0,best=initial
-  const results=[null,review(82),review(90),review(100,true)]
-  const reviewed=[]
-  const result=await refineUntilStable(initial,{checkActive:()=>{},
-    revise:async current=>{calls++;assert.equal(current,best);return 'revision '+calls},
-    evaluate:async content=>{reviewed.push(content);return results[reviewed.length-1]},
-    onBest:current=>{best=current}})
-  assert.equal(result.rounds,3)
-  assert.equal(calls,3)
-  assert.deepEqual(reviewed,['revision 1','revision 1','revision 2','revision 3'])
-  assert.equal(best.content,'revision 3')
-  assert.equal(best.review.needsRevision,false)
-})
-test('transient errors thrown by evaluate are tolerated',async()=>{
-  let calls=0, evaluations=0, best=initial
-  const result=await refineUntilStable(initial,{checkActive:()=>{},
-    revise:async()=>{calls++;return 'revision '+calls},
-    evaluate:async content=>{assert.equal(content,'revision 1');if(++evaluations===1)throw new Error('REVIEW_INCOMPLETE');return review(100,true)},
-    onBest:current=>{best=current}})
+for (const [code,response] of [['NO_CHANGE',{old:'红伞',replacement:'红伞'}],['TARGET_NOT_UNIQUE',{old:'西门',replacement:'东门'}],
+  ['INVALID_SUGGESTION_PATCH',{content:'整章重写'}],['TARGET_NOT_UNIQUE',{...red,start:0,end:2}]]) {
+  test('no automatic fallback for '+JSON.stringify(response),async()=>{
+    let calls = 0
+    const result = await run(async()=>{calls++;return response},[rows[0]])
+    assert.equal(calls,1)
+    assert.equal(result.rows[0].error,code)
+    assert.equal(result.preview,content)
+  })
+}
+test('overlapping issues cannot overwrite a completed edit', async()=>{
+  let calls = 0
+  const result = await run(async()=>{calls++;return red},[rows[0],rows[0]])
   assert.equal(calls,1)
-  assert.equal(result.transientFailures,1)
-  assert.equal(best.review.needsRevision,false)
+  assert.equal(result.rows[1].error,'OVERLAPPING_DRAFT_PATCH')
 })
-test('revise transient failures keep the loop alive until improvement',async()=>{
-  let calls=0,best=initial
-  const result=await refineUntilStable(initial,{checkActive:()=>{},
-    revise:async()=>{calls++;if(calls===2)throw new Error('REFINE_TIMEOUT');if(calls===3)throw new Error('SERVER_BUSY');return 'revision '+calls},
-    evaluate:async()=>calls===1?review(70):review(100,true),
-    onBest:current=>{best=current}})
-  assert.equal(calls,4)
-  assert.equal(best.review.needsRevision,false)
+test('ambiguous evidence prompts range selection with no model call',async()=>{
+  const missing = locateRepair(content,{feedback:'修改',evidence:'。'})
+  assert.equal(missing.first,undefined)
+  assert.equal((await run(()=>assert.fail(),[missing])).rows[0].error,'TARGET_NOT_UNIQUE')
 })
-test('exhausting the transient budget aborts with the precise error',async()=>{
-  let calls=0,evalCalls=0,best=initial
-  const scores=[50,60,70,80,90]
-  await assert.rejects(refineUntilStable(initial,{checkActive:()=>{},
-    revise:async current=>{calls++;assert.equal(current,best);if(calls%2===0)throw new Error('SERVER_BUSY');return 'revision '+calls},
-    evaluate:async()=>review(scores[evalCalls++]),
-    onBest:current=>{best=current}}),/SERVER_BUSY/)
-  assert.equal(calls,10)
+test('one unique multi-paragraph citation fixes only that range',async()=>{
+  const evidence = '红伞。\n\n她在西门'
+  const row = locateRepair(content,{feedback:'修改',evidence})
+  assert.deepEqual([row.first,row.last],[2,3])
+  const replacement = '黑伞。\n\n她在东门'
+  assert.equal((await run(async()=>({old:evidence,replacement}),[row])).preview,content.replace(evidence,replacement))
 })
-test('temporary judge failures do not count as rejected prose',async()=>{
-  let edits=0, evaluations=0
-  const results=[review(2),review(2),null,review(100,true)]
-  const result=await refineUntilStable(initial,{checkActive:()=>{},
-    revise:async()=> 'revision '+ ++edits,
-    evaluate:async()=>results[evaluations++],
-    onBest:()=>{}})
-  assert.equal(result.best.content,'revision 3')
-  assert.equal(result.best.review.needsRevision,false)
-  assert.equal(edits,3)
-  assert.equal(evaluations,4)
+test('cancel discards a late response and stops further requests', async()=>{
+  const controller = new AbortController()
+  let calls = 0
+  const result = await run(async()=>{calls++;controller.abort();return red},rows,undefined,controller.signal)
+  assert.equal(calls,1)
+  assert.equal(result.preview,content)
+})
+test('unverified requirements and incomplete reports cannot trigger a batch',()=>{
+  for (const flags of [{errorCode:'REQUIREMENTS_UNVERIFIED'},{reviewStatus:'incomplete'},{requirementConflict:{}}])
+    assert.deepEqual(batchIssues({reviewStatus:'complete',paragraphComments:[{}],...flags}),[])
+})
+test('long chapter parts resume from the exact completed prefix and preserve separators',async t=>{
+  const originalText = '第一场。\r\n\r\n'+'灯火通明。'.repeat(4900)+'\n\n尾声。'
+  const parts = chapterParts(originalText)
+  assert.ok(parts.length > 6)
+  const data = new Map()
+  const previous = Object.getOwnPropertyDescriptor(global,'localStorage')
+  Object.defineProperty(global,'localStorage',{configurable:true,value:{getItem:key=>data.get(key),setItem:(key,value)=>data.set(key,value),removeItem:key=>data.delete(key)}})
+  t.after(()=>previous ? Object.defineProperty(global,'localStorage',previous) : delete global.localStorage)
+  const calls = []
+  t.mock.method(global,'fetch',async(url,{body})=>{
+    const {part:{index,tail}}=JSON.parse(body)
+    calls.push(index)
+    if(calls.length===2) return Response.json({error:'REFINE_TIMEOUT'},{status:504})
+    const {start,end}=parts[index]
+    if(index) assert.equal(tail,originalText.slice(0,start).replace('第一场','开场').slice(-900))
+    return Response.json({index,content:originalText.slice(start,end).replace('第一场','开场')})
+  })
+  const request = ()=>requestRevision({storyId:'x',draftId:'d',originalText,revisionInstruction:'修改开头'},new AbortController().signal,()=>{})
+  assert.equal((await request()).status,504)
+  assert.equal(data.size,1)
+  assert.equal((await (await request()).json()).content,originalText.replace('第一场','开场'))
+  assert.deepEqual(calls,[0,...parts.map((_,i)=>i===0?1:i)])
+  assert.equal(data.size,0)
+})
+test('an independent confirmed hard error remains fixable when another finding lacks evidence',()=>{
+ const issues=batchIssues({reviewStatus:'complete',errorCode:'REQUIREMENTS_UNVERIFIED',requirementFindings:[
+  {status:'unverified',quote:'无依据'},{status:'unmet',quote:'去北门',evidence:'他走向西门。'}]})
+ assert.equal(issues.length,1)
+ assert.equal(issues[0].evidence,'他走向西门。')
+})
+test('continuation evidence must come from a supplied source and match verbatim',()=>{
+ const {verifiedReviewBasis}=load('src/lib/eval-judge.ts')
+ const basis={kind:'requirement',source:'continuation',quote:'必须核对登记册'}
+ assert.equal(verifiedReviewBasis(basis,'requirement',{continuation:['他没有翻开登记册。']}),undefined)
+ assert.deepEqual(verifiedReviewBasis(basis,'requirement',{continuation:['接下来必须核对登记册。']}),basis)
+})
+test('a scoped recheck sees only eligible prose, keeps negative findings and rejects duplicate or invented quotes',async()=>{
+ const {supplementScopedQuotes}=load('src/lib/fact-evidence-supplement.ts')
+ const source={kind:'continuation',range:{start:0,end:6},key:'c'}
+ const requirements=[{id:'a',quote:'去码头。',source}]
+ const version={version:'chapter',requirements,content:'他走到码头。后来下雨了。',reported:[{id:'a',status:'met'}]}
+ const missing=[{id:'a',status:'unverified',gap:'quote'}]
+ const answer={id:'a',evidence:'走到码头',status:'met',detail:'有实际行动'}
+ const run=async findings=>supplementScopedQuotes(version,missing,[],async prompt=>{
+   assert.equal(JSON.parse(prompt)[0].passage,'他走到码头。')
+   return {findings}
+ })
+ assert.equal((await run([answer]))[0].status,'met')
+ assert.equal((await run([answer,answer]))[0].status,'unverified')
+ assert.equal((await run([{...answer,evidence:'后来下雨了'}]))[0].status,'unverified')
+ version.reported[0].status='unmet'
+ assert.equal(await supplementScopedQuotes(version,missing,[],()=>assert.fail()),missing)
 })

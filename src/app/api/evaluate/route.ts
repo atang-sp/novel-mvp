@@ -26,7 +26,7 @@ import { chapterDirection, instructionStateSchema, instructionsForPrompt, reloca
 import { instructionStateForReview, resolveChapterInstructions, type ChapterInstructionInput } from '@/lib/resolve-chapter-instructions'
 import { EXTRACTION_PROMPT, RequirementExtractionError, REQUIREMENT_REVIEW_PROMPT, REQUIREMENT_SOURCE_REVIEW_PROMPT, addAuthorRequirements, extractAuthorRequirements, hash, requirementChecklistVersion, reviewOriginalRequirements, verifiedPlanOverrides, type Requirement } from '@/lib/author-requirements'
 import { ESTABLISHED_FACT_REVIEW_PROMPT, FACT_COMPARISON_INSTRUCTIONS, requiredFactChecks, type FactReviewSources } from '@/lib/established-fact-review'
-import { assessFactEvidence, FACT_EVIDENCE_SUPPLEMENT_PROMPT } from '@/lib/fact-evidence-supplement'
+import { assessFactEvidence, supplementScopedQuotes, SCOPE_EVIDENCE_PROMPT, FACT_EVIDENCE_SUPPLEMENT_PROMPT } from '@/lib/fact-evidence-supplement'
 import { issueChapterReceipt } from '@/lib/chapter-receipt'
 import { apiJsonError, resolveRequestId, withRequestId } from '@/lib/api-error'
 import { classifyAiProviderError, logAppError } from '@/lib/app-error-log'
@@ -86,8 +86,9 @@ export async function POST(request: Request) {
     : null
   let firstProgress: number | null = null
   let lastProgress: number | null = null
+  const trace = z.string().uuid().safeParse(request.headers.get('X-Revision-Trace')).data
   const diag = diagScope ? operationDiagnostics(diagScope, 'eval', startedAt, {
-    kind: parsed.data.revisionId || parsed.data.revisionOriginal ? 'revision_check' : parsed.data.purpose ?? 'legacy',
+    trace, kind: trace || parsed.data.revisionId || parsed.data.revisionOriginal ? 'revision_check' : parsed.data.purpose ?? 'legacy',
     characters: rawText.length,
   }) : null
   try {
@@ -492,6 +493,7 @@ export async function POST(request: Request) {
     const reviewSources: ReviewSources = {
       premise: [savedPremise],
       chapterInstruction: effective.sources.filter(source => ['chapter', 'opening', 'continuation'].includes(source.kind)).map(source => source.text),
+      continuation: effective.sources.filter(source => source.kind === 'continuation' && source.range).map(source => source.text),
       instruction: [reviewInstruction],
       revisionInstruction: [...effective.sources.filter(source => source.kind === 'revision').map(source => source.text), revisionSuggestion?.revisionInstruction || ''],
       lore: [relevantLore],
@@ -546,7 +548,7 @@ export async function POST(request: Request) {
       const factCount = reviewFactRequirements ? requiredFactChecks(item) : 0
       return factCount ? { factCount, referenceIds: referenceTargetsForRequirement(item).map(target => target.id) } : {}
     }
-    const supplementFactEvidence = async (prompt: string) => {
+    const supplementFactEvidence = async (prompt: string, scoped = false) => {
       const deadline = paragraph ? Math.min(reviewDeadline, routeStartedAt + PARAGRAPH_REVIEW_BUDGET_MS + 15_000) : reviewDeadline
       const remaining = Math.min(20_000, deadline - Date.now() - 2000)
       if (request.signal.aborted || remaining < 1000) return null
@@ -558,7 +560,7 @@ export async function POST(request: Request) {
         modelCalls++
         const response = await generateText({
           model: ai.model, output: Output.json(), prompt,
-          system: `${FACT_EVIDENCE_SUPPLEMENT_PROMPT}\n${FACT_COMPARISON_INSTRUCTIONS}\n${languageInstruction}`,
+          system: scoped ? SCOPE_EVIDENCE_PROMPT + '\n' + languageInstruction : `${FACT_EVIDENCE_SUPPLEMENT_PROMPT}\n${FACT_COMPARISON_INSTRUCTIONS}\n${languageInstruction}`,
           maxOutputTokens: 4000, maxRetries: 0, temperature: 0, abortSignal: signal,
         })
         if (response.finishReason !== 'stop' || signal.aborted) return null
@@ -739,7 +741,7 @@ Return beforeRequirementFindings and afterRequirementFindings (when a replacemen
         const parsedReport = parseJsonObject(responseText) as { beforeRequirementFindings?: unknown; afterRequirementFindings?: unknown }
         setCode('REVIEW_INVALID_EVIDENCE')
         const validated = validateParagraphReview(parsedReport, before, paragraph.replacement, {
-          ...reviewSources, chapterInstruction: [chapterInstruction], instruction: [], surroundingText: [precedingText, followingText],
+          ...reviewSources, chapterInstruction: [chapterInstruction], instruction: [], continuation: [], surroundingText: [precedingText, followingText],
         })
         return { result: validated, reported: parsedReport }
       })
@@ -828,6 +830,7 @@ ${JSON.stringify(requirements.map(item => {
 }))}
 ${effective.sources.length ? REQUIREMENT_SOURCE_REVIEW_PROMPT : ''}
 ${REQUIREMENT_REVIEW_PROMPT}
+${coreReview ? '核对每条清单时，只能从与其 scope 对应的逐字正文中复制 evidence，范围外的前因可用于理解，不能拿后文作为前段证据。按清单里的来源引用依据，续写要求使用 basis.source="continuation"，原句复制到 basis.quote。' : ''}
 ${focusedReferences.length ? '逐条核查有 referenceIds 的条目时，须比对这些对象的当前原文。用已核实条目的 quote，设定卡使用 value。对象或来源无法确定时填 unverified。' : ''}
 ${reviewFactRequirements ? ESTABLISHED_FACT_REVIEW_PROMPT + '\n' : ''}只给有明确问题的段落写批注，最多 12 条，严重问题优先；${coreReview ? '' : '每个有批注的段落给一次三项评分。'}引用从目标段逐字复制，优先用 30 字以内的原句。
 plotEvidence.quote 复制能证明剧情推进的原句，找不到时留空。${advanced ? '作者允许静态场景、抒情和氛围段落。仅缺少情节推进不足以判为硬伤。' : ''}人物的认知、关系、风险或行动方向发生实质变化，也可作为推进证据。resolvedPromises 只填写已兑现承诺的原 ID 和原句。
@@ -973,9 +976,13 @@ ${JSON.stringify(scopedReviewPlan.promptScopes)}
     if (evalResult.requestAdherence?.followed === false && evalResult.requestAdherence.basis) {
       protectedQuotes.push(evalResult.requestAdherence.basis.quote)
     }
-    const [findings] = await assessFactEvidence([
+    const [factFindings] = await assessFactEvidence([
       { version: 'chapter', requirements, reported: sourceReview.findings, content: rawText },
     ], factSources, outputLocale, contextComplete && sourceReview.complete && !sourceReview.conflict ? supplementFactEvidence : undefined, protectedQuotes)
+    const findings = coreReview && contextComplete && sourceReview.complete && !sourceReview.conflict && !evidenceGap
+      ? await supplementScopedQuotes({ version: 'chapter', requirements, reported: sourceReview.findings, content: rawText },
+        factFindings, protectedQuotes, prompt => supplementFactEvidence(prompt, true))
+      : factFindings
     evalResult.requirementFindings = findings
     evalResult.requirementConflict = sourceReview.conflict
     const softRevision = isChapterRevision && !requirements.some(item => item.source.key === parsed.data.revisionId)

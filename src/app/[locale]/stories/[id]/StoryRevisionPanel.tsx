@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Textarea } from '@/components/ui/textarea'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { requestRevision } from '@/lib/request-revision'
 import { readApiError } from '@/lib/client-error-report'
 import ChapterRevisionDiff from './ChapterRevisionDiff'
 import { tryReplaceSavedSegment } from './actions'
@@ -24,6 +25,7 @@ type ScanFinding = {
 
 type RevisionItem = ScanFinding & {
   selected: boolean
+  progress?: string
   revisionStatus: 'pending' | 'revising' | 'revised' | 'failed' | 'skipped' | 'adopted'
   originalContent?: string
   revisedContent?: string
@@ -54,11 +56,33 @@ export default function StoryRevisionPanel({ storyId, open, onOpenChange, onAdop
   const [expandedChapter, setExpandedChapter] = useState<number | null>(null)
   const [adopting, setAdopting] = useState(false)
 
+  const storageKey = 'novel-story-revisions:' + storyId
+  const [storageError, setStorageError] = useState(false)
+  const restoredKey = useRef('')
+  useEffect(() => {
+    if (!open || restoredKey.current === storageKey) return
+    restoredKey.current = storageKey
+    try {
+      const previous = JSON.parse(localStorage.getItem(storageKey) || 'null')
+      if (previous && Array.isArray(previous.items) && typeof previous.directive === 'string') {
+        setDirective(previous.directive)
+        setItems(previous.items.map((item: RevisionItem) => item.revisionStatus === 'revising' ? { ...item, revisionStatus: 'pending' } : item))
+        setPhase('adopt')
+      }
+    } catch { setStorageError(true) }
+  }, [open, storageKey])
+  useEffect(() => {
+    if (restoredKey.current !== storageKey || !items.length || (phase !== 'execute' && phase !== 'adopt')) return
+    try { localStorage.setItem(storageKey, JSON.stringify({ directive, items })) }
+    catch { setStorageError(true) }
+  }, [items, storageKey, directive, phase])
+
   const abortRef = useRef<AbortController | null>(null)
   const pausedRef = useRef(false)
   pausedRef.current = paused
 
   const resetState = useCallback(() => {
+    try { localStorage.removeItem(storageKey) } catch { setStorageError(true) }
     setPhase('input')
     setScanProgress({ scanned: 0, total: 0 })
     setScanError('')
@@ -69,7 +93,7 @@ export default function StoryRevisionPanel({ storyId, open, onOpenChange, onAdop
     setAdopting(false)
     abortRef.current?.abort()
     abortRef.current = null
-  }, [])
+  }, [storageKey])
 
   useEffect(() => {
     if (!open) {
@@ -223,33 +247,26 @@ export default function StoryRevisionPanel({ storyId, open, onOpenChange, onAdop
           ...(item.quotes?.map(q => `> ${q}`) ?? []),
         ].filter(Boolean).join('\n')
 
-        const refineResponse = await fetch('/api/refine', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'X-Refine-Keepalive': '1' },
-          signal,
-          body: JSON.stringify({
-            scope: 'chapter',
-            storyId,
-            sequence: item.sequence,
-            replacementSegmentId: item.segmentId,
-            originalText: chapter.content,
-            feedback: '无额外质检建议',
-            revisionInstruction: directive.trim(),
-            storyRevisionContext: scanContext,
-            locale,
-          }),
+        const revisionId = crypto.randomUUID()
+        const refineResponse = await requestRevision({
+          trace: revisionId,
+          storyId, sequence: item.sequence, replacementSegmentId: item.segmentId,
+          originalText: chapter.content, feedback: '无额外质检建议',
+          revisionInstruction: directive.trim(), storyRevisionContext: scanContext, locale,
+        }, controller.signal, (step, total, saved) => {
+          setItems(prev => prev.map(it => it.sequence === item.sequence
+            ? { ...it, progress: tReader('revisionPart', { step, total }) + (saved ? '' : tReader('revisionParkFailed')) } : it))
         })
 
         const { code, details, requestId: responseId } = await readApiError(refineResponse, 'REFINE_INCOMPLETE')
         requestId = responseId
         controller.signal.throwIfAborted()
-        timeout.throwIfAborted()
+
         if (!refineResponse.ok || details?.error || details?.errorCode) throw new Error(code)
         const content = typeof details?.content === 'string' ? details.content.trim() : ''
         if (!content) throw new Error('REFINE_INCOMPLETE')
         if (content === chapter.content) throw new Error('NO_CHANGE')
 
-        const revisionId = crypto.randomUUID()
         setItems(prev => prev.map(it =>
           it.sequence === item.sequence
             ? { ...it, revisionStatus: 'revised', originalContent: chapter.content, revisedContent: content, revisionId }
@@ -261,7 +278,7 @@ export default function StoryRevisionPanel({ storyId, open, onOpenChange, onAdop
           setItems(prev => prev.map(it => it.sequence === item.sequence ? { ...it, revisionStatus: 'pending' } : it))
           break
         }
-        const code = timeout.aborted ? 'REFINE_TIMEOUT'
+        const code = error instanceof Error && error.name === 'TimeoutError' ? 'REFINE_TIMEOUT'
           : error instanceof Error ? error.message : 'REFINE_INCOMPLETE'
         setItems(prev => prev.map(it =>
           it.sequence === item.sequence ? { ...it, revisionStatus: 'failed', revisionFailure: { code, requestId } } : it
@@ -275,7 +292,7 @@ export default function StoryRevisionPanel({ storyId, open, onOpenChange, onAdop
     if (abortRef.current === controller) {
       setPhase('adopt')
     }
-  }, [items, storyId, directive, locale])
+  }, [items, storyId, directive, locale, tReader])
 
   const adopt = useCallback(async (candidates: RevisionItem[]) => {
     if (adopting) return
@@ -294,7 +311,7 @@ export default function StoryRevisionPanel({ storyId, open, onOpenChange, onAdop
           const review = await requestChapterReview(JSON.stringify({ storyId, locale,
             sequence: item.sequence, replacementSegmentId: item.segmentId, text: item.revisedContent,
             revisionId: revision.id, instruction: revision.text, revisionScope: 'chapter',
-          }), controller.signal)
+          }), controller.signal, revision.id)
           if (!review || controller.signal.aborted) break
           if ('error' in review) throw new Error(review.error)
           const { revisionGoal, revisionAdoptionReady, requestAdherence, reviewStatus, needsRevision, errorCode } = review.result
@@ -344,6 +361,7 @@ export default function StoryRevisionPanel({ storyId, open, onOpenChange, onAdop
         <DialogHeader>
           <DialogTitle>{t('title')}</DialogTitle>
         </DialogHeader>
+        {storageError && <p role="alert">{tReader('revisionParkFailed')}</p>}
 
         {/* Phase: Input */}
         {phase === 'input' && (
@@ -445,7 +463,7 @@ export default function StoryRevisionPanel({ storyId, open, onOpenChange, onAdop
                 <li key={item.sequence} className="flex items-center gap-2 rounded-lg border p-2 text-sm">
                   <span className="font-medium">{chapterLabel(item)}</span>
                   <span className={`text-xs ${item.revisionStatus === 'revising' ? 'text-amber-600' : item.revisionStatus === 'revised' ? 'text-emerald-600' : item.revisionStatus === 'failed' ? 'text-red-600' : 'text-muted-foreground'}`}>
-                    {t(item.revisionStatus === 'revising' ? 'revising' : item.revisionStatus === 'revised' ? 'revised' : item.revisionStatus === 'failed' ? 'revisionFailed' : 'pending')}
+                    {item.revisionStatus === 'revising' && item.progress || t(item.revisionStatus === 'revising' ? 'revising' : item.revisionStatus === 'revised' ? 'revised' : item.revisionStatus === 'failed' ? 'revisionFailed' : 'pending')}
                   </span>
                 </li>
               ))}

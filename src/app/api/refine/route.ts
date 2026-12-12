@@ -12,6 +12,7 @@ import { createClient } from '@/utils/supabase/server'
 import { getAiModel } from '@/lib/ai-provider'
 import { outputTokenBudget } from '@/lib/chapter-lengths'
 import { serialMemoryCards, writingOutline } from '@/lib/memory-context'
+import { chapterParts } from '@/lib/chapter-parts'
 import { proseParagraphSpans } from '@/lib/prose-paragraphs'
 import { advancedSerialPromptState, parseJsonObject, serialPromptState, SerialStateSchema } from '@/lib/serial-continuity'
 import { activeLorePrompt, formatLoreEntityState } from '@/lib/lore-activation'
@@ -62,8 +63,12 @@ const requestSchema = z.object({
   issueCode: z.string().max(100).optional(),
   singleIssue: z.boolean().optional(),
   evidence: z.string().max(300).optional(),
+  part: z.object({ index: z.number().int().nonnegative(), tail: z.string().max(900) }).optional(),
+  lastParagraph: z.number().int().positive().optional(),
   paragraph: z.number().int().positive().optional(),
-}).refine(data => !data.refill || (!!data.storyId && !!data.sequence && !!data.draftId && !data.replacementSegmentId))
+}).refine(data => !data.part || (data.scope === 'chapter' && !!data.revisionInstruction && !data.singleIssue))
+.refine(data => !data.lastParagraph || (data.scope === 'passage' && !!data.paragraph && data.lastParagraph >= data.paragraph))
+.refine(data => !data.refill || (!!data.storyId && !!data.sequence && !!data.draftId && !data.replacementSegmentId))
 .refine(data => data.originalText.length >= (data.scope === 'chapter' && (data.revisionInstruction || data.singleIssue) ? 10 : 20) ||
   (data.scope === 'passage' && data.paragraph !== undefined))
   .refine(data => data.revisionBase === undefined || (!!data.replacementSegmentId && !!data.storyId && !!data.sequence &&
@@ -243,7 +248,7 @@ export async function POST(request: Request) {
     })
     return withRequestId(Response.json({ error: guard.error, retryable: guard.status === 503 }, { status: guard.status }), requestId)
   }
-  const run = (signal: AbortSignal) => refine(parsed.data, supabase, user.id, signal, requestId).finally(() => guard.release())
+  const run = (signal: AbortSignal) => refine(parsed.data, supabase, user.id, signal, requestId, z.string().uuid().safeParse(request.headers.get('X-Revision-Trace')).data).finally(() => guard.release())
   return parsed.data.scope === 'chapter' && request.headers.get('x-refine-keepalive') === '1'
     ? streamChapterRefinement(run, request.signal, { requestId, userId: user.id, storyId: parsed.data.storyId })
     : run(request.signal)
@@ -255,13 +260,14 @@ async function refine(
   userId: string,
   signal: AbortSignal,
   requestId: string,
+  trace?: string,
 ) {
   const startedAt = Date.now()
   const diag = input.storyId
     ? operationDiagnostics({ requestId, storyId: input.storyId, userId }, 'refine', startedAt, {
         kind: input.scope === 'passage' ? input.singleIssue ? 'issue' : 'passage'
-          : input.singleIssue ? 'chapter_issue' : input.revisionInstruction ? 'manual_chapter' : 'auto_chapter',
-        characters: input.originalText.length,
+          : input.part ? 'chapter_part' : input.singleIssue ? 'chapter_issue' : input.revisionInstruction ? 'manual_chapter' : 'auto_chapter',
+        characters: input.originalText.length, trace,
       })
     : null
   const emitLatency = (resultCode: string, httpStatus: number) => {
@@ -275,24 +281,28 @@ async function refine(
       httpStatus,
     })
   }
-  let ai
-  const errorJson = (code: string, status: number, extra?: Record<string, unknown>) =>
-    apiJsonError(code, status, requestId, { includeRequestIdInBody: false, extra })
+  let ai: Awaited<ReturnType<typeof getAiModel>> | undefined
+  const errorJson = (code: string, status: number, extra?: Record<string, unknown>) => {
+    diag?.completed(code, status)
+    emitLatency(code, status)
+    return apiJsonError(code, status, requestId, { includeRequestIdInBody: false, extra })
+  }
   const reasoning: 'off' | 'low' = input.revisionInstruction ? 'low' : 'off'
   const timing: RefineTiming = { requestId, attempt: 0, queueMs: null, firstProgressMs: null, lastProgressMs: null, reasoning }
-  try { ai = await getAiModel(reasoning === 'low' ? { reasoning } : undefined) }
-  catch (configError) {
-    await logAppError({ requestId, source: 'refine', route: '/api/refine', errorCode: 'AI_UNAVAILABLE', httpStatus: 503, userId, storyId: input.storyId, error: configError })
-    diag?.completed('AI_UNAVAILABLE', 503)
-    await diag?.flush()
-    return errorJson('AI_UNAVAILABLE', 503)
-  }
-  const { originalText, feedback, issueCode, evidence, paragraph } = input
-  const singleIssueRule = input.singleIssue ? ' 本次只处理所选的一条质检意见，做必要的最小改动，保留无关正文。质检意见不能覆盖作者已有要求或既定事实。' : ''
-  const expectedSavedText = input.revisionBase ?? originalText
-  const target = paragraph === undefined ? null : refineParagraphSpan(originalText, paragraph)
-  if (paragraph !== undefined && !target) return errorJson('INVALID_REQUEST', 400)
   try {
+    try { ai = await getAiModel(reasoning === 'low' ? { reasoning } : undefined) }
+    catch (configError) {
+      await logAppError({ requestId, source: 'refine', route: '/api/refine', errorCode: 'AI_UNAVAILABLE', httpStatus: 503, userId, storyId: input.storyId, error: configError })
+      return errorJson('AI_UNAVAILABLE', 503)
+    }
+    const { originalText, feedback, issueCode, evidence, paragraph } = input
+    const singleIssueRule = input.singleIssue ? ' 本次只处理所选的一条质检意见，做必要的最小改动，保留无关正文。若要求完成具体行动，写出实际行动和可观察的结果，不能只提议、请求或打算去做。若要求保持缓慢或留待后文则按作者指定的停点收住。质检意见不能覆盖作者已有要求或既定事实。' : ''
+    const expectedSavedText = input.revisionBase ?? originalText
+    const target = paragraph === undefined ? null : refineParagraphSpan(originalText, paragraph, input.lastParagraph)
+    const parts = input.part && chapterParts(originalText)
+    const part = input.part && parts?.[input.part.index]
+    if (input.part && !part) return errorJson('INVALID_REQUEST', 400)
+    if (paragraph !== undefined && !target) return errorJson('INVALID_REQUEST', 400)
     let scopedDirections = ''
     let mergedChapterInstructions = ''
     let reviewPreferences = ''
@@ -303,8 +313,8 @@ async function refine(
     let refillGuidance = ''
     if (input.storyId && input.sequence) {
       const { data: story, error } = await supabase.from('stories').select('premise, settings, review_preferences, long_term_outline, memory_rebuild_from, last_memory_sequence, review_context_version').eq('id', input.storyId).eq('user_id', userId).single()
-      if (error || !story) return Response.json({ error: 'STORY_NOT_FOUND' }, { status: 404 })
-      if (!input.replacementSegmentId && story.memory_rebuild_from != null) return Response.json({ error: 'REFINE_CONTEXT_PENDING' }, { status: 409 })
+      if (error || !story) return errorJson('STORY_NOT_FOUND', 404)
+      if (!input.replacementSegmentId && story.memory_rebuild_from != null) return errorJson('REFINE_CONTEXT_PENDING', 409)
       if (input.refill) {
         const { getSupabaseAdmin } = await import('@/lib/supabase-admin')
         const context = await readRefillContext(supabase, getSupabaseAdmin(), input.storyId, input.refill, story, input.draftId)
@@ -321,8 +331,8 @@ async function refine(
       if (input.replacementSegmentId) {
         const { data: segment } = await supabase.from('story_segments').select('content, prompt_used, prompt_request_ids, instruction_state, prompt_draft_id')
           .eq('id', input.replacementSegmentId).eq('story_id', input.storyId).eq('sequence', input.sequence).maybeSingle()
-        if (!segment) return Response.json({ error: 'SEGMENT_NOT_FOUND' }, { status: 404 })
-        if (segment.content !== undefined && segment.content !== expectedSavedText) return Response.json({ error: 'SOURCE_CHANGED' }, { status: 409 })
+        if (!segment) return errorJson('SEGMENT_NOT_FOUND', 404)
+        if (segment.content !== undefined && segment.content !== expectedSavedText) return errorJson('SOURCE_CHANGED', 409)
         promptDraftId = segment.prompt_draft_id ?? promptDraftId
         prompt = segment.prompt_used || ''
         requestIds = segment.prompt_request_ids
@@ -348,10 +358,10 @@ async function refine(
       const chapterInstruction = background !== undefined ? mergedChapterInstructions : (input.chapterInstruction || input.instruction || '')
       let context = '无额外上下文'
       if (input.storyId) {
-        if (!input.sequence) return Response.json({ error: 'INVALID_REQUEST' }, { status: 400 })
+        if (!input.sequence) return errorJson('INVALID_REQUEST', 400)
         const { data: story, error: storyError } = await supabase.from('stories')
           .select('premise, settings, review_preferences').eq('id', input.storyId).eq('user_id', userId).single()
-        if (storyError || !story) return Response.json({ error: 'STORY_NOT_FOUND' }, { status: 404 })
+        if (storyError || !story) return errorJson('STORY_NOT_FOUND', 404)
         reviewPreferences = (story.review_preferences || '').trim() || reviewPreferences
         const [prior, lore] = await Promise.all([
           refillContext ? { data: [{ sequence: refillContext.previousSequence, content: refillContext.previousContent }], error: null } :
@@ -396,7 +406,13 @@ async function refine(
 
 ${refillGuidance}`
       }
-      const numberedProse = mergedChapterInstructions.includes('[P')
+      const section = part ? originalText.slice(part.start, part.end) : originalText
+      const numberedProse = part && input.part ? [
+        '长章分段修订。当前第' + (input.part.index + 1) + '/' + parts!.length + '段。只执行适用于本段的要求。禁止重复前文或提前补写后文。',
+        '[已改前文末尾，只读]', input.part.tail, '[原稿后文开头，只读]', originalText.slice(part.end, part.end + 900),
+        '[本次输出范围]', section, '[范围结束]',
+        '仅输出范围内完整正文。此段无需修改时只返回 [[UNCHANGED]]。',
+      ].join('\n') : mergedChapterInstructions.includes('[P')
         ? proseParagraphSpans(originalText).map((span, index) => `[P${index + 1}] ${originalText.slice(span.start, span.end)}`).join('\n\n')
         : originalText
       const issueEvidence = input.singleIssue && evidence ? `\n[定位证据]\n${evidence}` : ''
@@ -417,23 +433,27 @@ ${refillGuidance}`
         timing.reasoning = reasoning
         const response = input.revisionInstruction
           ? await generateRequestedRevision(options, signal, startedAt, timing, ai.provider === 'opencode'
-            ? async () => (await getAiModel({ reasoning: 'off', modelName: ai.modelName })).model : undefined)
+            ? async () => (await getAiModel({ reasoning: 'off', modelName: ai!.modelName })).model : undefined)
           : await throttledGenerateText({
               ...options, abortSignal: AbortSignal.any([signal, AbortSignal.timeout(90000)]), maxRetries: 1,
             })
         console.info('[ai.refine.finish]', { scope: 'chapter', provider: ai.provider, model: ai.modelName, finishReason: response.finishReason, usage: response.usage })
         if (input.revisionInstruction) {
-          if (response.finishReason === 'length') return Response.json({ error: 'REFINE_TRUNCATED' }, { status: 502 })
-          if (!response.text.trim()) return Response.json({ error: 'EMPTY_RESULT' }, { status: 502 })
+          if (response.finishReason === 'length') return errorJson('REFINE_TRUNCATED', 502)
+          if (!response.text.trim()) return errorJson('EMPTY_RESULT', 502)
         }
         if (response.finishReason !== 'stop') throw new Error('REFINE_INCOMPLETE')
         try {
-          content = validateChapterRevision(originalText, response.text, Boolean(input.revisionInstruction || input.singleIssue))
+          if (part) {
+            const revised = response.text.trim()
+            if (revised !== '[[UNCHANGED]]' && revised.includes('[[UNCHANGED]]')) throw new Error('REFINE_INCOMPLETE')
+            content = revised === '[[UNCHANGED]]' ? section : revised
+          } else content = validateChapterRevision(originalText, response.text, Boolean(input.revisionInstruction || input.singleIssue))
           break
         } catch (error) {
           const message = error instanceof Error ? error.message : ''
           if (
-            message === 'NO_CHANGE' &&
+            message === 'NO_CHANGE' && !input.revisionInstruction && !input.singleIssue &&
             attempt === 0 &&
             !signal.aborted &&
             Date.now() - startedAt < MANUAL_REVISION_BUDGET_MS - 15_000
@@ -450,7 +470,7 @@ ${refillGuidance}`
       await diag?.flush()
       emitLatency('REFINE_OK', 200)
       console.info('[ai.refine.generated]', { beforeCharacters: originalText.length, afterCharacters: content.length })
-      return withRequestId(Response.json({ content }), requestId)
+      return withRequestId(Response.json({ content, index: input.part?.index }), requestId)
     }
     const { storyId, replacementSegmentId, sequence } = input
     let premise = background ?? input.premise
@@ -459,7 +479,7 @@ ${refillGuidance}`
       JSON.stringify(serialPromptState(refillContext.state, refillContext.sequence, 4000)), outline,
     ].filter(Boolean).join('\n\n') + '\n\n' : ''
     if (replacementSegmentId) {
-      if (!storyId || !sequence || !target) return Response.json({ error: 'INVALID_REQUEST' }, { status: 400 })
+      if (!storyId || !sequence || !target) return errorJson('INVALID_REQUEST', 400)
       const [story, segment, prior] = await Promise.all([
         supabase.from('stories').select('premise, review_preferences').eq('id', storyId).eq('user_id', userId).maybeSingle(),
         supabase.from('story_segments').select('content').eq('story_id', storyId).eq('id', replacementSegmentId).eq('sequence', sequence).maybeSingle(),
@@ -469,7 +489,7 @@ ${refillGuidance}`
         await logAppError({ requestId, source: 'refine', route: '/api/refine', errorCode: 'REFINE_CONTEXT_PENDING', httpStatus: 503, userId, storyId, error: story.error || segment.error || prior?.error })
         return errorJson('REFINE_CONTEXT_PENDING', 503)
       }
-      if (!story.data || segment.data?.content !== expectedSavedText) return Response.json({ error: 'SOURCE_CHANGED' }, { status: 409 })
+      if (!story.data || segment.data?.content !== expectedSavedText) return errorJson('SOURCE_CHANGED', 409)
       premise = background ?? story.data.premise
       reviewPreferences = (story.data.review_preferences || '').trim() || reviewPreferences
       handoff = chapterHandoffPrompt(chapterEnding(prior?.data?.content))
@@ -480,7 +500,10 @@ ${refillGuidance}`
       : background === undefined && input.instruction
         ? `[本章创作指令]\n${input.instruction}\n`
         : ''
-    const prompt = `${premise ? `[原始设定]\n${premise}\n` : ''}[作品创作与质检偏好]\n${reviewPreferences || '无'}\n${instructionBlock}${handoff}[全章正文]\n${originalText}\n[编辑建议]\n${feedback}\n[问题类型]\n${issueCode || '文学评价'}\n[定位证据]\n${evidence || '无'}${target ? `\n[只能修改第${paragraph}段，old 必须来自此段，改后仍为一段]\n${originalText.slice(target.start, target.end)}` : ''}\n[本段修改要求]\n${input.revisionInstruction || '无，参考编辑建议'}\n请精确复制要替换的原文字串，保持修改范围之外的章节事实、日期和角色身份。`
+    const multiple = !!(paragraph && input.lastParagraph && input.lastParagraph > paragraph)
+    const localText = target && originalText.length > 8000
+      ? originalText.slice(Math.max(0, target.start - 1800), target.end + 1800) : originalText
+    const prompt = `${premise ? `[原始设定]\n${premise}\n` : ''}[作品创作与质检偏好]\n${reviewPreferences || '无'}\n${instructionBlock}${handoff}${localText === originalText ? '[全章正文]' : '[目标及相邻正文]'}\n${localText}\n[编辑建议]\n${feedback}\n[问题类型]\n${issueCode || '文学评价'}\n[定位证据]\n${evidence || '无'}${target ? `\n[只能修改第${paragraph}${multiple ? '至' + input.lastParagraph : ''}段，old 必须来自此范围${multiple ? '' : '，改后仍为一段'}]\n${originalText.slice(target.start, target.end)}` : ''}\n[本段修改要求]\n${input.revisionInstruction || '无，参考编辑建议'}\n请精确复制要替换的原文字串，保持修改范围之外的章节事实、日期和角色身份。`
     diag?.modelStarted()
     let correction = ''
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -496,23 +519,25 @@ ${refillGuidance}`
         maxRetries: 0,
       })
       console.info('[ai.refine.finish]', { provider: ai.provider, model: ai.modelName, finishReason: response.finishReason, usage: response.usage })
+      diag?.modelCompleted(response.finishReason)
+      if (response.finishReason === 'length') return errorJson('REFINE_TRUNCATED', 502)
       if (response.finishReason !== 'stop') throw new Error('REFINE_INCOMPLETE')
-      const fix = resolveRefinePatch(originalText, replacementSchema.parse(parseJsonObject(response.text)), paragraph)
+      const fix = resolveRefinePatch(originalText, replacementSchema.parse(parseJsonObject(response.text)), paragraph, input.lastParagraph)
       if (!fix) {
-        if (attempt === 0) {
+        if (!input.singleIssue && !paragraph && attempt === 0) {
           correction = '\n[定位校验未通过]\n上次 old 无法在允许修改的正文范围内唯一匹配。请重新逐字复制连续原文，不要概括、省略或改动标点；若有重复，请带上相邻原文以唯一定位。'
           continue
         }
         return errorJson('TARGET_NOT_UNIQUE', 422)
       }
-      if (fix.old === fix.replacement) {
-        if (attempt === 0) {
+      if (fix.old.trim() === fix.replacement.trim()) {
+        if (!input.singleIssue && !paragraph && attempt === 0) {
           correction = '\n[修改校验未通过]\n上次返回的 replacement 与 old 完全相同，未做任何实质改动。请返回确实修改后的 replacement 文本。'
           continue
         }
         return errorJson('NO_CHANGE', 422)
       }
-      if (target && paragraph !== undefined) {
+      if (target && paragraph !== undefined && !multiple) {
         const replacement = originalText.slice(target.start, fix.start!) + fix.replacement + originalText.slice(fix.end!, target.end)
         if (!paragraphReplacement(originalText, paragraph, replacement)) return errorJson('INVALID_SUGGESTION_PATCH', 422)
       }
@@ -526,43 +551,25 @@ ${refillGuidance}`
       emitLatency('REFINE_OK', 200)
       return withRequestId(Response.json(fix), requestId)
     }
-    diag?.completed('TARGET_NOT_UNIQUE', 422)
-    await diag?.flush()
-    emitLatency('TARGET_NOT_UNIQUE', 422)
     return errorJson('TARGET_NOT_UNIQUE', 422)
   } catch (error) {
     if (signal.aborted) {
-      diag?.completed('REFINE_CANCELLED', 499)
-      await diag?.flush()
-      emitLatency('REFINE_CANCELLED', 499)
-      return Response.json({ error: 'REFINE_CANCELLED' }, { status: 499 })
+      return errorJson('REFINE_CANCELLED', 499)
     }
     if (error instanceof AiThrottleTimeoutError) {
-      await logAppError({ requestId, source: 'refine', route: '/api/refine', level: 'warn', errorCode: 'SERVER_BUSY', httpStatus: 503, userId, storyId: input.storyId, provider: ai.provider, error, details: { scope: input.scope } })
-      diag?.completed('SERVER_BUSY', 503)
-      await diag?.flush()
-      emitLatency('SERVER_BUSY', 503)
+      await logAppError({ requestId, source: 'refine', route: '/api/refine', level: 'warn', errorCode: 'SERVER_BUSY', httpStatus: 503, userId, storyId: input.storyId, provider: ai?.provider, error, details: { scope: input.scope } })
       return errorJson('SERVER_BUSY', 503, { retryable: true })
     }
     if (error instanceof Error && error.message === 'NO_CHANGE') {
-      diag?.completed('NO_CHANGE', 422)
-      await diag?.flush()
-      emitLatency('NO_CHANGE', 422)
       return errorJson('NO_CHANGE', 422)
     }
     if (error instanceof Error && (error.message === 'REFINE_TIMEOUT' || error.name === 'TimeoutError')) {
       await logAppError({ requestId, source: 'refine', route: '/api/refine', errorCode: 'REFINE_TIMEOUT', httpStatus: 504,
-        userId, storyId: input.storyId, provider: ai.provider, details: { ...timing, timeoutKind: timing.timeoutKind ?? 'model_deadline',
-          model: ai.modelName, scope: input.scope, elapsedMs: Date.now() - startedAt } })
-      diag?.completed('REFINE_TIMEOUT', 504)
-      await diag?.flush()
-      emitLatency('REFINE_TIMEOUT', 504)
+        userId, storyId: input.storyId, provider: ai?.provider, details: { ...timing, timeoutKind: timing.timeoutKind ?? 'model_deadline',
+          model: ai?.modelName, scope: input.scope, elapsedMs: Date.now() - startedAt } })
       return errorJson('REFINE_TIMEOUT', 504)
     }
     if (error instanceof Error && error.message === 'REFINE_PROVIDER_FAILED') {
-      diag?.completed('REFINE_PROVIDER_FAILED', 502)
-      await diag?.flush()
-      emitLatency('REFINE_PROVIDER_FAILED', 502)
       return errorJson('REFINE_PROVIDER_FAILED', 502)
     }
     const classified = classifyAiProviderError(error, { fallbackCode: 'REFINE_INCOMPLETE' })
@@ -574,14 +581,11 @@ ${refillGuidance}`
       httpStatus: 503,
       userId,
       storyId: input.storyId,
-      provider: ai.provider,
+      provider: ai?.provider,
       upstreamStatus: classified.upstreamStatus,
       error,
       details: { scope: input.scope, issueCode: input.issueCode, classifiedCode: classified.code },
     })
-    diag?.completed('REFINE_INCOMPLETE', 503)
-    await diag?.flush()
-    emitLatency('REFINE_INCOMPLETE', 503)
     return errorJson('REFINE_INCOMPLETE', 503)
   } finally {
     diag?.progress(timing.firstProgressMs, timing.lastProgressMs, timing.queueMs, timing.timeoutKind)

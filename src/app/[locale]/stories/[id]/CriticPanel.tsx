@@ -8,6 +8,7 @@ import { reviewReportText } from '@/lib/review-report'
 import InlineDiff from '@/components/InlineDiff'
 import { useLocale, useTranslations } from 'next-intl'
 import type { RequirementFinding } from '@/lib/author-requirements'
+import { batchIssues } from '@/lib/review-repair'
 import { canRepairContinuityIssue, paragraphRefinementFeedback, requirementRepairFeedback, type ReviewRepair } from '@/lib/refine-review'
 
 interface CriticPanelProps {
@@ -106,6 +107,7 @@ export default function CriticPanel({
   const isLegacy = !!evalReport && evalReport.rubricVersion !== CRITIC_RUBRIC_VERSION
   const isPassing = hasSaveReceipt(evalReport)
   const awaitingEvidence = !isPassing && !isIncomplete && !evalReport?.needsRevision
+  const repairCount = evalReport ? batchIssues(evalReport).length : 0
   const violations = (evalReport?.evaluations || []).filter(e => e.violated)
   const passings = (evalReport?.evaluations || []).filter(e => !e.violated)
 
@@ -325,12 +327,12 @@ export default function CriticPanel({
 
           {/* SECTION 2: One-click fix all — prominent CTA */}
           {evalReport.coreReview && onDeepReview && <Button size="sm" variant="outline" disabled={actionsDisabled} onClick={onDeepReview}>{t('deepReview')}</Button>}
-          {evalReport.needsRevision && evalReport.reviewStatus === 'complete' && canRefine && !isLegacy && (
+          {repairCount > 0 && evalReport.needsRevision && evalReport.reviewStatus === 'complete' && canRefine && !isLegacy && (
             <Button
               id="critic-auto-refine-btn" onClick={onRefine} disabled={actionsDisabled}
               className="w-full h-12 bg-gradient-to-r from-rose-600 via-rose-500 to-amber-600 hover:from-rose-500 hover:to-amber-500 text-white font-semibold text-sm shadow-lg shadow-rose-500/25 transition-all active:scale-[0.98] rounded-xl flex items-center justify-center gap-2.5">
               <Wand2 className={`w-5 h-5 ${isRefining ? 'animate-spin' : ''}`} />
-              {isRefining ? t('refining') : issueCount.total > 0 ? t('refineWithCount', { count: issueCount.total }) : t('refine')}
+              {isRefining ? t('refining') : issueCount.total > 0 ? t('refineWithCount', { count: repairCount }) : t('refine')}
             </Button>
           )}
           {!isPassing && issueCount.total > 0 && (

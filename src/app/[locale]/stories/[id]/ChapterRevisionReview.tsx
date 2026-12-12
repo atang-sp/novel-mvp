@@ -18,7 +18,7 @@ function revisionIssues(review: EvalResult, content: string): Issue[] {
   for (const comment of review.paragraphComments || []) {
     const paragraph = revisionEvidenceParagraph(content, comment.quote, comment.paragraph)
     issues.push({ detail: [comment.issue, comment.suggestion].filter(Boolean).join('\n'), quote: comment.quote,
-      repair: paragraph ? { paragraph, feedback: paragraphRefinementFeedback(comment), evidence: comment.quote } : undefined })
+      repair: { paragraph, feedback: paragraphRefinementFeedback(comment), evidence: comment.quote } })
   }
   for (const finding of review.requirementFindings || []) {
     if (finding.status === 'met') continue
@@ -79,7 +79,7 @@ export default function ChapterRevisionReview({
   const missingContext = error === t('contextPending') ||
     review?.continuityIssues?.some(issue => issue.code === 'MISSING_CONTEXT')
   const revisionUnmet = review?.revisionGoal?.status === 'unmet' || review?.requestAdherence?.followed === false
-  const incomplete = status === 'failed' || review?.reviewStatus !== 'complete' || review?.revisionGoal?.status === 'unverified' ||
+  const incomplete = !!review?.errorCode || (!canApply && !instruction && !review?.needsRevision) || status === 'failed' || review?.reviewStatus !== 'complete' || review?.revisionGoal?.status === 'unverified' ||
     (!!instruction && !review?.revisionGoal && !review?.requestAdherence && !review?.requirementConflict)
   const readyLabel = instruction ? 'revisionRequirementsMet' : 'revisionReviewComplete'
   const label = status === 'checking' ? 'revisionChecking' : canApply && (instruction || !review?.needsRevision) ? readyLabel

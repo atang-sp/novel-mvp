@@ -36,7 +36,8 @@ import { WithdrawChapterDialog, WithdrawnChaptersDialog } from './ChapterWithdra
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import ChapterRevisionDiff from './ChapterRevisionDiff'
 import ChapterRevisionReview from './ChapterRevisionReview'
-import { continuityRepairParagraph, revisionEvidenceParagraph } from '@/lib/chapter-revision-diff'
+import { batchIssues, locateRepair, repairOnce, mergeRepairs, type RepairRow } from '@/lib/review-repair'
+import { requestRevision } from '@/lib/request-revision'
 import RequirementChecklistDialog from './RequirementChecklistDialog'
 import InstructionScopeDialog from './InstructionScopeDialog'
 import StoryRevisionPanel from './StoryRevisionPanel'
@@ -47,10 +48,10 @@ import type { ChapterSplitInput, CloudDraft } from './actions'
 import { appendChapterProse, nextChapterHeadings, partitionChapter } from '@/lib/chapter-boundary'
 import { continuationEchoPatch, filterProse, type ProseLocale, type ProseMatch } from '@/lib/prose-filter'
 import { normalizeProseNewlines, proseMarkdownParagraphs, proseParagraphSpans } from '@/lib/prose-paragraphs'
-import { refineUntilStable, compareRefinementReviews, hasNewBlockingFindings, paragraphRefinementFeedback, refinementFeedback, validateChapterRevision, type ReviewRepair } from '@/lib/refine-review'
+import { paragraphRefinementFeedback, type ReviewRepair } from '@/lib/refine-review'
 import { findUniqueSelectedSpan, replaceSourceSpan } from '@/lib/selection-rewrite'
 import { applyDraftPatches, refineParagraphSpan, resolveRefinePatch, type DraftPatch, type DraftPatchSource, type RefinePatch } from '@/lib/refine-patch'
-import { paragraphReplacement, shouldApplyParagraphRevision, type ParagraphAssessment, type ParagraphReview } from '@/lib/paragraph-review'
+import { paragraphReplacement, type ParagraphAssessment, type ParagraphReview } from '@/lib/paragraph-review'
 import { newCriticHistory, paragraphVersionsFor, parseCriticHistory, recordChapterReview, recordParagraphVersion, type CriticHistory } from '@/lib/critic-history'
 import { createDraftCheckpoint, applyCloudSave, canFastForwardDraft, cloudAsDraft, sameDraftContent, samePromptRequests } from '@/lib/draft-sync'
 import { finishContinuation, isChapterScopeStageRedirect, recordContinuationOutput, relocateInstructionState, requestsChapterRemainder, sameInstructionState, stageProgress, type InstructionRange, type InstructionState } from '@/lib/chapter-instructions'
@@ -109,7 +110,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   useEffect(() => { setLiveOutline(initialOutline) }, [initialOutline])
   const [showInlineComments, setShowInlineComments] = useState(true)
   const [inlineCommentsCollapsed, setInlineCommentsCollapsed] = useState(false)
-  const [batchApplyProgress, setBatchApplyProgress] = useState<{ current: number; total: number; applied: number } | null>(null)
+
   const [showParagraphTools, setShowParagraphTools] = useState(false)
   const [segments, setSegments] = useState<Segment[]>(initialSegments)
   const [chapterCount, setChapterCount] = useState(initialChapterCount ?? initialSegments.length)
@@ -159,6 +160,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const [comparingVersionId, setComparingVersionId] = useState<string | null>(null)
   useEffect(() => { setVersions(null); setComparingVersionId(null) }, [selectedId])
   const [rewriteBusy, setRewriteBusy] = useState(false)
+  const [repairSession, setRepairSession] = useState<{content: string; rows: RepairRow[]} | null>(null)
   const [issueRepairPending, setIssueRepairPending] = useState(false)
   const [rewriteError, setRewriteError] = useState('')
   const [rewriteStatus, setRewriteStatus] = useState('')
@@ -486,6 +488,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const liveDraft = useRef<Draft | null>(null)
   const draftVersion = useRef(0)
   const receipt = useRef<{ key: string; until: number; context: number; result: EvalResult } | null>(null)
+  const candidateReceipt = useRef<typeof receipt.current>(null)
   const saveReviewedVersion = useRef<number | null>(null)
   const unreviewedSaveVersion = useRef<number | null>(null)
   const updateLiveDraft = useCallback((next: Draft | null) => {
@@ -1219,7 +1222,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     return true
   }, [generation, installDraft, storyId, checkpoints, selectChapter, fetchSuggestions, isPublic, latestSequence, t, updateLiveDraft, setConflictDialog, refill, refillClosed, checkpointLocal, syncCloudDraft])
 
-  const runEvaluation = useCallback(async (text: string, saved?: { id: string; sequence: number }, draftTarget?: Pick<Draft, 'id' | 'sequence' | 'content' | 'prompt' | 'prompt_request_ids' | 'instruction_state'>, signal?: AbortSignal, purpose: EvaluationPurpose = 'critique', publish = true): Promise<EvalResult | null> => {
+  const runEvaluation = useCallback(async (text: string, saved?: { id: string; sequence: number }, draftTarget?: Pick<Draft, 'id' | 'sequence' | 'content' | 'prompt' | 'prompt_request_ids' | 'instruction_state'>, signal?: AbortSignal, purpose: EvaluationPurpose = 'critique', publish = true, candidate = false, trace?: string): Promise<EvalResult | null> => {
     const requestId = publish ? ++evaluationRequestId.current : evaluationRequestId.current
     const sourceId = saved?.id || draftTarget?.id || draft?.id || null
     const sequence = saved?.sequence || draftTarget?.sequence || draft?.sequence || activeWritingSequence || allocatedSequence + 1
@@ -1285,7 +1288,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
             draftVersion.current === currentSource.version && liveDraft.current?.id === sourceId))
           if (!saved && refill && liveDraft.current?.id === sourceId && !liveDraft.current?.cloudRevision) await syncCloudDraft()
           if (!isCurrent()) return null
-          return requestChapterReview(body, signal)
+          return requestChapterReview(body, signal, trace)
         }).finally(() => {
           if (queue.pending.get(body) === queued) queue.pending.delete(body)
         }),
@@ -1318,11 +1321,15 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
           : code === 'CONTINUITY_CONTEXT_PENDING' ? t('contextPending')
           : code === 'SOURCE_CHANGED' || code === 'SEGMENT_NOT_FOUND' || code === 'INVALID_REQUIREMENT_CONFIRMATION' ? t('sourceChanged')
           : t('evaluateUnavailable')
-        result = { ...incompleteReview(message), errorCode: code }
+        result = { ...incompleteReview(message), errorCode: code, requestId: response.requestId }
       }
       const preferencesVersion = 'result' in response ? result.reviewPreferencesVersion : response.reviewPreferencesVersion
       if (syncReviewPreferencesVersion(preferencesVersion) ||
         (preferencesVersion !== undefined && preferencesVersion !== reviewPreferencesVersionRef.current)) return null
+      if (candidate && hasSaveReceipt(result)) {
+        candidateReceipt.current = { key: cacheKey, until: Date.now() + 59 * 60_000,
+          context: result.reviewContextVersion ?? reviewContextVersion, result }
+      }
       if (publish && hasSaveReceipt(result) && followsLiveDraft) {
         saveReviewedVersion.current = draftVersion.current
         receipt.current = { key: cacheKey, until: Date.now() + 59 * 60_000,
@@ -1332,127 +1339,15 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         setEvalResult(result)
         setEvaluatedContent(evaluatedText)
         setEvaluatedSourceId(sourceId)
-        if (sourceId && result.reviewStatus === 'complete' && !result.rubricIncomplete) {
+        if (sourceId && result.reviewStatus === 'complete' && !result.coreReview && !result.rubricIncomplete) {
           updateCriticHistory(sourceId, history => recordChapterReview(history, saved ? text : evaluatedText, result, saved ? undefined : draftTarget?.prompt ?? draft?.prompt))
         }
       }
-      return 'result' in response ? result : null
+      return result
     } finally {
       if (publish && requestId === evaluationRequestId.current) setIsEvaluating(false)
     }
   }, [isImmersive, memoryRevision, latestSequence, livePremise, liveOutline, activeChapterPlan, reviewContextVersion, storyId, draft?.id, draft?.sequence, draft?.prompt, getDraftSource, allocatedSequence, locale, t, updateCriticHistory, syncReviewPreferencesVersion, activeWritingSequence, refill, syncCloudDraft])
-
-  const handleRefine = useCallback(async () => {
-    if (!draft || refinementController.current || isRefining || isEvaluating || isSaving || generating.current || rewriteBusy || reviewAndSaveInFlight.current || evalResult?.needsRevision !== true || evalResult.reviewStatus !== 'complete' || evalResult.rubricVersion !== CRITIC_RUBRIC_VERSION || evaluatedSourceId !== draft.id || evaluatedContent !== draftText) return
-    const initialReview = evalResult
-    let best = { content: draftText, review: initialReview }
-    const recordedBest = readCriticHistory(draft.id).chapter
-    let source = getDraftSource()
-    if (!source) return
-    const controller = new AbortController()
-    const epoch = evaluationRequestId.current
-    refinementController.current = controller
-    const checkActive = () => {
-      controller.signal.throwIfAborted()
-      if (draftVersion.current !== source?.version || liveDraft.current?.id !== draft.id || liveDraft.current.content !== best.content) throw new Error('SOURCE_CHANGED')
-    }
-    const restoreReview = () => {
-      setEvalResult(best.review)
-      setEvaluatedContent(best.content)
-      setEvaluatedSourceId(draft.id)
-    }
-    setRefineMessage('')
-    setRefineFailed(false)
-    setChapterCandidate(null)
-    setIsRefining(true)
-    try {
-      const result = await refineUntilStable(best, {
-        checkActive,
-        minimumScore: recordedBest?.content === draftText ? recordedBest.score : undefined,
-        revise: async (current, round) => {
-          setRefineMessage(t('refineRound', { round, score: current.review.final_score }))
-          let res: Response
-          try {
-            res = await fetch('/api/refine', {
-              method: 'POST', headers: { 'Content-Type': 'application/json' },
-              signal: AbortSignal.any([controller.signal, AbortSignal.timeout(130000)]),
-              body: JSON.stringify({ scope: 'chapter', storyId, sequence: draft.sequence,
-                originalText: current.content, feedback: refinementFeedback(current.review), premise: livePremise,
-                ...draftInstructionContext(liveDraft.current, current.content), refill, locale }),
-            })
-          } catch (e) {
-            if (controller.signal.aborted) throw e
-            console.warn('[refine.network]', { round, code: 'REFINE_TIMEOUT' })
-            throw new Error('REFINE_TIMEOUT')
-          }
-          if (!res.ok) {
-            const info = await readApiError(res, res.status === 429 ? 'RATE_LIMITED' : 'REFINE_INCOMPLETE')
-            const err = new Error(info.code) as Error & { requestId?: string; status?: number }
-            err.requestId = info.requestId
-            err.status = info.status
-            throw err
-          }
-          const fix = await res.json() as { content: string }
-          if (typeof fix.content !== 'string') throw new Error('REFINE_INCOMPLETE')
-          return validateChapterRevision(current.content, fix.content)
-        },
-        evaluate: content => runEvaluation(content, undefined, liveDraft.current ?? draft, controller.signal, 'save', false),
-        onBest: current => {
-          commitDraftPatch(source!, { ruleId: 'model-chapter-revision', start: 0, end: best.content.length, expected: best.content, replacement: current.content }, false)
-          best = current
-          source = getDraftSource()
-          setChapterCandidate(null)
-          updateCriticHistory(draft.id, history => recordChapterReview(history, current.content, current.review, liveDraft.current?.prompt))
-          if (current.review.saveReviewReady === true) saveReviewedVersion.current = source?.version ?? null
-          restoreReview()
-        },
-        onRejected: (baseline, candidate) => {
-          const proposed = { source: source!, ...candidate, beforeScore: baseline.review.final_score, score: candidate.review.final_score }
-          setChapterCandidate(previous => previous?.source.version === proposed.source.version && previous.score >= proposed.score ? previous : proposed)
-        },
-      })
-      const comparison = compareRefinementReviews(initialReview, result.best.review)
-      setRefineFailed(!hasSaveReceipt(result.best.review))
-      // A session cut short by service flakiness (but with the best draft kept) must
-      // tell the user to retry rather than claim the loop reached a stable state.
-      setRefineMessage(result.rounds > 0 && result.best.content !== draftText && hasSaveReceipt(result.best.review) ? t('refinePassed')
-        : result.transientFailures > 0 ? t('refineStopped')
-        : t('refineStable') + ' ' + t('refineComparison', { before: comparison.before, after: comparison.after, resolved: comparison.resolved, remaining: comparison.remaining }))
-    } catch (e) {
-      if (epoch !== evaluationRequestId.current && controller.signal.aborted) return
-      const errObj = e instanceof Error ? e as Error & { requestId?: string; status?: number } : null
-      const code = errObj?.message ?? ''
-      const cleanCode = /^[A-Z_]+$/.test(code) ? code : 'REFINE_FAILED'
-      if (!controller.signal.aborted && cleanCode !== 'SOURCE_CHANGED') {
-        reportClientError({
-          source: 'draft_refine',
-          errorCode: cleanCode,
-          requestId: errObj?.requestId,
-          storyId,
-          httpStatus: errObj?.status,
-          message: errObj?.message,
-        })
-      }
-      setRefineFailed(true)
-      if (!controller.signal.aborted && draftVersion.current === source?.version) restoreReview()
-      const ref = errObj?.requestId ? t('requestRef', { id: errObj.requestId }) : ''
-      const baseMsg = code === 'SOURCE_CHANGED' ? t('sourceChanged')
-        : controller.signal.aborted ? t('refineCancelled')
-        : code === 'TARGET_NOT_UNIQUE' ? t('refineTargetMissing')
-        : code === 'PATCH_TOO_LARGE' ? t('refineTooLarge')
-        : code === 'RATE_LIMITED' || code === 'AI_CONCURRENCY_LIMITED' ? t('refineRateLimited')
-        : code === 'SERVER_BUSY' || code === 'RATE_LIMIT_UNAVAILABLE' ? t('refineServerBusy')
-        : code === 'REVIEW_INCOMPLETE' ? t('refineReviewIncomplete')
-        : code === 'REFINE_CONTEXT_PENDING' ? t('refineContextPending')
-        : code === 'REFINE_TIMEOUT' ? t('refineTimeout')
-        : t('refineStopped')
-      setRefineMessage(code === 'SOURCE_CHANGED' || controller.signal.aborted ? baseMsg : `${baseMsg}${ref}`)
-    } finally {
-      refinementController.current = null
-      setIsRefining(false)
-    }
-  }, [commitDraftPatch, draft, draftText, evalResult, evaluatedContent, evaluatedSourceId, getDraftSource, isEvaluating, isRefining, isSaving, rewriteBusy, runEvaluation, t, locale, livePremise, storyId, readCriticHistory, updateCriticHistory, refill])
-
 
   const handleExportCritic = async () => {
     if (!currentEvalResult) return
@@ -2332,9 +2227,9 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     }
   }
 
-  const requestParagraphReview = async (target: ParagraphTarget, signal: AbortSignal, replacement?: string, prompt?: string) => {
+  const requestParagraphReview = async (target: ParagraphTarget, signal: AbortSignal, replacement?: string, prompt?: string, trace?: string) => {
     const response = await fetch('/api/evaluate', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      method: 'POST', headers: { 'Content-Type': 'application/json', ...(trace && { 'X-Revision-Trace': trace }) },
       signal: AbortSignal.any([signal, AbortSignal.timeout(140000)]),
       body: JSON.stringify({ purpose: 'paragraph', text: target.content, storyId, sequence: target.sequence, locale,
         ...(target.draft ? { ...target.draftContext, refill } : { replacementSegmentId: target.id }),
@@ -2360,7 +2255,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     })
   }
 
-  const applyParagraphRevision = async (candidate: ParagraphCandidate, signal: AbortSignal, checkActive: () => void, automatic: boolean) => {
+  const applyParagraphRevision = async (candidate: ParagraphCandidate, signal: AbortSignal, checkActive: () => void) => {
     const { target, content, patch } = candidate
     let written = content
     const revision = candidate.revisionId && candidate.instruction ? { id: candidate.revisionId, text: candidate.instruction } : undefined
@@ -2373,23 +2268,8 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       written = commitDraftPatch(target.draft, patch, true, revision && {
         ...revision, range: { start: span.start, end: span.start + candidate.replacement.length },
       })
-    } else if (candidate.comment && !automatic) {
-      const result = await tryReplaceSavedSegment(storyId, target.id, target.content, content, {
-        paragraph: target.number, quote: candidate.comment.quote,
-      }, undefined, revision)
-      if (!result.ok) throw new Error(result.error)
-      written = result.segment.content
-      setSegments(previous => previous.map(segment => segment.id === target.id ? { ...segment, content: written, review_status: result.segment.review_status } : segment))
-      setIsPublic(false)
-      setMemoryUpdate({ sequence: latestSequence, status: 'pending', rebuilding: memoryRevision > 0 })
     } else {
       setSuggestionStatus(t('suggestionCheckingDraft'))
-      const baseline = automatic
-        ? currentEvalResult?.reviewStatus === 'complete' ? currentEvalResult
-          : await runEvaluation(target.content, { id: target.id, sequence: target.sequence }, undefined, signal, 'critique', false)
-        : null
-      checkActive()
-      if (automatic && baseline?.reviewStatus !== 'complete') throw new Error('REVIEW_INCOMPLETE')
       const quote = candidate.comment?.quote ?? normalizeProseNewlines(candidate.before).slice(0, 240)
       const response = await requestChapterReview(JSON.stringify({ storyId, locale, sequence: target.sequence,
         requirementConfirmation: requirementSupplements.current.get(target.id),
@@ -2405,10 +2285,8 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       if (reviewed.reviewStatus !== 'complete') throw new Error('REVIEW_INCOMPLETE')
       if (syncReviewPreferencesVersion(reviewed.reviewPreferencesVersion) ||
           (reviewed.reviewPreferencesVersion ?? 0) !== reviewPreferencesVersionRef.current) throw new Error('REVIEW_INCOMPLETE')
-      if (automatic && hasNewBlockingFindings(baseline, reviewed)) {
-        setParagraphCandidate({ ...candidate, introducedBlocking: true })
-        setSuggestionStatus('')
-        return
+      if (reviewed.errorCode || reviewed.requirementConflict || reviewed.requirementFindings?.some(row => row.status === 'unverified')) {
+        throw new Error('REVIEW_INCOMPLETE')
       }
       const result = await tryReplaceSavedSegment(storyId, target.id, target.content, content, {
         paragraph: target.number, quote, reviewed: true,
@@ -2429,6 +2307,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     const updatedTarget = { ...target, content: written, draft: target.draft ? getDraftSource() ?? undefined : undefined }
     setParagraphEditor(current => current?.id === target.id && current.number === target.number
       ? { ...current, comment: fullReview?.paragraphComments?.find(comment => comment.paragraph === target.number) } : current)
+    removeParkedRevision(candidate.parkedId)
     setParagraphCandidate({ ...candidate, target: updatedTarget, applied: true })
     setParagraphAssessment(candidate.assessment ? { target: updatedTarget, assessment: candidate.assessment } : null)
     setSuggestionStatus(target.draft ? t('suggestionApplied') : t('suggestionSaved'))
@@ -2449,8 +2328,9 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       const before = target.content.slice(span.start, span.end)
       if (comment && !normalizeProseNewlines(before).includes(normalizeProseNewlines(comment.quote))) throw new Error('SOURCE_CHANGED')
       const matchedAssessment = paragraphAssessment?.target.number === number && paragraphTargetIsCurrent(paragraphAssessment.target) ? paragraphAssessment.assessment : null
+      const trace = crypto.randomUUID()
       const response = await fetch('/api/refine', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Revision-Trace': trace },
         signal: AbortSignal.any([signal, AbortSignal.timeout(90000)]),
         body: JSON.stringify({ scope: 'passage', originalText: target.content, paragraph: number, locale, premise: livePremise,
           storyId, sequence: target.sequence, ...(target.draft ? { ...target.draftContext, refill } : { replacementSegmentId: target.id }),
@@ -2468,21 +2348,29 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       const replacement = target.content.slice(span.start, located.start) + located.replacement + target.content.slice(located.end, span.end)
       const patched = paragraphReplacement(target.content, number, replacement)
       if (!patched) throw new Error('INVALID_SUGGESTION_PATCH')
-      const review = await requestParagraphReview(target, signal, replacement, instruction)
-      checkActive()
-      const recordedScore = paragraphVersionsFor(readCriticHistory(target.id), target.content)[number]?.current.score
-      if (!review.before.scorePending) updateCriticHistory(target.id, history => recordParagraphVersion(history, target.content, number, review.before.score))
-      const candidate = { target, content: patched.content, before, replacement, instruction, revisionId: instruction ? crypto.randomUUID() : undefined, comment,
-        beforeScore: review.before.score, score: review.after!.score, detail: review.comparison,
-        introducedBlocking: review.introducedBlocking, instructionMissed: review.instructionMet === false, assessment: review.after,
-        requirementFindings: review.after?.requirementFindings,
+      const revisionId = instruction ? crypto.randomUUID() : undefined
+      const parkedId = storeCandidate({ selection: wholeChapterSelection(), wholeChapter: true,
+        replacement: patched.content, trace, instruction, revisionId, reviewRepair: !instruction })
+      const candidate: ParagraphCandidate = { trace, target, content: patched.content, before, replacement, instruction, revisionId, comment,
+        beforeScore: 0, score: 0, reviewPending: true, parkedId,
         patch: { ruleId: 'model-paragraph-revision', start: located.start, end: located.end, expected: located.old, replacement: located.replacement },
       }
       openParagraphEditor(number, comment)
-      setParagraphAssessment({ target, assessment: review.before })
       setParagraphCandidate(candidate)
-      if (shouldApplyParagraphRevision(review, recordedScore)) await applyParagraphRevision(candidate, signal, checkActive, true)
+      await recheckParagraph(candidate, signal, checkActive)
     }, inline)
+  }
+
+  const recheckParagraph = async (candidate: ParagraphCandidate, signal: AbortSignal, checkActive: () => void) => {
+    const { target, replacement, instruction } = candidate
+    const review = await requestParagraphReview(target, signal, replacement, instruction, candidate.trace)
+    checkActive()
+    if (!review.before.scorePending) updateCriticHistory(target.id, history => recordParagraphVersion(history, target.content, target.number, review.before.score))
+    setParagraphAssessment({ target, assessment: review.before })
+    setParagraphCandidate({ ...candidate, reviewPending: false,
+      beforeScore: review.before.score, score: review.after!.score, detail: review.comparison,
+      introducedBlocking: review.introducedBlocking, instructionMissed: review.instructionMet === false, assessment: review.after,
+      requirementFindings: review.after?.requirementFindings })
   }
 
   const previewBestParagraph = (number: number) => {
@@ -2499,29 +2387,10 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     })
   }
 
-  const batchApplyAllSuggestions = async (onlyImportant: boolean) => {
-    const comments = currentEvalResult?.paragraphComments
-    if (!comments?.length || batchApplyProgress || isRefining || busy || rewriteBusy) return
-    const eligible = [...comments]
-      .filter(c => onlyImportant ? c.severity !== 'minor' : true)
-      .sort((a, b) => a.paragraph - b.paragraph)
-    if (!eligible.length) return
-    const total = eligible.length
-    let applied = 0
-    setBatchApplyProgress({ current: 0, total, applied: 0 })
-    for (let i = 0; i < eligible.length; i++) {
-      const comment = eligible[i]
-      setBatchApplyProgress({ current: i + 1, total, applied })
-      try {
-        await refineParagraph(comment.paragraph, '', comment, true)
-        applied++
-      } catch {
-        // skip failed items, continue batch
-      }
-      setBatchApplyProgress({ current: i + 1, total, applied })
-    }
-    setBatchApplyProgress(null)
-    setSuggestionStatus(tCritic('applyAllDone', { applied, total }))
+  const batchApplyAllSuggestions = (onlyImportant: boolean) => {
+    const issues = currentEvalResult?.paragraphComments?.filter(item => !onlyImportant || item.severity !== 'minor')
+      .map(comment => ({ paragraph: comment.paragraph, evidence: comment.quote, feedback: paragraphRefinementFeedback(comment) }))
+    if (issues?.length) void repairReviewIssue(issues)
   }
 
   const chapterBest = activeCriticHistory?.chapter
@@ -2647,6 +2516,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
 
   useEffect(() => {
     setEditSelection(null)
+    setRepairSession(null)
     setRewritePreview(null)
     setRewriteError('')
     setSuggestionStatus('')
@@ -2716,6 +2586,9 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const revisionStorageKey = visibleSourceId ? `novel-revision:${storyId}:${visibleSourceId}` : null
   const parkedRevision = storedRevision?.key === revisionStorageKey ? storedRevision.revision : null
   useEffect(() => {
+    try {
+      setRevisionInstruction(revisionStorageKey && localStorage.getItem(revisionStorageKey + ':input') || '')
+    } catch { /* Keep current input available if storage is unavailable. */ }
     const readParked = () => {
       let revision: ParkedRevision | null = null
       try {
@@ -2739,6 +2612,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const closeRewrite = () => {
     rewriteReviewRequest.current?.abort()
     setRewritePreview(null)
+    setRepairSession(null)
   }
 
   const removeParkedRevision = (id: string | undefined) => {
@@ -2750,18 +2624,19 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     setStoredRevision(current => current?.key === revisionStorageKey && current.revision.id === id ? null : current)
   }
 
-  const parkRewrite = (preview: RewritePreview, editingInstructions = false) => {
+  const storeCandidate = (preview: RewritePreview) => {
     if (!revisionStorageKey) return
     const stored: ParkedRevision = { ...revisionCandidate(preview), version: 1, id: crypto.randomUUID(),
       previous: preview.previous, source: preview.selection.source }
     setStoredRevision({ key: revisionStorageKey, revision: stored })
-    setRewriteError('')
-    try { localStorage.setItem(revisionStorageKey, JSON.stringify(stored)) }
-    catch {
-      setRewriteError(t('revisionParkFailed'))
-      if (!editingInstructions) return
-    }
-    closeRewrite()
+    try {
+      localStorage.setItem(revisionStorageKey, JSON.stringify(stored))
+      return stored.id
+    } catch { setRewriteError(t('revisionParkFailed')) }
+  }
+
+  const parkRewrite = (preview: RewritePreview, editingInstructions = false) => {
+    if (preview.parkedId || storeCandidate(preview) || editingInstructions) closeRewrite()
   }
 
   const sourceStillCurrent = (selection: EditSelection) => selection.segmentId
@@ -2782,25 +2657,30 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     }
     const controller = new AbortController()
     rewriteRequest.current = controller
-    const timeout = AbortSignal.timeout(wholeChapter ? 180000 : 65000)
+    const timeout = AbortSignal.timeout(65000)
     const timedOut = wholeChapter ? 'revisionTimedOut' : 'selectionRewriteTimedOut'
     const incomplete = wholeChapter ? 'revisionConnectionLost' : 'rewriteFailed'
     const sourceChanged = wholeChapter ? 'revisionRefreshSource' : 'sourceChanged'
     setRewriteBusy(true)
+    setRepairSession(null)
     setRewritePreview(null)
     setRewriteError('')
     setRewriteStatus(t(wholeChapter ? 'revisionGenerating' : 'selectionRewriteGenerating'))
     try {
-      const response = await fetch(wholeChapter ? '/api/refine' : '/api/rewrite-selection', {
-        method: 'POST',
-        headers: wholeChapter ? { 'Content-Type': 'application/json', 'X-Refine-Keepalive': '1' } : { 'Content-Type': 'application/json' },
-        signal: AbortSignal.any([controller.signal, timeout]),
-        body: JSON.stringify(wholeChapter ? {
-          storyId, sequence: selectedChapter?.sequence || draft?.sequence, replacementSegmentId: selection.segmentId || undefined, scope: 'chapter',
+      const trace = crypto.randomUUID()
+      const response = wholeChapter ? await requestRevision({
+          trace,
+          storyId, sequence: selectedChapter?.sequence || draft?.sequence, replacementSegmentId: selection.segmentId || undefined,
           originalText: selection.source, feedback: '无额外质检建议',
           ...(!selection.segmentId && { ...draftInstructionContext(draft), refill }),
           revisionInstruction: effectiveInstruction, locale,
-        } : {
+        }, controller.signal, (step, total, saved) => {
+          setRewriteStatus(t('revisionPart', { step, total }))
+          if (!saved) setRewriteError(t('revisionParkFailed'))
+        }) : await fetch('/api/rewrite-selection', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        signal: AbortSignal.any([controller.signal, timeout]),
+        body: JSON.stringify({
           storyId, mode, instruction: effectiveInstruction, selectedText: selection.text,
           sequence: selectedChapter?.sequence || draft?.sequence, replacementSegmentId: selection.segmentId || undefined,
           ...(!selection.segmentId && { ...draftInstructionContext(draft), refill, content: selection.source }),
@@ -2845,6 +2725,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
             case 'AI_CONCURRENCY_LIMITED':
             case 'SERVER_BUSY':
             case 'RATE_LIMIT_UNAVAILABLE': return t('revisionServerBusy')
+            case 'PATCH_TOO_LARGE': return t('rewriteTooLong')
             case 'REFINE_TRUNCATED': return t('revisionTruncated')
             case 'EMPTY_RESULT': return t('rewriteEmpty')
             case 'INVALID_REQUEST': return t(wholeChapter ? 'revisionInvalidInput' : 'selectionRewriteInvalidInput')
@@ -2869,7 +2750,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         return
       }
       const parked = parkedRevision?.source === selection.source && wholeChapter ? parkedRevision : undefined
-      const preview = { selection, replacement, instruction: effectiveInstruction.trim(), wholeChapter,
+      const preview = { trace, selection, replacement, instruction: effectiveInstruction.trim(), wholeChapter,
         parkedId: parked?.id, previous: parked && revisionCandidate(parked),
         revisionId: effectiveInstruction.trim() ? crypto.randomUUID() : undefined }
       if (wholeChapter) void reviewRewrite(preview)
@@ -2878,8 +2759,8 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       window.getSelection()?.removeAllRanges()
     } catch (cause) {
       if (!controller.signal.aborted) {
-        setRewriteError(t(timeout.aborted ? timedOut : incomplete))
-        reportClientError({ source: 'selection_rewrite', errorCode: timeout.aborted ? 'REWRITE_TIMEOUT' : 'REWRITE_NETWORK_FAILED', storyId, message: cause instanceof Error ? cause.message : undefined })
+        setRewriteError(t((!wholeChapter && timeout.aborted) || (cause instanceof Error && cause.name === 'TimeoutError') ? timedOut : incomplete))
+        reportClientError({ source: 'selection_rewrite', errorCode: (!wholeChapter && timeout.aborted) || (cause instanceof Error && cause.name === 'TimeoutError') ? 'REWRITE_TIMEOUT' : 'REWRITE_NETWORK_FAILED', storyId, message: cause instanceof Error ? cause.message : undefined })
       }
     } finally {
       if (rewriteRequest.current === controller) {
@@ -2902,14 +2783,22 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     rewriteReviewRequest.current = controller
     const epoch = evaluationRequestId.current
     const preview: RewritePreview = { ...candidate, review: undefined, reviewError: undefined, reviewStatus: 'checking' }
-    setRewritePreview(preview)
     setRewriteError('')
+    preview.parkedId = storeCandidate(preview)
+    setRewritePreview(preview)
     const isCurrent = () => !controller.signal.aborted && rewriteReviewRequest.current === controller &&
       epoch === evaluationRequestId.current && sourceStillCurrent(selection)
     let review: EvalResult | undefined
     let error: string | undefined
     try {
       const updated = replaceSourceSpan(selection.source, selection.span, replacement)
+      if (draft && !selection.segmentId && preview.reviewRepair && !instruction) {
+        const next = { ...draft, content: updated, prompt: legacyPromptInstruction(draft.prompt) ?? '',
+          instruction_state: relocateInstructionState(draft.instruction_state, draft.content, updated) ?? {} }
+        const result = await runEvaluation(updated, undefined, next, controller.signal, 'save', false, true, preview.trace)
+        if (result && isCurrent()) review = result
+        return
+      }
       const response = await requestChapterReview(JSON.stringify({
         storyId, locale, sequence: chapter.sequence, text: updated,
         requirementConfirmation: requirementSupplements.current.get(chapter.id),
@@ -2918,7 +2807,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
           revisionOriginal: selection.source, refill, ...draftInstructionContext(draft, updated),
         }),
         revisionScope: 'chapter',
-      }), controller.signal)
+      }), controller.signal, preview.trace)
       if (!response || !isCurrent()) return
       if ('error' in response) {
         syncReviewPreferencesVersion(response.reviewPreferencesVersion)
@@ -2926,6 +2815,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
           : response.error === 'REVIEW_TIMEOUT' ? t('evaluateTimeout')
           : ['LORE_CONTEXT_PENDING', 'CONTINUITY_CONTEXT_PENDING'].includes(response.error) ? t('contextPending')
           : t('reviewFailed')
+        if (response.requestId) error += t('requestRef', { id: response.requestId })
         return
       }
       syncReviewPreferencesVersion(response.result.reviewPreferencesVersion)
@@ -2960,6 +2850,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       setRewriteError(t('revisionNoEdit'))
       return false
     }
+    setRepairSession(null)
     void reviewRewrite({ ...preview, replacement, instruction, historicalScore: undefined,
       revisionId: instruction !== preview.instruction ? crypto.randomUUID() : preview.revisionId,
       previous: revisionCandidate(preview),
@@ -2967,105 +2858,86 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     return true
   }
 
-  const repairReviewIssue = async (repair: ReviewRepair, preview?: RewritePreview) => {
+  const repairReviewIssue = async (repairs: ReviewRepair[], preview?: RewritePreview, only?: number) => {
     if (rewriteRequest.current || rewriteBusy || busy || isEvaluating || refinementController.current ||
       rewriteReviewRequest.current || reviewAndSaveInFlight.current || conflictDialog || (!preview && (!currentEvalResult || rewritePreview))) return
     const selection = preview?.selection ?? wholeChapterSelection()
     const chapter = selection.segmentId ? selectedChapter : draft
     if (!chapter || !sourceStillCurrent(selection)) return
-    const content = preview?.replacement ?? selection.source
-    const paragraph = preview ? repair.paragraph
-      : repair.issueCode ? continuityRepairParagraph(content, repair)
-      : revisionEvidenceParagraph(content, repair.evidence, repair.paragraph)
-    const span = paragraph === undefined ? null : refineParagraphSpan(content, paragraph)
-    const issueFailure = (message: string) => {
-      if (preview) setRewriteError(message)
-      else {
-        setRefineMessage(message)
-        setRefineFailed(true)
-      }
-    }
-    if (repair.paragraph !== undefined && !span) {
-      issueFailure(t('refineTargetMissing'))
-      return
-    }
+    const previous = only === undefined ? null : repairSession
+    const content = previous?.content ?? preview?.replacement ?? selection.source
+    const rows = previous?.rows ?? repairs.map(issue => preview && issue.paragraph
+      ? { issue, first: issue.paragraph } : locateRepair(content, issue))
+    if (!rows.length || (previous && mergeRepairs(content, rows) !== (preview?.replacement ?? selection.source))) return
     const controller = new AbortController()
     rewriteRequest.current = controller
-    setIssueRepairPending(!preview)
+    const epoch = evaluationRequestId.current
+    const valid = () => sourceStillCurrent(selection) && epoch === evaluationRequestId.current
+    setIssueRepairPending(true)
     setRewriteBusy(true)
-    setRewriteStatus(preview ? t('reviewIssueWorking') : '')
+    setIsCriticOpen(false)
     setRewriteError('')
-    if (!preview) {
-      setRefineMessage('')
-      setRefineFailed(false)
-    }
+    setRewriteStatus('')
+    setRefineMessage('')
+    setRefineFailed(false)
+    setRepairSession({ content, rows })
+    requestAnimationFrame(() => document.getElementById('repair-steps')?.focus())
+    const trace = crypto.randomUUID()
+    let latest = preview?.replacement ?? selection.source
+    let candidate: RewritePreview | undefined
     try {
-      const response = await fetch('/api/refine', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...(!span && { 'X-Refine-Keepalive': '1' }) },
-        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(span ? 65000 : 180000)]),
-        body: JSON.stringify({
-          storyId, sequence: chapter.sequence, scope: span ? 'passage' : 'chapter', originalText: content, singleIssue: true,
-          ...(selection.segmentId ? { replacementSegmentId: selection.segmentId, revisionBase: preview && selection.source }
-            : { ...draftInstructionContext(draft, content), refill }),
-          feedback: repair.feedback.slice(0, 100000), paragraph, issueCode: repair.issueCode,
-          evidence: repair.evidence?.slice(0, 300), revisionInstruction: preview?.instruction || undefined, locale,
-        }),
+      await repairOnce(content, rows, {
+        signal: controller.signal, only,
+        request: async ({ first, last, issue }) => {
+          if (!valid()) throw new Error('SOURCE_CHANGED')
+          const response = await fetch('/api/refine', {
+            method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Revision-Trace': trace },
+            signal: AbortSignal.any([controller.signal, AbortSignal.timeout(65000)]),
+            body: JSON.stringify({
+              storyId, sequence: chapter.sequence, scope: 'passage', originalText: content, singleIssue: true,
+              ...(selection.segmentId ? { replacementSegmentId: selection.segmentId, revisionBase: preview && selection.source }
+                : { ...draftInstructionContext(draft, content), refill }),
+              feedback: issue.feedback.slice(0, 100000), paragraph: first, lastParagraph: last, issueCode: issue.issueCode,
+              evidence: issue.evidence?.slice(0, 300), revisionInstruction: preview?.instruction || undefined, locale,
+            }),
+          })
+          const result = await response.json().catch(() => null)
+          if (!valid()) throw new Error('SOURCE_CHANGED')
+          if (!response.ok || !result || result.error) {
+            const code = result?.error || 'REFINE_FAILED'
+            const requestId = result?.requestId ?? response.headers.get('X-Request-Id') ?? undefined
+            if (response.status >= 500) reportClientError({ source: 'revision_repair', errorCode: code, requestId, storyId, httpStatus: response.status })
+            throw new Error(code + (requestId ? '|' + requestId : ''))
+          }
+          return result
+        },
+        publish: (items, replacement) => {
+          if (!valid()) return
+          setRepairSession({ content, rows: items })
+          if (replacement === latest) return
+          latest = replacement
+          candidate = { ...preview, trace, selection, replacement, instruction: preview?.instruction ?? '', wholeChapter: true,
+            reviewRepair: preview?.reviewRepair ?? true, previous: preview ? revisionCandidate(preview) :
+              parkedRevision?.source === selection.source ? revisionCandidate(parkedRevision) : undefined,
+            review: undefined, reviewStatus: 'failed', reviewError: undefined }
+          candidate.parkedId = storeCandidate(candidate)
+          setRewritePreview(candidate)
+        },
       })
-      const result = await response.json().catch(() => null) as (Partial<RefinePatch> & { content?: string; error?: string; requestId?: string }) | null
-      if (controller.signal.aborted) return
-      if (!sourceStillCurrent(selection)) {
-        issueFailure(t('revisionSourceChanged'))
-        return
-      }
-      if (result?.error === 'SOURCE_CHANGED') {
-        issueFailure(t('revisionSourceChanged'))
-        return
-      }
-      if (result?.error === 'REFINE_CONTEXT_PENDING') {
-        issueFailure(t('contextPending'))
-        return
-      }
-      if (!response.ok || result?.error) {
-        const code = result?.error ?? 'REFINE_FAILED'
-        const requestId = result?.requestId ?? response.headers.get('X-Request-Id') ?? undefined
-        const ref = requestId ? t('requestRef', { id: requestId }) : ''
-        issueFailure(t(preview ? 'revisionRepairFailed' : 'reviewIssueFailed') + ref)
-        if (response.status >= 500) {
-          reportClientError({ source: 'revision_repair', errorCode: code, requestId, storyId, httpStatus: response.status })
-        }
-        return
-      }
-      let replacement: string
-      if (span && paragraph !== undefined) {
-        if (typeof result?.old !== 'string' || typeof result.replacement !== 'string' || !result.replacement.trim()) {
-          throw new Error('INVALID_SUGGESTION_PATCH')
-        }
-        const located = resolveRefinePatch(content, { old: result.old, replacement: result.replacement }, paragraph)
-        if (located?.start == null || located.end == null ||
-          (result.start !== undefined && (located.start !== result.start || located.end !== result.end))) throw new Error('INVALID_SUGGESTION_PATCH')
-        const paragraphText = content.slice(span.start, located.start) + located.replacement + content.slice(located.end, span.end)
-        const patch = paragraphReplacement(content, paragraph, paragraphText)
-        if (!patch) throw new Error('INVALID_SUGGESTION_PATCH')
-        replacement = patch.content
-      } else {
-        if (typeof result?.content !== 'string') throw new Error('REFINE_FAILED')
-        replacement = validateChapterRevision(content, result.content, true)
-      }
-      if (preview) replaceRevisionCandidate(preview, replacement)
-      else {
-        setIsCriticOpen(false)
-        void reviewRewrite({ selection, replacement, instruction: '', wholeChapter: true, reviewRepair: true })
-      }
-    } catch {
-      if (!controller.signal.aborted) issueFailure(t(preview ? 'revisionRepairFailed' : 'reviewIssueFailed'))
+      if (!valid()) setRewriteError(t('revisionSourceChanged'))
+      else if (candidate && !controller.signal.aborted) void reviewRewrite(candidate)
     } finally {
       if (rewriteRequest.current === controller) {
         rewriteRequest.current = null
         setIssueRepairPending(false)
         setRewriteBusy(false)
-        setRewriteStatus('')
       }
+    }
+  }
+
+  const handleRefine = () => {
+    if (currentEvalResult && currentEvalResult.rubricVersion === CRITIC_RUBRIC_VERSION) {
+      void repairReviewIssue(batchIssues(currentEvalResult))
     }
   }
 
@@ -3076,7 +2948,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const canApplyRewrite = !!rewritePreview && !revisionReview?.errorCode && !revisionReview?.requirementConflict &&
     !revisionReview?.requirementFindings?.some(item => item.status === 'unverified') && sourceStillCurrent(rewritePreview.selection) &&
     (!rewritePreview.wholeChapter || (
-      (!rewritePreview.reviewRepair || revisionReview?.reviewStatus === 'complete') &&
+      (!rewritePreview.reviewRepair || !!rewritePreview.selection.segmentId || !!rewritePreview.instruction || hasSaveReceipt(revisionReview)) &&
       (!rewritePreview.instruction || (revisionReview?.revisionAdoptionReady ?? revisionGoalMet) === true) &&
       (!rewritePreview.selection.segmentId || (revisionReview?.reviewStatus === 'complete' && !revisionReview.needsRevision))))
 
@@ -3133,14 +3005,19 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
             ...revision, range: rewritePreview.wholeChapter ? 'chapter' : { start: selection.span.start, end: selection.span.start + replacement.length },
           })
         if (rewritePreview.reviewRepair && rewritePreview.review) {
-          const review = { ...rewritePreview.review, saveReviewReady: false }
+          const verified = candidateReceipt.current?.result === rewritePreview.review && candidateReceipt.current.until > Date.now()
+          if (verified) {
+            receipt.current = candidateReceipt.current
+            saveReviewedVersion.current = draftVersion.current
+          }
+          const review = verified ? rewritePreview.review : { ...rewritePreview.review, saveReviewReady: false }
           setEvalResult(review)
           setEvaluatedContent(committed)
           setEvaluatedSourceId(selection.draftId)
-          if (review.reviewStatus === 'complete' && !review.rubricIncomplete) {
+          if (review.reviewStatus === 'complete' && !review.coreReview && !review.rubricIncomplete) {
             updateCriticHistory(selection.draftId!, history => recordChapterReview(history, committed, review, liveDraft.current?.prompt))
           }
-          if (!asDraft) openCriticPanel()
+          if (!asDraft && !isImmersive) openCriticPanel()
         }
       }
       closeRewrite()
@@ -3250,6 +3127,10 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   }
 
   const rewriteFeedback = <>
+    {isImmersive && parkedRevision && !rewritePreview && parkedRevision.source === visibleText && <Button type="button" variant="outline" disabled={busy || rewriteBusy} onClick={() => {
+      void reviewRewrite({ ...revisionCandidate(parkedRevision), parkedId: parkedRevision.id,
+        previous: parkedRevision.previous, selection: wholeChapterSelection(), wholeChapter: true })
+    }}>{t('revisionResume')}</Button>}
     {rewriteStatus && <p role="status" className="text-sm text-emerald-700">{rewriteStatus}</p>}
     {rewriteError && <p role="alert" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">{rewriteError}</p>}
   </>
@@ -3411,10 +3292,10 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
               {inlineCommentsCollapsed ? "展开所有" : "一键折叠"}
             </Button>
           )}
-          {paragraphCommentsList.length > 0 && showInlineComments && !batchApplyProgress && (
+          {paragraphCommentsList.length > 0 && showInlineComments && (
             <DropdownMenu>
               <DropdownMenuTrigger
-                disabled={busy || isRefining || rewriteBusy || !!batchApplyProgress}
+                disabled={busy || isRefining || rewriteBusy}
                 className="inline-flex h-8 items-center gap-1.5 rounded-md border border-amber-200 bg-amber-50 px-3 text-xs font-medium text-amber-700 hover:text-amber-900 disabled:opacity-50 dark:bg-amber-950/30 dark:border-amber-800 dark:text-amber-300"
               >
                 <Sparkles className="h-3.5 w-3.5" /> {tCritic('applyAllSuggestions')}
@@ -3424,12 +3305,6 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
                 <DropdownMenuItem onClick={() => void batchApplyAllSuggestions(true)}>{tCritic('applyAllOnlyImportant')}</DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
-          )}
-          {batchApplyProgress && (
-            <span className="text-xs text-amber-700 dark:text-amber-300 flex items-center gap-1.5">
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              {tCritic('applyingAll', batchApplyProgress)}
-            </span>
           )}
           {currentEvalResult && (
             <Button
@@ -3844,7 +3719,8 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
                       instruction={paragraphInstruction} error={suggestionError} pending={paragraphPending} disabled={paragraphDisabled || (isRefining && !paragraphPending)}
                       hasSuggestion={!!editor.comment} onInstruction={setParagraphInstruction}
                       onScore={() => void scoreParagraph(pNum)} onRefine={() => void refineParagraph(pNum, paragraphInstruction.trim(), editor.comment)}
-                      onAdopt={() => { if (comparison && !comparison.applied) void runParagraphOperation(comparison.target, (signal, checkActive) => applyParagraphRevision(comparison, signal, checkActive, false)) }}
+                      onRecheck={() => { if (comparison) void runParagraphOperation(comparison.target, (signal, checkActive) => recheckParagraph(comparison, signal, checkActive)) }}
+                      onAdopt={() => { if (comparison && !comparison.applied) void runParagraphOperation(comparison.target, (signal, checkActive) => applyParagraphRevision(comparison, signal, checkActive)) }}
                       onRestore={() => previewBestParagraph(pNum)} onCancel={() => refinementController.current?.abort()}
                       onClose={() => { setParagraphEditor(null); setParagraphCandidate(null); setSuggestionError('') }} />}
 
@@ -3918,17 +3794,53 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       )}
 
       {!readingMode && (isImmersive || !showRevisionForm) && rewriteFeedback}
+      {!readingMode && repairSession && <section id="repair-steps" tabIndex={-1} aria-label={t('repairBatch')}
+        className="space-y-2 rounded-xl border p-3 text-sm">
+        <div className="flex flex-wrap items-center justify-between">
+          <strong>{t('repairBatch')}</strong>
+          {issueRepairPending ? <Button size="sm" onClick={() => rewriteRequest.current?.abort()}>{t('refineStop')}</Button>
+            : <Button size="sm" variant="ghost" onClick={() => setRepairSession(null)}>{t('close')}</Button>}
+        </div>
+        {repairSession.rows.map((row, index) => {
+          const [code, id] = row.error?.split('|') ?? []
+          const message = code === 'TARGET_NOT_UNIQUE' ? t('revisionChooseParagraph') : code === 'OVERLAPPING_DRAFT_PATCH' ? t('repairOverlap')
+            : code === 'NO_CHANGE' ? t('refineNoChange') : code === 'SOURCE_CHANGED' ? t('revisionSourceChanged')
+            : code === 'REFINE_CONTEXT_PENDING' ? t('contextPending') : code === 'PATCH_TOO_LARGE' ? t('refineTooLarge')
+            : code === 'REFINE_TIMEOUT' || code?.includes('timeout') ? t('refineTimeout') : code === 'CANCELLED' ? t('revisionCancelled') : t('refineFailed')
+          const change = (value: Partial<RepairRow>) => setRepairSession({ ...repairSession,
+            rows: repairSession.rows.map((item, i) => i === index ? { ...item, ...value } : item) })
+          const span = row.first && refineParagraphSpan(repairSession.content, row.first, row.last)
+          return <div key={index} className="space-y-1 break-words border-t pt-2">
+            <p>{index + 1}. {row.issue.evidence || row.issue.feedback}</p>
+            <p role="status">{row.patch ? t('repairCandidate') : row.pending ? t('reviewIssueWorking') : row.error ? message : ''}
+              {id && t('requestRef', { id })}</p>
+            {!row.patch && !issueRepairPending && <div className="flex flex-wrap items-center gap-2">
+              <label>{t('repairStart')} <input type="number" min={1} className="w-20 rounded border p-1" value={row.first ?? ''}
+                onChange={e => change({ first: Number(e.target.value) || undefined, last: undefined })} /></label>
+              <label>{t('repairEnd')} <input type="number" min={row.first ?? 1} className="w-20 rounded border p-1" value={row.last ?? row.first ?? ''}
+                onChange={e => change({ last: Number(e.target.value) || undefined })} /></label>
+              <Button size="sm" variant="outline" disabled={!span || rewriteBusy || busy || rewritePreview?.reviewStatus === 'checking'}
+                onClick={() => void repairReviewIssue([], rewritePreview ?? undefined, index)}>{t('repairRetry')}</Button>
+              {span && <blockquote className="max-h-32 w-full overflow-y-auto whitespace-pre-wrap border-l-2 pl-2">{repairSession.content.slice(span.start, span.end)}</blockquote>}
+            </div>}
+          </div>
+        })}
+      </section>}
       {!readingMode && rewritePreview && <section ref={rewritePreviewRef} tabIndex={-1} aria-label={t(rewritePreview.wholeChapter ? 'chapterRevisionPreview' : 'rewritePreview')} className="space-y-3 rounded-xl border border-amber-200 bg-amber-50 p-4">
         <h3 className="text-sm font-semibold text-amber-950">{t(rewritePreview.wholeChapter ? 'chapterRevisionPreview' : 'rewritePreview')}</h3>
         {rewritePreview.wholeChapter ? <>
           <ChapterRevisionDiff before={rewritePreview.selection.text} after={rewritePreview.replacement} />
           {rewritePreview.historicalScore !== undefined &&
             <p className="text-sm">{tCritic('bestScore', { score: rewritePreview.historicalScore })} · {tCritic('historicalScore')}</p>}
+          {rewritePreview.reviewStatus === 'checking' && <Button variant="outline" size="sm" onClick={() => {
+            rewriteReviewRequest.current?.abort()
+            setRewritePreview({ ...rewritePreview, reviewStatus: 'failed' })
+          }}>{t('cancelReview')}</Button>}
           <ChapterRevisionReview content={rewritePreview.replacement} instruction={rewritePreview.instruction}
             review={rewritePreview.review} status={rewritePreview.reviewStatus ?? 'failed'} canApply={canApplyRewrite}
             busy={rewriteBusy || busy} editable={!rewritePreview.restoreVersionId}
             error={rewritePreview.reviewError} onRetry={() => void reviewRewrite(rewritePreview)}
-            onRepair={repair => void repairReviewIssue(repair, rewritePreview)}
+            onRepair={repair => void repairReviewIssue([repair], rewritePreview)}
             onEdit={(text, paragraph) => {
               const span = paragraph === undefined ? null : refineParagraphSpan(rewritePreview.replacement, paragraph)
               if (paragraph !== undefined && !span) return false
@@ -3976,7 +3888,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
               closeRewrite()
             }
           }}>{t(rewritePreview.wholeChapter ? 'continueRevision' : 'adjustSelectionInstructions')}</Button>}
-          <Button type="button" variant="outline" disabled={busy || rewriteBusy} onClick={closeRewrite}>{t('cancel')}</Button>
+          <Button type="button" variant="outline" disabled={busy || rewriteBusy} onClick={() => { removeParkedRevision(rewritePreview.parkedId); closeRewrite() }}>{t('cancel')}</Button>
         </div>
       </section>}
 
@@ -4172,8 +4084,8 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
                     }`}>
                     <BookOpen className="h-3 w-3" />{t('immersiveQcDetails')}
                   </button>
-                  {immersiveReviewPending.result.needsRevision && immersiveReviewPending.result.reviewStatus === 'complete' ?
-                  <button type="button" disabled={busy || immersiveReviewPending.result.reviewStatus !== 'complete'} onClick={() => { immersiveReviewShowDetails(); void handleRefine() }}
+                  {immersiveReviewPending.result.needsRevision && batchIssues(immersiveReviewPending.result).length > 0 ?
+                  <button type="button" disabled={busy || immersiveReviewPending.result.reviewStatus !== 'complete'} onClick={handleRefine}
                     className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 font-medium transition-colors ${
                       theme === 'night' ? 'bg-amber-700 text-white hover:bg-amber-600' : 'bg-amber-100 text-amber-700 hover:bg-amber-200'
                     }`}>
@@ -4624,7 +4536,12 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
 
       {!readingMode && !isImmersive && showRevisionForm && <section className="space-y-2 rounded-xl border p-4">
         <label htmlFor="revision-instruction" className="text-sm font-medium">{t('revisionInstruction')}</label>
-        <Textarea id="revision-instruction" maxLength={4000} value={revisionInstruction} onChange={event => setRevisionInstruction(event.target.value)} placeholder={t('revisionPlaceholder')} />
+        <Textarea id="revision-instruction" maxLength={4000} value={revisionInstruction} onChange={event => {
+          setRevisionInstruction(event.target.value)
+          try {
+            if (revisionStorageKey) localStorage.setItem(revisionStorageKey + ':input', event.target.value)
+          } catch { setRewriteError(t('revisionParkFailed')) }
+        }} placeholder={t('revisionPlaceholder')} />
         <p className="text-xs text-stone-500">{revisionInstruction.length}/4000</p>
         {rewriteFeedback}
         <div className="flex flex-wrap gap-2">
@@ -4746,7 +4663,7 @@ ${quote}` : quote
         beforeScore: activeChapterCandidate.beforeScore, score: activeChapterCandidate.score, historical: !activeChapterCandidate.review } : undefined}
       onAdoptChapter={applyChapterCandidate}
       onDismissChapter={() => setChapterCandidate(null)}
-      onRepairIssue={visibleSourceId ? repair => void repairReviewIssue(repair) : undefined}
+      onRepairIssue={visibleSourceId ? repair => void repairReviewIssue([repair]) : undefined}
       repairDisabled={busy || rewriteBusy || !!rewritePreview || !!conflictDialog}
       isRepairingIssue={issueRepairPending}
       onEditParagraph={(number, comment) => {

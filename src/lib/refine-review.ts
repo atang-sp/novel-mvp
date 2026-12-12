@@ -90,7 +90,6 @@ export function compareRefinementReviews(before: EvalResult, after: EvalResult) 
     noProgress: resolved === 0 && after.final_score <= before.final_score && !blockingDecreased }
 }
 
-export type RefinementCandidate = { content: string; review: EvalResult }
 
 export function isBetterRevision(best: EvalResult, candidate: EvalResult, minimumScore = 0): boolean {
   if (candidate.reviewStatus !== 'complete' || candidate.rubricVersion !== best.rubricVersion ||
@@ -108,85 +107,4 @@ export function isBetterRevision(best: EvalResult, candidate: EvalResult, minimu
   if (candidate.scorePending && best.scorePending) return false
   if (!candidate.scorePending && best.scorePending) return true
   return !candidate.scorePending && candidate.final_score > best.final_score && candidate.final_score >= minimumScore
-}
-
-// Errors from revise or evaluate that indicate a transient service issue; the loop
-// should skip the round rather than abort the entire refinement session.
-const TRANSIENT_ERRORS = new Set([
-  'REFINE_INCOMPLETE', 'SERVER_BUSY', 'RATE_LIMIT_UNAVAILABLE',
-  'REFINE_CONTEXT_PENDING', 'REVIEW_INCOMPLETE', 'REFINE_TIMEOUT',
-])
-
-// A session runs several rounds with two AI calls each, so a handful of transient
-// failures (timeout, server busy, provider hiccup) must not end it.
-const MAX_TRANSIENT_FAILURES = 4
-
-export async function refineUntilStable(initial: RefinementCandidate, options: {
-  revise: (best: RefinementCandidate, round: number) => Promise<string>
-  evaluate: (content: string) => Promise<EvalResult | null>
-  onBest: (best: RefinementCandidate) => void
-  onRejected?: (baseline: RefinementCandidate, candidate: RefinementCandidate) => void
-  minimumScore?: number
-  checkActive: () => void
-}) {
-  let best = initial
-  let stalled = 0
-  let rounds = 0
-  let transientFailures = 0
-  let reviewFailStreak = 0
-  let content: string | undefined
-  while (best.review.needsRevision !== false && stalled < 3) {
-    options.checkActive()
-    if (content === undefined) {
-      rounds++
-      try { content = await options.revise(best, rounds) }
-      catch (error) {
-        if (error instanceof Error && error.message === 'NO_CHANGE') { stalled++; continue }
-        if (error instanceof Error && TRANSIENT_ERRORS.has(error.message) && transientFailures < MAX_TRANSIENT_FAILURES) {
-          console.warn('[refine.transient]', { stage: 'revise', round: rounds, error: error.message, transientFailures: transientFailures + 1 })
-          transientFailures++
-          stalled++
-          continue
-        }
-        throw error
-      }
-      options.checkActive()
-    }
-    // A temporary judge failure leaves the same candidate pending for retry.
-    let review: EvalResult | null = null
-    try { review = await options.evaluate(content) }
-    catch (error) {
-      if (error instanceof Error && TRANSIENT_ERRORS.has(error.message) && transientFailures < MAX_TRANSIENT_FAILURES) {
-        console.warn('[refine.transient]', { stage: 'evaluate', round: rounds, error: error.message, transientFailures: transientFailures + 1 })
-        transientFailures++
-        reviewFailStreak++
-        if (reviewFailStreak >= 3) throw new Error('REVIEW_INCOMPLETE')
-        continue
-      }
-      throw error
-    }
-    if (!review || review.reviewStatus !== 'complete') {
-      if (review?.retryable !== false && transientFailures < MAX_TRANSIENT_FAILURES) {
-        console.warn('[refine.transient]', { stage: 'evaluate', round: rounds, error: review?.errorCode || 'REVIEW_INCOMPLETE', transientFailures: transientFailures + 1 })
-        transientFailures++
-        reviewFailStreak++
-        if (reviewFailStreak >= 3) throw new Error('REVIEW_INCOMPLETE')
-        continue
-      }
-      throw new Error('REVIEW_INCOMPLETE')
-    }
-    reviewFailStreak = 0
-    options.checkActive()
-    const candidate = { content, review }
-    content = undefined
-    if (isBetterRevision(best.review, review, options.minimumScore)) {
-      best = candidate
-      stalled = 0
-      options.onBest(best)
-    } else {
-      stalled++
-      options.onRejected?.(best, candidate)
-    }
-  }
-  return { best, rounds, stalled, transientFailures }
 }

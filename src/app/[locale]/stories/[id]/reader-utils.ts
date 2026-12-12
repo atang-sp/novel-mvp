@@ -3,8 +3,8 @@ import type { ConflictDraftInfo } from '@/lib/draft-conflict'
 import type { EvalResult } from '@/lib/eval-judge'
 import { relocateInstructionState } from '@/lib/chapter-instructions'
 
-export function revisionCandidate({ replacement, instruction, revisionId, restoreVersionId, historicalScore, reviewRepair }: RevisionCandidate): RevisionCandidate {
-  return { replacement, instruction, revisionId, restoreVersionId, historicalScore, reviewRepair }
+export function revisionCandidate({ trace, replacement, instruction, revisionId, restoreVersionId, historicalScore, reviewRepair }: RevisionCandidate): RevisionCandidate {
+  return { trace, replacement, instruction, revisionId, restoreVersionId, historicalScore, reviewRepair }
 }
 
 export function draftInstructionContext(draft?: Draft | null, content = draft?.content) {
@@ -19,18 +19,18 @@ export function draftInstructionContext(draft?: Draft | null, content = draft?.c
 
 export const incompleteReview = (message: string): EvalResult => ({ base_score: 100, evaluations: [], final_score: 0, feedback: message, needsRevision: true, reviewStatus: 'incomplete' })
 
-export async function requestChapterReview(body: string, signal?: AbortSignal): Promise<ChapterReviewResponse | null> {
+export async function requestChapterReview(body: string, signal?: AbortSignal, trace?: string): Promise<ChapterReviewResponse | null> {
   const timeout = AbortSignal.timeout(250000)
   try {
     const response = await fetch('/api/evaluate', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...(trace && { 'X-Revision-Trace': trace }) },
       signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
       body,
     })
     if (!response.ok) {
       const data = await response.json().catch(() => null) as { error?: string; reviewPreferencesVersion?: number } | null
-      return { error: data?.error || String(response.status), reviewPreferencesVersion: data?.reviewPreferencesVersion }
+      return { error: data?.error || String(response.status), requestId: response.headers.get('X-Request-Id') ?? undefined, reviewPreferencesVersion: data?.reviewPreferencesVersion }
     }
     return { result: await response.json() as EvalResult }
   } catch {
