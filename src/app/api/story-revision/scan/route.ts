@@ -81,16 +81,26 @@ export async function POST(request: Request) {
     return responseError('RATE_LIMITED', 429)
   }
 
-  const { data: segments, error: segError } = await supabase.from('story_segments')
-    .select('id, sequence, content, title')
-    .eq('story_id', storyId)
-    .is('withdrawn_at', null)
-    .order('sequence')
-  if (segError) {
-    await logAppError({ requestId, source: 'story_revision_scan', route: '/api/story-revision/scan', errorCode: 'SCAN_UNAVAILABLE', httpStatus: 503, userId: user.id, storyId, error: segError })
-    return responseError('SCAN_UNAVAILABLE', 503)
+  const segments: { id: string; sequence: number; content: string; title: string | null }[] = []
+  let lastSequence = -1
+  for (;;) {
+    const query = supabase.from('story_segments')
+      .select('id, sequence, content, title')
+      .eq('story_id', storyId)
+      .is('withdrawn_at', null)
+      .order('sequence')
+    if (lastSequence >= 0) query.gt('sequence', lastSequence)
+    const { data: page, error: segError } = await query
+    if (segError) {
+      await logAppError({ requestId, source: 'story_revision_scan', route: '/api/story-revision/scan', errorCode: 'SCAN_UNAVAILABLE', httpStatus: 503, userId: user.id, storyId, error: segError })
+      return responseError('SCAN_UNAVAILABLE', 503)
+    }
+    if (!page?.length) break
+    segments.push(...page)
+    if (page.length < 1000) break
+    lastSequence = page[page.length - 1].sequence
   }
-  if (!segments?.length) return responseError('NO_CHAPTERS', 400)
+  if (!segments.length) return responseError('NO_CHAPTERS', 400)
 
   let ai: Awaited<ReturnType<typeof getAiModel>>
   try { ai = await getAiModel() }

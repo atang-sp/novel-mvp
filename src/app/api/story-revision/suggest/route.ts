@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { getAiModel } from '@/lib/ai-provider'
 import { throttledGenerateText } from '@/lib/ai-throttle'
-import { parseJsonObject } from '@/lib/serial-continuity'
+import { parseJsonObject, exactSourceQuote } from '@/lib/serial-continuity'
 import { getSupabaseAdmin } from '@/lib/supabase-admin'
 import { createClient } from '@/utils/supabase/server'
 import { apiJsonError, resolveRequestId } from '@/lib/api-error'
@@ -73,6 +73,10 @@ export async function POST(request: Request) {
   }
   if (!segments?.length) return responseError('NO_CHAPTERS', 400)
 
+  if (segments.length >= 1000) {
+    return responseError('CONTENT_TOO_LONG', 400, { totalChars: segments.reduce((sum, s) => sum + s.content.length, 0), limit: SUGGEST_CHAR_LIMIT })
+  }
+
   const totalChars = segments.reduce((sum, s) => sum + s.content.length, 0)
   if (totalChars > SUGGEST_CHAR_LIMIT) {
     return responseError('CONTENT_TOO_LONG', 400, { totalChars, limit: SUGGEST_CHAR_LIMIT })
@@ -119,7 +123,7 @@ If nothing to suggest: {"noSuggestion":true}`,
     try {
       output = suggestionSchema.parse(parseJsonObject(result.text))
     } catch {
-      await logAppError({ requestId, source: 'story_revision_suggest', route: '/api/story-revision/suggest', errorCode: 'SUGGEST_PARSE_FAILED', httpStatus: 502, userId: user.id, storyId, provider: ai.provider, details: { raw: result.text.slice(0, 500) } })
+      await logAppError({ requestId, source: 'story_revision_suggest', route: '/api/story-revision/suggest', errorCode: 'SUGGEST_PARSE_FAILED', httpStatus: 502, userId: user.id, storyId, provider: ai.provider, details: { outputLength: result.text.length } })
       return responseError('SUGGEST_FAILED', 502)
     }
 
@@ -131,9 +135,22 @@ If nothing to suggest: {"noSuggestion":true}`,
       return responseError('SUGGEST_FAILED', 502)
     }
 
+    const contentBySequence = new Map(segments.map(s => [s.sequence, s.content]))
+    const verifiedQuotes: { sequence: number; text: string }[] = []
+    for (const q of output.quotes || []) {
+      const chapterContent = contentBySequence.get(q.sequence)
+      if (!chapterContent) continue
+      const matched = exactSourceQuote(chapterContent, q.text)
+      if (matched) verifiedQuotes.push({ sequence: q.sequence, text: matched })
+    }
+
+    if ((output.quotes?.length ?? 0) > 0 && verifiedQuotes.length === 0) {
+      await logAppError({ requestId, source: 'story_revision_suggest', route: '/api/story-revision/suggest', level: 'warn', errorCode: 'SUGGEST_QUOTES_UNVERIFIED', httpStatus: 200, userId: user.id, storyId, provider: ai.provider, details: { quoteCount: output.quotes!.length } })
+    }
+
     return Response.json({
       suggestion: output.suggestion,
-      quotes: output.quotes || [],
+      quotes: verifiedQuotes,
     }, { headers: { 'X-Request-Id': requestId } })
   } catch (error) {
     if (request.signal.aborted) return responseError('REQUEST_ABORTED', 499)
