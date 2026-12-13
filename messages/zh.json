@@ -1248,7 +1248,8 @@
     "deleteWarning": "注销会永久删除账号、作品、章节、草稿、设定、额度与交易记录，无法恢复。",
     "deleteConfirmLabel": "输入 DELETE 确认",
     "deleteConfirmPlaceholder": "DELETE",
-    "deleteButton": "永久注销"
+    "deleteButton": "永久注销",
+    "forumCredits": "论坛积分兑换"
   },
   "AccountConnect": {
     "loginRequired": "请先用原有邮箱账号登录，再确认论坛绑定。",
@@ -1963,5 +1964,29 @@
     "deleteConfirmMismatch": "请输入 DELETE 以确认注销。",
     "deleteFailed": "注销失败，请稍后重试。",
     "accountDeleted": "账号已注销。"
+  },
+  "ForumCredits": {
+    "back": "返回账号",
+    "badge": "论坛积分兑换",
+    "title": "论坛积分兑换创作点数",
+    "description": "当前兑换比例：{rate} 论坛积分 = 1 创作点。兑换会扣除对应论坛积分，扣除后两小时内不能再次兑换。",
+    "novelCredits": "我的创作点",
+    "forumPoints": "论坛可用积分",
+    "notLinked": "请先通过窈歌家园登录并完成账号绑定。",
+    "notConfigured": "兑换服务暂未配置，请联系管理员。",
+    "scoreUnavailable": "暂时无法读取论坛积分，请稍后重试。",
+    "noCredits": "当前积分不足，至少需要达到兑换比例才能兑换。",
+    "cooldown": "刚刚已兑换过，请稍后再试。",
+    "quote": "将使用 {points} 论坛积分兑换 {credits} 创作点。",
+    "convert": "确认兑换",
+    "note": "兑换成功后创作点立即到账；论坛积分扣除可能需要最多一小时在积分榜刷新。",
+    "notLinkedShort": "未绑定论坛账号",
+    "rateLimited": "兑换过于频繁，请稍后再试。",
+    "unavailable": "兑换服务暂不可用。",
+    "pending": "已有一笔兑换正在处理中。",
+    "failed": "兑换失败，请稍后重试。",
+    "forumFailed": "扣除论坛积分失败，未发放创作点。",
+    "grantFailed": "论坛积分已扣除，但创作点入账失败，请联系管理员。",
+    "success": "兑换成功，已到账 {credits} 创作点。"
   }
 }

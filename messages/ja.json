@@ -1248,7 +1248,8 @@
     "deleteWarning": "削除するとアカウント、作品、章、下書き、設定、クレジット、取引記録が完全に消え、元に戻せません。",
     "deleteConfirmLabel": "確認のため DELETE と入力",
     "deleteConfirmPlaceholder": "DELETE",
-    "deleteButton": "完全に削除"
+    "deleteButton": "完全に削除",
+    "forumCredits": "フォーラムポイント交換"
   },
   "AccountConnect": {
     "loginRequired": "先に既存のメールアカウントでログインし、フォーラム連携を確認してください。",
@@ -1963,5 +1964,29 @@
     "deleteConfirmMismatch": "削除を確認するには DELETE と入力してください。",
     "deleteFailed": "削除できませんでした。後でもう一度お試しください。",
     "accountDeleted": "アカウントを削除しました。"
+  },
+  "ForumCredits": {
+    "back": "アカウントに戻る",
+    "badge": "フォーラムポイント",
+    "title": "フォーラムポイントを創作クレジットに交換",
+    "description": "現在の交換比率：{rate} フォーラムポイント = 1 創作クレジット。交換するとポイントが差し引かれ、2時間は再交換できません。",
+    "novelCredits": "創作クレジット",
+    "forumPoints": "フォーラムポイント",
+    "notLinked": "先に窈歌ホームからログインし、アカウントを連携してください。",
+    "notConfigured": "交換サービスは未設定です。管理者にお問い合わせください。",
+    "scoreUnavailable": "フォーラムポイントを取得できませんでした。後でもう一度お試しください。",
+    "noCredits": "交換に必要なポイントがまだ足りません。",
+    "cooldown": "先ほど交換しました。しばらくしてからお試しください。",
+    "quote": "{points} フォーラムポイントを {credits} 創作クレジットに交換します。",
+    "convert": "交換する",
+    "note": "創作クレジットはすぐに反映されます。フォーラムのポイント控除は最大1時間で反映されます。",
+    "notLinkedShort": "フォーラムアカウント未連携",
+    "rateLimited": "交換回数が多すぎます。後でもう一度お試しください。",
+    "unavailable": "交換サービスは一時的に利用できません。",
+    "pending": "処理中の交換があります。",
+    "failed": "交換に失敗しました。後でもう一度お試しください。",
+    "forumFailed": "フォーラムポイントを差し引けませんでした。クレジットは付与されていません。",
+    "grantFailed": "フォーラムポイントは差し引かれましたが、クレジット付与に失敗しました。管理者にお問い合わせください。",
+    "success": "交換完了：{credits} 創作クレジットを追加しました。"
   }
 }

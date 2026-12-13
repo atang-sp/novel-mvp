@@ -1248,7 +1248,8 @@
     "deleteWarning": "Deleting permanently removes the account, stories, chapters, drafts, lore, credits, and transaction records. This cannot be undone.",
     "deleteConfirmLabel": "Type DELETE to confirm",
     "deleteConfirmPlaceholder": "DELETE",
-    "deleteButton": "Delete permanently"
+    "deleteButton": "Delete permanently",
+    "forumCredits": "Forum points"
   },
   "AccountConnect": {
     "loginRequired": "Sign in to your existing email account before confirming the forum link.",
@@ -1963,5 +1964,29 @@
     "deleteConfirmMismatch": "Type DELETE to confirm account deletion.",
     "deleteFailed": "Could not delete the account. Please try again later.",
     "accountDeleted": "Account deleted."
+  },
+  "ForumCredits": {
+    "back": "Back to account",
+    "badge": "Forum points",
+    "title": "Convert forum points into writing credits",
+    "description": "Current rate: {rate} forum points = 1 writing credit. Conversion deducts the forum points and locks further conversion for two hours.",
+    "novelCredits": "My writing credits",
+    "forumPoints": "Forum points",
+    "notLinked": "Sign in through the YaoGe community and link your account first.",
+    "notConfigured": "Point conversion is not configured yet. Contact the administrator.",
+    "scoreUnavailable": "Could not read your forum points. Please try again later.",
+    "noCredits": "Not enough points to convert yet.",
+    "cooldown": "A conversion just completed. Please try again later.",
+    "quote": "Convert {points} forum points into {credits} writing credits.",
+    "convert": "Convert",
+    "note": "Writing credits arrive immediately. The forum leaderboard may take up to one hour to reflect the deduction.",
+    "notLinkedShort": "Forum account not linked",
+    "rateLimited": "Too many conversion attempts. Please try again later.",
+    "unavailable": "Conversion is temporarily unavailable.",
+    "pending": "A conversion is already being processed.",
+    "failed": "Conversion failed. Please try again later.",
+    "forumFailed": "Could not deduct forum points. No credits were granted.",
+    "grantFailed": "Forum points were deducted, but credits could not be granted. Contact the administrator.",
+    "success": "Converted successfully: {credits} writing credits added."
   }
 }

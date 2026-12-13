@@ -1248,7 +1248,8 @@
     "deleteWarning": "註銷會永久刪除帳號、作品、章節、草稿、設定、額度與交易記錄，無法復原。",
     "deleteConfirmLabel": "輸入 DELETE 確認",
     "deleteConfirmPlaceholder": "DELETE",
-    "deleteButton": "永久註銷"
+    "deleteButton": "永久註銷",
+    "forumCredits": "論壇積分兌換"
   },
   "AccountConnect": {
     "loginRequired": "請先使用原有電子郵件帳號登入，再確認論壇連結。",
@@ -1963,5 +1964,29 @@
     "deleteConfirmMismatch": "請輸入 DELETE 以確認註銷。",
     "deleteFailed": "註銷失敗，請稍後再試。",
     "accountDeleted": "帳號已註銷。"
+  },
+  "ForumCredits": {
+    "back": "返回帳號",
+    "badge": "論壇積分兌換",
+    "title": "論壇積分兌換創作點數",
+    "description": "目前兌換比例：{rate} 論壇積分 = 1 創作點。兌換會扣除對應論壇積分，扣除後兩小時內不能再次兌換。",
+    "novelCredits": "我的創作點",
+    "forumPoints": "論壇可用積分",
+    "notLinked": "請先透過窈歌家園登入並完成帳號綁定。",
+    "notConfigured": "兌換服務暫未設定，請聯絡管理員。",
+    "scoreUnavailable": "暫時無法讀取論壇積分，請稍後再試。",
+    "noCredits": "目前積分不足，至少需要達到兌換比例才能兌換。",
+    "cooldown": "剛剛已兌換過，請稍後再試。",
+    "quote": "將使用 {points} 論壇積分兌換 {credits} 創作點。",
+    "convert": "確認兌換",
+    "note": "兌換成功後創作點立即到帳；論壇積分扣除可能需要最多一小時在積分榜刷新。",
+    "notLinkedShort": "未綁定論壇帳號",
+    "rateLimited": "兌換過於頻繁，請稍後再試。",
+    "unavailable": "兌換服務暫不可用。",
+    "pending": "已有一筆兌換正在處理中。",
+    "failed": "兌換失敗，請稍後再試。",
+    "forumFailed": "扣除論壇積分失敗，未發放創作點。",
+    "grantFailed": "論壇積分已扣除，但創作點入帳失敗，請聯絡管理員。",
+    "success": "兌換成功，已到帳 {credits} 創作點。"
   }
 }
