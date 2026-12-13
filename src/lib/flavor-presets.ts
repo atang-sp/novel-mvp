@@ -36,6 +36,18 @@ export const flavorPresets: FlavorPreset[] = [
     labels: { zh: '画面感', en: 'Show', 'zh-TW': '畫面感', ja: '映像' },
     instruction: 'Show Not Tell：把直接说明情绪的句子改成具体可观察的生理反应、动作和对话细节，保留原有情绪与因果。',
   },
+  {
+    id: 'discipline',
+    emoji: '📏',
+    labels: { zh: '训诫感', en: 'Discipline', 'zh-TW': '訓誡感', ja: 'お仕置き' },
+    instruction: '强化训诫氛围：突出管教者的权威语气、规矩宣布、姿势调整与执行过程的仪式感，用直白白话写实呈现训诫的具体步骤和身体反应，不概括略过也不刻意淡化。',
+  },
+  {
+    id: 'shame',
+    emoji: '🫣',
+    labels: { zh: '羞耻感', en: 'Shame', 'zh-TW': '羞恥感', ja: '羞恥' },
+    instruction: '加重羞耻感：细腻刻画被罚者在暴露、等候、被注视下的难堪与羞耻心理——脸颊发烫、想躲又不敢动、自尊与服从的拉扯，让读者感同身受地体验那份无处遁逃的窘迫。',
+  },
 ]
 
 export function getFlavorLabel(preset: FlavorPreset, locale: string): string {

@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { getAiModel } from '@/lib/ai-provider'
+import { checkAiAccess } from '@/lib/ai-access'
 import { throttledGenerateText } from '@/lib/ai-throttle'
 import { parseJsonObject } from '@/lib/serial-continuity'
 import { getSupabaseAdmin } from '@/lib/supabase-admin'
@@ -54,6 +55,8 @@ export async function POST(request: Request) {
   const supabase = await createClient()
   const { data: { user }, error: authError } = await supabase.auth.getUser()
   if (authError || !user) return responseError('UNAUTHENTICATED', 401)
+  const access = await checkAiAccess(user.id, 'story-revision-scan')
+  if (!access.ok) return responseError(access.error, access.status)
 
   const parsed = inputSchema.safeParse(await request.json().catch(() => null))
   if (!parsed.success) return responseError('INVALID_REQUEST', 400)

@@ -107,7 +107,7 @@ export function reservationRejection(message: string): [string, number] {
   if (normalized.includes('already running')) return ['GENERATION_IN_PROGRESS', 409]
   if (normalized.includes('insufficient')) return ['INSUFFICIENT_CREDITS', 402]
   if (normalized.includes('adult terms')) return ['TERMS_ACCEPTANCE_REQUIRED', 403]
-  if (normalized.includes('wallet')) return ['ACCOUNT_NOT_INITIALIZED', 409]
+  if (normalized.includes('wallet')) return ['INVITE_REQUIRED', 403]
   if (normalized.includes('invalid reservation') || normalized.includes('request id conflict')) return ['RESERVATION_FAILED', 400]
   if (normalized.includes('authentication required')) return ['UNAUTHORIZED', 401]
   if (normalized.includes('story not found')) return ['STORY_NOT_FOUND', 404]

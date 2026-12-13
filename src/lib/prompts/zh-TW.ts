@@ -284,6 +284,25 @@ ${allowImmediateDiscipline ? '結合上下文與作者要求自然推進實質�
     return `根據以下小說章節提供 3 個不同方向的下一步劇情提示，每個不超過 15 個繁體中文字。\n\n${content}`
   },
 
+  getEnhanceInstructionPrompt({ instruction, premise, draftTail, writingMemory }) {
+    const sections = [
+      '你是一位專業的小說寫作顧問。你的任務是增強作者給出的寫作方向指令，使其更加具體、貼合故事上下文，同時嚴格保留作者的原始意圖。',
+      '要求：',
+      '- 保留作者原始指令中的核心意圖和方向，不要偏離',
+      '- 結合故事背景和已有情節，補充具體的角色名、場景細節、情緒走向',
+      '- 如果故事涉及管教/訓誡（spanking/discipline）主題，可適當補充相關情節暗示',
+      '- 輸出仍然是給 AI 寫手的方向描述（指令語氣），不是散文',
+      '- 增強後的指令不超過 500 字',
+      '- 直接輸出增強後的指令文本，不要加任何前綴說明',
+      '',
+      `[作者原始指令]\n${instruction}`,
+      premise ? `\n[故事前提]\n${premise.slice(0, 2000)}` : '',
+      draftTail ? `\n[最近情節]\n${draftTail.slice(0, 2000)}` : '',
+      writingMemory ? `\n[角色與世界狀態]\n${writingMemory.slice(0, 2000)}` : '',
+    ]
+    return sections.filter(Boolean).join('\n')
+  },
+
   getMemoryJobSystemPrompt() {
     return '提取小說章節中對後續連續性有影響的事實。所有人物均應是明確的成年人。請使用繁體中文。不要擴寫正文。'
   },

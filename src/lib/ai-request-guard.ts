@@ -1,12 +1,15 @@
 import { randomUUID } from 'node:crypto'
 import { getSupabaseAdmin } from '@/lib/supabase-admin'
+import { checkAiAccess, type AiAccessError } from '@/lib/ai-access'
 
 type AiEndpoint = 'evaluate' | 'refine'
 type GuardResult =
   | { ok: true; release: () => Promise<void> }
-  | { ok: false; status: 429 | 503; error: 'RATE_LIMITED' | 'AI_CONCURRENCY_LIMITED' | 'RATE_LIMIT_UNAVAILABLE' }
+  | { ok: false; status: 403 | 429 | 503; error: AiAccessError | 'AI_CONCURRENCY_LIMITED' | 'RATE_LIMIT_UNAVAILABLE' }
 
 export async function acquireAiRequestGuard(userId: string, endpoint: AiEndpoint): Promise<GuardResult> {
+  const access = await checkAiAccess(userId, endpoint)
+  if (!access.ok) return access
   let admin: ReturnType<typeof getSupabaseAdmin>
   try {
     admin = getSupabaseAdmin()

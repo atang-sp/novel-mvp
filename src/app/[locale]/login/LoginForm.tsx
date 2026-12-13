@@ -3,8 +3,8 @@
 import { useState } from 'react'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { login, signup } from './actions'
-import { Feather, KeyRound, Lock, Mail, Sparkles, UserPlus, LogIn, MessageCircle } from 'lucide-react'
+import { login, signup, resendVerification } from './actions'
+import { Feather, Lock, Mail, Sparkles, UserPlus, LogIn, MessageCircle, ShieldCheck } from 'lucide-react'
 import { useLocale, useTranslations } from 'next-intl'
 
 export default function LoginForm({
@@ -97,31 +97,30 @@ export default function LoginForm({
             required
             className="h-10 bg-stone-50/70 border-stone-200 focus:bg-white text-sm"
           />
+          {tab === 'login' && (
+            <a href={`/${locale}/forgot-password`} className="inline-block text-[11px] font-medium text-amber-800 hover:underline">
+              {t('forgotPassword')}
+            </a>
+          )}
         </div>
 
-        {/* 邀请码输入框（仅注册 Tab 展示） */}
+        {/* 注册：成年确认，邀请码留到开始写作时使用 */}
         {tab === 'signup' && (
           <div className="space-y-2 rounded-xl border border-amber-200 bg-amber-50/60 p-3.5 animate-in fade-in slide-in-from-top-2">
-            <div className="flex items-center justify-between">
-              <Label htmlFor="invite_code" className="text-xs font-bold text-amber-950 flex items-center gap-1">
-                <KeyRound className="h-3.5 w-3.5 text-amber-600" /> {t('invite')}
-              </Label>
-              <span className="text-[10px] text-amber-800 bg-amber-100/80 px-2 py-0.5 rounded-full font-medium">
-                {t('quota')}
+            <label className="flex items-start gap-2 text-xs text-amber-950">
+              <input
+                type="checkbox"
+                name="adult_confirmed"
+                value="2026-09-21"
+                required
+                className="mt-0.5 h-4 w-4 rounded border-amber-300 text-amber-700 focus:ring-amber-500"
+              />
+              <span className="leading-relaxed">
+                <ShieldCheck className="mr-1 inline h-3.5 w-3.5 text-amber-600" />
+                {t('adultConfirm')}
               </span>
-            </div>
-            <Input
-              id="invite_code"
-              name="invite_code"
-              type="text"
-              placeholder={t('invitePlaceholder')}
-              required={tab === 'signup'}
-              className="h-10 font-mono uppercase tracking-wider bg-white border-amber-200 text-sm focus:border-amber-500"
-              autoComplete="off"
-            />
-            <p className="text-[11px] text-amber-900/80 leading-tight">
-              {t('inviteHelp')}
-            </p>
+            </label>
+            <p className="text-[11px] text-amber-900/80 leading-tight">{t('inviteLater')}</p>
           </div>
         )}
 
@@ -150,13 +149,22 @@ export default function LoginForm({
               {discourseEnabled && <a href={`/api/auth/discourse-sso?next=${encodeURIComponent(nextPath)}&locale=${encodeURIComponent(locale)}`} className="mt-3 flex h-11 w-full items-center justify-center gap-2 rounded-xl border border-amber-200 bg-amber-50 text-sm font-bold text-amber-900"><MessageCircle className="h-4 w-4"/>{t('forumLogin')}</a>}
             </>
           ) : (
-            <button
-              formAction={signup}
-              className="w-full h-11 inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-amber-700 to-amber-900 text-white text-sm font-semibold shadow-sm hover:from-amber-800 hover:to-amber-950 transition-colors"
-            >
-              <Sparkles className="h-4 w-4 text-amber-300" />
-              {t('signup')}
-            </button>
+            <>
+              <button
+                formAction={signup}
+                className="w-full h-11 inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-amber-700 to-amber-900 text-white text-sm font-semibold shadow-sm hover:from-amber-800 hover:to-amber-950 transition-colors"
+              >
+                <Sparkles className="h-4 w-4 text-amber-300" />
+                {t('signup')}
+              </button>
+              <button
+                formAction={resendVerification}
+                formNoValidate
+                className="w-full text-center text-xs font-medium text-stone-500 hover:text-stone-900"
+              >
+                {t('resendVerification')}
+              </button>
+            </>
           )}
         </div>
       </form>

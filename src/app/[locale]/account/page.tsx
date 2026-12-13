@@ -1,9 +1,11 @@
 import { createClient } from '@/utils/supabase/server'
 import { redirect } from 'next/navigation'
 import { Link } from '@/i18n/routing'
-import { ArrowLeft, CreditCard, Sparkles, User } from 'lucide-react'
+import { ArrowLeft, CreditCard, Download, KeyRound, LogOut, ShieldCheck, Sparkles, Trash2, User } from 'lucide-react'
 import { getLocale, getTranslations } from 'next-intl/server'
 import { isAdminUser } from '@/lib/admin-auth'
+import { resendVerification } from '../login/actions'
+import { deleteAccount, signOutEverywhere } from './actions'
 
 export const dynamic = 'force-dynamic'
 
@@ -28,7 +30,7 @@ const SOURCE_COLORS: Record<string, string> = {
 export default async function AccountPage({
   searchParams,
 }: {
-  searchParams: Promise<{ page?: string }>
+  searchParams: Promise<{ page?: string; error?: string; message?: string }>
 }) {
   const locale = await getLocale()
   const t = await getTranslations('Account')
@@ -82,6 +84,19 @@ export default async function AccountPage({
         {t('backToStories')}
       </Link>
 
+      {!balance && (
+        <Link
+          href="/activate?next=%2Fstories%2Fnew"
+          className="flex items-center gap-3 rounded-2xl border border-amber-300 bg-amber-50 p-5 transition-colors hover:bg-amber-100"
+        >
+          <KeyRound className="h-5 w-5 text-amber-700" />
+          <span>
+            <span className="block font-semibold text-amber-950">{t('activateTitle')}</span>
+            <span className="mt-0.5 block text-sm text-amber-800">{t('activateDescription')}</span>
+          </span>
+        </Link>
+      )}
+
       {/* User Info */}
       <div className="rounded-2xl border border-stone-200/80 bg-white p-6 shadow-xs space-y-5">
         <div className="flex items-center gap-4">
@@ -126,6 +141,90 @@ export default async function AccountPage({
             </p>
           </div>
         </div>
+      </div>
+
+      {(sp.error || sp.message) && (
+        <div
+          role={sp.error ? 'alert' : 'status'}
+          className={`rounded-2xl border p-4 text-sm ${
+            sp.error ? 'border-red-200 bg-red-50 text-red-700' : 'border-emerald-200 bg-emerald-50 text-emerald-800'
+          }`}
+        >
+          {sp.error || sp.message}
+        </div>
+      )}
+
+      <div className="rounded-2xl border border-stone-200/80 bg-white p-6 shadow-xs space-y-5">
+        <div className="flex items-center gap-2">
+          <ShieldCheck className="h-5 w-5 text-stone-700" />
+          <h2 className="text-lg font-medium text-stone-900">{t('securityTitle')}</h2>
+        </div>
+        <dl className="grid gap-3 text-sm sm:grid-cols-2">
+          <div className="rounded-xl border border-stone-200 p-4">
+            <dt className="text-xs font-medium text-stone-500">{t('emailStatus')}</dt>
+            <dd className="mt-1 font-medium text-stone-900">
+              {user.email_confirmed_at ? t('verified') : t('unverified')}
+            </dd>
+            {!user.email_confirmed_at && (
+              <form action={resendVerification} className="mt-2">
+                <input type="hidden" name="locale" value={locale} />
+                <input type="hidden" name="email" value={user.email ?? ''} />
+                <input type="hidden" name="next" value="/account" />
+                <button type="submit" className="text-xs font-medium text-amber-800 underline underline-offset-2">
+                  {t('resendVerification')}
+                </button>
+              </form>
+            )}
+          </div>
+          <div className="rounded-xl border border-stone-200 p-4">
+            <dt className="text-xs font-medium text-stone-500">{t('inviteStatus')}</dt>
+            <dd className="mt-1 font-medium text-stone-900">
+              {balance ? t('activated') : t('notActivated')}
+            </dd>
+            {!balance && (
+              <Link href="/activate?next=%2Fstories%2Fnew" className="mt-2 inline-block text-xs font-medium text-amber-800 underline underline-offset-2">
+                {t('activateNow')}
+              </Link>
+            )}
+          </div>
+        </dl>
+        <div className="flex flex-wrap items-center gap-3 border-t border-stone-100 pt-4">
+          <Link href="/account/password" className="inline-flex items-center gap-1.5 rounded-lg border border-stone-200 px-3 py-2 text-xs font-medium text-stone-700 hover:bg-stone-50">
+            <KeyRound className="h-3.5 w-3.5" /> {t('changePassword')}
+          </Link>
+          {/* eslint-disable-next-line @next/next/no-html-link-for-pages */}
+          <a href="/api/account/export" download className="inline-flex items-center gap-1.5 rounded-lg border border-stone-200 px-3 py-2 text-xs font-medium text-stone-700 hover:bg-stone-50">
+            <Download className="h-3.5 w-3.5" /> {t('exportData')}
+          </a>
+          <Link href="/privacy" className="inline-flex items-center gap-1.5 rounded-lg border border-stone-200 px-3 py-2 text-xs font-medium text-stone-700 hover:bg-stone-50">
+            <ShieldCheck className="h-3.5 w-3.5" /> {t('privacyPolicy')}
+          </Link>
+          <form action={signOutEverywhere}>
+            <input type="hidden" name="locale" value={locale} />
+            <button type="submit" className="inline-flex items-center gap-1.5 rounded-lg border border-stone-200 px-3 py-2 text-xs font-medium text-stone-700 hover:bg-stone-50">
+              <LogOut className="h-3.5 w-3.5" /> {t('signOutEverywhere')}
+            </button>
+          </form>
+        </div>
+        <details className="rounded-xl border border-red-200 bg-red-50/60 p-4">
+          <summary className="flex cursor-pointer items-center gap-1.5 text-xs font-semibold text-red-800">
+            <Trash2 className="h-3.5 w-3.5" /> {t('deleteAccount')}
+          </summary>
+          <p className="mt-2 text-xs leading-relaxed text-red-700">{t('deleteWarning')}</p>
+          <form action={deleteAccount} className="mt-3 flex flex-wrap items-center gap-2">
+            <input type="hidden" name="locale" value={locale} />
+            <input
+              name="confirm"
+              required
+              placeholder={t('deleteConfirmPlaceholder')}
+              aria-label={t('deleteConfirmLabel')}
+              className="h-9 rounded-lg border border-red-200 bg-white px-3 font-mono text-sm uppercase"
+            />
+            <button type="submit" className="h-9 rounded-lg bg-red-700 px-3 text-xs font-semibold text-white hover:bg-red-800">
+              {t('deleteButton')}
+            </button>
+          </form>
+        </details>
       </div>
 
       {isAdminUser(user) && (

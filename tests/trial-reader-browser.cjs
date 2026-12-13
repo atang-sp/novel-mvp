@@ -35,7 +35,7 @@ async function run(browser) {
     if (n === 4) {
       await shot(p, 'mobile')
       await p.getByText('我也想写', { exact: true }).click()
-      await p.locator('#invite_code').waitFor()
+      await p.locator('[name=email]').waitFor()
       await shot(p, 'signup')
     } else {
       if (n === 3) await shot(p, 'desktop')

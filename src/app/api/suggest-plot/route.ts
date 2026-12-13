@@ -4,6 +4,7 @@ import { z } from 'zod'
 import { createClient } from '@/utils/supabase/server'
 import { getSupabaseAdmin } from '@/lib/supabase-admin'
 import { getAiModel } from '@/lib/ai-provider'
+import { checkAiAccess } from '@/lib/ai-access'
 import { getPromptProvider } from '@/lib/prompts'
 import { throttledGenerateObject, AiThrottleTimeoutError } from '@/lib/ai-throttle'
 import { apiJsonError, resolveRequestId, withRequestId } from '@/lib/api-error'
@@ -26,6 +27,8 @@ export async function POST(request: Request) {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return apiJsonError('UNAUTHORIZED', 401, requestId)
+  const access = await checkAiAccess(user.id, 'suggest-plot')
+  if (!access.ok) return apiJsonError(access.error, access.status, requestId)
   const parsed = schema.safeParse(await request.json().catch(() => null))
   if (!parsed.success) return apiJsonError('INVALID_REQUEST', 400, requestId)
 

@@ -38,7 +38,8 @@
       "termsSaveFailed": "成人内容条款确认保存失败，请重试。",
       "createFailed": "创建失败，请稍后重试。你填写的内容已保留。",
       "loginRequired": "请先登录。",
-      "defaultTagTitle": "自定义标签故事"
+      "defaultTagTitle": "自定义标签故事",
+      "inviteRequired": "开始写作前需要先激活邀请码。"
     },
     "DeleteStory": {
       "invalidStoryId": "无效的小说 ID。",
@@ -113,7 +114,8 @@
     "draftProtection": "原子级防丢稿",
     "refunds": "余额失败自动退还",
     "forum": "窈歌家园论坛",
-    "copyright": "© 2026 窈歌AI"
+    "copyright": "© 2026 窈歌AI",
+    "privacy": "隐私政策"
   },
   "BalanceBadge": {
     "title": "当前可用额度；生成与抽卡会先预留，零输出可退回",
@@ -226,7 +228,7 @@
     "welcome": "欢迎回到窈歌AI",
     "signupTitle": "开启你的长篇创作之旅",
     "loginDescription": "登录你的账号，继续未完成的故事",
-    "signupDescription": "输入内测邀请码，立即获赠专属创作额度",
+    "signupDescription": "先注册账号，开始写作时再激活邀请码",
     "loginTab": "账号登录",
     "signupTab": "邀请码注册",
     "email": "登录邮箱",
@@ -237,11 +239,15 @@
     "inviteHelp": "当前处于限量内测阶段。通过专属邀请码注册，即可初始化个人作家钱包。",
     "login": "登录我的小说工坊",
     "forumLogin": "使用窈歌论坛账号登录",
-    "signup": "注册并领取邀请码额度",
+    "signup": "创建账号",
     "firstVisit": "初次来访？",
-    "registerInvite": "凭邀请码注册",
+    "registerInvite": "注册账号",
     "hasAccount": "已有账号？",
-    "backToLogin": "返回直接登录"
+    "backToLogin": "返回直接登录",
+    "adultConfirm": "我已年满 18 周岁，并确认所写内容为成年人之间的自愿虚构。",
+    "inviteLater": "邀请码不在这里填写；开始写作时再激活即可。",
+    "forgotPassword": "忘记密码？",
+    "resendVerification": "没收到验证邮件？重新发送"
   },
   "TrialReader": {
     "next": "继续阅读",
@@ -314,7 +320,9 @@
     "refundNote": "可继续抽取剩余版本，或放弃本轮。",
     "requestIdLabel": "排查编号",
     "copyId": "复制编号",
-    "copied": "已复制"
+    "copied": "已复制",
+    "invite": "开始写作前需要先激活邀请码。",
+    "gachaInviteRequired": "开始抽卡前需要先激活邀请码。"
   },
   "DraftConflictDialog": {
     "title": "草稿版本冲突",
@@ -418,9 +426,16 @@
     "inviteRequired": "注册需要邀请码。",
     "signupFailed": "注册失败，请稍后重试。",
     "alreadyRegistered": "该邮箱已注册，请直接登录。",
-    "passwordTooShort": "密码长度不足，请输入至少 6 位密码。",
+    "passwordTooShort": "密码至少需要 8 位。",
     "invalidInvite": "邀请码无效或已被使用，请核对后重试。",
-    "signupSuccess": "注册成功！若开启了邮箱验证请查收邮件，或直接输入账号登录。"
+    "signupSuccess": "注册成功！若开启了邮箱验证请查收邮件，或直接输入账号登录。",
+    "adultRequired": "注册前请确认你已年满 18 周岁。",
+    "invalidEmail": "请输入有效的邮箱地址。",
+    "verificationSent": "如果该邮箱尚未验证，我们已重新发送验证邮件，请查收。",
+    "resetSent": "如果该邮箱已注册，我们已发送密码重置邮件，请查收。",
+    "passwordUpdated": "密码已更新。",
+    "passwordUpdateFailed": "密码更新失败，请稍后重试。",
+    "passwordMismatch": "两次输入的密码不一致。"
   },
   "StoryActions": {
     "loginRequired": "请先登录。",
@@ -746,6 +761,9 @@
     "savedWithoutReview": "未经质检通过",
     "suggesting": "构思中…",
     "plotDirection": "剧情走向",
+    "enhanceInstruction": "增强提示",
+    "enhancing": "增强中…",
+    "enhanceFailed": "增强失败，请重试",
     "gachaCost": "抽卡（消耗 1 点）",
     "studioHint": "默认新增 4000–5000 字，可在指令中指定篇幅。随时停止，完成章节时质检。",
     "immersiveInstructionPlaceholder": "接下来，你希望发生什么？",
@@ -1208,7 +1226,27 @@
     "source_admin_deduct": "管理员扣减",
     "prev": "上一页",
     "next": "下一页",
-    "pageInfo": "第 {current} / {total} 页"
+    "pageInfo": "第 {current} / {total} 页",
+    "activateTitle": "还差一步：激活邀请码",
+    "activateDescription": "填写邀请码后即可开始写作；阅读不需要激活。",
+    "securityTitle": "账号与隐私",
+    "emailStatus": "邮箱验证",
+    "verified": "已验证",
+    "unverified": "待验证",
+    "resendVerification": "重新发送验证邮件",
+    "inviteStatus": "创作权限",
+    "activated": "邀请码已激活",
+    "notActivated": "尚未激活",
+    "activateNow": "去激活邀请码",
+    "changePassword": "修改密码",
+    "exportData": "导出我的数据",
+    "privacyPolicy": "隐私政策",
+    "signOutEverywhere": "退出所有设备",
+    "deleteAccount": "注销账号",
+    "deleteWarning": "注销会永久删除账号、作品、章节、草稿、设定、额度与交易记录，无法恢复。",
+    "deleteConfirmLabel": "输入 DELETE 确认",
+    "deleteConfirmPlaceholder": "DELETE",
+    "deleteButton": "永久注销"
   },
   "AccountConnect": {
     "loginRequired": "请先用原有邮箱账号登录，再确认论坛绑定。",
@@ -1757,7 +1795,9 @@
     "copyOutput": "复制正文",
     "copiedOutput": "已复制正文",
     "outputNotFound": "没有可取回的正文，或记录已超过 7 天。",
-    "outputUnavailable": "暂时无法取回正文，请重试。"
+    "outputUnavailable": "暂时无法取回正文，请重试。",
+    "invite": "开始写作前需要先激活邀请码。",
+    "activateInvite": "去激活"
   },
   "GenerationDiagnostics": {
     "cancel_received": "服务端收到取消",
@@ -1856,5 +1896,70 @@
     "contentTooLong": "正文总长度超过通读上限，本次无法通读。",
     "noSuggestion": "暂未发现值得优先修改的问题。",
     "useAsSuggestion": "用作修订要求"
+  },
+  "Activation": {
+    "title": "激活创作账号",
+    "description": "阅读与试读无需邀请码。开始写作前，请填写社群提供的邀请码，激活你的创作额度。",
+    "code": "邀请码",
+    "placeholder": "输入邀请码",
+    "activate": "激活并开始写作",
+    "codeRequired": "请填写邀请码。",
+    "invalidCode": "邀请码无效、已过期或已被用完，请核对后重试。",
+    "privacy": "邀请码只用于开通额度，不会公开你的作品。",
+    "noCode": "没有邀请码？请联系邀请你的社群管理员。"
+  },
+  "ForgotPassword": {
+    "backToLogin": "返回登录",
+    "title": "找回密码",
+    "description": "输入注册邮箱，我们会发送密码重置链接。",
+    "email": "注册邮箱",
+    "submit": "发送重置邮件"
+  },
+  "AccountPassword": {
+    "backToAccount": "返回账号",
+    "title": "修改密码",
+    "description": "设置一个新的登录密码。",
+    "resetDescription": "请输入新的登录密码。",
+    "newPassword": "新密码",
+    "confirmPassword": "确认新密码",
+    "submit": "更新密码",
+    "hint": "密码至少 8 位。重置链接只能使用一次，请勿转发。"
+  },
+  "PrivacyPage": {
+    "back": "返回作品",
+    "badge": "隐私承诺",
+    "title": "隐私与数据政策",
+    "intro": "私密写作的边界是这个产品的底线。下面说明我们保存什么、谁能看到，以及你可以怎么删除。",
+    "updated": "更新于 2026-12-13",
+    "sections": [
+      {
+        "title": "我们保存什么",
+        "body": "邮箱、登录状态、你创建的作品与章节、草稿、设定卡、额度与交易记录、成人条款确认，以及用于稳定性和成本统计的请求诊断。我们不要求真实姓名、手机号或身份证明。"
+      },
+      {
+        "title": "私密作品只有作者能读",
+        "body": "未公开作品的标题、正文、草稿和设定默认只对作者本人可见。管理员在后台只能看到账号与作品的元数据（标题、是否公开、时间），不能通过产品界面读取未公开正文。公开分享必须由作者显式操作，并单独确认成年、虚构与同意边界。"
+      },
+      {
+        "title": "AI 调用与日志",
+        "body": "生成内容会发送给模型服务商以完成本次请求。我们保存模型名、输入输出 token 数、耗时和错误码用于成本与稳定性分析；错误日志会自动擦除正文和提示词等敏感字段。提示词快照仅作者可读，并按保留期清理。"
+      },
+      {
+        "title": "导出、删除与找回",
+        "body": "你可以随时导出自己的作品与账务数据，也可以修改密码或注销账号。注销会删除账号及其作品、章节、草稿、设定、额度与记录，且不可恢复。密码找回通过一次性邮件链接完成。"
+      },
+      {
+        "title": "联系与变更",
+        "body": "如对数据处理有疑问，请通过你加入的社群管理员联系我们。政策发生实质变更时，我们会在站内提示。"
+      }
+    ]
+  },
+  "AccountActions": {
+    "signedOut": "已退出所有设备。",
+    "signOutFailed": "退出失败，请稍后重试。",
+    "adminCannotDelete": "管理员账号不能自助注销，请先移除管理员权限。",
+    "deleteConfirmMismatch": "请输入 DELETE 以确认注销。",
+    "deleteFailed": "注销失败，请稍后重试。",
+    "accountDeleted": "账号已注销。"
   }
 }

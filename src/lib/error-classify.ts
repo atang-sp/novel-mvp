@@ -129,3 +129,38 @@ export function classifyAiProviderError(
 
   return { code: fallbackCode, status: fallbackStatus, retryable: false, upstreamStatus: upstream }
 }
+
+const SENSITIVE_DETAIL_KEYS = new Set([
+  'content', 'prose', 'draft', 'draftcontent', 'story', 'storytext', 'text',
+  'prompt', 'prompttext', 'generationprompt', 'systemprompt', 'instruction',
+  'authorinstruction', 'supplementalinstruction', 'chapterinstruction', 'excerpt',
+])
+
+function isSensitiveKey(key: string) {
+  return SENSITIVE_DETAIL_KEYS.has(key.replace(/[_\-\s]/g, '').toLowerCase())
+}
+
+/**
+ * Error logs must never retain private story prose. Messages keep a short prefix
+ * for diagnosis; detail values under prose-like keys are removed entirely.
+ */
+export function redactLogText(value: string, maxLength = 500): string {
+  const sanitized = sanitizeErrorText(value, 4000)
+  if (sanitized.length <= 240) return sanitized.slice(0, maxLength)
+  return `${sanitized.slice(0, 120)}…[REDACTED ${sanitized.length} chars]`.slice(0, maxLength)
+}
+
+export function redactLogDetails(value: unknown, depth = 0): unknown {
+  if (depth > 4) return '[REDACTED_DEPTH]'
+  if (typeof value === 'string') return redactLogText(value, 1000)
+  if (Array.isArray(value)) return value.slice(0, 50).map(item => redactLogDetails(item, depth + 1))
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([key, item]) => [
+      key,
+      isSensitiveKey(key) ? '[REDACTED]'
+        : key === 'stack' && typeof item === 'string' ? sanitizeErrorText(item, 1000)
+        : redactLogDetails(item, depth + 1),
+    ]))
+  }
+  return value
+}

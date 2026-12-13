@@ -9,6 +9,9 @@ function creator() {
   const client = {
     auth: { getUser: async () => ({ data: { user: { id: 'owner' } } }) },
     from(table) {
+      if (table === 'user_balances') return {
+        select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: { user_id: 'owner' }, error: null }) }) }),
+      }
       if (table === 'adult_terms_acceptances') return { upsert: async () => ({ error: null }) }
       if (table === 'stories') return { insert: rows => {
         saved = rows[0]

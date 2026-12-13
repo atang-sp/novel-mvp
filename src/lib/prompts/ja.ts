@@ -285,6 +285,25 @@ export const jaPromptProvider: PromptProvider = {
     return `以下の小説の章に基づき、次のプロットの方向性について3つの異なる提案を提供してください。各提案は日本語で25文字以内としてください。\n\n${content}`
   },
 
+  getEnhanceInstructionPrompt({ instruction, premise, draftTail, writingMemory }) {
+    const sections = [
+      'あなたはプロの小説執筆コンサルタントです。作者が提示した執筆方向の指示を、物語の文脈に沿ってより具体的に強化してください。作者の元の意図は厳守すること。',
+      '要件：',
+      '- 作者の元の指示に含まれる核心的な意図と方向性を保持する',
+      '- 物語の背景と既存のプロットから、具体的なキャラクター名、場面の詳細、感情の流れを補足する',
+      '- 物語がお仕置き／しつけ（spanking/discipline）テーマを含む場合、適切に関連するヒントを加える',
+      '- 出力はAIライターへの指示（指示調）のままにし、散文にしない',
+      '- 強化後の指示は500文字以内とする',
+      '- 強化後の指示テキストのみを出力し、前置きや説明は不要',
+      '',
+      `[作者の元の指示]\n${instruction}`,
+      premise ? `\n[物語の前提]\n${premise.slice(0, 2000)}` : '',
+      draftTail ? `\n[最近のプロット]\n${draftTail.slice(0, 2000)}` : '',
+      writingMemory ? `\n[キャラクターと世界の状態]\n${writingMemory.slice(0, 2000)}` : '',
+    ]
+    return sections.filter(Boolean).join('\n')
+  },
+
   getMemoryJobSystemPrompt() {
     return `あなたは極めて厳格な小説の連続性編集者（Continuity Editor）です。小説の最新章を注意深く読み、その後のプロット展開に影響を与える事実を抽出する必要があります。
 必ず合法的な JSON オブジェクトを出力し、フィールド構造を絶対に変更しないでください。フォーマットは以下の通りです：

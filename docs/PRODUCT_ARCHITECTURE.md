@@ -7,9 +7,11 @@
 - AI Key 只来自服务端环境变量。数据库只保存非敏感的 `ACTIVE_AI_PROVIDER`。
 - 所有用户表启用 RLS；匿名角色不能直读故事、章节、邀请码、Lorebook、额度或配置。
 
-## 注册与额度
+## 账号生命周期与额度
 
-邮箱注册把邀请码写入 auth metadata。`auth.users` 的触发器锁定真实邀请码行，在一个事务内完成使用次数、钱包、兑换记录和账本。生成接口使用客户端生成的 UUID `requestId` 调用可信预留 RPC；数据库锁定钱包并保证每个请求只扣一次。模型调用只能由 Service Role 结算：有输出收费，零输出退款，失败退款进入补偿扫描。
+注册只要求邮箱、密码和成年确认，不再要求邀请码；邀请码在首次写作前通过 `/activate` 激活。`redeem_invitation_code` 在事务内锁定邀请码、钱包和用户，完成使用次数、钱包、兑换记录与账本；重复提交幂等返回。旧客户端仍可在 signup metadata 里携带 `invite_code`，触发器会按同一原子路径兑换。没有钱包的账号可以阅读，但不能创建作品或调用 AI。
+
+所有 AI 路由先经过 `checkAiAccess`：账号必须已激活、已接受成人条款，并同时受每用户每日、全局每日请求上限和可选的全局 token 熔断约束。限额由 `AI_USER_DAILY_REQUESTS`、`AI_GLOBAL_DAILY_REQUESTS`、`AI_GLOBAL_DAILY_TOKEN_BUDGET` 配置；检查失败一律 fail closed。生成接口随后使用客户端生成的 UUID `requestId` 调用可信预留 RPC；数据库锁定钱包并保证每个请求只扣一次。模型调用只能由 Service Role 结算：有输出收费，零输出退款，失败退款进入补偿扫描。
 
 抽卡通过 `/api/gacha/start` 传入 `onDemand: true`，由 `reserve_gacha_round` 预留整轮 1 点，创建三个方向固定的请求。第一条承担预留，另外两条为 0 点。首次只生成第一版，十分钟内可依次免费重抽两次。生成路由校验批次、用户、作品、请求和方向，服务端对去掉请求编号与方向的生成参数计算摘要。`claim_gacha_candidate` 在批次锁内检查摘要、时限和并发状态。
 
@@ -20,6 +22,16 @@
 章节 `(story_id, sequence)` 唯一。保存章节的数据库触发器创建唯一 memory job。Cron worker 使用 `FOR UPDATE SKIP LOCKED` 领取任务，且只领取故事 `last_memory_sequence + 1` 的章节。大纲、标题和 Lorebook 全部成功后才把任务标记为 succeeded；最多重试 5 次。
 
 云草稿通过 `save_story_draft` 做 revision compare-and-swap。浏览器始终同步写 localStorage，云端冲突不会覆盖本地正文。
+
+## 隐私红线与账号管理
+
+- 管理员界面只能读取账号和作品元数据（标题、公开状态、时间）；`src/app/[locale]/admin/users/[userId]/page.tsx` 与诊断读取不得 select 未公开正文、草稿或提示词快照，`tests/admin-privacy.test.cjs` 锁定这条规则。
+- `app_error_logs` 写入前会递归擦除正文/提示词类字段，并截断超长文本；`generation_prompt_snapshots` 仅作者可读，90 天后由 cron 清理。
+- 作者可在 `/privacy` 查看政策，在账号页修改密码、退出所有设备、导出 JSON 数据或注销账号。注销会级联删除作品、章节、草稿、设定、额度和交易记录。
+
+## 邮箱验证与密码找回
+
+注册、重发验证、登录和密码重置都有基于 IP/邮箱哈希的数据库限流。验证与重置邮件通过 `/auth/callback` 建立会话；回调同时支持 PKCE `code` 和 `token_hash`。重置链接只进入 `/account/password`，不设置或回显明文密码。生产环境需要在 Supabase Auth 中开启邮箱确认并配置 SMTP 与允许的跳转地址。
 
 ## 公开分享与 SSO
 

@@ -1,4 +1,5 @@
 import { getTranslations } from 'next-intl/server'
+import { Link } from '@/i18n/routing'
 
 export default async function Footer() {
   const t = await getTranslations('Footer')
@@ -25,6 +26,10 @@ export default async function Footer() {
           >
             {t('forum')}
           </a>
+          <span>·</span>
+          <Link href="/privacy" className="hover:text-amber-800 transition-colors underline underline-offset-2">
+            {t('privacy')}
+          </Link>
           <span>·</span>
           <span>{t('copyright')}</span>
         </div>

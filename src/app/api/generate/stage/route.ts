@@ -8,6 +8,7 @@ import { z } from 'zod'
 import { createClient } from '@/utils/supabase/server'
 import { getSupabaseAdmin } from '@/lib/supabase-admin'
 import { getAiModel } from '@/lib/ai-provider'
+import { checkAiAccess } from '@/lib/ai-access'
 import { DEFAULT_GENERATION_TEMPERATURE } from '@/lib/ai-config'
 import { getPromptProvider } from '@/lib/prompts'
 import { activeLorePrompt, formatPinnedLorePrefix } from '@/lib/lore-activation'
@@ -76,6 +77,11 @@ export async function POST(request: Request) {
   if (authError || !user) {
     const requestId = z.string().uuid().safeParse(request.headers.get('X-Generation-Request-Id')).data
     return unassociatedGenerationRejection(requestId, 'UNAUTHORIZED', 401, { route: '/api/generate/stage', error: authError })
+  }
+  const access = await checkAiAccess(user.id, 'generate')
+  if (!access.ok) {
+    const accessRequestId = z.string().uuid().safeParse(request.headers.get('X-Generation-Request-Id')).data
+    return unassociatedGenerationRejection(accessRequestId, access.error, access.status, { route: '/api/generate/stage', userId: user.id })
   }
   const raw = await request.json().catch(() => null)
   const identity = requestIdentity.safeParse(raw)

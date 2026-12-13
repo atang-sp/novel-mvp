@@ -35,7 +35,9 @@ function fixture({ owner = true, allowed = true, user = { id: 'author' }, later 
   }
   const { POST } = loadTS('src/app/api/revision-impact/route.ts', {
     '@/utils/supabase/server': { createClient: async () => supabase },
-    '@/lib/supabase-admin': { getSupabaseAdmin: () => ({ rpc: async () => ({ data: allowed }) }) },
+    '@/lib/supabase-admin': { getSupabaseAdmin: () => ({ rpc: async name => ({
+      data: name === 'ai_account_activated' || name === 'ai_terms_accepted' ? true : allowed,
+    }) }) },
     '@/lib/ai-provider': { getAiModel: async () => ({ model: 'fixture' }) },
     '@/lib/ai-throttle': { throttledGenerateText: async options => {
       modelRequests.push(JSON.parse(options.prompt))
@@ -78,7 +80,7 @@ test('revision impact skips model calls without access, current source, changes 
     [{}, { expectedContent: '旧的版本。' }, 409, 2],
     [{}, { text: original }, 200, 2],
     [{ later: [] }, {}, 200, 3],
-    [{ allowed: false }, {}, 429, 3],
+    [{ allowed: false }, {}, 429, 0],
   ]) {
     const { check, queries, modelRequests } = fixture(options)
     assert.equal((await check(overrides)).status, status)

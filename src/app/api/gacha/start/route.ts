@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { createClient } from '@/utils/supabase/server'
 import { getAiModel } from '@/lib/ai-provider'
+import { checkAiAccess } from '@/lib/ai-access'
 import { getSupabaseAdmin } from '@/lib/supabase-admin'
 import { apiJsonError, resolveRequestId, withRequestId } from '@/lib/api-error'
 import { logAppError } from '@/lib/app-error-log'
@@ -19,6 +20,8 @@ export async function POST(request: Request) {
   const admin = getSupabaseAdmin()
   const rateCheck = await admin.rpc('check_rate_limit', { p_scope: 'gacha:minute', p_subject_hash: user.id, p_window_seconds: 60, p_limit: 10 })
   if (rateCheck.data === false) return apiJsonError('RATE_LIMITED', 429, requestId)
+  const access = await checkAiAccess(user.id, 'gacha')
+  if (!access.ok) return apiJsonError(access.error, access.status, requestId)
   const parsed = schema.safeParse(await request.json().catch(() => null))
   if (!parsed.success) return apiJsonError('INVALID_REQUEST', 400, requestId)
   try { await getAiModel(); getSupabaseAdmin() }
@@ -45,8 +48,8 @@ export async function POST(request: Request) {
     const walletMissing = message.includes('wallet')
     const active = message.includes('already running')
     const terms = message.includes('adult terms')
-    const status = message.includes('insufficient') ? 402 : terms ? 403 : active || walletMissing ? 409 : 400
-    const code = status === 402 ? 'INSUFFICIENT_CREDITS' : terms ? 'TERMS_ACCEPTANCE_REQUIRED' : active ? 'GENERATION_IN_PROGRESS' : walletMissing ? 'ACCOUNT_NOT_INITIALIZED' : 'RESERVATION_FAILED'
+    const status = message.includes('insufficient') ? 402 : terms || walletMissing ? 403 : active ? 409 : 400
+    const code = status === 402 ? 'INSUFFICIENT_CREDITS' : terms ? 'TERMS_ACCEPTANCE_REQUIRED' : walletMissing ? 'INVITE_REQUIRED' : active ? 'GENERATION_IN_PROGRESS' : 'RESERVATION_FAILED'
     await logAppError({
       requestId,
       source: 'gacha_start',

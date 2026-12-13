@@ -1,7 +1,7 @@
 import { z } from 'zod'
-import { classifyAiProviderError, extractErrorInfo, sanitizeErrorText, type ClassifiedAiError } from '@/lib/error-classify'
+import { classifyAiProviderError, extractErrorInfo, redactLogDetails, redactLogText, sanitizeErrorText, type ClassifiedAiError } from '@/lib/error-classify'
 
-export { classifyAiProviderError, extractErrorInfo, sanitizeErrorText, type ClassifiedAiError }
+export { classifyAiProviderError, extractErrorInfo, redactLogDetails, redactLogText, sanitizeErrorText, type ClassifiedAiError }
 
 const uuidSchema = z.string().uuid()
 
@@ -35,10 +35,10 @@ function safeUuid(value: string | null | undefined): string | null {
 export async function logAppError(input: AppErrorInput): Promise<void> {
   const level = input.level ?? 'error'
   const info = extractErrorInfo(input.error)
-  const message = input.message ? sanitizeErrorText(input.message, 500) : info.message
+  const message = input.message || info.message ? redactLogText(input.message || info.message || '', 500) : undefined
   const upstreamStatus = input.upstreamStatus ?? info.upstreamStatus ?? null
   const details: Record<string, unknown> = {
-    ...(input.details ?? {}),
+    ...(redactLogDetails(input.details ?? {}) as Record<string, unknown>),
     ...(info.name ? { errorName: info.name } : {}),
     ...(info.dbCode ? { dbCode: info.dbCode } : {}),
     ...(info.isRetryable !== undefined ? { retryable: info.isRetryable } : {}),

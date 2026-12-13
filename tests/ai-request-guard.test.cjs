@@ -21,7 +21,8 @@ test('evaluation and refine budgets are checked per endpoint and fail closed on 
   const allowed = guardFixture()
   const accepted = await allowed.acquireAiRequestGuard('user-1', 'evaluate')
   assert.equal(accepted.ok, true)
-  assert.deepEqual(allowed.calls.slice(0, 2).map(call => call.args.p_scope), ['evaluate:minute', 'evaluate:day'])
+  const scopes = allowed.calls.filter(call => call.name === 'check_rate_limit').map(call => call.args.p_scope)
+  assert.deepEqual(scopes, ['ai:user:day', 'ai:global:day', 'evaluate:minute', 'evaluate:day'])
   assert.equal(allowed.calls.find(call => call.name === 'acquire_ai_request_lease').args.p_ttl_seconds, 240)
   await accepted.release()
   assert.ok(allowed.calls.some(call => call.name === 'release_ai_request_lease'))
@@ -33,7 +34,7 @@ test('evaluation and refine budgets are checked per endpoint and fail closed on 
 
   const unavailable = guardFixture({ failAt: 'check_rate_limit' })
   const failedClosed = await unavailable.acquireAiRequestGuard('user-1', 'evaluate')
-  assert.deepEqual([failedClosed.ok, failedClosed.status, failedClosed.error], [false, 503, 'RATE_LIMIT_UNAVAILABLE'])
+  assert.deepEqual([failedClosed.ok, failedClosed.status, failedClosed.error], [false, 503, 'AI_ACCESS_UNAVAILABLE'])
 })
 
 test('both AI endpoints share the database-backed two-request concurrency cap', async () => {
