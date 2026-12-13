@@ -1802,6 +1802,12 @@
     "pending": "保留中",
     "noChapters": "保存済みの章がありません。",
     "selectAll": "すべて選択",
-    "deselectAll": "選択解除"
+    "deselectAll": "選択解除",
+    "suggestButton": "通読して修訂を提案",
+    "suggesting": "全文を通読中…",
+    "suggestFailed": "提案の生成に失敗しました。後で再試行してください。",
+    "contentTooLong": "本文の総文字数が通読上限を超えています。",
+    "noSuggestion": "現時点で優先的に修正すべき問題は見つかりませんでした。",
+    "useAsSuggestion": "修訂指示として使用"
   }
 }

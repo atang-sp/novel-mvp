@@ -1802,6 +1802,12 @@
     "pending": "待處理",
     "noChapters": "故事還沒有已儲存的章節。",
     "selectAll": "全選",
-    "deselectAll": "取消全選"
+    "deselectAll": "取消全選",
+    "suggestButton": "通讀後建議修改",
+    "suggesting": "正在通讀全文…",
+    "suggestFailed": "建議生成失敗，請稍後重試。",
+    "contentTooLong": "正文總長度超過通讀上限，本次無法通讀。",
+    "noSuggestion": "暫未發現值得優先修改的問題。",
+    "useAsSuggestion": "用作修訂要求"
   }
 }

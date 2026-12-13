@@ -55,6 +55,9 @@ export default function StoryRevisionPanel({ storyId, open, onOpenChange, onAdop
   const [paused, setPaused] = useState(false)
   const [expandedChapter, setExpandedChapter] = useState<number | null>(null)
   const [adopting, setAdopting] = useState(false)
+  const [suggestLoading, setSuggestLoading] = useState(false)
+  const [suggestion, setSuggestion] = useState<{ text: string; quotes: { sequence: number; text: string }[] } | null>(null)
+  const [suggestError, setSuggestError] = useState('')
 
   const storageKey = 'novel-story-revisions:' + storyId
   const [storageError, setStorageError] = useState(false)
@@ -78,6 +81,7 @@ export default function StoryRevisionPanel({ storyId, open, onOpenChange, onAdop
   }, [items, storageKey, directive, phase])
 
   const abortRef = useRef<AbortController | null>(null)
+  const suggestAbortRef = useRef<AbortController | null>(null)
   const pausedRef = useRef(false)
   pausedRef.current = paused
 
@@ -91,15 +95,64 @@ export default function StoryRevisionPanel({ storyId, open, onOpenChange, onAdop
     setPaused(false)
     setExpandedChapter(null)
     setAdopting(false)
+    setSuggestLoading(false)
+    setSuggestion(null)
+    setSuggestError('')
     abortRef.current?.abort()
     abortRef.current = null
+    suggestAbortRef.current?.abort()
+    suggestAbortRef.current = null
   }, [storageKey])
 
   useEffect(() => {
     if (!open) {
       abortRef.current?.abort()
+      suggestAbortRef.current?.abort()
     }
   }, [open])
+
+  const requestSuggestion = useCallback(async () => {
+    setSuggestError('')
+    setSuggestion(null)
+    setSuggestLoading(true)
+    const controller = new AbortController()
+    suggestAbortRef.current = controller
+    try {
+      const response = await fetch('/api/story-revision/suggest', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ storyId, locale }),
+        signal: controller.signal,
+      })
+      if (!response.ok) {
+        const body = await response.json().catch(() => null)
+        if (response.status === 429) {
+          setSuggestError(t('rateLimited'))
+        } else if (body?.error === 'CONTENT_TOO_LONG') {
+          setSuggestError(t('contentTooLong'))
+        } else {
+          setSuggestError(t('suggestFailed'))
+        }
+        console.error('[story-revision.suggest]', response.status, body)
+        return
+      }
+      const data = await response.json()
+      if (data.noSuggestion) {
+        setSuggestError(t('noSuggestion'))
+        return
+      }
+      if (!data.suggestion) {
+        setSuggestError(t('suggestFailed'))
+        return
+      }
+      setSuggestion({ text: data.suggestion, quotes: data.quotes || [] })
+    } catch (error) {
+      if ((error as Error).name === 'AbortError') return
+      setSuggestError(t('suggestFailed'))
+    } finally {
+      if (suggestAbortRef.current === controller) setSuggestLoading(false)
+    }
+  }, [storyId, locale, t])
 
   const startScan = useCallback(async () => {
     if (!directive.trim()) return
@@ -377,7 +430,27 @@ export default function StoryRevisionPanel({ storyId, open, onOpenChange, onAdop
             />
             <p className="text-xs text-muted-foreground">{directive.length}/4000</p>
             {scanError && <p role="alert" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">{scanError}</p>}
-            <Button type="button" disabled={!directive.trim()} onClick={() => void startScan()}>{t('scanButton')}</Button>
+            {suggestLoading && <p className="text-sm text-muted-foreground">{t('suggesting')}</p>}
+            {suggestError && <p role="alert" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">{suggestError}</p>}
+            {suggestion && (
+              <div className="space-y-2 rounded-lg border border-emerald-200 bg-emerald-50/50 p-3">
+                <p className="text-sm">{suggestion.text}</p>
+                {suggestion.quotes.length > 0 && (
+                  <div className="space-y-1">
+                    {suggestion.quotes.map((q, i) => (
+                      <blockquote key={i} className="border-s-2 border-emerald-300 ps-2 text-xs text-muted-foreground">
+                        {t('chapterTitle', { sequence: q.sequence })}：{q.text}
+                      </blockquote>
+                    ))}
+                  </div>
+                )}
+                <Button type="button" size="sm" variant="outline" onClick={() => { setDirective(suggestion.text); setSuggestion(null) }}>{t('useAsSuggestion')}</Button>
+              </div>
+            )}
+            <div className="flex gap-2">
+              <Button type="button" variant="outline" disabled={suggestLoading} onClick={() => void requestSuggestion()}>{t('suggestButton')}</Button>
+              <Button type="button" disabled={!directive.trim()} onClick={() => void startScan()}>{t('scanButton')}</Button>
+            </div>
           </div>
         )}
 

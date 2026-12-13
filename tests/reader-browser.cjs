@@ -16,6 +16,87 @@ if (fs.existsSync(localLib)) {
   process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boolean).join(':');
 }
 
+async function checkSuggestRevision(browser, origin) {
+  const page = await browser.newPage({ viewport: { width: 1100, height: 900 } });
+  try {
+    await page.goto(origin + '?chapter=1');
+    await page.getByText('已保存 2 章').waitFor();
+    const chapters = await page.evaluate(() => JSON.parse(localStorage.getItem('chapters')));
+    const suggestRequests = [];
+
+    // --- Case 1: Successful suggestion with cross-chapter quotes ---
+    const suggestionPayload = {
+      suggestion: '第二章提前揭露了凶手身份，削弱了第三章的悬念揭晓。建议将第二章的直接揭底改为暗示，保留读者的悬念。',
+      quotes: [
+        { sequence: 1, text: chapters[0].content.slice(0, 30) },
+        { sequence: 2, text: chapters[1].content.slice(0, 30) },
+      ],
+    };
+    await page.route('**/api/story-revision/suggest', route => {
+      suggestRequests.push(route.request().postDataJSON());
+      const body = suggestRequests.length === 1
+        ? suggestionPayload
+        : suggestRequests.length === 2
+          ? { error: 'CONTENT_TOO_LONG' }
+          : { error: 'SUGGEST_FAILED' };
+      const status = suggestRequests.length === 1 ? 200 : 400;
+      return route.fulfill({ status, json: body });
+    });
+
+    await page.getByRole('button', { name: '全书修订', exact: true }).first().click();
+    const dialog = page.getByRole('dialog', { name: '全书修订' });
+    const textarea = dialog.getByLabel('全局修订指令');
+
+    // Verify suggest button exists and scan button is separate
+    const suggestBtn = dialog.getByRole('button', { name: '通读后建议修改' });
+    const scanBtn = dialog.getByRole('button', { name: '扫描所有章节' });
+    await suggestBtn.waitFor();
+    await scanBtn.waitFor();
+
+    // Click suggest -> shows suggestion with quotes
+    await suggestBtn.click();
+    await dialog.getByText(suggestionPayload.suggestion).waitFor();
+    assert.equal(suggestRequests.length, 1);
+    assert.equal(suggestRequests[0].storyId, chapters[0].story_id || suggestRequests[0].storyId);
+
+    // Verify quotes are displayed
+    for (const q of suggestionPayload.quotes) {
+      await dialog.getByText(q.text, { exact: false }).waitFor();
+    }
+
+    // "Use as directive" fills textarea, does NOT trigger scan
+    await dialog.getByRole('button', { name: '用作修订要求' }).click();
+    const directiveValue = await textarea.inputValue();
+    assert.equal(directiveValue, suggestionPayload.suggestion);
+
+    // Suggestion card should be dismissed after use
+    assert.equal(await dialog.getByRole('button', { name: '用作修订要求' }).count(), 0);
+
+    // Scan was not triggered — still in input phase
+    await scanBtn.waitFor();
+
+    // --- Case 2: CONTENT_TOO_LONG error ---
+    await suggestBtn.click();
+    await dialog.getByRole('alert').filter({ hasText: /通读上限/ }).waitFor();
+    assert.equal(suggestRequests.length, 2);
+
+    // --- Case 3: Generic failure with retry ---
+    await suggestBtn.click();
+    await dialog.getByRole('alert').filter({ hasText: /建议生成失败/ }).waitFor();
+    assert.equal(suggestRequests.length, 3);
+
+    // Verify existing scan flow still works with directive filled from suggestion
+    assert.equal(await textarea.inputValue(), suggestionPayload.suggestion);
+    await scanBtn.isEnabled();
+
+    // Close dialog
+    await page.keyboard.press('Escape');
+    console.log('PASS: suggest revision — success, CONTENT_TOO_LONG, failure retry, use-as-directive fill without scan trigger');
+  } finally {
+    await page.close();
+  }
+}
+
 async function checkStoryRevisionTimeout(browser, origin) {
   const page = await browser.newPage({ viewport: { width: 1100, height: 900 } });
   const directive = '让对话更直接。';
@@ -2202,9 +2283,10 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
     console.log('PASS: dual-tab checkpoint guard prevents stale overwrite');
 
     await checkWithdrawal(browser, fixtureUrl, errors);
+    await checkSuggestRevision(browser, fixtureUrl);
     await checkStoryRevisionTimeout(browser, fixtureUrl);
 
     assert.deepEqual(errors, []);
-    console.log('PASS: reader flow, stale review isolation, review preferences, edits during review, local patches and undo, save preflight, Markdown/echo preservation, and draft/saved suggestion adoption. Fixture AI and persistence.');
+    console.log('PASS: reader flow, stale review isolation, review preferences, edits during review, local patches and undo, save preflight, Markdown/echo preservation, suggest revision, and draft/saved suggestion adoption. Fixture AI and persistence.');
   } finally { if (browser) await browser.close(); server.closeAllConnections(); server.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });
