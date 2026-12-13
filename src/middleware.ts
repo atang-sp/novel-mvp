@@ -22,6 +22,6 @@ export const config = {
     '/(zh|en|zh-TW|ja)/:path*',
     
     // Enable redirects that add a locale to any path missing it
-    '/((?!_next|_vercel|api|.*\\..*).*)'
+    '/((?!_next|_vercel|api|auth|.*\\..*).*)'
   ],
 }
