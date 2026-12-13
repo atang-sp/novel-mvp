@@ -1,7 +1,7 @@
 import { createClient } from '@/utils/supabase/server'
 import { redirect } from 'next/navigation'
 import { Link } from '@/i18n/routing'
-import { ArrowLeft, CreditCard, Download, KeyRound, LogOut, ShieldCheck, Sparkles, Trash2, User } from 'lucide-react'
+import { ArrowLeft, Coins, CreditCard, Download, KeyRound, LogOut, ShieldCheck, Sparkles, Trash2, User } from 'lucide-react'
 import { getLocale, getTranslations } from 'next-intl/server'
 import { isAdminUser } from '@/lib/admin-auth'
 import { resendVerification } from '../login/actions'
@@ -189,6 +189,9 @@ export default async function AccountPage({
           </div>
         </dl>
         <div className="flex flex-wrap items-center gap-3 border-t border-stone-100 pt-4">
+          <Link href="/account/forum-credits" className="inline-flex items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-900 hover:bg-amber-100">
+            <Coins className="h-3.5 w-3.5" /> {t('forumCredits')}
+          </Link>
           <Link href="/account/password" className="inline-flex items-center gap-1.5 rounded-lg border border-stone-200 px-3 py-2 text-xs font-medium text-stone-700 hover:bg-stone-50">
             <KeyRound className="h-3.5 w-3.5" /> {t('changePassword')}
           </Link>
