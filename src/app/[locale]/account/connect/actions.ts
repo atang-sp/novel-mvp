@@ -9,7 +9,7 @@ import { getTranslations } from 'next-intl/server'
 
 export async function confirmDiscourseConnection(formData: FormData) {
   const submittedLocale = String(formData.get('locale') || 'zh')
-  const locale = ['zh', 'zh-TW', 'en'].includes(submittedLocale) ? submittedLocale : 'zh'
+  const locale = ['zh', 'zh-TW', 'en', 'ja'].includes(submittedLocale) ? submittedLocale : 'zh'
   const t = await getTranslations({ locale, namespace: 'AccountConnectActions' })
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()

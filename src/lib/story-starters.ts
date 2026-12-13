@@ -72,12 +72,12 @@ export function composeStoryPremise(background: string, characterCards: string, 
   const isZh = locale === 'zh' || locale === 'zh-TW'
   const isTraditional = locale === 'zh-TW'
   return [
-    isTraditional ? '[基本設定]' : isZh ? '[基本设定]' : '[Basic Setting]',
+    isTraditional || locale === 'ja' ? '[基本設定]' : isZh ? '[基本设定]' : '[Basic Setting]',
     background.trim(),
     '',
-    characterCards.trim() && (isTraditional ? `[角色卡原文]\n${characterCards}` : isZh ? `[角色卡原文]\n${characterCards}` : `[Character Cards]\n${characterCards}`),
+    characterCards.trim() && (locale === 'ja' ? `[登場人物の設定]\n${characterCards}` : isTraditional ? `[角色卡原文]\n${characterCards}` : isZh ? `[角色卡原文]\n${characterCards}` : `[Character Cards]\n${characterCards}`),
     characterCards.trim() && '',
-    isTraditional ? '[開場要求]' : isZh ? '[开场要求]' : '[Opening Instruction]',
+    locale === 'ja' ? '[冒頭の指定]' : isTraditional ? '[開場要求]' : isZh ? '[开场要求]' : '[Opening Instruction]',
     opening.trim(),
   ].filter(line => Boolean(line)).join('\n')
 }

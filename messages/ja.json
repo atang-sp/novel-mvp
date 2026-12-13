@@ -92,14 +92,14 @@
   "QuickStartForm": {
     "heading": "今日はどんな物語が読みたい？",
     "description": "見たいシーンを一言で伝えてください。残りは窈歌におまかせ。",
-    "placeholder": "二人の成人恋人が、もう隠し事はしないと約束したのに、一人がまた何かを隠していた……",
+    "placeholder": "例　十年ぶりに駅で再会した二人が、同じ手紙を持っていた。",
     "group_atmosphere": "雰囲気",
     "group_tone": "トーン",
     "emptyPrompt": "少なくとも一つのシーンを書いてください。",
     "createError": "物語の作成に失敗しました。もう一度お試しください。",
     "creating": "物語を生成中…",
-    "randomInspiration": "ランダムインスピレーション",
-    "costHint": "第1章は3段階で生成、各段階で1ポイント予約。出力後に精算、出力ゼロなら返還。"
+    "randomInspiration": "アイデアを提案",
+    "costHint": "生成時に1ポイントを確保します。本文が生成されなかった場合は返還されます。"
   },
   "NewStoryPage": {
     "backToLibrary": "マイ書庫に戻る",
@@ -227,17 +227,17 @@
     "signupTitle": "あなたの長編創作の旅を始めましょう",
     "loginDescription": "アカウントにログインして、未完の物語を続けましょう",
     "signupDescription": "クローズドβの招待コードを入力して、専用の創作クレジットを今すぐ受け取りましょう",
-    "loginTab": "アカウントログイン",
-    "signupTab": "招待コード登録",
-    "email": "ログイン用メールアドレス",
-    "password": "アカウントパスワード",
+    "loginTab": "ログイン",
+    "signupTab": "招待コードで登録",
+    "email": "メールアドレス",
+    "password": "パスワード",
     "invite": "クローズドβ招待コード",
     "quota": "付与額は招待コードによって決まります",
     "invitePlaceholder": "例：NOVEL-2026-BETA",
-    "inviteHelp": "現在は限定クローズドβ段階です。専用の招待コードで登録すると、個人作家ウォレットを初期化できます。",
+    "inviteHelp": "現在は招待制です。お持ちの招待コードを入力してください。",
     "login": "マイ小説工房にログイン",
     "forumLogin": "窈歌フォーラムアカウントでログイン",
-    "signup": "登録して招待コードのクレジットを受け取る",
+    "signup": "登録してクレジットを受け取る",
     "firstVisit": "初めての方ですか？",
     "registerInvite": "招待コードで登録",
     "hasAccount": "すでにアカウントをお持ちですか？",
@@ -271,7 +271,8 @@
     "shareTwitter": "Twitter/X",
     "shareForum": "窈歌フォーラム",
     "twitterText": "窈歌AIで『{title}』を書きました。ぜひ読んでみてください！",
-    "forumPostTitle": "ストーリーの共有"
+    "forumPostTitle": "ストーリーの共有",
+    "shareTitlePrefix": "【共有】{title}"
   },
   "StoryExportModal": {
     "title": "小説をエクスポート",
@@ -340,7 +341,7 @@
     "diffGoal": "章の目標が異なります",
     "diffGoalCleared": "元の目標の状態が異なります",
     "diffStage": "段階生成の進捗が異なります",
-    "diffContinuations": "続写履歴が異なります",
+    "diffContinuations": "続きの生成履歴が異なります",
     "diffRevisions": "修正指示が異なります",
     "diffRanges": "指示の適用範囲が異なります",
     "diffPlanRefresh": "計画再生成の状態が異なります",
@@ -903,7 +904,10 @@
     "compareVersion": "差分を比較",
     "hideVersionDiff": "差分を閉じる",
     "versionChars": "{count} 文字",
-    "closeVersions": "履歴を閉じる"
+    "closeVersions": "履歴を閉じる",
+    "expandNotes": "すべて展開",
+    "collapseNotes": "すべて折りたたむ",
+    "exportNotes": "コメントをコピー"
   },
   "ProgressStatus": {
     "generated": "生成済み",
@@ -1361,7 +1365,8 @@
     "confirmBatchDelete": "一括削除を確認",
     "batchDeleteWarning": "{count} 名のユーザーとすべてのデータを完全に削除します。この操作は取り消せません。",
     "batchDeleteSuccess": "{count} 名のユーザーを削除しました。",
-    "batchDeleteFailed": "一括削除に失敗しました。再試行してください。"
+    "batchDeleteFailed": "一括削除に失敗しました。再試行してください。",
+    "cancel": "キャンセル"
   },
   "AdminSettings": {
     "back": "管理画面に戻る",

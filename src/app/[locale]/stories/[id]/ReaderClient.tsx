@@ -3191,7 +3191,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         {!isImmersive && <div className="flex items-center gap-2">
           <span className="flex items-center gap-1.5"><BookOpen aria-hidden="true" className="h-4 w-4" /> {t('savedCount', { count: chapterCount.toLocaleString(locale) })}</span>
           <span className="text-stone-300">·</span>
-          <span>{visibleText.length.toLocaleString(locale)} {locale === 'en' ? 'characters' : locale === 'zh-TW' ? '字元' : '字符'} · {draft && !selectedChapter ? t('draftUnsaved') : t('savedText')}</span>
+          <span>{visibleText.length.toLocaleString(locale)} {locale === 'en' ? 'characters' : locale === 'zh-TW' ? '字元' : locale === 'ja' ? '文字' : '字符'} · {draft && !selectedChapter ? t('draftUnsaved') : t('savedText')}</span>
         </div>}
 
         <div className="flex flex-wrap items-center gap-2">
@@ -3333,10 +3333,10 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
               size="sm"
               onClick={() => setInlineCommentsCollapsed(prev => !prev)}
               className="h-8 gap-1.5 text-xs text-stone-700 hover:text-stone-900"
-              title={inlineCommentsCollapsed ? "展开所有批注" : "一键折叠所有批注"}
+              title={inlineCommentsCollapsed ? t('expandNotes') : t('collapseNotes')}
             >
               {inlineCommentsCollapsed ? <UnfoldVertical className="h-3.5 w-3.5" /> : <FoldVertical className="h-3.5 w-3.5" />}
-              {inlineCommentsCollapsed ? "展开所有" : "一键折叠"}
+              {inlineCommentsCollapsed ? t('expandNotes') : t('collapseNotes')}
             </Button>
           )}
           {paragraphCommentsList.length > 0 && showInlineComments && (
@@ -3359,9 +3359,9 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
               size="sm"
               onClick={handleExportCritic}
               className="h-8 gap-1.5 text-xs text-emerald-700 hover:text-emerald-900 border-emerald-200 bg-emerald-50 dark:bg-emerald-950/30 dark:border-emerald-900 dark:text-emerald-300 dark:hover:text-emerald-200"
-              title="一键导出当前所有的质检意见"
+              title={t('exportNotes')}
             >
-              <Copy className="h-3.5 w-3.5" /> 导出意见
+              <Copy className="h-3.5 w-3.5" /> {t('exportNotes')}
             </Button>
           )}
           <Button
@@ -3636,7 +3636,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
                     className="ml-2 inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium border border-stone-200 bg-white text-stone-700 hover:bg-stone-50 dark:border-stone-700 dark:bg-stone-900 dark:text-stone-300 transition-colors"
                   >
                     {inlineCommentsCollapsed ? <UnfoldVertical className="w-3.5 h-3.5" /> : <FoldVertical className="w-3.5 h-3.5" />}
-                    <span>{inlineCommentsCollapsed ? "展开所有" : "一键折叠"}</span>
+                    <span>{inlineCommentsCollapsed ? t('expandNotes') : t('collapseNotes')}</span>
                   </button>
                 )}
               </div>

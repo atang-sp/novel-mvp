@@ -271,7 +271,8 @@
     "shareTwitter": "Twitter/X",
     "shareForum": "YaoGe Forum",
     "twitterText": "I wrote \"{title}\" on YaoGe AI — check it out!",
-    "forumPostTitle": "My story share"
+    "forumPostTitle": "My story share",
+    "shareTitlePrefix": "[Shared] {title}"
   },
   "StoryExportModal": {
     "title": "Export Story",
@@ -903,7 +904,10 @@
     "compareVersion": "Compare diff",
     "hideVersionDiff": "Hide diff",
     "versionChars": "{count} chars",
-    "closeVersions": "Close versions"
+    "closeVersions": "Close versions",
+    "expandNotes": "Expand all",
+    "collapseNotes": "Collapse all",
+    "exportNotes": "Copy comments"
   },
   "ProgressStatus": {
     "generated": "Generated",
@@ -1361,7 +1365,8 @@
     "confirmBatchDelete": "Confirm batch delete",
     "batchDeleteWarning": "This will permanently delete {count} users and all their data. This action is irreversible.",
     "batchDeleteSuccess": "Deleted {count} users.",
-    "batchDeleteFailed": "Batch delete failed. Please try again."
+    "batchDeleteFailed": "Batch delete failed. Please try again.",
+    "cancel": "Cancel"
   },
   "AdminSettings": {
     "back": "Back to admin",

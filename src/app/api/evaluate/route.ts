@@ -1025,7 +1025,7 @@ ${JSON.stringify(scopedReviewPlan.promptScopes)}
       ]
       evalResult.planOverrides = verifiedPlanOverrides(scopedReviewPlan?.hasScopedPlan ? undefined : reported.planOverrides, requirements,
         evalResult.requirementFindings, outstanding, rawText)
-      continuityIssues.push(...missingPlanEvidenceIssues(chapterPlan, evalResult.planEvidence, outputLocale === 'ja' ? 'en' : outputLocale,
+      continuityIssues.push(...missingPlanEvidenceIssues(chapterPlan, evalResult.planEvidence, outputLocale,
         new Set(evalResult.planOverrides.map(item => item.item))))
     }
     if (serialState && parsed.data.sequence) {

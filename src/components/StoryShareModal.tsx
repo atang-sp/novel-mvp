@@ -179,7 +179,7 @@ export default function StoryShareModal({
               </button>
               <button
                 onClick={() => {
-                  const title = storyTitle ? `【分享】${storyTitle}` : t('forumPostTitle')
+                  const title = storyTitle ? t('shareTitlePrefix', { title: storyTitle }) : t('forumPostTitle')
                   const body = `${storyTitle ? `${storyTitle}\n\n` : ''}${shareUrl}`
                   window.open(`${FORUM_URL}/new-topic?title=${encodeURIComponent(title)}&body=${encodeURIComponent(body)}`, '_blank')
                 }}
