@@ -1,3 +1,4 @@
+import { TrialOpen } from './TrialTracking'
 import { cookies } from 'next/headers'
 import { notFound } from 'next/navigation'
 import { z } from 'zod'
@@ -14,8 +15,8 @@ export default async function TrialPage({ params }: { params: Promise<{ locale: 
   const story = await trialStory(id)
   if (!story) notFound()
   if ((await cookies()).get('age_confirmed')?.value !== '1') {
-    return <div className="trial-reader px-6"><AgeGate id={id} locale={locale} trial /></div>
+    return <div className="trial-reader px-6"><TrialOpen id={id} gate /><AgeGate id={id} locale={locale} trial /></div>
   }
   const { data: { user } } = await (await createClient()).auth.getUser()
-  return <TrialReaderClient key={id} id={id} title={story.title} writeHref={`/${locale}/${user ? 'stories/new' : 'login?tab=signup'}`} />
+  return <><TrialOpen id={id} /><TrialReaderClient key={id} id={id} title={story.title} writeHref={`/${locale}/${user ? 'stories/new' : 'login?tab=signup'}`} /></>
 }

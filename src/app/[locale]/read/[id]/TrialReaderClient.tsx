@@ -1,5 +1,6 @@
 'use client'
 
+import { track, useTrialProgress } from './TrialTracking'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useLocale, useTranslations } from 'next-intl'
 import ReactMarkdown from 'react-markdown'
@@ -29,6 +30,7 @@ export default function TrialReaderClient({ id, title, writeHref }: { id: string
   const request = useRef<AbortController | null>(null)
   const viewport = useRef<HTMLDivElement>(null)
   const bottom = useRef<HTMLDivElement>(null)
+  useTrialProgress(id, page?.chapter.sequence ?? 0, page?.number ?? 0, !!page?.last, bottom)
 
   const load = useCallback(async (current?: Page, advance = false) => {
     request.current?.abort()
@@ -126,10 +128,10 @@ export default function TrialReaderClient({ id, title, writeHref }: { id: string
           {retry ? <>
             <p className="mb-2 text-sm" role="alert">{reader('loadError')}</p>
             <button className={primary} onClick={() => load(page, retry === 'advance')}>{t('retry')}</button>
-          </> : !page?.last && <button className={primary} disabled={busy} onClick={() => load(page, true)}>
+          </> : !page?.last && <button className={primary} disabled={busy} onClick={() => { if (page) track(id, 'continue_click', page.chapter.sequence, page.number); void load(page, true) }}>
             {busy ? '…' : t('next')} <ArrowRight size={17} />
           </button>}
-          <a href={writeHref} className={page?.last ? primary : 'mt-2 inline-flex items-center gap-1.5 py-2 text-sm text-amber-900'}>
+          <a onClick={() => page && track(id, 'write_click', page.chapter.sequence, page.number)} href={writeHref} className={page?.last ? primary : 'mt-2 inline-flex items-center gap-1.5 py-2 text-sm text-amber-900'}>
             <Feather size={16} />{t('write')}
           </a>
         </div>
