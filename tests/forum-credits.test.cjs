@@ -51,6 +51,34 @@ test('forum score reading and point deduction use the Discourse API', async () =
   })
 })
 
+test('a forum domain redirect keeps the POST body and method', async () => {
+  await withEnv({
+    DISCOURSE_URL: 'https://old.example',
+    DISCOURSE_API_KEY: 'test-key',
+    DISCOURSE_API_USERNAME: 'system',
+  }, async () => {
+    const calls = []
+    const previousFetch = global.fetch
+    global.fetch = async (url, init = {}) => {
+      calls.push({ url: String(url), init })
+      if (String(url).startsWith('https://old.example')) {
+        return new Response('', { status: 301, headers: { location: 'https://new.example/admin/plugins/gamification/score_events.json' } })
+      }
+      return new Response(JSON.stringify({ id: 91 }), { status: 200 })
+    }
+    try {
+      const module = loadTS('src/lib/forum-credits.ts')
+      assert.equal(await module.deductForumPoints('1', 10), 91)
+      assert.equal(calls.length, 2)
+      assert.equal(calls[1].url, 'https://new.example/admin/plugins/gamification/score_events.json')
+      assert.equal(calls[1].init.method, 'POST')
+      assert.match(calls[1].init.body, /"points":-10/)
+    } finally {
+      global.fetch = previousFetch
+    }
+  })
+})
+
 test('forum conversion is unavailable without an API key', async () => {
   await withEnv({ DISCOURSE_URL: 'https://forum.example', DISCOURSE_API_KEY: '' }, async () => {
     const module = loadTS('src/lib/forum-credits.ts')
