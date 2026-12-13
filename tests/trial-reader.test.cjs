@@ -21,3 +21,14 @@ test('trial pages never bisect Markdown structures', () => {
     assert.ok(pages.some(page => page.includes(block)))
   }
 })
+
+test('the trial sample has distinct paragraphs and three readable pages across two visible chapters', () => {
+  const fixture = require('node:fs').readFileSync('tests/trial-reader-fixture.sql', 'utf8')
+  const [, first, , last] = fixture.split('$$')
+  const paragraphs = [first, last].flatMap(text => text.split(/\n\n/))
+  assert.equal(new Set(paragraphs).size, paragraphs.length)
+  const pages = [...trialSegments(first), ...trialSegments(last)]
+  assert.equal(pages.length, 3)
+  assert.match(pages[1], /绿油漆/)
+  assert.match(pages[2], /准你请客/)
+})

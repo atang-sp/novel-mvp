@@ -48,11 +48,11 @@ async function run(browser) {
       if (n === 3) {
         await p.getByText('继续阅读', { exact: true }).click()
         await p
-          .getByText(/沿岸的路/)
+          .getByText(/绿油漆/)
           .first()
           .waitFor()
         await p.getByText('继续阅读', { exact: true }).click()
-        await p.getByText('已读完当前内容').waitFor()
+        await p.getByText('已读完当前内容').scrollIntoViewIfNeeded()
         assert.match(await p.locator('article').innerText(), /回信/)
         await shot(p, 'end')
       }
