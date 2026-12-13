@@ -1,3 +1,5 @@
+import { WritingMetrics } from './WritingMetrics'
+import { getSupabaseAdmin } from '@/lib/supabase-admin'
 import { Users, Zap, Activity, TrendingUp } from 'lucide-react'
 import { getLocale, getTranslations } from 'next-intl/server'
 import { getAnalyticsData } from './actions'
@@ -6,11 +8,15 @@ import { ExportCsvButton } from '../ExportCsvButton'
 
 export const dynamic = 'force-dynamic'
 
-export default async function AdminAnalyticsPage() {
+export default async function AdminAnalyticsPage({ searchParams }: { searchParams: Promise<{ days?: string }> }) {
   const locale = await getLocale()
   const t = await getTranslations('AdminAnalytics')
 
+  // Authenticate the admin before issuing either service-role query.
   const data = await getAnalyticsData()
+  const { days } = await searchParams
+  const period = days === '1' ? 1 : days === '14' ? 14 : 7
+  const result = await getSupabaseAdmin().rpc('admin_writing_metrics', { p_days: period })
 
   return (
     <div className="py-8 px-4 sm:px-6">
@@ -54,6 +60,8 @@ export default async function AdminAnalyticsPage() {
             <p className="text-2xl font-bold text-stone-900">{data.netCredits30d.toLocaleString(locale)}</p>
           </div>
         </div>
+
+        <WritingMetrics data={result.error ? null : result.data} period={period} locale={locale} />
 
         {/* Registration Trend */}
         <div className="bg-white rounded-2xl border border-stone-200 shadow-sm overflow-hidden">
