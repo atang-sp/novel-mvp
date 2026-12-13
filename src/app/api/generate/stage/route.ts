@@ -501,6 +501,7 @@ export async function POST(request: Request) {
               run.recordStreamFailure(new Error(outcome))
             }
             diagnostics.modelEnd(outcome)
+            diagnostics.recordUsage(provider.modelName, totalUsage)
             if (await run.settle(outcome)) throw new GenerationMessage(generationCancelled)
           }
           write({ type: 'finish' })

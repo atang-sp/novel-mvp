@@ -584,6 +584,7 @@ export async function POST(request: Request) {
           run.recordStreamFailure(new Error(reason))
         }
         diagnostics.modelEnd(reason)
+        diagnostics.recordUsage(provider.modelName, totalUsage)
         void recordLatencyMetric({
           requestId: input.requestId,
           userId: user!.id,

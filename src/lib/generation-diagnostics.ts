@@ -5,6 +5,45 @@ import { logAppError } from '@/lib/app-error-log'
 type DiagnosticsScope = { requestId: string; storyId: string; userId: string }
 type EventMetadata = { httpStatus?: number; code?: string; outcome?: string; elapsedMs?: number }
 
+type UsageTotals = { promptTokens: number | null; completionTokens: number | null; cachedTokens: number | null }
+
+function usageTotals(usage: unknown): UsageTotals {
+  const record = usage && typeof usage === 'object' ? usage as Record<string, unknown> : {}
+  const details = record.inputTokenDetails && typeof record.inputTokenDetails === 'object'
+    ? record.inputTokenDetails as Record<string, unknown>
+    : undefined
+  const count = (value: unknown) => typeof value === 'number' && Number.isFinite(value) && value >= 0
+    ? Math.round(value)
+    : null
+  return {
+    promptTokens: count(record.inputTokens) ?? count(record.promptTokens),
+    completionTokens: count(record.outputTokens) ?? count(record.completionTokens),
+    cachedTokens: count(details?.cacheReadTokens) ?? count(record.cachedInputTokens),
+  }
+}
+
+async function recordGenerationUsage(scope: DiagnosticsScope, model: string, usage: unknown) {
+  const totals = usageTotals(usage)
+  try {
+    const query = getSupabaseAdmin().rpc('record_generation_usage', {
+      p_request_id: scope.requestId, p_model: model,
+      p_prompt_tokens: totals.promptTokens, p_completion_tokens: totals.completionTokens, p_cached_tokens: totals.cachedTokens,
+    })
+    const { data, error } = await (typeof query.abortSignal === 'function' ? query.abortSignal(AbortSignal.timeout(1500)) : query)
+    if (error) throw error
+    if (data === false) {
+      console.warn('[generation.usage.unassociated]', { ...scope, model })
+      return 'unassociated'
+    }
+    console.info('[generation.usage]', { ...scope, model, ...totals })
+    return 'recorded'
+  } catch (error) {
+    console.error('[generation.usage.write_failed]', { ...scope, model,
+      dbCode: (error as { code?: string } | undefined)?.code })
+    return 'unavailable'
+  }
+}
+
 function diagnosticArgs(scope: DiagnosticsScope, event: string, observedAt: string, metadata: EventMetadata) {
   return {
     p_request_id: scope.requestId,
@@ -128,6 +167,14 @@ export function generationDiagnostics(scope: DiagnosticsScope, mode: string, sta
       }))
     },
     modelEnd: (outcome: string) => record('model_end', { outcome }),
+    // The usage RPC updates the model_end row, so wait for the event insert first.
+    recordUsage: (model: string, usage: unknown) => {
+      const prior = pending.slice()
+      pending.push((async () => {
+        await Promise.all(prior)
+        await recordGenerationUsage(scope, model, usage)
+      })())
+    },
     settle: async (admin: SupabaseClient, hadOutput: boolean, reason: string) => {
       try {
         const { data, error } = await admin.rpc('settle_generation', {
