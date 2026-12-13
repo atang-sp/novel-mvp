@@ -32,9 +32,10 @@ export function forumConversionQuote(score: number, rate = forumPointsPerCredit(
   return { score: safeScore, rate, credits: cappedCredits, points: cappedCredits * rate }
 }
 
-async function forumRequest(config: ForumApiConfig, path: string, init: RequestInit = {}) {
-  const response = await fetch(`${config.baseUrl}${path}`, {
+async function forumRequestUrl(config: ForumApiConfig, url: string, init: RequestInit, depth = 0): Promise<unknown> {
+  const response = await fetch(url, {
     ...init,
+    redirect: 'manual',
     headers: {
       'Api-Key': config.apiKey,
       'Api-Username': config.apiUsername,
@@ -44,13 +45,19 @@ async function forumRequest(config: ForumApiConfig, path: string, init: RequestI
     },
     signal: AbortSignal.timeout(8000),
   })
+  if ([301, 302, 307, 308].includes(response.status) && depth < 2) {
+    const location = response.headers.get('location')
+    if (location) return forumRequestUrl(config, new URL(location, url).toString(), init, depth + 1)
+  }
   const text = await response.text()
   let body: unknown = null
   try { body = text ? JSON.parse(text) : null } catch { body = text }
-  if (!response.ok) {
-    throw new Error(`forum API ${path} returned ${response.status}`)
-  }
+  if (!response.ok) throw new Error(`forum API ${url} returned ${response.status}`)
   return body
+}
+
+async function forumRequest(config: ForumApiConfig, path: string, init: RequestInit = {}) {
+  return forumRequestUrl(config, `${config.baseUrl}${path}`, init)
 }
 
 export async function fetchForumScore(username: string): Promise<number> {
