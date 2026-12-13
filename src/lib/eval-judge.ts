@@ -277,13 +277,13 @@ export function hasSaveReceipt(report?: Partial<EvalResult> | null): boolean {
     !checkNeedsRevision(report, false)
 }
 
-export function missingPlanEvidenceIssues(plan: EvaluationChapterPlan, evidence: PlanEvidence, locale: 'zh' | 'zh-TW' | 'en' = 'zh', covered = new Set<string>()): NonNullable<EvalResult['continuityIssues']> {
+export function missingPlanEvidenceIssues(plan: EvaluationChapterPlan, evidence: PlanEvidence, locale: 'zh' | 'zh-TW' | 'en' | 'ja' = 'zh', covered = new Set<string>()): NonNullable<EvalResult['continuityIssues']> {
   const missing = [
     ...(!evidence.objectiveQuote && !covered.has(plan.objective) ? [plan.objective] : []),
     ...evidence.beats.filter(item => !item.quote && !covered.has(item.beat)).map(item => item.beat),
     ...evidence.requiredPayoffs.filter(item => !item.quote && !covered.has(item.payoff)).map(item => item.payoff),
   ]
-  const prefix = locale === 'en' ? 'No evidence for chapter plan item: ' : locale === 'zh-TW' ? '本章計畫缺少完成證據：' : '本章计划缺少完成证据：'
+  const prefix = locale === 'ja' ? '章の構想でまだ確認できない項目：' : locale === 'en' ? 'No evidence for chapter plan item: ' : locale === 'zh-TW' ? '本章計畫缺少完成證據：' : '本章计划缺少完成证据：'
   return missing.map(detail => ({ code: 'PLAN_NOT_FULFILLED', detail: prefix + detail, blocking: false }))
 }
 

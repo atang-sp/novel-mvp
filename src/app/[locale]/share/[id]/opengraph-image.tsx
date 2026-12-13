@@ -6,10 +6,11 @@ export const alt = '窈歌AI · Story Share'
 export const size = { width: 1200, height: 630 }
 export const contentType = 'image/png'
 
-export default async function OgImage({ params }: { params: Promise<{ id: string }> }) {
-  const { id } = await params
+export default async function OgImage({ params }: { params: Promise<{ id: string; locale: string }> }) {
+  const { id, locale } = await params
+  const tagline = locale === 'ja' ? '物語に没頭できる小説執筆工房' : locale === 'en' ? 'Immersive fiction studio' : locale === 'zh-TW' ? '沉浸式小說創作工坊' : '沉浸式小说创作工坊'
   let title = '窈歌AI'
-  let summary = '沉浸式小说创作工坊'
+  let summary = tagline
   try {
     const admin = getSupabaseAdmin()
     const { data: story } = await admin.from('stories').select('title, public_summary').eq('id', id).eq('is_public', true).maybeSingle()
@@ -59,7 +60,7 @@ export default async function OgImage({ params }: { params: Promise<{ id: string
               display: 'flex',
             }}
           >
-            窈歌AI · 沉浸式小说创作工坊
+            窈歌AI · {tagline}
           </div>
           <div
             style={{

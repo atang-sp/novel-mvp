@@ -18,6 +18,12 @@ const RANDOM_PROMPTS_ZH = [
   '一向温柔的人第一次真的生气了，整个房间安静得可怕。',
 ]
 
+const RANDOM_PROMPTS_JA = [
+  '十年ぶりに故郷の駅で再会した二人。どちらも同じ差出人からの手紙を持っていた。',
+  '閉店間際の古書店で、店主は亡き父の筆跡で書かれた栞を見つける。',
+  'もう隠し事はしないと約束した恋人同士。ある朝、届いた小包に一人が顔色を変える。',
+]
+
 const RANDOM_PROMPTS_EN = [
   'Two adult partners promised no more secrets, but one of them hid something again…',
   'The mentor discovers their apprentice has been hiding an injury. They calmly ask for a full confession.',
@@ -44,7 +50,7 @@ export default function QuickStartForm() {
   }
 
   const randomInspiration = () => {
-    const pool = locale === 'en' ? RANDOM_PROMPTS_EN : RANDOM_PROMPTS_ZH
+    const pool = locale === 'ja' ? RANDOM_PROMPTS_JA : locale === 'en' ? RANDOM_PROMPTS_EN : RANDOM_PROMPTS_ZH
     const current = premise.trim()
     let next: string
     do {

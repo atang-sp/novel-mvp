@@ -320,16 +320,31 @@ const quickStartTagsLocalized: Record<string, Partial<Record<string, string>>> =
   },
 }
 
+const japaneseQuickPrompts: Record<string, string> = {
+  qs_modern: '現代の都市を舞台にする。',
+  qs_ancient: '礼儀や身分を重んじる昔の社会を舞台にする。',
+  qs_wuxia: '武術の流派が競い合う武侠の世界を描く。',
+  qs_xianxia: '仙人を目指して修行する門派を舞台にする。',
+  qs_fantasy: '架空の異世界や西洋風のファンタジー世界を描く。',
+  qs_military: '軍隊、警察、特殊部隊を舞台にする。',
+  qs_school: '名門校を舞台にし、登場人物は全員成人とする。',
+  qs_gentle: '穏やかで抑制の利いた語り口で、心の機微を丁寧に描く。',
+  qs_strict: '規律と権威を重んじる厳しい雰囲気を描く。',
+  qs_angst_comfort: '苦しみや対立を経て、いたわりと関係の修復へ進む。',
+  qs_slow_burn: 'ゆっくりと伏線を張り、感情の変化を積み重ねる。',
+  qs_intense: '対立の核心から始め、緊迫感のあるテンポで進める。',
+}
+
 export function getQuickStartTags(locale = 'zh'): QuickStartTag[] {
   const labels = quickStartTagsLocalized[locale]
   if (!labels) return quickStartTags
-  return quickStartTags.map(tag => ({ ...tag, label: labels[tag.id] || tag.label }))
+  return quickStartTags.map(tag => ({ ...tag, label: labels[tag.id] || tag.label, prompt: locale === 'ja' ? japaneseQuickPrompts[tag.id] : tag.prompt }))
 }
 
 export function buildQuickStartPrompt(premise: string, tagIds: string[], locale: string = 'zh'): string {
   const baseLocale = locale === 'zh-TW' ? 'zh' : locale
   const strings = localizedBuildStrings[locale] || localizedBuildStrings[baseLocale] || localizedBuildStrings['zh']
-  const selectedTags = quickStartTags.filter(t => tagIds.includes(t.id))
+  const selectedTags = getQuickStartTags(locale).filter(t => tagIds.includes(t.id))
 
   const parts = [strings.declaration]
   if (selectedTags.length > 0) {

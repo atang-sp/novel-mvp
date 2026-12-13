@@ -381,7 +381,7 @@ const localizedElements: Record<string, ElementPreset[]> = {
 
 export function getQuickStoryPresets(locale: string = 'zh') {
   const baseLocale = locale
-  const extraLocale = locale === 'zh-TW' ? 'zh-TW' : locale === 'zh' ? 'zh' : 'en'
+  const extraLocale = extraStyles[locale] ? locale : 'en'
   return {
     pairings: localizedPairings[locale] || localizedPairings['en'],
     styles: [...(localizedWritingStyles[baseLocale] || localizedWritingStyles['en']), ...(extraStyles[extraLocale] || [])],

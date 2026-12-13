@@ -73,7 +73,7 @@ export function GrantCreditsDialog({
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)} disabled={busy}>
-            {t('filterAll') === '全部' ? '取消' : 'Cancel'}
+            {t('cancel')}
           </Button>
           <Button
             onClick={handleGrant}

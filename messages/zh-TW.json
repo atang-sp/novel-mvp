@@ -271,7 +271,8 @@
     "shareTwitter": "推特/X",
     "shareForum": "窈歌家園",
     "twitterText": "我在窈歌AI創作了《{title}》，來讀讀看！",
-    "forumPostTitle": "我的故事分享"
+    "forumPostTitle": "我的故事分享",
+    "shareTitlePrefix": "【分享】{title}"
   },
   "StoryExportModal": {
     "title": "匯出小說",
@@ -903,7 +904,10 @@
     "compareVersion": "對比差異",
     "hideVersionDiff": "收起差異",
     "versionChars": "{count} 字元",
-    "closeVersions": "收起歷史版本"
+    "closeVersions": "收起歷史版本",
+    "expandNotes": "展開全部",
+    "collapseNotes": "全部摺疊",
+    "exportNotes": "複製意見"
   },
   "ProgressStatus": {
     "generated": "已生成",
@@ -1361,7 +1365,8 @@
     "confirmBatchDelete": "確認批次刪除",
     "batchDeleteWarning": "即將永久刪除 {count} 位使用者及其所有資料，此操作不可逆。",
     "batchDeleteSuccess": "已刪除 {count} 位使用者。",
-    "batchDeleteFailed": "批次刪除失敗，請稍後再試。"
+    "batchDeleteFailed": "批次刪除失敗，請稍後再試。",
+    "cancel": "取消"
   },
   "AdminSettings": {
     "back": "返回後台",
