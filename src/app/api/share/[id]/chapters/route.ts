@@ -41,5 +41,5 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
     await logAppError({ requestId, source: 'share_chapters', route: '/api/share/[id]/chapters', errorCode: 'CHAPTERS_UNAVAILABLE', httpStatus: 503, storyId: id, error })
     return apiJsonError('CHAPTERS_UNAVAILABLE', 503, requestId, { includeRequestIdInBody: false })
   }
-  return withRequestId(Response.json({ chapters: before === undefined ? data || [] : [...(data || [])].reverse() }, { headers: { 'Cache-Control': 'no-store' } }), requestId)
+  return withRequestId(Response.json({ latestSequence: latest?.sequence || 0, chapters: before === undefined ? data || [] : [...(data || [])].reverse() }, { headers: { 'Cache-Control': 'no-store' } }), requestId)
 }

@@ -243,7 +243,17 @@
     "hasAccount": "已有账号？",
     "backToLogin": "返回直接登录"
   },
+  "TrialReader": {
+    "next": "继续阅读",
+    "write": "我也想写",
+    "end": "已读完当前内容",
+    "full": "完整阅读",
+    "retry": "重试",
+    "unavailable": "作品暂不可读"
+  },
   "StoryShareModal": {
+    "trial": "复制试读链接",
+    "trialHelp": "试读链接属于公开分享。取消公开后失效，重新公开后原链接可再次访问。",
     "title": "分享故事",
     "close": "关闭分享",
     "readError": "无法读取当前分享状态。",

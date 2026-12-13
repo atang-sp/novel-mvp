@@ -30,6 +30,7 @@ export default function StoryShareModal({
   const [verified, setVerified] = useState(false)
   const [reason, setReason] = useState('')
   const [error, setError] = useState('')
+  const [trialCopied, setTrialCopied] = useState(false)
   const [copied, setCopied] = useState(false)
   const [summary, setSummary] = useState('')
   const [adultsConfirmed, setAdultsConfirmed] = useState(false)
@@ -78,6 +79,22 @@ export default function StoryShareModal({
     }
   }
 
+  const copyTrial = async () => {
+    try {
+      const status = await getStoryShareStatus(storyId, locale)
+      if (!status.isPublic || status.reason) {
+        setError(status.reason || t('privateHelp'))
+        onStatusChange?.(status.isPublic)
+        return
+      }
+      await navigator.clipboard.writeText(`${origin}/${locale}/read/${storyId}`)
+      setTrialCopied(true)
+      setTimeout(() => setTrialCopied(false), 2000)
+    } catch {
+      setError(t('copyError'))
+    }
+  }
+
   const handleCopy = async () => {
     try {
       await navigator.clipboard.writeText(shareUrl)
@@ -90,7 +107,7 @@ export default function StoryShareModal({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-xs">
-      <div className="w-full max-w-md rounded-2xl border border-stone-200 bg-white p-6 shadow-2xl space-y-5 animate-in fade-in zoom-in-95">
+      <div className="max-h-[90dvh] overflow-y-auto w-full max-w-md rounded-2xl border border-stone-200 bg-white p-6 shadow-2xl space-y-5 animate-in fade-in zoom-in-95">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Share2 className="h-5 w-5 text-stone-700" />
@@ -140,6 +157,12 @@ export default function StoryShareModal({
 
         {publicNow ? (
           <div className="space-y-3 pt-1">
+            {!reason && <>
+              <Button className="w-full" disabled={checking || isUpdating} onClick={copyTrial}>
+                {trialCopied ? <Check /> : <Copy />} {trialCopied ? t('copied') : t('trial')}
+              </Button>
+              <p className="text-xs leading-relaxed text-stone-600">{t('trialHelp')}</p>
+            </>}
             <label className="block text-xs font-medium text-stone-600">{t('shareLink')}</label>
             <div className="flex items-center gap-2">
               <input

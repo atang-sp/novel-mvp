@@ -8,11 +8,13 @@ import { Feather, KeyRound, Lock, Mail, Sparkles, UserPlus, LogIn, MessageCircle
 import { useLocale, useTranslations } from 'next-intl'
 
 export default function LoginForm({
+  signupInitially = false,
   errorMessage,
   infoMessage,
   discourseEnabled = false,
   nextPath = '/stories',
 }: {
+  signupInitially?: boolean
   errorMessage?: string
   infoMessage?: string
   discourseEnabled?: boolean
@@ -20,7 +22,7 @@ export default function LoginForm({
 }) {
   const locale = useLocale()
   const t = useTranslations('LoginForm')
-  const [tab, setTab] = useState<'login' | 'signup'>('login')
+  const [tab, setTab] = useState<'login' | 'signup'> (signupInitially ? 'signup' : 'login')
 
   return (
     <div className="w-full max-w-md rounded-2xl border border-stone-200/80 bg-white p-6 sm:p-8 shadow-xl shadow-stone-900/5 space-y-6 backdrop-blur-xs">
