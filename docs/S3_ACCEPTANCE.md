@@ -8,7 +8,7 @@
 |---|---|---|
 | S3.1 统一 AI 权限与预算 | `src/lib/ai-access.ts`；`ai_account_activated` / `ai_terms_accepted` / `ai_token_usage_since`；所有 AI 路由接入 | `tests/ai-access.test.cjs`、`tests/ai-request-guard.test.cjs` |
 | S3.2 注册与邀请码解耦 | `20261213060000_decoupled_activation.sql`；`/activate`；注册表单去掉邀请码；无钱包不能建作品/生成 | `supabase/tests/activation.test.sql`（9 项） |
-| S3.3 邮箱验证、防滥用、找回 | 注册/重发/登录/重置限流；`/forgot-password`；`/account/password`；`/auth/callback` 支持 code 与 token_hash | `LoginActions`、`test:db`、本地构建 |
+| S3.3 邮箱验证、防滥用、找回 | 注册/重发/登录/重置限流；`/forgot-password`；`/account/password`；`/auth/callback` 支持 code 与 token_hash | 本地通过；生产邮箱验证被 Supabase autoconfirm 阻塞 |
 | S3.4 隐私与账号管理 | 隐私页、日志擦除、提示词快照 90 天清理、导出、退出所有设备、注销 | `tests/error-redaction.test.cjs`、`tests/admin-privacy.test.cjs` |
 | S3.5 生产新用户全流程 | 本文生产清单 + 自动化门禁 | 待生产执行 |
 
@@ -56,3 +56,24 @@
 - Web 可先回滚到上一版本；S3 迁移均为增量，保留数据库对象不会破坏旧代码。
 - 邀请码触发器在旧版 Web 下仍兼容 signup metadata；若要完全回退注册解耦，可临时恢复旧的 `initialize_registered_user` 函数体，但不要删除已激活用户的钱包和兑换记录。
 - 关闭预算熔断：清空 `AI_GLOBAL_DAILY_TOKEN_BUDGET` 或设为 0；请求上限通过环境变量调整并重新部署。
+
+
+## 生产验证记录（2026-12-13）
+
+部署 SHA `00dd27c`，Release `web-v1.7.80`。生产迁移 `20261213050000`、`20261213060000`、`20261213070000`、`20261213080000` 均已应用。
+
+| 步骤 | 结果 | 证据 |
+|---|---|---|
+| 匿名试读 | 通过 | 公开作品《听潮邮局》；成年确认后读取首段并继续 |
+| 注册 | 通过 | 无邀请码创建账号，进入 `/zh/stories` |
+| 邮箱验证 | **阻塞** | 生产 Supabase Auth 自动确认邮箱：`email_confirmed_at` 立即写入、`confirmation_sent_at` 为空，未发送验证邮件。需开启 Confirm email 后重跑 |
+| 未激活闸门 | 通过 | `/zh/stories/new` 重定向到 `/zh/activate`；API 未激活返回 `INVITE_REQUIRED` |
+| 邀请码激活 | 通过 | 钱包 20 点；`invite_redemptions=1`；`used_count=1`；`source='invite'` 账本 1 条 |
+| 生成第一章 | 通过 | `generation_requests.status=succeeded`；`deepseek-v4.1-flash`；prompt 2113 / completion 3713 tokens |
+| 修改密码 | 通过 | 新密码在新会话登录成功 |
+| 导出数据 | 通过 | `/api/account/export` HTTP 200；stories 1、drafts 1 |
+| 注销账号 | 通过 | Auth 用户删除；旧会话导出返回 401；测试用户与邀请码已清理 |
+
+验证中发现并修复：已激活账号注销被 `credit_transactions` 不可变触发器阻塞，返回 500 `credit ledger is immutable`。修复见 PR #128 / 迁移 `20261213080000_account_deletion_ledger.sql`，管理员单个与批量删除复用同一账本清理路径。
+
+**仍需生产配置**：Supabase Auth → Email → Confirm email 开启并配置 SMTP；允许回调 `https://novel-mvp.vercel.app/auth/callback`。开启后用新邮箱重跑注册与验证邮件两步。
