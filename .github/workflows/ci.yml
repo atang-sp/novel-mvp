@@ -16,7 +16,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
-      NEXT_PUBLIC_SUPABASE_URL: http://127.0.0.1:54321
+      NEXT_PUBLIC_SUPABASE_URL: http://127.0.0.1:55431
       NEXT_PUBLIC_SUPABASE_ANON_KEY: local-anon-key
       SUPABASE_SERVICE_ROLE_KEY: local-service-role-key
       APP_URL: http://127.0.0.1:3000

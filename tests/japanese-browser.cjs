@@ -1,4 +1,4 @@
-// Run after a Next build with NEXT_PUBLIC_SUPABASE_URL=http://127.0.0.1:54321
+// Run after a Next build with NEXT_PUBLIC_SUPABASE_URL=http://127.0.0.1:55431
 // and a dummy NEXT_PUBLIC_SUPABASE_ANON_KEY. No hosted database or model.
 const assert=require('node:assert/strict')
 const {createServer}=require('node:http')
@@ -47,9 +47,9 @@ const root='http://127.0.0.1:55432'
 async function run(){
   process.env.OPENCODE_GO_API_KEY='local-fixture'
   db=await createWritingDb()
-  await new Promise(resolve=>server.listen(54321,'127.0.0.1',resolve))
+  await new Promise(resolve=>server.listen(55431,'127.0.0.1',resolve))
   const app=spawn(process.execPath,['node_modules/next/dist/bin/next','start','-H','127.0.0.1','-p','55432'],{
-    stdio:'inherit',env:{...process.env,NEXT_PUBLIC_SUPABASE_URL:'http://127.0.0.1:54321',NEXT_PUBLIC_SUPABASE_ANON_KEY:'test-key',SUPABASE_SERVICE_ROLE_KEY:'test-key',OPENCODE_GO_API_KEY:''}})
+    stdio:'inherit',env:{...process.env,NEXT_PUBLIC_SUPABASE_URL:'http://127.0.0.1:55431',NEXT_PUBLIC_SUPABASE_ANON_KEY:'test-key',SUPABASE_SERVICE_ROLE_KEY:'test-key',OPENCODE_GO_API_KEY:''}})
   let browser,page
   try{
     for(let i=0;i<60;i++){
@@ -91,6 +91,10 @@ async function run(){
         const response=await runRoute(path.split('/').pop(),db,input,{captures})
         const body=await response.text()
         if(!response.ok || path==='/api/evaluate'&&!JSON.parse(body).saveReviewReady)console.log(body.slice(0,500))
+        if(path==='/api/evaluate'&&JSON.parse(body).saveReviewReady){
+          const receipt=await db.db.query('select decision from public.story_review_receipts where story_id=$1',[id])
+          assert.ok(receipt.rows.some(row=>row.decision==='passed'))
+        }
         return route.fulfill({status:response.status,headers:Object.fromEntries(response.headers),body})
       }
       return route.fulfill({json:{}})
@@ -139,8 +143,6 @@ async function run(){
     assert.equal(review.purpose,'save')
     assert.equal(chapter.review_status,'passed')
     assert.equal(chapter.content,review.text)
-    const receipt=await db.db.query('select decision from public.story_review_receipts where story_id=$1',[id])
-    assert.ok(receipt.rows.some(row=>row.decision==='passed'))
     const stored=await db.db.query('select content,review_status from public.story_segments where story_id=$1',[id])
     assert.equal(stored.rows[0].content,review.text)
     assert.equal(stored.rows[0].review_status,'passed')
