@@ -1802,6 +1802,12 @@
     "pending": "Pending",
     "noChapters": "No saved chapters in this story.",
     "selectAll": "Select all",
-    "deselectAll": "Deselect all"
+    "deselectAll": "Deselect all",
+    "suggestButton": "Suggest revision",
+    "suggesting": "Reading full text\u2026",
+    "suggestFailed": "Failed to generate suggestion. Please try again.",
+    "contentTooLong": "Full text exceeds the read-through limit.",
+    "noSuggestion": "No priority revision needed at this time.",
+    "useAsSuggestion": "Use as directive"
   }
 }
