@@ -9,6 +9,7 @@ import { z } from 'zod'
 import { createClient } from '@/utils/supabase/server'
 import { getSupabaseAdmin } from '@/lib/supabase-admin'
 import { getAiModel } from '@/lib/ai-provider'
+import { checkAiAccess } from '@/lib/ai-access'
 import { DEFAULT_GENERATION_TEMPERATURE } from '@/lib/ai-config'
 import { acquireAiSlot, AiThrottleTimeoutError } from '@/lib/ai-throttle'
 import { chapterStreamResponse, GenerationMessage, streamFinishErrorCode } from '@/lib/chapter-stream'
@@ -84,6 +85,11 @@ export async function POST(request: Request) {
   }
   const rateCheck = await getSupabaseAdmin().rpc('check_rate_limit', { p_scope: 'generate:minute', p_subject_hash: user.id, p_window_seconds: 60, p_limit: 20 })
   if (rateCheck.data === false) return unassociatedGenerationRejection(undefined, 'RATE_LIMITED', 429)
+  const access = await checkAiAccess(user.id, 'generate')
+  if (!access.ok) {
+    const accessRequestId = z.string().uuid().safeParse(request.headers.get('X-Generation-Request-Id')).data
+    return unassociatedGenerationRejection(accessRequestId, access.error, access.status, { userId: user.id })
+  }
   const raw = await request.json().catch(() => null)
   const identity = requestIdentity.safeParse(raw)
   const requestId = z.string().uuid().safeParse(raw?.requestId).data

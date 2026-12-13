@@ -63,6 +63,13 @@ export interface PromptProvider {
 
   getSuggestPlotPrompt(content: string): string;
 
+  getEnhanceInstructionPrompt(params: {
+    instruction: string;
+    premise: string;
+    draftTail?: string;
+    writingMemory?: string;
+  }): string;
+
   getMemoryJobSystemPrompt(): string;
   buildMemoryJobPrompt(params: {
     outline: string;

@@ -341,6 +341,9 @@ test('embedded PostgREST queries avoid PGRST201 ambiguity across StoriesPage, su
               )
               return { data: rows[0] ?? null, error: null }
             }
+            if (name === 'ai_account_activated' || name === 'ai_terms_accepted') {
+              return { data: true, error: null }
+            }
             if (name === 'check_rate_limit') {
               const { rows } = await db.query(
                 'select public.check_rate_limit($1,$2,$3,$4) as ok',

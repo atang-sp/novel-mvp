@@ -285,6 +285,25 @@ Pacing note: ${longChapterGuidance}
     return `Based on the following chapter excerpt, provide 3 different plot suggestions for the next step. Each suggestion must be within 10 words in English.\n\n${content}`
   },
 
+  getEnhanceInstructionPrompt({ instruction, premise, draftTail, writingMemory }) {
+    const sections = [
+      'You are an expert fiction writing consultant. Your task is to enhance the author\'s writing direction, making it more specific and aligned with the story context while strictly preserving the author\'s original intent.',
+      'Requirements:',
+      '- Preserve the core intent and direction from the author\'s original instruction',
+      '- Incorporate specific character names, scene details, and emotional arcs from the story context',
+      '- If the story involves discipline/spanking themes, include relevant thematic hints where appropriate',
+      '- Output should remain a direction for an AI writer (instructional tone), not prose',
+      '- Enhanced instruction should not exceed 300 words',
+      '- Output only the enhanced instruction text, with no preamble or explanation',
+      '',
+      `[Author's original instruction]\n${instruction}`,
+      premise ? `\n[Story premise]\n${premise.slice(0, 2000)}` : '',
+      draftTail ? `\n[Recent plot]\n${draftTail.slice(0, 2000)}` : '',
+      writingMemory ? `\n[Character & world state]\n${writingMemory.slice(0, 2000)}` : '',
+    ]
+    return sections.filter(Boolean).join('\n')
+  },
+
   getMemoryJobSystemPrompt() {
     return 'Extract facts from the novel chapter that affect subsequent continuity. All characters should be explicitly adult. Do not expand the text itself.'
   },

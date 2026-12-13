@@ -19,9 +19,10 @@ const server=createServer(async(req,res)=>{
   const name=url.pathname.split('/').pop()
   const send=x=>{res.setHeader('Content-Type','application/json');res.end(JSON.stringify(x))}
   if(name==='signup'){
-    signup=data.data.invite_code
+    signup={invite:data.data.invite_code,adult:data.data.adult_confirmed,terms:data.data.terms_version}
     return send({user,access_token:'fixture',refresh_token:'fixture',expires_in:3600,token_type:'bearer'})
   }
+  if(name==='user_balances') return send({user_id:owner,credits:20})
   if(name==='user') return send(user)
   if(name==='stories'&&req.method==='POST'){
     story={...data[0],id,last_memory_sequence:0,last_allocated_sequence:0,review_context_version:0,chapter_visibility_revision:0,created_at:new Date().toISOString()}
@@ -111,10 +112,12 @@ async function run(){
     await button(ja.LoginForm.signupTab).click()
     await page.fill('[name=email]',user.email)
     await page.fill('[name=password]',crypto.randomUUID())
-    await page.fill('[name=invite_code]','test-code')
+    await page.locator('[name=adult_confirmed]').check()
     await button(ja.LoginForm.signup).click()
     await page.waitForURL(root+'/ja/stories')
-    assert.equal(signup,'TEST-CODE')
+    assert.equal(signup.invite,undefined)
+    assert.equal(signup.adult,true)
+    assert.equal(signup.terms,'2026-09-21')
     console.log('PASS Japanese signup and redirect')
     await page.goto(root+'/ja/stories/new')
     await button(ja.QuickStartForm.randomInspiration).click()

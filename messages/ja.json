@@ -38,7 +38,8 @@
       "termsSaveFailed": "成人向けコンテンツ規約への同意を保存できませんでした。もう一度お試しください。",
       "createFailed": "作成に失敗しました。しばらくしてからもう一度お試しください。入力した内容は保持されています。",
       "loginRequired": "ログインしてください。",
-      "defaultTagTitle": "カスタムタグストーリー"
+      "defaultTagTitle": "カスタムタグストーリー",
+      "inviteRequired": "執筆を始める前に招待コードを有効化してください。"
     },
     "DeleteStory": {
       "invalidStoryId": "無効な小説IDです。",
@@ -113,7 +114,8 @@
     "draftProtection": "原子レベルで下書きの消失を防止",
     "refunds": "残高消費に失敗した場合は自動返金",
     "forum": "窈歌ホームフォーラム",
-    "copyright": "© 2026 窈歌AI (Yōka AI)"
+    "copyright": "© 2026 窈歌AI (Yōka AI)",
+    "privacy": "プライバシー"
   },
   "BalanceBadge": {
     "title": "現在の利用可能残高；生成とガチャでは先に確保され、出力がない場合は返還されます",
@@ -226,7 +228,7 @@
     "welcome": "窈歌AI (Yōka AI) へおかえりなさい",
     "signupTitle": "あなたの長編創作の旅を始めましょう",
     "loginDescription": "アカウントにログインして、未完の物語を続けましょう",
-    "signupDescription": "クローズドβの招待コードを入力して、専用の創作クレジットを今すぐ受け取りましょう",
+    "signupDescription": "まずアカウントを作成し、執筆開始時に招待コードを有効化します",
     "loginTab": "ログイン",
     "signupTab": "招待コードで登録",
     "email": "メールアドレス",
@@ -237,11 +239,15 @@
     "inviteHelp": "現在は招待制です。お持ちの招待コードを入力してください。",
     "login": "マイ小説工房にログイン",
     "forumLogin": "窈歌フォーラムアカウントでログイン",
-    "signup": "登録してクレジットを受け取る",
+    "signup": "アカウントを作成",
     "firstVisit": "初めての方ですか？",
-    "registerInvite": "招待コードで登録",
+    "registerInvite": "アカウント作成",
     "hasAccount": "すでにアカウントをお持ちですか？",
-    "backToLogin": "直接ログインに戻る"
+    "backToLogin": "直接ログインに戻る",
+    "adultConfirm": "私は18歳以上であり、書く内容は成人間の合意に基づくフィクションであることを確認します。",
+    "inviteLater": "招待コードはここでは入力しません。執筆を始めるときに有効化します。",
+    "forgotPassword": "パスワードをお忘れですか？",
+    "resendVerification": "確認メールが届かない場合は再送"
   },
   "TrialReader": {
     "next": "続きを読む",
@@ -314,7 +320,9 @@
     "refundNote": "別の候補を選ぶか、今回のガチャをキャンセルしてください。",
     "requestIdLabel": "調査 ID",
     "copyId": "ID をコピー",
-    "copied": "コピーしました"
+    "copied": "コピーしました",
+    "invite": "執筆を始める前に招待コードを有効化してください。",
+    "gachaInviteRequired": "抽選を始める前に招待コードを有効化してください。"
   },
   "DraftConflictDialog": {
     "title": "下書きバージョンの競合",
@@ -418,9 +426,16 @@
     "inviteRequired": "登録には招待コードが必要です。",
     "signupFailed": "登録に失敗しました。しばらくしてからもう一度お試しください。",
     "alreadyRegistered": "このメールアドレスはすでに登録されています。直接ログインしてください。",
-    "passwordTooShort": "パスワードが短すぎます。6文字以上で入力してください。",
+    "passwordTooShort": "パスワードは8文字以上必要です。",
     "invalidInvite": "招待コードが無効か、すでに使用されています。確認して再試行してください。",
-    "signupSuccess": "登録が完了しました！メール認証が有効な場合はメールをご確認ください。またはそのままアカウントでログインしてください。"
+    "signupSuccess": "登録が完了しました！メール認証が有効な場合はメールをご確認ください。またはそのままアカウントでログインしてください。",
+    "adultRequired": "登録前に18歳以上であることを確認してください。",
+    "invalidEmail": "有効なメールアドレスを入力してください。",
+    "verificationSent": "このメールが未確認の場合、確認メールを再送しました。",
+    "resetSent": "このメールが登録済みの場合、パスワード再設定メールを送信しました。",
+    "passwordUpdated": "パスワードを更新しました。",
+    "passwordUpdateFailed": "パスワードを更新できませんでした。後でもう一度お試しください。",
+    "passwordMismatch": "パスワードが一致しません。"
   },
   "StoryActions": {
     "loginRequired": "まずログインしてください。",
@@ -746,6 +761,9 @@
     "savedWithoutReview": "チェック未通過",
     "suggesting": "構想中…",
     "plotDirection": "物語の展開",
+    "enhanceInstruction": "プロンプト強化",
+    "enhancing": "強化中…",
+    "enhanceFailed": "強化に失敗しました。再試行してください",
     "gachaCost": "複数案を生成（1クレジット）",
     "studioHint": "通常は4000～5000文字を追加します。分量を指示でき、いつでも停止できます。章の完成時にチェックします。",
     "immersiveInstructionPlaceholder": "次に何が起きてほしい？",
@@ -1208,7 +1226,27 @@
     "source_admin_deduct": "管理者控除",
     "prev": "前へ",
     "next": "次へ",
-    "pageInfo": "{current} / {total} ページ"
+    "pageInfo": "{current} / {total} ページ",
+    "activateTitle": "あと一步：招待コードを有効化",
+    "activateDescription": "招待コードを入力すると執筆を始められます。閲覧に有効化は不要です。",
+    "securityTitle": "アカウントとプライバシー",
+    "emailStatus": "メール確認",
+    "verified": "確認済み",
+    "unverified": "未確認",
+    "resendVerification": "確認メールを再送",
+    "inviteStatus": "執筆権限",
+    "activated": "招待コード有効化済み",
+    "notActivated": "未だ有効化されていません",
+    "activateNow": "招待コードを有効化",
+    "changePassword": "パスワード変更",
+    "exportData": "データをエクスポート",
+    "privacyPolicy": "プライバシーポリシー",
+    "signOutEverywhere": "すべての端末からログアウト",
+    "deleteAccount": "アカウント削除",
+    "deleteWarning": "削除するとアカウント、作品、章、下書き、設定、クレジット、取引記録が完全に消え、元に戻せません。",
+    "deleteConfirmLabel": "確認のため DELETE と入力",
+    "deleteConfirmPlaceholder": "DELETE",
+    "deleteButton": "完全に削除"
   },
   "AccountConnect": {
     "loginRequired": "先に既存のメールアカウントでログインし、フォーラム連携を確認してください。",
@@ -1757,7 +1795,9 @@
     "copyOutput": "本文をコピー",
     "copiedOutput": "本文をコピーしました",
     "outputNotFound": "復元できる本文がないか、記録から7日以上経過しています。",
-    "outputUnavailable": "本文を取得できませんでした。もう一度お試しください。"
+    "outputUnavailable": "本文を取得できませんでした。もう一度お試しください。",
+    "invite": "執筆を始める前に招待コードを有効化してください。",
+    "activateInvite": "有効化する"
   },
   "GenerationDiagnostics": {
     "cancel_received": "サーバーがキャンセルを受信",
@@ -1856,5 +1896,70 @@
     "contentTooLong": "本文の総文字数が通読上限を超えています。",
     "noSuggestion": "現時点で優先的に修正すべき問題は見つかりませんでした。",
     "useAsSuggestion": "修訂指示として使用"
+  },
+  "Activation": {
+    "title": "執筆アカウントを有効化",
+    "description": "閲覧と試し読みに招待コードは不要です。執筆を始める前に、コミュニティの招待コードを入力してクレジットを有効化してください。",
+    "code": "招待コード",
+    "placeholder": "招待コードを入力",
+    "activate": "有効化して執筆を始める",
+    "codeRequired": "招待コードを入力してください。",
+    "invalidCode": "招待コードが無効、期限切れ、または使用済みです。確認してもう一度お試しください。",
+    "privacy": "招待コードはクレジットの有効化にのみ使われ、作品が公開されることはありません。",
+    "noCode": "招待コードがない場合は、招待したコミュニティの管理者に連絡してください。"
+  },
+  "ForgotPassword": {
+    "backToLogin": "ログインに戻る",
+    "title": "パスワード再設定",
+    "description": "登録したメールアドレスを入力してください。パスワード再設定リンクを送信します。",
+    "email": "登録メールアドレス",
+    "submit": "再設定メールを送信"
+  },
+  "AccountPassword": {
+    "backToAccount": "アカウントに戻る",
+    "title": "パスワード変更",
+    "description": "新しいログインパスワードを設定します。",
+    "resetDescription": "新しいパスワードを入力してください。",
+    "newPassword": "新しいパスワード",
+    "confirmPassword": "新しいパスワード（確認）",
+    "submit": "パスワードを更新",
+    "hint": "8文字以上で設定してください。再設定リンクは一度だけ有効です。転送しないでください。"
+  },
+  "PrivacyPage": {
+    "back": "作品に戻る",
+    "badge": "プライバシーへの約束",
+    "title": "プライバシーとデータの方針",
+    "intro": "非公開の執筆を守る境界は、この製品の土台です。保存する情報、閲覧できる人、削除の方法を説明します。",
+    "updated": "2026-12-13 更新",
+    "sections": [
+      {
+        "title": "保存する情報",
+        "body": "メールアドレス、ログイン状態、作成した作品と章、下書き、設定カード、クレジットと取引記録、成人向け規約への同意、安定性とコスト集計のためのリクエスト診断を保存します。本名、電話番号、本人確認書類は求めません。"
+      },
+      {
+        "title": "非公開作品は作者だけが読めます",
+        "body": "非公開作品のタイトル、本文、下書き、設定は既定で作者本人だけが閲覧できます。管理者はダッシュボードでアカウントと作品のメタデータ（タイトル、公開状態、時刻）を見られますが、製品の画面から非公開本文を読むことはできません。公開共有は作者の明示的な操作と、成人・フィクション・同意の境界に関する個別の確認が必要です。"
+      },
+      {
+        "title": "AI 呼び出しとログ",
+        "body": "生成内容はリクエストの処理のためモデル提供者に送信されます。モデル名、入出力トークン数、遅延、エラーコードをコストと安定性の分析のために保存します。エラーログは本文やプロンプトなどの機密項目を自動で伏せます。プロンプトのスナップショットは作者だけが読め、保存期間後に削除されます。"
+      },
+      {
+        "title": "エクスポート・削除・復旧",
+        "body": "作品と課金データはいつでもエクスポートでき、パスワード変更やアカウント削除も可能です。削除するとアカウントと作品、章、下書き、設定、クレジット、記録が消え、元に戻せません。パスワードの復旧は一度だけ使えるメールリンクで行います。"
+      },
+      {
+        "title": "連絡と変更",
+        "body": "データの取り扱いについて質問がある場合は、招待したコミュニティの管理者を通じてご連絡ください。重要な方針変更はアプリ内でお知らせします。"
+      }
+    ]
+  },
+  "AccountActions": {
+    "signedOut": "すべての端末からログアウトしました。",
+    "signOutFailed": "ログアウトできませんでした。後でもう一度お試しください。",
+    "adminCannotDelete": "管理者アカウントは自己削除できません。先に管理者権限を外してください。",
+    "deleteConfirmMismatch": "削除を確認するには DELETE と入力してください。",
+    "deleteFailed": "削除できませんでした。後でもう一度お試しください。",
+    "accountDeleted": "アカウントを削除しました。"
   }
 }

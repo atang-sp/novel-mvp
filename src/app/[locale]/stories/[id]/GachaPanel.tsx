@@ -35,6 +35,8 @@ const STATUS_KEYS: Record<string, string> = {
   CONTINUITY_CONTEXT_UNAVAILABLE: 'contextUnavailable',
   CHAPTER_PLAN_UNAVAILABLE: 'contextUnavailable',
   UNAUTHORIZED: 'loginExpired',
+  INVITE_REQUIRED: 'invite',
+  ACCOUNT_NOT_INITIALIZED: 'invite',
   INSUFFICIENT_CREDITS: 'credits',
 }
 

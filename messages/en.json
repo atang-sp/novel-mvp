@@ -38,7 +38,8 @@
       "termsSaveFailed": "Failed to save adult content terms acceptance, please try again.",
       "createFailed": "Creation failed, please try again later. Your input has been saved.",
       "loginRequired": "Please sign in first.",
-      "defaultTagTitle": "Custom tag story"
+      "defaultTagTitle": "Custom tag story",
+      "inviteRequired": "Activate an invitation code before writing."
     },
     "DeleteStory": {
       "invalidStoryId": "Invalid story ID.",
@@ -113,7 +114,8 @@
     "draftProtection": "Atomic draft protection",
     "refunds": "Automatic refunds for failed requests",
     "forum": "YaoGe Community Forum",
-    "copyright": "© 2026 YaoGe AI"
+    "copyright": "© 2026 YaoGe AI",
+    "privacy": "Privacy"
   },
   "BalanceBadge": {
     "title": "Available credits. Generation and gacha reserve credits first; requests with no output are refunded.",
@@ -226,7 +228,7 @@
     "welcome": "Welcome back to YaoGe AI",
     "signupTitle": "Start your long-form writing journey",
     "loginDescription": "Sign in to continue your unfinished stories",
-    "signupDescription": "Enter a beta invitation code to receive writing credits",
+    "signupDescription": "Create an account now; activate your invitation when you start writing",
     "loginTab": "Sign in",
     "signupTab": "Register with invite code",
     "email": "Email",
@@ -237,11 +239,15 @@
     "inviteHelp": "We are currently in a limited beta. Register with an invitation code to set up your writer account.",
     "login": "Sign in to Novel Studio",
     "forumLogin": "Sign in with YaoGe Forum",
-    "signup": "Register and claim invitation credits",
+    "signup": "Create account",
     "firstVisit": "New here?",
-    "registerInvite": "Register with an invite code",
+    "registerInvite": "Create account",
     "hasAccount": "Already have an account?",
-    "backToLogin": "Back to sign in"
+    "backToLogin": "Back to sign in",
+    "adultConfirm": "I am 18 or older and confirm that what I write is consensual fiction between adults.",
+    "inviteLater": "No invitation code here. You will activate one when you start writing.",
+    "forgotPassword": "Forgot password?",
+    "resendVerification": "Didn't get the verification email? Resend"
   },
   "TrialReader": {
     "next": "Continue reading",
@@ -314,7 +320,9 @@
     "refundNote": "Choose another available option or cancel the draw.",
     "requestIdLabel": "Request ID",
     "copyId": "Copy ID",
-    "copied": "Copied"
+    "copied": "Copied",
+    "invite": "Activate an invitation code before writing.",
+    "gachaInviteRequired": "Activate an invitation code before drawing."
   },
   "DraftConflictDialog": {
     "title": "Draft Conflict",
@@ -418,9 +426,16 @@
     "inviteRequired": "An invitation code is required to register.",
     "signupFailed": "Registration failed. Please try again later.",
     "alreadyRegistered": "This email is already registered. Please sign in.",
-    "passwordTooShort": "The password is too short. Enter at least 6 characters.",
+    "passwordTooShort": "The password must be at least 8 characters.",
     "invalidInvite": "The invitation code is invalid or has already been used. Please check it and try again.",
-    "signupSuccess": "Registration succeeded. Check your email if verification is enabled, or sign in with your account."
+    "signupSuccess": "Registration succeeded. Check your email if verification is enabled, or sign in with your account.",
+    "adultRequired": "Confirm that you are 18 or older before registering.",
+    "invalidEmail": "Enter a valid email address.",
+    "verificationSent": "If this email is not verified yet, we have sent the verification message again.",
+    "resetSent": "If this email is registered, we have sent a password reset message.",
+    "passwordUpdated": "Password updated.",
+    "passwordUpdateFailed": "Could not update the password. Please try again later.",
+    "passwordMismatch": "The passwords do not match."
   },
   "StoryActions": {
     "loginRequired": "Please sign in first.",
@@ -746,6 +761,9 @@
     "savedWithoutReview": "Saved without passing review",
     "suggesting": "Thinking…",
     "plotDirection": "Plot ideas",
+    "enhanceInstruction": "Enhance prompt",
+    "enhancing": "Enhancing…",
+    "enhanceFailed": "Enhancement failed, please retry",
     "gachaCost": "Gacha (1 credit)",
     "studioHint": "The default is 4,000–5,000 new characters. Specify another length in your instructions. Stop anytime and review when you finish.",
     "immersiveInstructionPlaceholder": "What do you want to happen next?",
@@ -1208,7 +1226,27 @@
     "source_admin_deduct": "Admin deduction",
     "prev": "Previous",
     "next": "Next",
-    "pageInfo": "Page {current} of {total}"
+    "pageInfo": "Page {current} of {total}",
+    "activateTitle": "One more step: activate your invitation",
+    "activateDescription": "Enter an invitation code to start writing. Reading needs no activation.",
+    "securityTitle": "Account and privacy",
+    "emailStatus": "Email verification",
+    "verified": "Verified",
+    "unverified": "Unverified",
+    "resendVerification": "Resend verification email",
+    "inviteStatus": "Writing access",
+    "activated": "Invitation activated",
+    "notActivated": "Not activated yet",
+    "activateNow": "Activate invitation",
+    "changePassword": "Change password",
+    "exportData": "Export my data",
+    "privacyPolicy": "Privacy policy",
+    "signOutEverywhere": "Sign out everywhere",
+    "deleteAccount": "Delete account",
+    "deleteWarning": "Deleting permanently removes the account, stories, chapters, drafts, lore, credits, and transaction records. This cannot be undone.",
+    "deleteConfirmLabel": "Type DELETE to confirm",
+    "deleteConfirmPlaceholder": "DELETE",
+    "deleteButton": "Delete permanently"
   },
   "AccountConnect": {
     "loginRequired": "Sign in to your existing email account before confirming the forum link.",
@@ -1757,7 +1795,9 @@
     "copyOutput": "Copy prose",
     "copiedOutput": "Prose copied",
     "outputNotFound": "No prose is available to recover, or the record is over 7 days old.",
-    "outputUnavailable": "Could not retrieve the prose. Try again."
+    "outputUnavailable": "Could not retrieve the prose. Try again.",
+    "invite": "Activate an invitation code before writing.",
+    "activateInvite": "Activate"
   },
   "GenerationDiagnostics": {
     "cancel_received": "Server received cancellation",
@@ -1813,7 +1853,7 @@
     "directiveLabel": "Global revision directive",
     "directivePlaceholder": "Describe the issue to fix across all chapters. E.g.: dialogue tone is too aggressive overall; character A needs more inner monologue.",
     "scanButton": "Scan all chapters",
-    "scanning": "Scanning chapters\u2026",
+    "scanning": "Scanning chapters…",
     "scanProgress": "Scanned {scanned}/{total} chapters",
     "scanComplete": "{affected} of {total} chapters affected",
     "scanFailed": "Scan failed. Please try again later.",
@@ -1828,7 +1868,7 @@
     "severityMajor": "Major",
     "startRevision": "Start batch revision",
     "revisionProgress": "Revision progress: {done}/{total}",
-    "revising": "Revising\u2026",
+    "revising": "Revising…",
     "revised": "Revised",
     "revisionFailed": "Revision failed",
     "retryRevision": "Retry this chapter",
@@ -1851,10 +1891,75 @@
     "selectAll": "Select all",
     "deselectAll": "Deselect all",
     "suggestButton": "Suggest revision",
-    "suggesting": "Reading full text\u2026",
+    "suggesting": "Reading full text…",
     "suggestFailed": "Failed to generate suggestion. Please try again.",
     "contentTooLong": "Full text exceeds the read-through limit.",
     "noSuggestion": "No priority revision needed at this time.",
     "useAsSuggestion": "Use as directive"
+  },
+  "Activation": {
+    "title": "Activate your writing account",
+    "description": "Reading and previews need no invitation. Before you write, enter the invitation code from your community and activate your credits.",
+    "code": "Invitation code",
+    "placeholder": "Enter invitation code",
+    "activate": "Activate and start writing",
+    "codeRequired": "Enter an invitation code.",
+    "invalidCode": "The invitation code is invalid, expired, or used up. Please check it and try again.",
+    "privacy": "The invitation code only unlocks credits. It never makes your work public.",
+    "noCode": "No invitation code? Contact the community admin who invited you."
+  },
+  "ForgotPassword": {
+    "backToLogin": "Back to sign in",
+    "title": "Reset your password",
+    "description": "Enter the email you registered with and we will send a password reset link.",
+    "email": "Registered email",
+    "submit": "Send reset link"
+  },
+  "AccountPassword": {
+    "backToAccount": "Back to account",
+    "title": "Change password",
+    "description": "Set a new password for signing in.",
+    "resetDescription": "Enter your new password.",
+    "newPassword": "New password",
+    "confirmPassword": "Confirm new password",
+    "submit": "Update password",
+    "hint": "Use at least 8 characters. Reset links are single-use; do not forward them."
+  },
+  "PrivacyPage": {
+    "back": "Back to stories",
+    "badge": "Privacy promise",
+    "title": "Privacy and data policy",
+    "intro": "The boundary around private writing is the floor of this product. Here is what we store, who can see it, and how you can delete it.",
+    "updated": "Updated 2026-12-13",
+    "sections": [
+      {
+        "title": "What we store",
+        "body": "Email, sign-in state, the stories and chapters you create, drafts, lore cards, credits and transaction records, adult-terms acceptance, and request diagnostics used for reliability and cost accounting. We do not ask for your legal name, phone number, or identity documents."
+      },
+      {
+        "title": "Private work is readable only by its author",
+        "body": "The title, prose, drafts, and lore of unpublished stories are visible only to the author by default. Administrators can see account and story metadata in the dashboard (title, public flag, timestamps), but cannot read unpublished prose through the product UI. Public sharing requires an explicit action by the author, with separate confirmation of adulthood, fiction, and consent boundaries."
+      },
+      {
+        "title": "AI calls and logs",
+        "body": "Generated content is sent to the model provider to fulfill the request. We retain the model name, input and output token counts, latency, and error codes for cost and reliability analysis. Error logs automatically redact prose and prompt fields. Prompt snapshots are readable only by the author and are removed on a retention schedule."
+      },
+      {
+        "title": "Export, deletion, and recovery",
+        "body": "You can export your stories and billing data at any time, change your password, or delete your account. Deletion removes the account and its stories, chapters, drafts, lore, credits, and records, and cannot be undone. Password recovery uses a single-use email link."
+      },
+      {
+        "title": "Contact and changes",
+        "body": "If you have questions about data handling, contact us through the community administrator who invited you. We will announce material policy changes in the app."
+      }
+    ]
+  },
+  "AccountActions": {
+    "signedOut": "Signed out of all devices.",
+    "signOutFailed": "Could not sign out. Please try again later.",
+    "adminCannotDelete": "Administrator accounts cannot be self-deleted. Remove the admin role first.",
+    "deleteConfirmMismatch": "Type DELETE to confirm account deletion.",
+    "deleteFailed": "Could not delete the account. Please try again later.",
+    "accountDeleted": "Account deleted."
   }
 }

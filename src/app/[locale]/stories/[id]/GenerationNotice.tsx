@@ -13,6 +13,8 @@ const messages: Record<string, string> = {
   CONTINUITY_CONTEXT_UNAVAILABLE: 'contextUnavailable',
   CHAPTER_PLAN_UNAVAILABLE: 'contextUnavailable',
   INSUFFICIENT_CREDITS: 'credits',
+  INVITE_REQUIRED: 'invite',
+  ACCOUNT_NOT_INITIALIZED: 'invite',
   UNAUTHORIZED: 'loginExpired',
   TERMS_ACCEPTANCE_REQUIRED: 'terms',
   SERVER_BUSY: 'busy',
@@ -46,6 +48,8 @@ const unchargedFailureCodes = new Set([
   'CONTINUITY_CONTEXT_UNAVAILABLE',
   'CHAPTER_PLAN_UNAVAILABLE',
   'INSUFFICIENT_CREDITS',
+  'INVITE_REQUIRED',
+  'ACCOUNT_NOT_INITIALIZED',
   'UNAUTHORIZED',
   'TERMS_ACCEPTANCE_REQUIRED',
   'SERVER_BUSY',
@@ -87,7 +91,10 @@ export default function GenerationNotice({ storyId, status, retryStatus, hasPros
     : uncertain ? 'cancelUncertain' : phase === 'active' ? 'active' : phase === 'checking' ? 'checking'
     : phase === 'unavailable' ? 'unavailable' : messages[code] ?? 'failed'
   const signIn = loginExpired || code === 'UNAUTHORIZED' || cancellation?.error === 'UNAUTHORIZED'
-  const helpHref = signIn ? `/${locale}/login` : code === 'INSUFFICIENT_CREDITS' || code === 'TERMS_ACCEPTANCE_REQUIRED' ? `/${locale}/account` : null
+  const invite = code === 'INVITE_REQUIRED' || code === 'ACCOUNT_NOT_INITIALIZED'
+  const helpHref = signIn ? `/${locale}/login`
+    : invite ? `/${locale}/activate?next=${encodeURIComponent(`/${locale}/stories/${storyId}`)}`
+    : code === 'INSUFFICIENT_CREDITS' || code === 'TERMS_ACCEPTANCE_REQUIRED' ? `/${locale}/account` : null
   const showNotCharged = phase === 'ready' && notice?.uncharged && !notice.hasProse && unchargedFailureCodes.has(code)
   const automatic: OutputView | null = phase === 'ready' && requestId && notice?.requestId === requestId && notice.recoveredOutput !== undefined
     ? { requestId, ...(notice.recoveredOutput ?? { missing: true }) } : null
@@ -128,7 +135,7 @@ export default function GenerationNotice({ storyId, status, retryStatus, hasPros
           {!isGenerating && !isCancelling && !signIn && (active?.canCancel || uncertain) &&
             <button type="button" onClick={cancel} className={actionClass}>{t(uncertain ? 'retryCancel' : 'cancel')}</button>}
           {(phase === 'unavailable' || phase === 'ready' && code === 'GENERATION_STATUS_UNAVAILABLE') && <button type="button" onClick={retryStatus} className={actionClass}>{t('recheck')}</button>}
-          {helpHref && <a href={helpHref} className={actionClass}>{t(signIn ? 'signIn' : code === 'INSUFFICIENT_CREDITS' ? 'openAccount' : 'openTerms')}</a>}
+          {helpHref && <a href={helpHref} className={actionClass}>{t(signIn ? 'signIn' : invite ? 'activateInvite' : code === 'INSUFFICIENT_CREDITS' ? 'openAccount' : 'openTerms')}</a>}
           {phase === 'ready' && code === 'CHAPTER_ALREADY_SAVED' && <button type="button" onClick={() => window.location.reload()} className={actionClass}>{t('refreshStory')}</button>}
           {requestId && <>
             <button type="button" className={actionClass} onClick={async () => {

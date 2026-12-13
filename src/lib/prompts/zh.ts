@@ -286,6 +286,25 @@ export const zhPromptProvider: PromptProvider = {
     return `根据以下小说章节提供 3 个不同方向的下一步剧情提示，每个不超过 15 个汉字。\n\n${content}`
   },
 
+  getEnhanceInstructionPrompt({ instruction, premise, draftTail, writingMemory }) {
+    const sections = [
+      '你是一位专业的小说写作顾问。你的任务是增强作者给出的写作方向指令，使其更加具体、贴合故事上下文，同时严格保留作者的原始意图。',
+      '要求：',
+      '- 保留作者原始指令中的核心意图和方向，不要偏离',
+      '- 结合故事背景和已有情节，补充具体的角色名、场景细节、情绪走向',
+      '- 如果故事涉及管教/训诫（spanking/discipline）主题，可适当补充相关情节暗示',
+      '- 输出仍然是给 AI 写手的方向描述（指令语气），不是散文',
+      '- 增强后的指令不超过 500 字',
+      '- 直接输出增强后的指令文本，不要加任何前缀说明',
+      '',
+      `[作者原始指令]\n${instruction}`,
+      premise ? `\n[故事前提]\n${premise.slice(0, 2000)}` : '',
+      draftTail ? `\n[最近情节]\n${draftTail.slice(0, 2000)}` : '',
+      writingMemory ? `\n[角色与世界状态]\n${writingMemory.slice(0, 2000)}` : '',
+    ]
+    return sections.filter(Boolean).join('\n')
+  },
+
   getMemoryJobSystemPrompt() {
     return `你是一个极其严谨的小说连续性编辑（Continuity Editor）。你需要仔细阅读小说的最新章节，提取影响后续情节发展的事实。
 你必须严格输出合法的 JSON 对象，并且绝对不能改变字段结构，格式如下：

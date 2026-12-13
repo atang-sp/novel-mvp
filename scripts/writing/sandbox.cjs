@@ -54,6 +54,8 @@ function createSandbox({ premise, previous, facts = [], promises = [], settings 
   const cancelledSettlements = new Set()
   async function runRpc(name, args) {
     switch (name) {
+      case 'ai_account_activated':
+      case 'ai_terms_accepted': return ok(true)
       case 'reserve_cancellable_generation': return ok('claimed')
       case 'request_generation_cancellation':
         if (!cancellations.has(args.p_request_id)) cancellations.set(args.p_request_id, new Date().toISOString())

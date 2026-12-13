@@ -38,7 +38,8 @@
       "termsSaveFailed": "成人內容條款確認保存失敗，請重試。",
       "createFailed": "創建失敗，請稍後重試。你填寫的內容已保留。",
       "loginRequired": "請先登入。",
-      "defaultTagTitle": "自訂標籤故事"
+      "defaultTagTitle": "自訂標籤故事",
+      "inviteRequired": "開始寫作前需要先啟用邀請碼。"
     },
     "DeleteStory": {
       "invalidStoryId": "無效的小說 ID。",
@@ -113,7 +114,8 @@
     "draftProtection": "原子級防丟稿",
     "refunds": "失敗時自動退還額度",
     "forum": "窈歌家園論壇",
-    "copyright": "© 2026 窈歌AI"
+    "copyright": "© 2026 窈歌AI",
+    "privacy": "隱私政策"
   },
   "BalanceBadge": {
     "title": "目前可用額度；生成與抽卡會先預留，沒有輸出時會退還。",
@@ -226,7 +228,7 @@
     "welcome": "歡迎回到窈歌AI",
     "signupTitle": "展開你的長篇創作旅程",
     "loginDescription": "登入帳號，繼續尚未完成的故事",
-    "signupDescription": "輸入內測邀請碼，立即獲得專屬創作額度",
+    "signupDescription": "先註冊帳號，開始寫作時再啟用邀請碼",
     "loginTab": "帳號登入",
     "signupTab": "邀請碼註冊",
     "email": "登入電子郵件",
@@ -237,11 +239,15 @@
     "inviteHelp": "目前為限量內測階段。使用專屬邀請碼註冊，即可建立個人作家錢包。",
     "login": "登入小說工坊",
     "forumLogin": "使用窈歌論壇帳號登入",
-    "signup": "註冊並領取邀請碼額度",
+    "signup": "建立帳號",
     "firstVisit": "第一次來訪？",
-    "registerInvite": "使用邀請碼註冊",
+    "registerInvite": "註冊帳號",
     "hasAccount": "已有帳號？",
-    "backToLogin": "返回登入"
+    "backToLogin": "返回登入",
+    "adultConfirm": "我已年滿 18 歲，並確認所寫內容為成年人之間的自願虛構。",
+    "inviteLater": "邀請碼不在這裡填寫；開始寫作時再啟用即可。",
+    "forgotPassword": "忘記密碼？",
+    "resendVerification": "沒收到驗證郵件？重新寄送"
   },
   "TrialReader": {
     "next": "繼續閱讀",
@@ -314,7 +320,9 @@
     "refundNote": "可繼續抽取剩餘版本，或放棄本輪。",
     "requestIdLabel": "排查編號",
     "copyId": "複製編號",
-    "copied": "已複製"
+    "copied": "已複製",
+    "invite": "開始寫作前需要先啟用邀請碼。",
+    "gachaInviteRequired": "開始抽卡前需要先啟用邀請碼。"
   },
   "DraftConflictDialog": {
     "title": "草稿版本衝突",
@@ -418,9 +426,16 @@
     "inviteRequired": "註冊需要邀請碼。",
     "signupFailed": "註冊失敗，請稍後再試。",
     "alreadyRegistered": "此電子郵件已註冊，請直接登入。",
-    "passwordTooShort": "密碼長度不足，請輸入至少 6 個字元。",
+    "passwordTooShort": "密碼至少需要 8 位。",
     "invalidInvite": "邀請碼無效或已使用，請確認後重試。",
-    "signupSuccess": "註冊成功！若已啟用電子郵件驗證，請查看信箱；也可以直接登入。"
+    "signupSuccess": "註冊成功！若已啟用電子郵件驗證，請查看信箱；也可以直接登入。",
+    "adultRequired": "註冊前請確認你已年滿 18 歲。",
+    "invalidEmail": "請輸入有效的電子郵件地址。",
+    "verificationSent": "如果此信箱尚未驗證，我們已重新寄送驗證郵件，請查收。",
+    "resetSent": "如果此信箱已註冊，我們已寄送密碼重設郵件，請查收。",
+    "passwordUpdated": "密碼已更新。",
+    "passwordUpdateFailed": "密碼更新失敗，請稍後再試。",
+    "passwordMismatch": "兩次輸入的密碼不一致。"
   },
   "StoryActions": {
     "loginRequired": "請先登入。",
@@ -746,6 +761,9 @@
     "savedWithoutReview": "未經質檢通過",
     "suggesting": "構思中…",
     "plotDirection": "劇情走向",
+    "enhanceInstruction": "增強提示",
+    "enhancing": "增強中…",
+    "enhanceFailed": "增強失敗，請重試",
     "gachaCost": "抽卡（消耗 1 點）",
     "studioHint": "預設新增 4000–5000 字，可在指令中指定篇幅。隨時停止，完成章節時複核。",
     "immersiveInstructionPlaceholder": "接下來，你希望發生什麼？",
@@ -1208,7 +1226,27 @@
     "source_admin_deduct": "管理員扣減",
     "prev": "上一頁",
     "next": "下一頁",
-    "pageInfo": "第 {current} / {total} 頁"
+    "pageInfo": "第 {current} / {total} 頁",
+    "activateTitle": "還差一步：啟用邀請碼",
+    "activateDescription": "填寫邀請碼後即可開始寫作；閱讀不需要啟用。",
+    "securityTitle": "帳號與隱私",
+    "emailStatus": "電子郵件驗證",
+    "verified": "已驗證",
+    "unverified": "待驗證",
+    "resendVerification": "重新寄送驗證郵件",
+    "inviteStatus": "創作權限",
+    "activated": "邀請碼已啟用",
+    "notActivated": "尚未啟用",
+    "activateNow": "去啟用邀請碼",
+    "changePassword": "修改密碼",
+    "exportData": "匯出我的資料",
+    "privacyPolicy": "隱私政策",
+    "signOutEverywhere": "登出所有裝置",
+    "deleteAccount": "註銷帳號",
+    "deleteWarning": "註銷會永久刪除帳號、作品、章節、草稿、設定、額度與交易記錄，無法復原。",
+    "deleteConfirmLabel": "輸入 DELETE 確認",
+    "deleteConfirmPlaceholder": "DELETE",
+    "deleteButton": "永久註銷"
   },
   "AccountConnect": {
     "loginRequired": "請先使用原有電子郵件帳號登入，再確認論壇連結。",
@@ -1757,7 +1795,9 @@
     "copyOutput": "複製正文",
     "copiedOutput": "已複製正文",
     "outputNotFound": "沒有可取回的正文，或紀錄已超過 7 天。",
-    "outputUnavailable": "暫時無法取回正文，請重試。"
+    "outputUnavailable": "暫時無法取回正文，請重試。",
+    "invite": "開始寫作前需要先啟用邀請碼。",
+    "activateInvite": "去啟用"
   },
   "GenerationDiagnostics": {
     "cancel_received": "伺服器收到取消",
@@ -1856,5 +1896,70 @@
     "contentTooLong": "正文總長度超過通讀上限，本次無法通讀。",
     "noSuggestion": "暫未發現值得優先修改的問題。",
     "useAsSuggestion": "用作修訂要求"
+  },
+  "Activation": {
+    "title": "啟用創作帳號",
+    "description": "閱讀與試讀不需要邀請碼。開始寫作前，請填寫社群提供的邀請碼，啟用你的創作額度。",
+    "code": "邀請碼",
+    "placeholder": "輸入邀請碼",
+    "activate": "啟用並開始寫作",
+    "codeRequired": "請填寫邀請碼。",
+    "invalidCode": "邀請碼無效、已過期或已被用完，請核對後重試。",
+    "privacy": "邀請碼只用於開通額度，不會公開你的作品。",
+    "noCode": "沒有邀請碼？請聯絡邀請你的社群管理員。"
+  },
+  "ForgotPassword": {
+    "backToLogin": "返回登入",
+    "title": "找回密碼",
+    "description": "輸入註冊信箱，我們會寄送密碼重設連結。",
+    "email": "註冊信箱",
+    "submit": "寄送重設郵件"
+  },
+  "AccountPassword": {
+    "backToAccount": "返回帳號",
+    "title": "修改密碼",
+    "description": "設定新的登入密碼。",
+    "resetDescription": "請輸入新的登入密碼。",
+    "newPassword": "新密碼",
+    "confirmPassword": "確認新密碼",
+    "submit": "更新密碼",
+    "hint": "密碼至少 8 位。重設連結只能使用一次，請勿轉寄。"
+  },
+  "PrivacyPage": {
+    "back": "返回作品",
+    "badge": "隱私承諾",
+    "title": "隱私與資料政策",
+    "intro": "私密寫作的邊界是這個產品的底線。以下說明我們保存什麼、誰能看到，以及你可以怎麼刪除。",
+    "updated": "更新於 2026-12-13",
+    "sections": [
+      {
+        "title": "我們保存什麼",
+        "body": "電子郵件、登入狀態、你建立的作品與章節、草稿、設定卡、額度與交易記錄、成人條款確認，以及用於穩定性與成本統計的請求診斷。我們不要求真實姓名、手機號碼或身分證明。"
+      },
+      {
+        "title": "私密作品只有作者能讀",
+        "body": "未公開作品的標題、正文、草稿和設定預設只對作者本人可見。管理員在後台只能看到帳號與作品的詮釋資料（標題、是否公開、時間），不能透過產品介面讀取未公開正文。公開分享必須由作者明確操作，並單獨確認成年、虛構與同意邊界。"
+      },
+      {
+        "title": "AI 呼叫與日誌",
+        "body": "生成內容會傳送給模型服務商以完成本次請求。我們保存模型名稱、輸入輸出 token 數、耗時和錯誤碼用於成本與穩定性分析；錯誤日誌會自動擦除正文和提示詞等敏感欄位。提示詞快照僅作者可讀，並依保留期清理。"
+      },
+      {
+        "title": "匯出、刪除與找回",
+        "body": "你可以隨時匯出自己的作品與帳務資料，也可以修改密碼或註銷帳號。註銷會刪除帳號及其作品、章節、草稿、設定、額度與記錄，且不可恢復。密碼找回透過一次性郵件連結完成。"
+      },
+      {
+        "title": "聯絡與變更",
+        "body": "如對資料處理有疑問，請透過你加入的社群管理員聯絡我們。政策發生實質變更時，我們會在站內提示。"
+      }
+    ]
+  },
+  "AccountActions": {
+    "signedOut": "已登出所有裝置。",
+    "signOutFailed": "登出失敗，請稍後再試。",
+    "adminCannotDelete": "管理員帳號不能自助註銷，請先移除管理員權限。",
+    "deleteConfirmMismatch": "請輸入 DELETE 以確認註銷。",
+    "deleteFailed": "註銷失敗，請稍後再試。",
+    "accountDeleted": "帳號已註銷。"
   }
 }

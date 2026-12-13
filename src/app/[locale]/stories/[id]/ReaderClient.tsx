@@ -198,6 +198,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const [isFeedbackOpen, setIsFeedbackOpen] = useState(false)
   const [plotSuggestions, setPlotSuggestions] = useState<string[]>([])
   const [fetchingSuggestions, setFetchingSuggestions] = useState(false)
+  const [enhancingInstruction, setEnhancingInstruction] = useState(false)
   const [conflictDialog, setConflictDialogState] = useState<PendingConflict | null>(null)
   const pendingConflict = useRef<PendingConflict | null>(null)
   const [conflictDismissed, setConflictDismissed] = useState(false)
@@ -1959,6 +1960,29 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       .catch(() => setNotice(t('directoryLoadFailed')))
   }, [segments, fetchSuggestions, fetchingSuggestions, latestSequence, storyId, t])
 
+  const handleEnhanceInstruction = useCallback(async () => {
+    if (enhancingInstruction || !instruction.trim()) return
+    setEnhancingInstruction(true)
+    try {
+      const draftTail = liveDraft.current?.content.trim().slice(-3000) || undefined
+      const res = await fetch('/api/enhance-instruction', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ storyId, instruction: instruction.trim(), draftTail }),
+      })
+      if (!res.ok) {
+        const body = await res.json().catch(() => null)
+        throw new Error(body?.error || 'ENHANCE_FAILED')
+      }
+      const { enhanced } = await res.json() as { enhanced: string }
+      if (enhanced) setInstruction(enhanced)
+    } catch {
+      setNotice(t('enhanceFailed'))
+    } finally {
+      setEnhancingInstruction(false)
+    }
+  }, [enhancingInstruction, instruction, storyId, t])
+
   const resolutionAttempt = useRef<{ conflict: PendingConflict; draft: Draft; keepLocal: boolean; id: string }>()
   const handleResolveConflict = useCallback(async (keepLocal: boolean) => {
     if (!conflictDialog || conflictSaving || generating.current) return
@@ -2078,6 +2102,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         const ref = info.requestId ? t('requestRef', { id: info.requestId }) : ''
         const message = response.status === 401 ? t('gachaLoginExpired')
           : response.status === 402 ? t('insufficientGacha')
+          : info.code === 'INVITE_REQUIRED' ? t('gachaInviteRequired')
           : info.code === 'TERMS_ACCEPTANCE_REQUIRED' || response.status === 403 ? t('gachaTermsRequired')
           : info.code === 'GENERATION_IN_PROGRESS' ? t('gachaInProgress')
           : info.code === 'AI_NOT_CONFIGURED' ? t('gachaNotConfigured')
@@ -4064,6 +4089,20 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
               >
                 {fetchingSuggestions ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
               </button>
+              {instruction.trim() && (
+                <button
+                  type="button"
+                  onClick={handleEnhanceInstruction}
+                  aria-label={t('enhanceInstruction')}
+                  disabled={enhancingInstruction || busy}
+                  className={`shrink-0 p-2 rounded-lg transition-colors ${
+                    theme === 'night' ? 'text-amber-400 hover:text-amber-200' : 'text-amber-500 hover:text-amber-700'
+                  }`}
+                  title={t('enhanceInstruction')}
+                >
+                  {enhancingInstruction ? <Loader2 className="h-4 w-4 animate-spin" /> : <Wand2 className="h-4 w-4" />}
+                </button>
+              )}
             </div>
               {(writingContinuation || draftStage) && instruction.trim() && (
                 <label className="flex items-center gap-2 text-xs">
@@ -4516,6 +4555,12 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
                                 if (!choosingSplit) document.getElementById('novel-paragraph-2')?.scrollIntoView({ block: 'center' })
                               }}>{t(choosingSplit ? 'cancelSplitSelection' : 'chooseSplit')}</Button>
                           )}
+                          {instruction.trim() && (
+                            <Button onClick={handleEnhanceInstruction} variant="outline" size="sm" disabled={enhancingInstruction || busy} className="h-8 border-purple-200 bg-purple-50/50 px-2 text-xs text-purple-700 hover:bg-purple-100/50">
+                              {enhancingInstruction ? <Loader2 aria-hidden="true" className="mr-1 h-3 w-3 animate-spin" /> : <Wand2 aria-hidden="true" className="mr-1 h-3 w-3" />}
+                              {enhancingInstruction ? t('enhancing') : t('enhanceInstruction')}
+                            </Button>
+                          )}
                           <Button
                             variant="outline"
                             size="sm"
@@ -4546,6 +4591,12 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
                             {fetchingSuggestions ? <Loader2 aria-hidden="true" className="mr-1 h-3 w-3 animate-spin" /> : <Sparkles aria-hidden="true" className="mr-1 h-3 w-3" />}
                             {fetchingSuggestions ? t('suggesting') : t('plotDirection')}
                           </Button>
+                          {instruction.trim() && (
+                            <Button onClick={handleEnhanceInstruction} variant="outline" size="sm" disabled={enhancingInstruction || busy} className="h-8 border-purple-200 bg-purple-50/50 px-2 text-xs text-purple-700 hover:bg-purple-100/50">
+                              {enhancingInstruction ? <Loader2 aria-hidden="true" className="mr-1 h-3 w-3 animate-spin" /> : <Wand2 aria-hidden="true" className="mr-1 h-3 w-3" />}
+                              {enhancingInstruction ? t('enhancing') : t('enhanceInstruction')}
+                            </Button>
+                          )}
                           <Button onClick={handleGachaMode} variant="outline" size="sm" disabled={generationBlocked || isSaving || gachaStarting || !draftReady} className="h-8 border-amber-200 bg-amber-50/50 px-2 text-xs text-amber-700 hover:bg-amber-100/50">
                             <Dices aria-hidden="true" className="mr-1 h-3 w-3" />
                             {t('gachaCost')}

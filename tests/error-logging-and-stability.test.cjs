@@ -266,7 +266,12 @@ test('memory GET reports failureCategory/errorSummary when last_error exists and
     '@/lib/ai-provider': { getAiModel: async () => ({ model: {} }) },
     '@/lib/supabase-admin': {
       getSupabaseAdmin: () => ({
-        rpc: async name => { assert.equal(name, 'check_rate_limit'); return { data: true } },
+        rpc: async name => {
+          if (name === 'check_rate_limit' || name === 'ai_account_activated' || name === 'ai_terms_accepted') {
+            return { data: true }
+          }
+          throw new Error(`unexpected rpc ${name}`)
+        },
         from: () => ({ insert: row => { logged.push(row); return Promise.resolve({ error: null }) } }),
       }),
     },

@@ -21,6 +21,8 @@ async function createStoryRecord(formData: FormData): Promise<{ id: string } | {
 
   if (!user) return { error: t('loginRequired') }
   if (String(formData.get('adult_terms')) !== '2026-09-21') return { error: t('acceptTerms') }
+  const { data: wallet } = await supabase.from('user_balances').select('user_id').eq('user_id', user.id).maybeSingle()
+  if (!wallet) return { error: t('inviteRequired') }
 
   const mode = String(formData.get('creationMode') || 'advanced')
   if (mode !== 'quick' && mode !== 'advanced' && mode !== 'tag' && mode !== 'quick-start') return { error: t('invalidMode') }
