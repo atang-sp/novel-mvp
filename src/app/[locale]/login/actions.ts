@@ -6,6 +6,7 @@ import { redirect } from 'next/navigation'
 import { createClient } from '@/utils/supabase/server'
 import { getSupabaseAdmin } from '@/lib/supabase-admin'
 import { safeInternalPath } from '@/lib/request-security'
+import { emailSignupEnabled } from '@/lib/feature-flags'
 import { clientAddressHash, requestOrigin } from '@/lib/request-origin'
 import { getTranslations } from 'next-intl/server'
 import { logAppError } from '@/lib/app-error-log'
@@ -101,6 +102,9 @@ export async function login(formData: FormData) {
 export async function signup(formData: FormData) {
   const locale = formLocale(formData)
   const t = await getTranslations({ locale, namespace: 'LoginActions' })
+  if (!emailSignupEnabled()) {
+    redirect(`/${locale}/login?error=${encodeURIComponent(t('signupDisabled'))}`)
+  }
   const supabase = await createClient()
   const email = String(formData.get('email') || '').trim()
   const password = String(formData.get('password') || '')

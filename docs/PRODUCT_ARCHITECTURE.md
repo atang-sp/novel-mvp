@@ -9,7 +9,7 @@
 
 ## 账号生命周期与额度
 
-注册只要求邮箱、密码和成年确认，不再要求邀请码；邀请码在首次写作前通过 `/activate` 激活。`redeem_invitation_code` 在事务内锁定邀请码、钱包和用户，完成使用次数、钱包、兑换记录与账本；重复提交幂等返回。旧客户端仍可在 signup metadata 里携带 `invite_code`，触发器会按同一原子路径兑换。没有钱包的账号可以阅读，但不能创建作品或调用 AI。
+生产环境暂时关闭邮箱注册，新用户只能通过窈歌家园 SSO 创建；预览和本地仍可用邮箱注册测试。SSO 新用户由 Admin API 以 `email_confirm: true` 创建，不需要验证邮件。邀请码在首次写作前通过 `/activate` 激活；SSO 开通用户由临时邀请码建钱包并发放初始额度。`redeem_invitation_code` 在事务内锁定邀请码、钱包和用户，完成使用次数、钱包、兑换记录与账本；重复提交幂等返回。旧客户端仍可在 signup metadata 里携带 `invite_code`，触发器会按同一原子路径兑换。没有钱包的账号可以阅读，但不能创建作品或调用 AI。
 
 所有 AI 路由先经过 `checkAiAccess`：账号必须已激活、已接受成人条款，并同时受每用户每日、全局每日请求上限和可选的全局 token 熔断约束。限额由 `AI_USER_DAILY_REQUESTS`、`AI_GLOBAL_DAILY_REQUESTS`、`AI_GLOBAL_DAILY_TOKEN_BUDGET` 配置；检查失败一律 fail closed。生成接口随后使用客户端生成的 UUID `requestId` 调用可信预留 RPC；数据库锁定钱包并保证每个请求只扣一次。模型调用只能由 Service Role 结算：有输出收费，零输出退款，失败退款进入补偿扫描。
 
@@ -31,7 +31,7 @@
 
 ## 邮箱验证与密码找回
 
-注册、重发验证、登录和密码重置都有基于 IP/邮箱哈希的数据库限流。验证与重置邮件通过 `/auth/callback` 建立会话；回调同时支持 PKCE `code` 和 `token_hash`。重置链接只进入 `/account/password`，不设置或回显明文密码。生产环境需要在 Supabase Auth 中开启邮箱确认并配置 SMTP 与允许的跳转地址。
+邮箱注册、重发验证、登录和密码重置都有基于 IP/邮箱哈希的数据库限流；`EMAIL_SIGNUP_ENABLED=false` 会同时隐藏注册界面并在 server action 拒绝注册。验证与重置邮件通过 `/auth/callback` 建立会话；回调同时支持 PKCE `code` 和 `token_hash`。重置链接只进入 `/account/password`，不设置或回显明文密码。生产环境需要在 Supabase Auth 中开启邮箱确认并配置 SMTP 与允许的跳转地址。
 
 ## 公开分享与 SSO
 

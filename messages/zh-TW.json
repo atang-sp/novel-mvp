@@ -247,7 +247,8 @@
     "adultConfirm": "我已年滿 18 歲，並確認所寫內容為成年人之間的自願虛構。",
     "inviteLater": "邀請碼不在這裡填寫；開始寫作時再啟用即可。",
     "forgotPassword": "忘記密碼？",
-    "resendVerification": "沒收到驗證郵件？重新寄送"
+    "resendVerification": "沒收到驗證郵件？重新寄送",
+    "signupClosed": "首次使用請透過窈歌家園登入。"
   },
   "TrialReader": {
     "next": "繼續閱讀",
@@ -435,7 +436,8 @@
     "resetSent": "如果此信箱已註冊，我們已寄送密碼重設郵件，請查收。",
     "passwordUpdated": "密碼已更新。",
     "passwordUpdateFailed": "密碼更新失敗，請稍後再試。",
-    "passwordMismatch": "兩次輸入的密碼不一致。"
+    "passwordMismatch": "兩次輸入的密碼不一致。",
+    "signupDisabled": "電子郵件註冊已暫時關閉，請使用窈歌家園登入。"
   },
   "StoryActions": {
     "loginRequired": "請先登入。",

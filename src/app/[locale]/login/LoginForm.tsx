@@ -9,12 +9,14 @@ import { useLocale, useTranslations } from 'next-intl'
 
 export default function LoginForm({
   signupInitially = false,
+  signupEnabled = true,
   errorMessage,
   infoMessage,
   discourseEnabled = false,
   nextPath = '/stories',
 }: {
   signupInitially?: boolean
+  signupEnabled?: boolean
   errorMessage?: string
   infoMessage?: string
   discourseEnabled?: boolean
@@ -22,7 +24,7 @@ export default function LoginForm({
 }) {
   const locale = useLocale()
   const t = useTranslations('LoginForm')
-  const [tab, setTab] = useState<'login' | 'signup'> (signupInitially ? 'signup' : 'login')
+  const [tab, setTab] = useState<'login' | 'signup'>(signupEnabled && signupInitially ? 'signup' : 'login')
 
   return (
     <div className="w-full max-w-md rounded-2xl border border-stone-200/80 bg-white p-6 sm:p-8 shadow-xl shadow-stone-900/5 space-y-6 backdrop-blur-xs">
@@ -40,7 +42,7 @@ export default function LoginForm({
       </div>
 
       {/* Tab 切换器 */}
-      <div className="grid grid-cols-2 rounded-xl bg-stone-100 p-1 text-xs font-semibold text-stone-600">
+      {signupEnabled && <div className="grid grid-cols-2 rounded-xl bg-stone-100 p-1 text-xs font-semibold text-stone-600">
         <button
           type="button"
           onClick={() => setTab('login')}
@@ -63,7 +65,7 @@ export default function LoginForm({
         >
           <UserPlus className="h-3.5 w-3.5" /> {t('signupTab')}
         </button>
-      </div>
+      </div>}
 
       {/* 表单区域 */}
       <form className="space-y-4">
@@ -97,7 +99,7 @@ export default function LoginForm({
             required
             className="h-10 bg-stone-50/70 border-stone-200 focus:bg-white text-sm"
           />
-          {tab === 'login' && (
+          {tab === 'login' && signupEnabled && (
             <a href={`/${locale}/forgot-password`} className="inline-block text-[11px] font-medium text-amber-800 hover:underline">
               {t('forgotPassword')}
             </a>
@@ -105,7 +107,7 @@ export default function LoginForm({
         </div>
 
         {/* 注册：成年确认，邀请码留到开始写作时使用 */}
-        {tab === 'signup' && (
+        {signupEnabled && tab === 'signup' && (
           <div className="space-y-2 rounded-xl border border-amber-200 bg-amber-50/60 p-3.5 animate-in fade-in slide-in-from-top-2">
             <label className="flex items-start gap-2 text-xs text-amber-950">
               <input
@@ -173,14 +175,14 @@ export default function LoginForm({
       <div className="text-center pt-1 border-t border-stone-100">
         {tab === 'login' ? (
           <p className="text-xs text-stone-500">
-            {t('firstVisit')}{' '}
-            <button
-              type="button"
-              onClick={() => setTab('signup')}
-              className="text-amber-800 font-semibold hover:underline"
-            >
-              {t('registerInvite')}
-            </button>
+            {signupEnabled ? <>{t('firstVisit')}{' '}
+              <button
+                type="button"
+                onClick={() => setTab('signup')}
+                className="text-amber-800 font-semibold hover:underline"
+              >
+                {t('registerInvite')}
+              </button></> : t('signupClosed')}
           </p>
         ) : (
           <p className="text-xs text-stone-500">
