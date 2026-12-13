@@ -3,7 +3,7 @@ const path = require('node:path')
 
 module.exports = function browserIntlFixture(defaultLocale = 'zh') {
   const root = path.resolve(__dirname, '..')
-  const catalogs = Object.fromEntries(['zh', 'en', 'zh-TW'].map(locale => [
+  const catalogs = Object.fromEntries(['zh', 'en', 'zh-TW', 'ja'].map(locale => [
     locale,
     JSON.parse(fs.readFileSync(path.join(root, 'messages', `${locale}.json`), 'utf8')),
   ]))

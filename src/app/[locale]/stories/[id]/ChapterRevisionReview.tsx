@@ -99,6 +99,8 @@ export default function ChapterRevisionReview({
   return <div className="space-y-3 text-sm">
     <p role="status">{t(label)}</p>
     {error && !missingContext && <p>{error}</p>}
+    {incomplete && !error && review?.reviewStatus === 'incomplete' && review.feedback && <p>{review.feedback}</p>}
+    {incomplete && review?.requestId && <small>{t('requestRef', { id: review.requestId })}</small>}
     {missingContext && <p>{t('contextPending')}</p>}
     {conflict && <div className="space-y-2 rounded-lg border p-3">
       <p>{conflict.question}</p>

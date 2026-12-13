@@ -98,6 +98,6 @@ export type PendingConflict = {
 
 export type ChapterReviewResponse = { result: EvalResult } | { error: string; requestId?: string; reviewPreferencesVersion?: number }
 
-export type PendingChapterReview = { requestId: number; signal?: AbortSignal; response: Promise<ChapterReviewResponse | null> }
+export type PendingChapterReview = { requestId: number; controller: AbortController | null; signal?: AbortSignal; response: Promise<ChapterReviewResponse | null> }
 
 export { type WritingReference, type DraftPatchSource, type DraftPatch, type EvalResult, type ParagraphComment, type ConflictDraftInfo, type InstructionState }

@@ -23,6 +23,7 @@ interface CriticPanelProps {
   isOpen: boolean
   onClose: () => void
   onStopRefine?: () => void
+  onCancelReview?: () => void
   stopRefineLabel?: string
   onDeepReview?: () => void
   onRefine: () => void
@@ -64,6 +65,7 @@ export default function CriticPanel({
   onDeepReview,
   onRefine,
   onStopRefine,
+  onCancelReview,
   stopRefineLabel,
   onReEvaluate,
   onEditRequirements,
@@ -137,7 +139,7 @@ export default function CriticPanel({
         className={`fixed top-1/2 right-0 -translate-y-1/2 z-50 p-2.5 rounded-l-xl shadow-lg border-y border-l transition-all hover:-translate-x-1 ${
           isNight ? 'bg-stone-800 text-stone-200 border-stone-700' : 'bg-white text-stone-700 border-stone-200'
         }`}
-        title="展开质检台"
+        title={t('title')}
       >
         <Flame className="w-5 h-5 text-rose-500 animate-pulse" />
       </button>
@@ -210,11 +212,11 @@ export default function CriticPanel({
         <div className="flex items-center gap-1.5">
           {evalReport && (
             <Button variant="ghost" size="sm" onClick={handleExport}
-              className="h-7 px-2 text-xs text-stone-500 hover:text-stone-900 dark:hover:text-stone-100" title="一键导出修复意见">
-              <Copy className="w-3.5 h-3.5 mr-1" />导出
+              className="h-7 px-2 text-xs text-stone-500 hover:text-stone-900 dark:hover:text-stone-100" title={tReader('export')}>
+              <Copy className="w-3.5 h-3.5 mr-1" />{tReader('export')}
             </Button>
           )}
-          {(!evalReport || isIncomplete || (awaitingEvidence && canRefine) || (scorePending && !evalReport.coreReview) || isLegacy || (refillChapter && !isPassing)) && <Button
+          {(!evalReport || isIncomplete || evalReport.errorCode === 'REQUIREMENTS_UNVERIFIED' || (awaitingEvidence && canRefine) || (scorePending && !evalReport.coreReview) || isLegacy || (refillChapter && !isPassing)) && <Button
             id="critic-re-eval-btn" variant="ghost" size="sm" onClick={onReEvaluate} disabled={actionsDisabled}
             className="h-7 px-2 text-xs text-stone-500 hover:text-stone-900 dark:hover:text-stone-100"
             title={evalReport && isLegacy && !isIncomplete ? t('updateRubric') : evalReport ? retryLabel : t('generateParagraphComments')}>
@@ -222,7 +224,7 @@ export default function CriticPanel({
             {isEvaluating ? t('evaluatingShort') : evalReport && isLegacy && !isIncomplete ? t('updateRubric') : evalReport ? retryLabel : t('generateParagraphComments')}
           </Button>}
           <button type="button" onClick={() => setIsMinimized(true)}
-            className="p-1.5 text-stone-400 hover:text-stone-700 dark:hover:text-stone-200 rounded-lg hover:bg-stone-100 dark:hover:bg-stone-800 transition-colors" title="向右隐藏">
+            className="p-1.5 text-stone-400 hover:text-stone-700 dark:hover:text-stone-200 rounded-lg hover:bg-stone-100 dark:hover:bg-stone-800 transition-colors" title={t('minimize')}>
             <ChevronRight className="w-4 h-4" />
           </button>
           <button id="critic-close-btn" onClick={onClose}
@@ -241,9 +243,7 @@ export default function CriticPanel({
         <div className="p-6 text-center space-y-3">
           <div className="inline-flex p-3 rounded-full bg-amber-500/10 text-amber-500 animate-spin"><RotateCcw className="w-6 h-6" /></div>
           <p className="text-sm font-medium text-stone-700 dark:text-stone-300">{t('loading')}</p>
-          <div className="w-48 mx-auto bg-stone-100 dark:bg-stone-800 rounded-full h-1.5 overflow-hidden">
-            <div className="bg-gradient-to-r from-amber-500 to-rose-500 h-full w-2/3 animate-pulse rounded-full" />
-          </div>
+          {onCancelReview && <Button type="button" size="sm" variant="outline" onClick={onCancelReview}>{tReader('cancelReview')}</Button>}
         </div>
       )}
 
@@ -291,46 +291,31 @@ export default function CriticPanel({
             <div className="space-y-1">
               <div className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider">
                 {isPassing ? (
-                  <><CheckCircle2 className="w-4 h-4 text-emerald-500" /><span className="text-emerald-700 dark:text-emerald-400">{scorePending ? t('reviewPassed') : t('passed', { score: finalScore })}</span></>
+                  <><CheckCircle2 className="w-4 h-4 text-emerald-500" /><span className="text-emerald-700 dark:text-emerald-400">{t('reviewPassed')}</span></>
                 ) : (
-                  <><AlertTriangle className="w-4 h-4 text-rose-500" /><span className="text-rose-700 dark:text-rose-400">{isIncomplete ? t('incomplete') : awaitingEvidence ? t(canRefine ? 'reportOnly' : 'critiqueDone') : scorePending ? t('changesRequired') : violations.length ? t('violations', { score: finalScore }) : t('reviewNeedsRevision', { score: finalScore })}</span></>
+                  <><AlertTriangle className="w-4 h-4 text-rose-500" /><span className="text-rose-700 dark:text-rose-400">{isIncomplete ? t('incomplete') : awaitingEvidence ? t(canRefine ? 'reportOnly' : 'critiqueDone') : t('changesRequired')}</span></>
                 )}
               </div>
               {!isIncomplete && <p className="text-xs text-stone-600 dark:text-stone-400">
                 {isPassing
                   ? violations.length ? t('passedWithNotes', { count: violations.length }) : t('passedDescription')
-                  : awaitingEvidence ? (canRefine ? tReader('reviewRequired') : '') : scorePending ? t('partialScoringDescription') : violations.length ? t('violationDescription', { count: violations.length }) : t('reviewNeedsRevisionDescription')}
+                  : awaitingEvidence ? (canRefine ? tReader('reviewRequired') : '') : scorePending && !evalReport.coreReview ? t('partialScoringDescription') : violations.length ? t('violationDescription', { count: violations.length }) : t('reviewNeedsRevisionDescription')}
               </p>}
-              {literaryScores && (
-                <div className="flex gap-3 mt-1.5 text-[11px] text-stone-500 dark:text-stone-400">
-                  <span>{t('scoreProse')} {evalReport.pendingLiteraryDimensions?.includes('prose') ? '—' : literaryScores.prose}</span>
-                  <span>{t('scoreContinuity')} {evalReport.pendingLiteraryDimensions?.includes('continuity') ? '—' : literaryScores.continuity}</span>
-                  <span>{t('scorePlot')} {evalReport.pendingLiteraryDimensions?.includes('plotProgress') ? '—' : literaryScores.plotProgress}</span>
-                </div>
-              )}
-            </div>
-            <div className="text-right shrink-0">
-              <div className={`text-3xl font-extrabold tracking-tight tabular-nums ${isPassing ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
-                {scorePending || !literaryScores ? t('scorePending') : finalScore}
-                {!scorePending && literaryScores && <span className="text-xs font-normal text-stone-400 ml-0.5">/100</span>}
-              </div>
             </div>
           </div>
-
-          {/* Editor feedback — right after score */}
-          {evalReport.feedback && (
+          {evalReport.feedback && !(awaitingEvidence && evalReport.coreReview) && evalReport.errorCode !== 'REQUIREMENTS_UNVERIFIED' && (
             <div className="p-3 rounded-xl bg-stone-100/70 dark:bg-stone-800/60 border border-stone-200/50 dark:border-stone-700/50 text-xs">
               <span className="font-semibold text-stone-800 dark:text-stone-200 block mb-1">💬 {t('feedback')}</span>
               <p className="italic text-stone-600 dark:text-stone-400 leading-relaxed">{evalReport.feedback}</p>
             </div>
           )}
 
-          {/* SECTION 2: One-click fix all — prominent CTA */}
+
           {evalReport.coreReview && onDeepReview && <Button size="sm" variant="outline" disabled={actionsDisabled} onClick={onDeepReview}>{t('deepReview')}</Button>}
           {repairCount > 0 && evalReport.needsRevision && evalReport.reviewStatus === 'complete' && canRefine && !isLegacy && (
             <Button
               id="critic-auto-refine-btn" onClick={onRefine} disabled={actionsDisabled}
-              className="w-full h-12 bg-gradient-to-r from-rose-600 via-rose-500 to-amber-600 hover:from-rose-500 hover:to-amber-500 text-white font-semibold text-sm shadow-lg shadow-rose-500/25 transition-all active:scale-[0.98] rounded-xl flex items-center justify-center gap-2.5">
+              className="w-full text-sm">
               <Wand2 className={`w-5 h-5 ${isRefining ? 'animate-spin' : ''}`} />
               {isRefining ? t('refining') : issueCount.total > 0 ? t('refineWithCount', { count: repairCount }) : t('refine')}
             </Button>
@@ -338,38 +323,6 @@ export default function CriticPanel({
           {!isPassing && issueCount.total > 0 && (
             <p className="text-center text-[11px] text-stone-500 dark:text-stone-400">{t('issuesSummary', issueCount)}</p>
           )}
-
-          {/* Save / secondary actions */}
-          <div className="flex flex-col gap-2">
-            {onAcceptAndSave && (
-              <Button id="critic-accept-save-btn" onClick={onAcceptAndSave} disabled={actionsDisabled || (!isPassing && !awaitingEvidence) || !!evalReport.errorCode || !!evalReport.requirementConflict}
-                variant={isPassing ? 'default' : 'outline'}
-                className={`w-full h-10 text-xs sm:text-sm font-medium rounded-xl flex items-center justify-center gap-1.5 ${isPassing ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-md shadow-emerald-600/20' : ''}`}>
-                <Check className="w-4 h-4" />
-                {isSaving ? t('saving') : refillChapter ? tReader(evalReport.saveReviewReady ? 'refillSaveChapter' : 'refillReviewChapter', { chapter: refillChapter }) : isPassing ? t('save') : tReader('reviewAndSave')}
-              </Button>
-            )}
-            {onDirectSave && !isPassing && (
-              <Button id="critic-direct-save-btn" onClick={onDirectSave} disabled={actionsDisabled} variant="outline"
-                className="w-full h-9 text-xs font-medium rounded-xl flex items-center justify-center gap-1.5 border-stone-300 text-stone-600 hover:bg-stone-100 dark:border-stone-600 dark:text-stone-400 dark:hover:bg-stone-800">
-                <Save className="w-3.5 h-3.5" />{isSaving ? t('saving') : t('directSave')}
-              </Button>
-            )}
-            {!isPassing && !evalReport.requirementConflict && needsTextChanges && (onEditDraft || onOpenRevision) && (
-              <div className="flex flex-wrap gap-2">
-                {onEditDraft && <Button type="button" size="sm" variant="outline" disabled={actionsDisabled} onClick={onEditDraft}>{t('openDraftEditor')}</Button>}
-                {onOpenRevision && <Button type="button" size="sm" variant="outline" disabled={actionsDisabled} onClick={() => onOpenRevision()}>{t('openRevision')}</Button>}
-              </div>
-            )}
-            {evalReport.errorCode === 'CHAPTER_PLAN_MISSING' && onOpenContinuation && (
-              <Button type="button" variant="outline" disabled={actionsDisabled} onClick={onOpenContinuation}>{t('continueToBuildPlan')}</Button>
-            )}
-            {(evalReport.errorCode === 'PREVIOUS_MEMORY_PENDING' || evalReport.continuityIssues?.some(issue => issue.code === 'MISSING_CONTEXT')) &&
-              (onRetryMemory || onWakeMemory) && <Button type="button" variant="outline" disabled={actionsDisabled}
-                onClick={onRetryMemory ?? onWakeMemory}>{tReader(onRetryMemory ? 'retryMemory' : 'wakeMemory')}</Button>}
-            {onEditRequirements && <Button type="button" variant="outline" size="sm" disabled={actionsDisabled}
-              onClick={onEditRequirements}>{tChecklist('edit')}</Button>}
-          </div>
 
           {/* SECTION 3: Issue details (collapsible) */}
 
@@ -457,39 +410,6 @@ export default function CriticPanel({
             </div>
           ))}
 
-          {/* Violations — collapsible details */}
-          {violations.length > 0 && (
-            <div className="space-y-2">
-              <div className="text-xs font-semibold text-rose-500 dark:text-rose-400 flex items-center gap-1">
-                <XCircle className="w-3.5 h-3.5" /><span>{t('deductions')}</span>
-              </div>
-              <div className="space-y-2">
-                {violations.map((item, idx) => {
-                  const key = `viol-${idx}`
-                  const expanded = issueDetailsExpanded.has(key)
-                  return (
-                    <div key={idx} className="p-3 rounded-lg bg-rose-500/5 dark:bg-rose-950/20 border border-rose-500/20 text-xs space-y-1">
-                      <button type="button" className="w-full flex items-center justify-between font-semibold text-left" onClick={() => toggleIssueDetail(key)}>
-                        <span className="text-rose-700 dark:text-rose-300 flex items-center gap-1.5">
-                          {expanded ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
-                          <ShieldAlert className="w-3.5 h-3.5 text-rose-500" />
-                          {translateRule(item.rule)}
-                        </span>
-                        <span className="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-600 dark:text-rose-400 font-bold tabular-nums">
-                          -{item.deduction} {t('points')}
-                        </span>
-                      </button>
-                      {expanded && <>
-                        <p className="text-stone-600 dark:text-stone-300 leading-relaxed pl-5">{item.detail}</p>
-                        {item.detail.trim() && repairButton({ feedback: `${item.rule}\n${item.detail}` })}
-                      </>}
-                    </div>
-                  )
-                })}
-              </div>
-            </div>
-          )}
-
           {/* Paragraph comments — sorted by severity, collapsible details */}
           {evalReport.paragraphComments && (
             <section aria-label={t('paragraphReview')} className="space-y-2">
@@ -535,6 +455,71 @@ export default function CriticPanel({
             </section>
           )}
 
+          {/* Save / secondary actions */}
+          <div className="flex flex-col gap-2">
+            {onAcceptAndSave && (
+              <Button id="critic-accept-save-btn" onClick={onAcceptAndSave} disabled={actionsDisabled || (!isPassing && !awaitingEvidence) || !!evalReport.errorCode || !!evalReport.requirementConflict}
+                variant={isPassing ? 'default' : 'outline'}
+                className={`w-full h-10 text-xs sm:text-sm font-medium rounded-xl flex items-center justify-center gap-1.5 ${isPassing ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-md shadow-emerald-600/20' : ''}`}>
+                <Check className="w-4 h-4" />
+                {isSaving ? t('saving') : refillChapter ? tReader(evalReport.saveReviewReady ? 'refillSaveChapter' : 'refillReviewChapter', { chapter: refillChapter }) : isPassing ? t('save') : tReader('reviewAndSave')}
+              </Button>
+            )}
+            {onDirectSave && !isPassing && (
+              <Button id="critic-direct-save-btn" onClick={onDirectSave} disabled={actionsDisabled} variant="outline"
+                className="w-full h-9 text-xs font-medium rounded-xl flex items-center justify-center gap-1.5 border-stone-300 text-stone-600 hover:bg-stone-100 dark:border-stone-600 dark:text-stone-400 dark:hover:bg-stone-800">
+                <Save className="w-3.5 h-3.5" />{isSaving ? t('saving') : t('directSave')}
+              </Button>
+            )}
+            {!isPassing && !evalReport.requirementConflict && needsTextChanges && (onEditDraft || onOpenRevision) && (
+              <div className="flex flex-wrap gap-2">
+                {onEditDraft && <Button type="button" size="sm" variant="outline" disabled={actionsDisabled} onClick={onEditDraft}>{t('openDraftEditor')}</Button>}
+                {onOpenRevision && <Button type="button" size="sm" variant="outline" disabled={actionsDisabled} onClick={() => onOpenRevision()}>{t('openRevision')}</Button>}
+              </div>
+            )}
+            {evalReport.errorCode === 'CHAPTER_PLAN_MISSING' && onOpenContinuation && (
+              <Button type="button" variant="outline" disabled={actionsDisabled} onClick={onOpenContinuation}>{t('continueToBuildPlan')}</Button>
+            )}
+            {(evalReport.errorCode === 'PREVIOUS_MEMORY_PENDING' || evalReport.continuityIssues?.some(issue => issue.code === 'MISSING_CONTEXT')) &&
+              (onRetryMemory || onWakeMemory) && <Button type="button" variant="outline" disabled={actionsDisabled}
+                onClick={onRetryMemory ?? onWakeMemory}>{tReader(onRetryMemory ? 'retryMemory' : 'wakeMemory')}</Button>}
+            {onEditRequirements && <Button type="button" variant="outline" size="sm" disabled={actionsDisabled}
+              onClick={onEditRequirements}>{tChecklist('edit')}</Button>}
+          </div>
+
+          {/* Violations — collapsible details */}
+          {violations.length > 0 && (
+            <div className="space-y-2">
+              <div className="text-xs font-semibold text-rose-500 dark:text-rose-400 flex items-center gap-1">
+                <XCircle className="w-3.5 h-3.5" /><span>{t('deductions')}</span>
+              </div>
+              <div className="space-y-2">
+                {violations.map((item, idx) => {
+                  const key = `viol-${idx}`
+                  const expanded = issueDetailsExpanded.has(key)
+                  return (
+                    <div key={idx} className="p-3 rounded-lg bg-rose-500/5 dark:bg-rose-950/20 border border-rose-500/20 text-xs space-y-1">
+                      <button type="button" className="w-full flex items-center justify-between font-semibold text-left" onClick={() => toggleIssueDetail(key)}>
+                        <span className="text-rose-700 dark:text-rose-300 flex items-center gap-1.5">
+                          {expanded ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+                          <ShieldAlert className="w-3.5 h-3.5 text-rose-500" />
+                          {translateRule(item.rule)}
+                        </span>
+                        <span className="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-600 dark:text-rose-400 font-bold tabular-nums">
+                          -{item.deduction} {t('points')}
+                        </span>
+                      </button>
+                      {expanded && <>
+                        <p className="text-stone-600 dark:text-stone-300 leading-relaxed pl-5">{item.detail}</p>
+                        {item.detail.trim() && repairButton({ feedback: `${item.rule}\n${item.detail}` })}
+                      </>}
+                    </div>
+                  )
+                })}
+              </div>
+            </div>
+          )}
+
           {/* Collapsible Passed Rules */}
           {passings.length > 0 && (
             <div className="pt-1">
@@ -560,6 +545,25 @@ export default function CriticPanel({
           )}
 
           {/* SECTION 4: Advanced diagnostics (hidden by default) */}
+          {!evalReport.coreReview && <div className="flex items-center justify-between gap-2 text-xs">
+            <div>
+              {literaryScores && (
+                <div className="flex gap-3 mt-1.5 text-[11px] text-stone-500 dark:text-stone-400">
+                  <span>{t('scoreProse')} {evalReport.pendingLiteraryDimensions?.includes('prose') ? '—' : literaryScores.prose}</span>
+                  <span>{t('scoreContinuity')} {evalReport.pendingLiteraryDimensions?.includes('continuity') ? '—' : literaryScores.continuity}</span>
+                  <span>{t('scorePlot')} {evalReport.pendingLiteraryDimensions?.includes('plotProgress') ? '—' : literaryScores.plotProgress}</span>
+                </div>
+              )}
+            </div>
+            <div className="text-right shrink-0">
+              <div className={`text-sm font-medium tracking-tight tabular-nums ${isPassing ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
+                {scorePending || !literaryScores ? t('scorePending') : finalScore}
+                {!scorePending && literaryScores && <span className="text-xs font-normal text-stone-400 ml-0.5">/100</span>}
+              </div>
+            </div>
+          </div>
+
+          }
           {(evalReport.planEvidence || (literaryScores && Object.values(evalReport.literaryEvidence ?? {}).some(Boolean)) || evalReport.unverifiedHighScores?.length) && (
             <div className="pt-1">
               <button type="button" onClick={() => setShowAdvancedDetails(!showAdvancedDetails)}

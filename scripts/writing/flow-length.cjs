@@ -9,13 +9,18 @@ const { modelResponse } = require('./browser-fixture.cjs')
 const samples = require('../../tests/fixtures/writing-cases.cjs')
 const arm = process.argv[2]
 const live = process.argv.includes('--live')
-assert(['standard','length','progression','paced'].includes(arm))
+assert(['standard','length','progression','paced','allocation'].includes(arm))
 const folder = artifactDir(live ? 'flow-length' : 'flow-length-fixture')
 if (!live) process.env.OPENCODE_GO_API_KEY = 'fixture'
 
 async function runCase(id) {
   const file = path.join(folder, id + '-' + arm + '.json')
-  if (fs.existsSync(file)) return
+  if (live && fs.existsSync(file)) return
+  const priorBody = name => {
+    const prior = JSON.parse(fs.readFileSync(path.join(folder, id + '-' + name + '.json')))
+    assert.ok(prior.summary.finished)
+    return prior.captures.at(-1).body
+  }
   const sample = samples.find(item => item.id === id)
   const { common, sandbox } = frozenContext(sample)
   const captures = []
@@ -29,16 +34,27 @@ async function runCase(id) {
     assert.ok(prompt.includes(arm === 'standard' ? '600–1000' : '4000–5000'))
     assert.equal(row.body.max_tokens, (arm === 'standard' ? 2560 : 12288) + 4096)
     if (arm !== 'standard') {
-      const previous = JSON.parse(fs.readFileSync(path.join(folder,id+'-standard.json'))).captures[0].body
+      const previous = priorBody('standard')
       const expected = JSON.parse(JSON.stringify(previous).replace('600–1000','4000–5000 字'))
       expected.max_tokens = 16384
-      if (arm === 'progression' || arm === 'paced') {
-        const system = row.body.messages.find(x => x.role === 'system').content
+      if (arm === 'progression' || arm === 'paced' || arm === 'allocation') {
+        const message = row.body.messages.find(x => x.role === 'system')
+        // Reproduce a rejected experimental sentence without shipping it to authors.
+        const trial = '可按约四个各1100字的连续叙事单元估量总量，不要输出分段标记或套用固定结构。每一部分都要有具体的新内容，接近目标时在自然停顿处收住。'
+        if (arm === 'allocation') {
+          message.content = message.content.replace('直接写正文。', '直接写正文。' + trial)
+          init = { ...init, body: JSON.stringify(row.body) }
+          const { thinking, reasoning_effort, ...input } = row.body
+          row.inputHash = require('./calibration.cjs').hash(JSON.stringify(input))
+        }
+        const system = message.content
         assert.match(system,/行动与后果/)
-        const reference = arm === 'paced' ? JSON.parse(fs.readFileSync(path.join(folder,id+'-progression.json'))).captures.at(-1).body : expected
-        const prefix = arm === 'paced' ? '作者未指定时，按新增约4500字' : '篇幅只计新增正文'
-        assert.ok(system.includes(prefix))
-        assert.equal(system.split('\n').filter(line => !line.startsWith(prefix)).join('\n'),reference.messages.find(x=>x.role==='system').content)
+        const reference = arm === 'progression' ? expected : priorBody(arm === 'allocation' ? 'paced' : 'progression')
+        const added = { progression: '篇幅只计新增正文', paced: '作者未指定时，按新增约4500字', allocation: trial }[arm]
+        assert.ok(system.includes(added))
+        const original = arm === 'allocation' ? system.replace(trial, '')
+          : system.split('\n').filter(line => !line.startsWith(added)).join('\n')
+        assert.equal(original, reference.messages.find(x => x.role === 'system').content)
         expected.messages.find(x=>x.role==='system').content = system
       }
       assert.deepEqual(row.body, expected)

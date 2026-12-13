@@ -1048,9 +1048,10 @@ ${JSON.stringify(scopedReviewPlan.promptScopes)}
     const needsRevision = checkNeedsRevision(evalResult, false)
     const revisionVerified = softRevision ? evalResult.revisionGoal?.status === 'met' : evalResult.requestAdherence?.followed === true
     const canSave = !needsRevision && !!chapterId && (!manualRevisionInstruction || (!!parsed.data.revisionId && revisionVerified))
-    const canIssueSaveReceipt = canSave && requirementReviewComplete
+    // Legacy callers omit purpose. An explicit literary critique must remain read-only.
+    const canIssueSaveReceipt = parsed.data.purpose !== 'critique' && canSave && requirementReviewComplete
     if (softRevision) evalResult.revisionAdoptionReady = revisionVerified && (!parsed.data.replacementSegmentId || canSave)
-    const adoptionReceipt = !!revisionSuggestion && reviewStatus === 'complete' && !!chapterId
+    const adoptionReceipt = parsed.data.purpose !== 'critique' && !!revisionSuggestion && reviewStatus === 'complete' && !!chapterId
     let passedReceiptIssued = false
     if ((canIssueSaveReceipt || adoptionReceipt) && contextComplete && !reviewingSavedText && !parsed.data.revisionOriginal &&
       parsed.data.storyId && parsed.data.sequence && chapterId) {

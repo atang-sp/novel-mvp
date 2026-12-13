@@ -52,6 +52,7 @@ async function evaluate(modelResult, content = chapter, locale = 'zh', options =
     '@/utils/supabase/server': { createClient: async () => ({ auth: { getUser: async () => ({ data: { user: { id: 'owner' } } }) }, from }) },
     '@/lib/ai-provider': { getAiModel: async () => ({ model: {} }) },
     '@/lib/supabase-admin': { getSupabaseAdmin: () => ({rpc: async (name, args) => {
+      if (name === 'record_latency_metric') return { data: true, error: null }
       assert.equal(name, 'issue_story_review_receipt'); options.receipt?.(args); return {data: true, error: null}
     }, from}) },
     '@/lib/paragraph-summary': { hasEarlierParagraph: async () => false },
@@ -363,7 +364,12 @@ function contextualReview({ replacement = false, issueReceipt = true, blocking =
       }
       return q
     },
-    rpc: async (name, args) => { assert.equal(name, 'issue_story_review_receipt'); receipt = args; return { data: issueReceipt, error: null } },
+    rpc: async (name, args) => {
+      if (name === 'record_latency_metric') return { data: true, error: null }
+      assert.equal(name, 'issue_story_review_receipt')
+      receipt = args
+      return { data: issueReceipt, error: null }
+    },
   }
   const { POST } = loadTS('src/app/api/evaluate/route.ts', {
     ai: { ...require('ai'), generateText: mockExtraction(extracted), streamText: input => {
@@ -1033,4 +1039,13 @@ test('a completed report alone or contradictory evidence cannot certify a save',
   for(const fields of [{saveReviewReady:undefined},{errorCode:'REQUIREMENTS_UNVERIFIED'},
     {requirementConflict:{}},{requirementFindings:[{status:'unverified'}]},{needsRevision:true},
     {continuityIssues:[{blocking:true}]},{reviewStatus:'incomplete'}]) assert.equal(hasSaveReceipt({...ok,...fields}),false)
+})
+
+test('an explicit literary critique does not create a normal save receipt even when all findings are positive', async () => {
+  const fixture = contextualReview({ purpose: 'critique' })
+  const report = await fixture.run()
+  assert.equal(report.reviewStatus, 'complete')
+  assert.equal(report.needsRevision, false)
+  assert.equal(report.saveReviewReady, undefined)
+  assert.equal(fixture.receipt, null)
 })

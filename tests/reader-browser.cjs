@@ -497,6 +497,11 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
     }
     page.on('console', message => { if (message.type() === 'error') console.error('browser console:', message.text()); });
     await page.goto(`http://127.0.0.1:${server.address().port}`);
+    if (process.argv.includes('--writing-flow')) {
+      await require('./writing-flow-browser.cjs')(page, reviewPayload);
+      assert.deepEqual(errors, []);
+      return;
+    }
     if (process.argv.includes('--immersive')) {
       releaseFirstResponse();
       page.setDefaultTimeout(8000);
@@ -585,6 +590,7 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
         return route.fulfill({ json: { replacement: '他接过信封。' } });
       });
       const response = quick.waitForResponse('**/api/rewrite-selection');
+      await quick.locator('summary').filter({hasText:require('../messages/zh.json').Reader.flavorLabel}).click();
       await quick.getByRole('button', { name: /柔情/ }).click();
       await response;
       assert.equal(lastRequest.continuationLength, undefined);
@@ -596,6 +602,13 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
       await edited.goto(new URL('/?quick', page.url()).href);
       await edited.getByRole('button', { name: '换一个' }).waitFor();
       const output = requests;
+      const alternate = '换个开头，先写初雪。';
+      await edited.locator('#chapter-instruction').fill(alternate);
+      mode = 'length';
+      await edited.getByRole('button', { name: '换一个' }).click();
+      await edited.getByText(new RegExp('第'+(output+1)+'次请求')).first().waitFor();
+      await edited.getByText(new RegExp('第'+output+'次请求')).first().waitFor();
+      assert.equal(await edited.locator('#chapter-instruction').inputValue(), alternate);
       mode = 'insufficient';
       const denied = edited.waitForResponse('**/api/generate');
       await edited.getByRole('button', { name: '换一个' }).click();

@@ -27,7 +27,7 @@ async function runCase(id) {
     if (arm === 'state' && stage === 'repair') return JSON.parse(fs.readFileSync(path.join(folder,id+'-local-repair.json'))).result
     if (arm === 'action' && ['initial','control'].includes(stage)) return
     const file = path.join(folder, [id,arm,stage].join('-') + '.json')
-    if (fs.existsSync(file)) return JSON.parse(fs.readFileSync(file)).result
+    if (live && fs.existsSync(file)) return JSON.parse(fs.readFileSync(file)).result
     const { common, sandbox } = frozenContext(sample, text)
     const captures = []
     const repair = stage === 'repair'
@@ -36,7 +36,6 @@ async function runCase(id) {
       assert.equal(new URL(url).origin, 'https://opencode.ai')
       assert.equal(row.body.model,'deepseek-v4.1-flash')
       const prompt = row.body.messages.map(x=>x.content).join('\n')
-      if (!live) console.log(row.step, prompt.includes(sample.instruction),prompt.includes(text.slice(-18)))
       if (arm === 'scope' && !prompt.includes('[定向范围补证')) {
         const previous = JSON.parse(fs.readFileSync(path.join(folder,id+'-action-recheck.json'))).captures[captures.length-1]
         assert.deepEqual(row.body,previous.body)
@@ -61,8 +60,20 @@ async function runCase(id) {
       calls:captures.length,provider:call?.http,first:call?.firstMs,tokens:captures.map(x=>[x.inputTokens,x.outputTokens]),
       error:result.error || result.errorCode,receipt:result.saveReviewReady === true,needsRevision:result.needsRevision}
     console.log('RESULT',JSON.stringify(summary))
-    if (live) writeJson(file,{summary,input,captures,result})
-    if (!live) assert.ok(call?.http === 200)
+    if (!live) {
+      assert.equal(call?.http, 200)
+      if (repair) {
+        assert.equal(result.old, sample.bad)
+        assert.equal(result.replacement, sample.good)
+        assert.equal(result.start, sample.prefix.length)
+        assert.equal(result.end, original.length)
+      } else {
+        // An invalid extraction must never be mistaken for a successful check.
+        assert.equal(result.errorCode, 'REVIEW_PROVIDER_ERROR')
+        assert.equal(summary.receipt, false)
+      }
+    }
+    writeJson(file,{summary,input,captures,result})
     return result
   }
   await invoke('initial',original)
