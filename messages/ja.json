@@ -247,7 +247,8 @@
     "adultConfirm": "私は18歳以上であり、書く内容は成人間の合意に基づくフィクションであることを確認します。",
     "inviteLater": "招待コードはここでは入力しません。執筆を始めるときに有効化します。",
     "forgotPassword": "パスワードをお忘れですか？",
-    "resendVerification": "確認メールが届かない場合は再送"
+    "resendVerification": "確認メールが届かない場合は再送",
+    "signupClosed": "初めての方は窈歌ホームからログインしてください。"
   },
   "TrialReader": {
     "next": "続きを読む",
@@ -435,7 +436,8 @@
     "resetSent": "このメールが登録済みの場合、パスワード再設定メールを送信しました。",
     "passwordUpdated": "パスワードを更新しました。",
     "passwordUpdateFailed": "パスワードを更新できませんでした。後でもう一度お試しください。",
-    "passwordMismatch": "パスワードが一致しません。"
+    "passwordMismatch": "パスワードが一致しません。",
+    "signupDisabled": "メール登録は一時的に停止しています。窈歌ホームからログインしてください。"
   },
   "StoryActions": {
     "loginRequired": "まずログインしてください。",

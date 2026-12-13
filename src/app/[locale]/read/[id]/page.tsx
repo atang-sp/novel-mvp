@@ -18,5 +18,5 @@ export default async function TrialPage({ params }: { params: Promise<{ locale: 
     return <div className="trial-reader px-6"><TrialOpen id={id} gate /><AgeGate id={id} locale={locale} trial /></div>
   }
   const { data: { user } } = await (await createClient()).auth.getUser()
-  return <><TrialOpen id={id} /><TrialReaderClient key={id} id={id} title={story.title} writeHref={`/${locale}/${user ? 'stories/new' : 'login?tab=signup'}`} /></>
+  return <><TrialOpen id={id} /><TrialReaderClient key={id} id={id} title={story.title} writeHref={`/${locale}/${user ? 'stories/new' : `login?next=${encodeURIComponent(`/${locale}/stories/new`)}`}`} /></>
 }

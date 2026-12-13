@@ -247,7 +247,8 @@
     "adultConfirm": "I am 18 or older and confirm that what I write is consensual fiction between adults.",
     "inviteLater": "No invitation code here. You will activate one when you start writing.",
     "forgotPassword": "Forgot password?",
-    "resendVerification": "Didn't get the verification email? Resend"
+    "resendVerification": "Didn't get the verification email? Resend",
+    "signupClosed": "New here? Sign in through the YaoGe community."
   },
   "TrialReader": {
     "next": "Continue reading",
@@ -435,7 +436,8 @@
     "resetSent": "If this email is registered, we have sent a password reset message.",
     "passwordUpdated": "Password updated.",
     "passwordUpdateFailed": "Could not update the password. Please try again later.",
-    "passwordMismatch": "The passwords do not match."
+    "passwordMismatch": "The passwords do not match.",
+    "signupDisabled": "Email registration is temporarily disabled. Please sign in through the YaoGe community."
   },
   "StoryActions": {
     "loginRequired": "Please sign in first.",
