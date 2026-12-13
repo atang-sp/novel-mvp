@@ -29,7 +29,7 @@ function fixture({ sequence = 1, reservationError = null, reservationStatus = 'c
         await settleDelay?.()
         return { data: { ledgerStatus: settlement, cancelRequestedAt: null }, error: null }
       }
-      return { data: name === 'mark_generation_running' ? claim : name === 'settle_generation' ? settlement : true, error: name === 'record_generation_prompt_snapshot' ? snapshotError : null }
+      return { data: name === 'claim_gacha_candidate' ? claim : name === 'settle_generation' ? settlement : true, error: name === 'record_generation_prompt_snapshot' ? snapshotError : null }
     })()
     return Object.assign(result, { abortSignal: () => result })
   } }
@@ -247,7 +247,7 @@ test('a repeated request ID cannot claim another plan execution', async () => {
   const duplicate = fixture({ reservationStatus: 'running' })
   assert.equal((await duplicate.route.POST(duplicate.request)).status, 409)
   assert.equal(duplicate.calls.includes('ensureChapterPlan'), false)
-  assert.equal(duplicate.calls.some(item => item.name === 'mark_generation_running'), false)
+  assert.equal(duplicate.calls.some(item => item.name === 'claim_gacha_candidate'), false)
 })
 
 test('a competing chapter request returns a traceable 409 before claiming or starting the model', async () => {
@@ -256,7 +256,7 @@ test('a competing chapter request returns a traceable 409 before claiming or sta
   assert.equal(response.status, 409)
   assert.deepEqual(await response.json(), { requestId, error: 'GENERATION_IN_PROGRESS' })
   assert.equal(item.calls.includes('streamText'), false)
-  assert.equal(item.calls.some(call => call.name === 'mark_generation_running' || call.name === 'settle_cancellable_generation'), false)
+  assert.equal(item.calls.some(call => call.name === 'claim_gacha_candidate' || call.name === 'settle_cancellable_generation'), false)
   const events = item.calls.filter(call => call.name === 'record_generation_diagnostic')
   assert.deepEqual(events.map(call => [call.args.p_request_id, call.args.p_event, call.args.p_http_status, call.args.p_code]), [
     [requestId, 'server_received', null, null], [requestId, 'preflight_rejected', 409, 'GENERATION_IN_PROGRESS'],
@@ -351,4 +351,24 @@ test('snapshot write failure refunds the request before streaming, including ind
     assert.equal(item.calls.some(call => call.name === 'confirm_generation_prose'), false)
     assert.equal(args.p_error_code, 'PROMPT_SNAPSHOT_UNAVAILABLE')
   }
+})
+
+test('gacha claims bind the round input and reject a busy sibling before generation', async () => {
+  const reservationId = require('node:crypto').randomUUID()
+  async function attempt(variant, instruction) {
+    const input = { reservationId, requestId: require('node:crypto').randomUUID(), variant, instruction }
+    const item = fixture({ input, claim: 'sibling_running' })
+    const response = await item.route.POST(item.request)
+    assert.equal(response.status, 409)
+    assert.equal((await response.json()).error, 'GACHA_CANDIDATE_BUSY')
+    assert.ok(!item.calls.includes('streamText'))
+    const claim = item.calls.find(call => call.name === 'claim_gacha_candidate').args
+    assert.equal(claim.p_batch_id, reservationId)
+    assert.equal(claim.p_request_id, input.requestId)
+    assert.match(claim.p_input_hash, /^[0-9a-f]{64}$/)
+    return claim.p_input_hash
+  }
+  const first = await attempt('psychology', '写第一章')
+  assert.equal(await attempt('action', '写第一章'), first)
+  assert.notEqual(await attempt('plot', '换一个故事'), first)
 })

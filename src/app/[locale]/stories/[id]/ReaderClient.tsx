@@ -2070,7 +2070,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     pendingGachaStart.current = requestIds
     const requestPrompt = instruction.trim() || (advanced ? '' : t('defaultPrompt'))
     try {
-      const response = await fetch('/api/gacha/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ storyId, ...requestIds }) })
+      const response = await fetch('/api/gacha/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ storyId, ...requestIds, onDemand: true }) })
       if (!response.ok) {
         const info = await readApiError(response, 'RESERVATION_FAILED')
         if (response.status === 409) generation.check()
