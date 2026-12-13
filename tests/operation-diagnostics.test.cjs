@@ -111,3 +111,14 @@ test('scope is passed through to recordGenerationDiagnostic', async () => {
 
   assert.deepEqual(recorded[0].scope, scope)
 })
+
+test('quality metrics fit the private RPC alphabet and width', async () => {
+  const events = []
+  const diag = loadDiagnostics(events).operationDiagnostics(scope, 'eval', Date.now())
+  diag.reviewQuality({jsonValid:true,evidenceValid:true,rubricIncomplete:false,scorePending:true,
+    paragraphCommentsTotal:12,paragraphCommentsKept:9,paragraphCommentsDropped:3,highScoreUnverified:1})
+  await diag.flush()
+  const row = events.find(r=>r.event==='eval_review_quality')
+  assert.match(row.meta.outcome,/^[A-Za-z0-9_:-]{1,64}$/)
+  assert.equal(row.meta.outcome,'j1:e1:r0:s1:k9:t12:d3:h1')
+})

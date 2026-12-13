@@ -269,7 +269,7 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
   let reviewedWrites = 0;
   const sendReview = (res, result) => {
     const input = reviewInputs.get(res);
-    if (input?.purpose === 'save' && result.reviewStatus === 'complete' && result.needsRevision === false) {
+    if (!result.errorCode && !result.requirementConflict && input?.purpose === 'save' && result.reviewStatus === 'complete' && result.needsRevision === false) {
       result = { ...result, saveReviewReady: true };
     }
     if (input?.replacementSegmentId && result.reviewStatus === 'complete' &&
@@ -417,6 +417,7 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
       reviewInputs.set(res, input);
       if (reviewDelay) { pendingReviews.push({ res, input }); return; }
       if (reviewMode === 'saved-blocking' && input.revisionSuggestion) { sendReview(res, savedBlockingReport()); return; }
+      if (reviewMode === 'unknown') { sendReview(res, {...reviewPayload(), feedback: '待补证', errorCode:'REQUIREMENTS_UNVERIFIED'}); return; }
       if (reviewMode === 'passes') { sendReview(res, reviewPayload()); return; }
       if (reviewMode === 'lower-same-blocker') {
         sendReview(res, { ...reviewPayload(65), needsRevision: true,
@@ -496,6 +497,11 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
     }
     page.on('console', message => { if (message.type() === 'error') console.error('browser console:', message.text()); });
     await page.goto(`http://127.0.0.1:${server.address().port}`);
+    if (process.argv.includes('--writing-flow')) {
+      await require('./writing-flow-browser.cjs')(page, reviewPayload);
+      assert.deepEqual(errors, []);
+      return;
+    }
     if (process.argv.includes('--immersive')) {
       releaseFirstResponse();
       page.setDefaultTimeout(8000);
@@ -513,10 +519,10 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
       };
       const modes = () => page.evaluate(() => window.saveModes || []);
       await generate('创作第 3 章');
-      assert.equal(lastRequest.continuationLength, 'standard');
-      await button('200–400 字').click();
+      assert.equal(lastRequest.continuationLength, undefined);
+      assert.equal(await button('200–400 字').count(), 0);
       await generate('继续写第 3 章');
-      assert.equal(lastRequest.continuationLength, 'short');
+      assert.equal(lastRequest.continuationLength, undefined);
       const base = lastRequest.continuation;
       await generate('换一个');
       assert.equal(lastRequest.continuation, base);
@@ -524,12 +530,13 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
       await button('上一个候选').click();
       await page.getByText(/第2次请求的第一段/).first().waitFor();
       await button('撤销上次续写').click();
-      await button('1500–2500 字').click();
       await generate('继续写第 3 章');
-      assert.equal(lastRequest.continuationLength, 'long');
+      assert.equal(lastRequest.continuationLength, undefined);
       assert.equal(lastRequest.continuation, base);
+      assert.equal(reviews,0,'writing, switching and undo do not run chapter review');
       await save();
       await button('创作第 4 章').waitFor();
+      assert.deepEqual(reviewRequests.map(req=>req.purpose),['save']);
       assert.equal(requests, 4);
       assert.deepEqual(await modes(), ['ordinary']);
       await generate('创作第 4 章');
@@ -547,9 +554,18 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
       assert.deepEqual(await modes(), ['ordinary', 'confirmed-unreviewed']);
       assert.match(await page.evaluate(() => JSON.parse(localStorage.chapters).at(-1).content), /第6次请求/);
       await generate('创作第 5 章');
+      reviewMode = 'unknown';
+      const fixesBefore = chapterRefinements.length + passageRequests.length;
       await save();
+      await button('重新质检并保存').waitFor();
+      assert.equal(await button('AI 修复').count(),0);
+      assert.deepEqual(await modes(), ['ordinary','confirmed-unreviewed']);
       await button('查看详情').click();
       await page.locator('#critic-toggle-btn').waitFor();
+      await page.locator('#critic-re-eval-btn').waitFor();
+      assert.equal(await page.locator('#critic-auto-refine-btn').count(),0);
+      assert.doesNotMatch(await page.locator('body').innerText(),/修订已通过|已通过保存审核|本章质检通过/);
+      assert.equal(chapterRefinements.length + passageRequests.length,fixesBefore);
       assert.deepEqual(errors, []);
       reviewMode = 'passes';
       const quick = await browser.newPage({ viewport: { width: 390, height: 800 } });
@@ -558,7 +574,7 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
       await quick.goto(new URL('/?quick', page.url()).href);
       await quick.getByRole('button', { name: '换一个' }).waitFor();
       assert.equal(requests, openingNumber);
-      assert.equal(lastRequest.continuationLength, 'short');
+      assert.equal(lastRequest.continuationLength, undefined);
       assert.equal(lastRequest.stage, undefined);
       await quick.route('**/api/suggest-plot', route => {
         assert.match(route.request().postDataJSON().draftTail, new RegExp(`第${openingNumber}次请求`));
@@ -574,8 +590,10 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
         return route.fulfill({ json: { replacement: '他接过信封。' } });
       });
       const response = quick.waitForResponse('**/api/rewrite-selection');
+      await quick.locator('summary').filter({hasText:require('../messages/zh.json').Reader.flavorLabel}).click();
       await quick.getByRole('button', { name: /柔情/ }).click();
       await response;
+      assert.equal(lastRequest.continuationLength, undefined);
       assert.match(selection.selectedText, new RegExp(`第${openingNumber + 1}次请求`));
       assert.doesNotMatch(selection.selectedText, new RegExp(`第${openingNumber}次请求`));
       await quick.close();
@@ -584,6 +602,13 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
       await edited.goto(new URL('/?quick', page.url()).href);
       await edited.getByRole('button', { name: '换一个' }).waitFor();
       const output = requests;
+      const alternate = '换个开头，先写初雪。';
+      await edited.locator('#chapter-instruction').fill(alternate);
+      mode = 'length';
+      await edited.getByRole('button', { name: '换一个' }).click();
+      await edited.getByText(new RegExp('第'+(output+1)+'次请求')).first().waitFor();
+      await edited.getByText(new RegExp('第'+output+'次请求')).first().waitFor();
+      assert.equal(await edited.locator('#chapter-instruction').inputValue(), alternate);
       mode = 'insufficient';
       const denied = edited.waitForResponse('**/api/generate');
       await edited.getByRole('button', { name: '换一个' }).click();
@@ -716,8 +741,10 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
     assert.ok(reviews > 0);
     reviewMode = 'incomplete';
     await page.getByRole('button', { name: '创作第 8 章' }).click();
-    await page.getByRole('button', { name: '未完成评审' }).waitFor();
+    const incompleteBefore = reviews;
     await page.getByRole('button', { name: /^完成第 \d+ 章$/ }).click();
+    await page.getByRole('button', { name: '未完成评审' }).waitFor();
+    assert.equal(reviews, incompleteBefore+1);
     await page.getByRole('button', { name: /^完成第 \d+ 章$/ }).waitFor({ timeout: 15000 });
     assert.equal(await count(), 7);
     reviewMode = 'complete';
@@ -813,7 +840,8 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
     });
     const chapterReview = page.locator('#critic-panel');
     await chapterReview.getByText('第十三章的复核').waitFor();
-    await chapterReview.getByText('本章质检通过（91 分）').waitFor();
+    await chapterReview.getByText('点评已完成').waitFor();
+    assert.doesNotMatch(await chapterReview.innerText(),/本章已通过保存审核/);
     await chapterReview.getByRole('button', { name: '高级诊断信息' }).click();
     await chapterReview.locator('blockquote').filter({ hasText: '复核期间的新编辑。' }).waitFor();
     await chapterReview.getByText('这一句准确交代了编辑发生的时点。').waitFor();
@@ -861,46 +889,22 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
     await page.locator('#critic-panel').getByText('缺少具体事件').waitFor();
     await page.locator('#critic-panel').getByRole('button', { name: '定位正文', exact: true }).click();
     await page.locator('#critic-auto-refine-btn').click();
-    await page.getByRole('alert').getByText(/无法唯一定位/).waitFor();
-    assert.equal(await page.locator('article').getByText('草稿片段需要修改。后续既定事实保持一致。').count(), 1);
-    refineMode = 'success';
-    const beforeRefinements = chapterRefinements.length;
-    await page.locator('#critic-auto-refine-btn').click();
-    await page.getByRole('alert').getByText(/连续三轮未进一步改善/).waitFor();
-    assert.equal(await page.locator('article').getByText('草稿片段需要修改。后续既定事实保持一致。').count(), 1);
-    await page.getByRole('alert').getByText(/70 → 70/).waitFor();
-    assert.equal(chapterRefinements.length - beforeRefinements, 3, 'failed reviews trigger further revisions');
-    assert.match(chapterRefinements[1 + beforeRefinements].originalText, /需要修改/);
-    assert.equal(lastReviewText, '草稿片段已经修复。后续既定事实保持一致。');
-    assert.equal(await page.getByRole('status').getByText(/通过重新质检/).count(), 0);
-    assert.ok((await page.locator('#critic-panel').innerText()).includes('缺少具体事件'));
-    refineMode = 'success-lower';
-    await page.locator('#critic-auto-refine-btn').click();
-    const chapterComparison = page.locator('#critic-panel').getByRole('region', {name: '前后版本对比'});
-    await chapterComparison.getByText('改稿 65 分', {exact: true}).waitFor();
-    await page.getByRole('alert').getByText(/连续三轮未进一步改善/).waitFor();
-    assert.equal(await page.locator('article').getByText('草稿片段需要修改。后续既定事实保持一致。').count(), 1);
-    await chapterComparison.getByRole('button', {name: '采用这个版本', exact: true}).click();
+    const batchPreview = page.getByRole('region', { name: '整章修订预览' });
+    await batchPreview.getByText('复检完成，可查看并决定是否采纳。').waitFor();
+    assert.equal(chapterRefinements.length,0);
+    assert.equal(passageRequests.length,1);
+    assert.equal(lastReviewText,'草稿片段已经修复。后续既定事实保持一致。');
+    assert.match(await page.locator('article').innerText(),/草稿片段需要修改/);
+    await batchPreview.getByRole('button',{name:'采纳修订'}).click();
     await page.locator('article').getByText('草稿片段已经修复。后续既定事实保持一致。').waitFor();
-    await page.locator('#critic-panel').getByText('历史最高 70 分', {exact: true}).waitFor();
-    await page.locator('#critic-panel').getByRole('button', {name: '预览最高分章节'}).click();
-    await chapterComparison.getByRole('button', {name: '采用这个版本', exact: true}).click();
+    await page.getByRole('button',{name:'撤销上次草稿修改'}).click();
     await page.locator('article').getByText('草稿片段需要修改。后续既定事实保持一致。').waitFor();
-    // A separate successful revision must review and approve the new text.
-    refineMode = 'success-pass';
     reviewMode = 'needs-revision';
-    await page.evaluate(() => {
-      localStorage.removeItem('novel_eval_00000000-0000-4000-8000-000000000001');
-      const key = 'novel-draft:00000000-0000-4000-8000-000000000001';
-      const draft = JSON.parse(localStorage.getItem(key));
-      draft.content = '草稿片段需要修改。后续既定事实保持一致。';
-      localStorage.setItem(key, JSON.stringify(draft));
-    });
-    await page.reload();
-    await page.locator('#critic-toggle-btn').click();
+    await page.locator('#critic-re-eval-btn').click();
     await page.locator('#critic-auto-refine-btn').click();
-    await page.getByRole('status').getByText(/整章修订已通过重新质检/).waitFor();
-    assert.equal(lastReviewText, '草稿片段已经修复。后续既定事实保持一致。');
+    await batchPreview.getByRole('button',{name:'采纳修订'}).click();
+    assert.equal(passageRequests.length,2);
+    assert.equal(chapterRefinements.length,0);
     mode = 'insufficient';
     await page.getByRole('button', { name: /^(接着写本章|继续写第 \d+ 章)$/ }).first().click();
     await page.locator('[data-generation-notice=ready]').getByText(/创作额度不足/).waitFor();
@@ -1057,9 +1061,9 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
     assert.equal(await applyingButton.isDisabled(), true);
     await adoptionPage.locator('[data-cr-paragraph="1"]').getByRole('alert').getByText(/无法唯一定位/).waitFor();
     assert.equal(await adoptionPage.locator('#novel-paragraph-1').innerText(), paragraphQuote);
-    assert.equal(passageRequests.length, 1);
-    assert.equal(passageRequests[0].locale, 'zh');
-    assert.deepEqual(JSON.parse(passageRequests[0].feedback), {paragraph: 1, quote: paragraphQuote, issue: paragraphIssue, suggestion: '补充事件起因'});
+    assert.equal(passageRequests.length, beforeManualRefinements + 1);
+    assert.equal(passageRequests.at(-1).locale, 'zh');
+    assert.deepEqual(JSON.parse(passageRequests.at(-1).feedback), {paragraph: 1, quote: paragraphQuote, issue: paragraphIssue, suggestion: '补充事件起因'});
     passageMode = 'success';
     paragraphReviewMode = 'fact-pending';
     await adoptionPage.getByRole('button', {name: '评分与修改第 1 段', exact: true}).click();
@@ -1102,7 +1106,7 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
     await unflaggedParagraph.getByText('段落点评', {exact: true}).waitFor();
     assert.equal(paragraphReviewRequests.at(-1).paragraph.number, 2);
     assert.equal(reviews, fullReviewCount, 'standalone paragraph review does not request a chapter review');
-    assert.equal(passageRequests.length, 3);
+    assert.equal(passageRequests.length, beforeManualRefinements + 3);
     paragraphReviewMode = 'higher';
     await adoptionPage.close();
 
@@ -1121,12 +1125,16 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
     // A structured action failure must reach the UI instead of a generic error.
     await savedAdoptionPage.evaluate(() => { window.failReviewedSave = 'MEMORY_UPDATE_IN_PROGRESS'; });
     await savedAdoptionPage.getByRole('button', {name: '按建议改稿', exact: true}).click();
-    await savedAdoptionPage.locator('[data-cr-paragraph="1"]').getByRole('alert').getByText(/章节记忆正在更新/).waitFor();
+    const adoptParagraph = savedAdoptionPage.getByRole('button',{name:'采用这个版本',exact:true});
+    await adoptParagraph.waitFor();
+    assert.equal(reviewedWrites,0);
+    await adoptParagraph.click();
+    await savedAdoptionPage.getByRole('alert').filter({hasText:/章节记忆正在更新/}).first().waitFor();
     assert.equal(reviewedWrites, 0);
     assert.equal(await savedAdoptionPage.evaluate(() => JSON.parse(localStorage.getItem('chapters'))[1].content), adoptionSource);
-    // Automatic adoption waits until the revised chapter has been checked.
+    // Explicit adoption retries review without billing another revision.
     reviewDelay = true;
-    await savedAdoptionPage.getByRole('button', {name: '按建议改稿', exact: true}).click();
+    await adoptParagraph.click();
     const isAdoptionReview = item => item.input.replacementSegmentId === savedChapterId && item.input.text === adoptionUpdated;
     for (let i=0; !pendingReviews.some(isAdoptionReview) && i<100; i++) await delay(50);
     assert.equal(pendingReviews.filter(isAdoptionReview).length,1);
@@ -1142,7 +1150,7 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
     assert.equal(await savedAdoptionPage.evaluate(() => JSON.parse(localStorage.getItem('chapters'))[1].content), adoptionUpdated);
     assert.equal(await savedAdoptionPage.locator('#novel-paragraph-1').innerText(), adoptionUpdated.split('\n\n')[0]);
     assert.equal(reviewedWrites,1);
-    assert.equal(passageRequests.length,5);
+    assert.equal(passageRequests.length,beforeManualRefinements + 4);
     await savedAdoptionPage.reload();
     await savedAdoptionPage.locator('#novel-paragraph-1').getByText(/草稿片段已经修复/).waitFor();
     await savedAdoptionPage.close();
@@ -1165,6 +1173,8 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
     await newParagraph.getByText(/雪松的冷香中，空气仿佛凝固。/).waitFor();
     assert.equal(await newParagraph.locator('br').count(), 2, 'both Markdown hard break forms render');
     assert.equal(await rulePage.locator('#novel-paragraph-1').innerText(), previous);
+    assert.equal(reviewRequests.length, beforePreflight);
+    await rulePage.getByRole('button',{name:/^完成第 \d+ 章$/}).click();
     await rulePage.getByText('请先生成或补齐本章计划，再重新质检。', {exact: true}).first().waitFor();
     await delay(250);
     assert.equal(reviewRequests.length, beforePreflight + 1);
@@ -1195,21 +1205,18 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
     assert.equal(await gachaPage.getByRole('button', {name: '就选这个'}).first().isDisabled(), true);
     await gachaPage.getByRole('button', {name: '就选这个'}).nth(1).click();
     await gachaPage.locator('[data-paragraph="1"]').getByText('雪松的冷香中，空气仿佛凝固。', {exact: true}).waitFor();
-    await gachaPage.waitForFunction(() => {
-      const id = '00000000-0000-4000-8000-000000000001';
-      const draft = JSON.parse(localStorage.getItem('novel-draft:' + id) || 'null');
-      const review = JSON.parse(localStorage.getItem('novel_eval_' + id) || 'null');
-      return draft && review?.sourceId === draft.id;
-    });
-    assert.equal(reviewRequests.length, gachaReviewStart + 1);
-    assert.equal(reviewRequests.at(-1).purpose, 'save');
-    assert.equal(reviewRequests.at(-1).sequence, 3);
-    assert.equal(reviewRequests.at(-1).instruction, '');
+    await gachaPage.waitForFunction(() => !!localStorage.getItem('novel-draft:00000000-0000-4000-8000-000000000001'));
+    assert.equal(reviewRequests.length, gachaReviewStart);
     assert.equal(lastRequest.isDefaultInstruction, true);
     const chosen = generationInputs.slice(-3).find(input => input.variant === 'action');
     const adopted = await gachaPage.evaluate(() => JSON.parse(localStorage.getItem('novel-draft:00000000-0000-4000-8000-000000000001')));
     assert.equal(adopted.id, chosen.draftId);
     assert.deepEqual(adopted.prompt_request_ids, [chosen.requestId]);
+    await gachaPage.getByRole('button',{name:/^完成第 \d+ 章$/}).click();
+    await gachaPage.getByText('本章已保存，可以继续创作。', { exact: true }).waitFor();
+    assert.equal(reviewRequests.length,gachaReviewStart+1);
+    assert.equal(reviewRequests.at(-1).draftId,chosen.draftId);
+    assert.equal(reviewRequests.at(-1).purpose,'save');
     await gachaPage.close();
 
     const continuationPage = await browser.newPage();
@@ -1341,9 +1348,14 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
     await rewriteStarted;
     await staleRewritePage.locator('#chapter-select').selectOption('two');
     releaseRewrite();
+    await staleRewritePage.locator('article').getByText(/第二章正文/).first().waitFor();
+    assert.equal(await staleRewritePage.locator('#revision-instruction').inputValue(),'');
+    await staleRewritePage.locator('#revision-instruction').fill('改写第二章');
     await staleRewritePage.getByRole('button', { name: '修订整章' }).locator(':scope:enabled').waitFor();
     assert.equal(await staleRewritePage.getByRole('region', { name: '局部改写预览' }).count(), 0);
-    assert.match(await staleRewritePage.locator('article').innerText(), /第二章正文/);
+    assert.match(await staleRewritePage.locator("article").innerText(), /第二章正文/);
+    await staleRewritePage.locator('#chapter-select').selectOption('one');
+    await staleRewritePage.waitForFunction(()=>document.querySelector('#revision-instruction')?.value==='缩短正文');
     await staleRewritePage.close();
 
     const revisionPage = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
@@ -1478,7 +1490,7 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
     await revisionPreview.getByRole('button', { name: '定位到该段' }).click();
     await revisionPreview.locator('#revision-located-paragraph').getByText(rejectedPassage).waitFor();
     await repair.click();
-    await revisionPage.getByRole('alert').filter({ hasText: '这次未能完成局部修复' }).waitFor();
+    await revisionPage.locator('#repair-steps').getByText('选择要修的段落').waitFor();
     assert.equal(await applyRevision.isDisabled(), true);
     await repair.click();
     await revisionPreview.getByText('评审已确认本次修改要求已落实。').waitFor();
@@ -1537,21 +1549,23 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
         return route.fulfill({ json: { old: repairAttempts === 1 ? secondPassage : firstPassage, replacement: firstRepair } });
       }
       assert.equal(body.originalText, repairedOnce);
-      assert.equal(body.scope, 'chapter');
-      assert.equal(body.paragraph, undefined);
+      assert.equal(body.scope, 'passage');
+      assert.equal(body.paragraph, 2);
       assert.equal(body.feedback, plotIssue.detail);
-      return route.fulfill({ json: { content: repairedBoth } });
+      assert.equal(body.scope, 'passage');
+      assert.equal(body.paragraph, 2);
+      return route.fulfill({ json: { old: secondPassage, replacement: repairedBoth.split('\n\n')[1] } });
     });
     await repairPage.route('**/api/evaluate', async route => {
       const body = route.request().postDataJSON();
       repairReviews.push(body.text);
       if (body.text !== source) {
-        assert.equal(body.revisionScope, 'chapter');
-        assert.equal(body.revisionOriginal, body.text === repairedOnce ? source : repairedOnce);
+        assert.equal(body.purpose, 'save');
+        assert.equal(body.revisionOriginal, undefined);
         assert.equal(body.instruction, '');
       }
       return route.fulfill({ json: {
-        ...repairReviewPayload(), needsRevision: body.text !== repairedBoth,
+        ...repairReviewPayload(), needsRevision: body.text !== repairedBoth, saveReviewReady: body.text === repairedBoth,
         paragraphComments: body.text === source ? [firstFinding] : [],
         continuityIssues: body.text === repairedBoth ? [] : [plotIssue],
       } });
@@ -1565,21 +1579,20 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
     await paragraphIssues.getByRole('button', { name: /^第 1 段/ }).click();
     const fixParagraphIssue = paragraphIssues.getByRole('button', { name: '让 AI 修这一处' });
     await fixParagraphIssue.click();
-    await issuePanel.getByRole('alert').getByText('没能生成这条意见的修订稿。原稿已保留，可以重试。').waitFor();
+    await repairPage.locator('#repair-steps').getByText('选择要修的段落').waitFor();
     const storedDraft = () => repairPage.evaluate(key => JSON.parse(localStorage.getItem(key)), draftKey);
     assert.equal((await storedDraft()).content, source);
-    await fixParagraphIssue.click();
+    await repairPage.getByRole('button', {name:'只修这一项'}).click();
     const fixedPreview = repairPage.getByRole('region', { name: '整章修订预览' });
     await fixedPreview.getByText('改稿第 1 段', { exact: true }).waitFor();
     assert.equal(await fixedPreview.locator('[data-revision-change]').count(), 1);
     await fixedPreview.getByText('评审发现需要处理的问题，请查看意见并决定如何继续。').waitFor();
     assert.equal((await storedDraft()).content, source);
-    await fixedPreview.getByRole('button', { name: '采纳修订' }).click();
-    await issuePanel.getByText(plotIssue.detail).waitFor();
-    assert.equal(await issuePanel.getByText(firstFinding.issue).count(), 0);
-    await repairPage.waitForFunction(({ key, text }) => JSON.parse(localStorage.getItem(key)).content === text, { key: draftKey, text: repairedOnce });
-    await issuePanel.getByRole('button', { name: '让 AI 修这一处' }).click();
-    await fixedPreview.getByText('已质检通过，可以采纳修订。').waitFor();
+    assert.equal(await fixedPreview.getByRole('button', { name: '采纳修订' }).isDisabled(),true);
+    await fixedPreview.getByRole('button', { name: '让 AI 修这一处' }).click();
+    await repairPage.getByRole('spinbutton',{name:'起始段'}).fill('2');
+    await repairPage.getByRole('button',{name:'只修这一项'}).click();
+    await fixedPreview.getByText('复检完成，可查看并决定是否采纳。').waitFor();
     await fixedPreview.getByRole('button', { name: '采纳修订' }).click();
     await repairPage.waitForFunction(({ key, text }) => JSON.parse(localStorage.getItem(key)).content === text, { key: draftKey, text: repairedBoth });
     assert.equal((await storedDraft()).instruction_state?.revisions?.length ?? 0, 0);
@@ -1598,7 +1611,9 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
       assert.equal(body.replacementSegmentId, savedChapterId);
       assert.equal(body.originalText, repairedOnce);
       assert.equal(body.singleIssue, true);
-      return route.fulfill({ json: { content: repairedBoth } });
+      assert.equal(body.scope, 'passage');
+      assert.equal(body.paragraph, 2);
+      return route.fulfill({ json: { old: secondPassage, replacement: repairedBoth.split('\n\n')[1] } });
     });
     let savedRepairReviews = 0;
     await savedRepairPage.route('**/api/evaluate', route => {
@@ -1617,6 +1632,8 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
     await savedRepairPage.goto(fixtureUrl + '?chapter=2');
     await savedRepairPage.locator('#critic-toggle-btn').click();
     await savedRepairPage.locator('#critic-panel').getByRole('button', { name: '让 AI 修这一处' }).click();
+    await savedRepairPage.getByRole('spinbutton',{name:'起始段'}).fill('2');
+    await savedRepairPage.getByRole('button',{name:'只修这一项'}).click();
     const savedRepairPreview = savedRepairPage.getByRole('region', { name: '整章修订预览' });
     const adoptSavedRepair = savedRepairPreview.getByRole('button', { name: '采纳修订' });
     await savedRepairPreview.getByText('评审未完成，请重试。').waitFor();
@@ -1753,6 +1770,8 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
     assert.equal(requirementRequests[0].requirementConfirmation, undefined);
     assert.equal(await checklistPage.evaluate(() => JSON.parse(localStorage.getItem('chapters')).length), 2);
     await requirement.click();
+    assert.equal(await report.getByRole("button", {name:"按这条要求修订"}).count(),0);
+    await requirement.click();
     await report.getByRole('button', { name: '按这条要求修订' }).click();
     assert.equal(await checklistPage.locator('#revision-instruction').inputValue(), missingRequirement);
     assert.equal(await checklistPage.locator('#revision-instruction').evaluate(el => document.activeElement === el), true);
@@ -1869,7 +1888,7 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
     await recoveryPage.locator('#critic-re-eval-btn').click();
     await recoveryPage.locator('#critic-accept-save-btn').click();
     await recoveryPage.getByText('本章已保存，可以继续创作。', { exact: true }).waitFor();
-    assert.deepEqual(recoveredReviews.map(request => request.purpose), ['save', 'save']);
+    assert.deepEqual(recoveredReviews.map(request => request.purpose), ['critique', 'save']);
     await recoveryPage.close();
 
     const normalSavePage = await browser.newPage();
@@ -1975,7 +1994,6 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
     await scopePage.goto(fixtureUrl);
     const scopeSave = scopePage.getByRole('button', { name: /^完成第 \d+ 章$/ });
     await scopeSave.click();
-    await scopePage.locator('#critic-panel').getByRole('button', { name: /接下来封存账册。/ }).click();
     await scopePage.getByRole('button', { name: '重新定位范围' }).click();
     const scopePicker = scopePage.getByRole('dialog', { name: '重新定位范围' });
     const input = scopePicker.getByLabel('选择适用正文');
@@ -2039,9 +2057,7 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
     let mobileEvalCalls = 0;
     await mobilePage.route('**/api/evaluate', async route => {
       mobileEvalCalls += 1;
-      if (mobileEvalCalls === 1) {
-        return route.fulfill({ json: { ...reviewPayload(92, '通过'), saveReviewReady: true, reviewPreferencesVersion: 0 } });
-      }
+      assert.equal(route.request().postDataJSON().purpose,'save');
       return route.fulfill({
         json: {
           ...reviewPayload(70, '需要补充人物动机'),
@@ -2082,7 +2098,12 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
     await mobilePage.locator('#chapter-instruction').fill('接着写下雨夜摊牌');
     await primarySlot.locator('button').click();
     await mobilePage.getByText('第三段雨水敲打着窗棂').waitFor();
+    await mobilePage.locator('[data-studio-primary-action="completeChapter"]').waitFor();
+    assert.equal(mobileEvalCalls,0);
+    await primarySlot.locator('button').click();
     await mobilePage.locator('[data-studio-primary-action="reviewChapter"]').waitFor();
+    assert.equal(mobileEvalCalls,1);
+    await mobilePage.locator('#critic-close-btn').click();
     assert.equal(await primarySlot.locator('button').count(), 1);
     assert.match(await primarySlot.locator('button').innerText(), /处理质检意见/);
     assert.equal(await mobilePage.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);

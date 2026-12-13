@@ -16,6 +16,9 @@ export type ParagraphComparison = {
   introducedBlocking?: boolean
   instructionMissed?: boolean
   applied?: boolean
+  reviewPending?: boolean
+  parkedId?: string
+  trace?: string
 }
 
 function ParagraphRequirements({ findings }: { findings?: ParagraphAssessment['requirementFindings'] }) {
@@ -30,7 +33,7 @@ function ParagraphRequirements({ findings }: { findings?: ParagraphAssessment['r
 }
 
 export default function ParagraphRevisionPanel({ number, score, bestScore, canRestore, assessment, comparison,
-  instruction, error, pending, disabled, hasSuggestion, onInstruction, onScore, onRefine, onAdopt, onRestore, onClose, onCancel }: {
+  instruction, error, pending, disabled, hasSuggestion, onInstruction, onScore, onRefine, onRecheck, onAdopt, onRestore, onClose, onCancel }: {
   number: number
   score?: number
   bestScore?: number
@@ -46,6 +49,7 @@ export default function ParagraphRevisionPanel({ number, score, bestScore, canRe
   onScore: () => void
   onRefine: () => void
   onAdopt: () => void
+  onRecheck: () => void
   onRestore: () => void
   onClose: () => void
   onCancel: () => void
@@ -81,10 +85,10 @@ export default function ParagraphRevisionPanel({ number, score, bestScore, canRe
       {pending && <p role="status" className="text-xs">{t('paragraphWorking')}</p>}
       {error && <p role="alert" className="text-xs text-rose-700 dark:text-rose-300">{error}</p>}
       {comparison && <section aria-label={t('revisionComparison')} className="space-y-2 border-t pt-3 text-xs">
-        <div className="flex gap-3">
+        {!comparison.reviewPending && <div className="flex gap-3">
           <strong>{t('beforeScore', { score: comparison.beforeScore })}</strong>
           <strong>{t('afterScore', { score: comparison.score })}</strong>
-        </div>
+        </div>}
         <InlineDiff before={comparison.before} after={comparison.replacement} />
         {comparison.detail && <p>{comparison.detail}</p>}
         {!comparison.applied && <ParagraphRequirements findings={comparison.requirementFindings} />}
@@ -92,7 +96,9 @@ export default function ParagraphRevisionPanel({ number, score, bestScore, canRe
         {comparison.instructionMissed && <p>{t('instructionMissed')}</p>}
         {comparison.applied ? <p>{t('comparisonApplied')}</p> : <>
           <p>{t('originalKept')}</p>
-          <Button type="button" variant="outline" size="sm" disabled={pending || disabled} onClick={onAdopt}>{t('adoptCandidate')}</Button>
+          {comparison.reviewPending
+            ? <Button type="button" variant="outline" size="sm" disabled={pending || disabled} onClick={onRecheck}>{tr('revisionRetryReview')}</Button>
+            : <Button type="button" variant="outline" size="sm" disabled={pending || disabled} onClick={onAdopt}>{t('adoptCandidate')}</Button>}
         </>}
       </section>}
     </section>

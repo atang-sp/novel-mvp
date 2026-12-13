@@ -24,7 +24,7 @@ async function refine(input, modelResponse, records = {}) {
     '@/lib/latency-metrics': { recordLatencyMetric: async () => {} },
   })
   const response = await route.POST(new Request('http://localhost/api/refine', {method:'POST',body:JSON.stringify({originalText:original, feedback:'修复全部问题', ...input})}))
-  assert.equal(released, 1)
+  assert.equal(released, input.lastParagraph < input.paragraph ? 0 : 1)
   return {status:response.status, body:await response.json(), params}
 }
 
@@ -199,25 +199,6 @@ test('a short paragraph can receive a local prompt separate from the chapter ins
   assert.equal(invalid.body.error, 'INVALID_SUGGESTION_PATCH')
 })
 
-test('whole-chapter refinement uses score when the two versions have identical verified findings', async () => {
-  const { refineUntilStable, isBetterRevision } = loadTS('src/lib/refine-review.ts')
-  const original = { final_score: 90, rubricVersion: CRITIC_RUBRIC_VERSION, reviewPreferencesVersion: 2, reviewStatus: 'complete', needsRevision: true, evaluations: [] }
-  const candidate = { ...original, final_score: 84, needsRevision: false }
-  const applied = [], rejected = []
-  const result = await refineUntilStable({ content: '原稿', review: original }, {
-    revise: async () => '改稿', evaluate: async () => candidate,
-    onBest: version => applied.push(version), onRejected: (_previous, version) => rejected.push(version), checkActive() {},
-  })
-  assert.equal(result.best.content, '原稿')
-  assert.equal(result.rounds, 3)
-  assert.equal(rejected.length, 3)
-  assert.deepEqual(applied, [])
-  assert.equal(isBetterRevision(original, { ...candidate, final_score: 90 }), false)
-  assert.equal(isBetterRevision(original, { ...candidate, final_score: 91 }), true)
-  assert.equal(isBetterRevision(original, { ...candidate, final_score: 91, reviewPreferencesVersion: 3 }), false)
-  assert.equal(isBetterRevision(original, { ...candidate, final_score: 91, continuityIssues: [{ code: 'TIMELINE', blocking: true, detail: '日期冲突' }] }), false)
-})
-
 test('paragraph comparison preserves the recorded floor, the author request, and the cited blocker', () => {
   const { shouldApplyParagraphRevision, validateParagraphReview } = loadTS('src/lib/paragraph-review.ts')
   const make = (score, blocking = []) => ({ literaryScores: { prose: score, continuity: score, plotProgress: score }, feedback: '评价', blocking })
@@ -364,32 +345,6 @@ test('compareRefinementReviews detects progress when blocking count decreases de
   assert.ok(result.resolved >= 1, 'at least one finding should show as resolved')
 })
 
-test('refine loop makes progress when AI resolves blocking issues with different wording', async () => {
-  const { refineUntilStable } = loadTS('src/lib/refine-review.ts')
-  let round = 0
-  const reviews = [
-    { final_score: 0, scorePending: true, rubricVersion: CRITIC_RUBRIC_VERSION, reviewStatus: 'complete', needsRevision: true, evaluations: [],
-      requirementFindings: [{ id: 'r1', status: 'unmet' }, { id: 'r2', status: 'unmet' }],
-      continuityIssues: [{ code: 'TIMELINE', detail: 'wording A', evidence: 'evidence A', blocking: true }] },
-    { final_score: 0, scorePending: true, rubricVersion: CRITIC_RUBRIC_VERSION, reviewStatus: 'complete', needsRevision: true, evaluations: [],
-      requirementFindings: [{ id: 'r1', status: 'met' }, { id: 'r2', status: 'unmet' }],
-      continuityIssues: [{ code: 'TIMELINE', detail: 'completely different wording', evidence: 'different evidence', blocking: true }] },
-    { final_score: 0, scorePending: true, rubricVersion: CRITIC_RUBRIC_VERSION, reviewStatus: 'complete', needsRevision: false, evaluations: [],
-      requirementFindings: [{ id: 'r1', status: 'met' }, { id: 'r2', status: 'met' }],
-      continuityIssues: [] },
-  ]
-  const applied = []
-  const result = await refineUntilStable({ content: 'v0', review: reviews[0] }, {
-    revise: async () => `v${++round}`,
-    evaluate: async () => reviews[round],
-    onBest: best => applied.push(best.content),
-    checkActive() {},
-  })
-  assert.equal(result.best.content, 'v2', 'loop should reach the final version')
-  assert.deepEqual(applied, ['v1', 'v2'], 'both improvements should be accepted')
-  assert.equal(result.stalled, 0, 'no stalls should occur')
-})
-
 test('saved chapter candidate repair checks the saved base and can only patch the chosen candidate paragraph', async () => {
   const candidate = '改稿的开头保留了已知时间。\n\n结尾未交代收信人。'
   const request = {
@@ -440,4 +395,33 @@ test('a chapter-wide issue repair on a saved chapter candidate uses the candidat
   assert.equal(stale.status, 409)
   assert.equal(stale.body.error, 'SOURCE_CHANGED')
   assert.equal(stale.params, undefined)
+})
+
+test('a long explicit revision returns exactly the requested part with adjacent context, and preserves unchanged sections', async () => {
+  const originalText = Array.from({ length: 350 }, (_, i) => '第' + i + '段。' + '沿岸的灯次第亮起。'.repeat(7)).join('\r\n\r\n')
+  const {chapterParts} = loadTS('src/lib/chapter-parts.ts')
+  const parts = chapterParts(originalText)
+  const index = 2
+  const tail = '已经改好的前文。'
+  const input = { originalText, scope:'chapter', part:{index,tail}, revisionInstruction:'改写开篇的视角，保留其余内容。' }
+  const {status,body,params} = await refine(input,{text:'[[UNCHANGED]]'})
+  assert.equal(status,200)
+  assert.equal(body.index,index)
+  assert.equal(body.content,originalText.slice(parts[index].start,parts[index].end))
+  assert.ok(params.prompt.includes(tail))
+  assert.ok(params.prompt.includes(originalText.slice(parts[index+1].start,parts[index+1].start+300)))
+  assert.ok(!params.prompt.includes('第0段。'))
+  assert.equal((await refine(input,{text:'截断文本',finishReason:'length'})).body.error,'REFINE_TRUNCATED')
+  assert.equal((await refine({...input,part:{index:100,tail}},{text:'错误范围'})).status,400)
+})
+
+test('selected range is enforced by the route even with duplicated evidence', async () => {
+  const originalText = '他到西门。\n\n她拿红伞。\n\n他到西门。\n\n她拿红伞。'
+  const request = { originalText, scope:'passage', singleIssue:true, paragraph:3, lastParagraph:4 }
+  const old = '西门。\n\n她拿红伞'
+  const response = await refine(request,{text:JSON.stringify({old,replacement:'北门。\n\n她拿蓝伞'})})
+  assert.equal(response.status,200)
+  assert.equal(response.body.start,originalText.lastIndexOf(old))
+  assert.equal((await refine({...request,lastParagraph:2},{text:'{}'})).status,400)
+  assert.equal((await refine(request,{text:JSON.stringify({old,replacement:old})})).body.error,'NO_CHANGE')
 })

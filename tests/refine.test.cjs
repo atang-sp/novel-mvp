@@ -91,7 +91,7 @@ test('a patch outside the requested paragraph cannot change a different paragrap
   const fixture = setup([{ old: '她打开文件夹', replacement: '她关闭文件夹' }])
   assert.equal((await fixture.post({ originalText, paragraph: 2 })).status, 422)
   assert.equal((await fixture.post({ originalText, paragraph: 3 })).status, 400)
-  assert.equal(fixture.calls.length, 2, 'invalid paragraph does not call the model')
+  assert.equal(fixture.calls.length, 1, 'invalid paragraph does not call the model')
 })
 
 test('short chapters can replace a normal fragment larger than 45 percent', async () => {

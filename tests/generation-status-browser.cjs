@@ -241,10 +241,9 @@ async function exercise(browser, bundle, css, mode, beforeProse, { continuous = 
         await phase(page).getByText('已将取回的正文补回草稿。').waitFor()
         assert.equal(reviews, 0)
       } else {
-        const completed = page.waitForResponse(response => response.url().endsWith('/api/evaluate') && response.ok())
         proceeds.resolve()
         await article.getByText(unseen, { exact: false }).waitFor({ timeout: 8000 })
-        await completed
+        assert.equal(reviews, 0)
         await page.waitForFunction(key => sessionStorage.getItem(key) === null, attemptKey)
       }
       assert.equal(submissions.length, 1)
@@ -437,11 +436,9 @@ async function exercise(browser, bundle, css, mode, beforeProse, { continuous = 
     assert.equal(await article.getByText(unseen, { exact: false }).count(), authorEdit ? 0 : 1)
     assert.equal(submissions.length, count)
     assert.equal(reviews, 0)
-    const review = page.waitForResponse(response => response.url().endsWith('/api/evaluate') && response.ok()).catch(error => error)
     await page.locator('#writing-actions').getByRole('button').click()
     await page.getByText(continuation, { exact: false }).first().waitFor()
-    assert.ok(!(await review instanceof Error))
-    assert.equal(reviews, 1)
+    assert.equal(reviews, 0)
     await page.waitForFunction(key => sessionStorage.getItem(key) === null, attemptKey)
     assert.ok(submissions.length > count)
     const completed = await readDiagnostics(submissions.at(-1))

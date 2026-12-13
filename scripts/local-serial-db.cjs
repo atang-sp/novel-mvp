@@ -108,6 +108,8 @@ async function createLocalSerialDb(applicationRoot = root, { beforeReviewMigrati
     if (fs.existsSync(path.join(applicationRoot, 'supabase/migrations', generationCheckpointMigration))) await apply(generationCheckpointMigration)
     const usageMetricsMigration = '20261212100000_admin_usage_metrics.sql'
     if (fs.existsSync(path.join(applicationRoot, 'supabase/migrations', usageMetricsMigration))) await apply(usageMetricsMigration)
+    const writingFlowMigration = '20261212200000_writing_diagnostics.sql'
+    if (fs.existsSync(path.join(applicationRoot, 'supabase/migrations', writingFlowMigration))) await apply(writingFlowMigration)
     return pg
   } catch (error) {
     await pg.close()
@@ -115,4 +117,4 @@ async function createLocalSerialDb(applicationRoot = root, { beforeReviewMigrati
   }
 }
 
-module.exports = { createLocalSerialDb, migrationCount: migrations.length + finalMigrations.length + writingDiagnosticsMigrations.length + 11, reviewMigration }
+module.exports = { createLocalSerialDb, migrationCount: migrations.length + finalMigrations.length + writingDiagnosticsMigrations.length + 12, reviewMigration }

@@ -118,6 +118,7 @@ export default async function StoryReaderPage({
         initialChapterCount={chapterCount || 0}
         initialLatestSequence={latestSequence}
         initialAllocatedSequence={lastAllocated}
+        reviewContextVersion={story.review_context_version ?? 0}
         memoryRevision={story.chapter_visibility_revision ?? 0}
         initialCloudDraft={cloudDraft || null}
         premise={story.premise || ''}

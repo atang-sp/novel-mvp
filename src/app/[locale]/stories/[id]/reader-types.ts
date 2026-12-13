@@ -36,7 +36,7 @@ export type RewriteMode = 'pressure' | 'sensory' | 'show' | 'custom'
 
 export type EditSelection = { text: string; source: string; span: SourceSpan | null; segmentId: string | null; draftId: string | null; draftVersion: number; x: number; y: number }
 
-export type RevisionCandidate = { replacement: string; instruction: string; revisionId?: string; restoreVersionId?: string; historicalScore?: number; reviewRepair?: boolean }
+export type RevisionCandidate = { trace?: string; replacement: string; instruction: string; revisionId?: string; restoreVersionId?: string; historicalScore?: number; reviewRepair?: boolean }
 
 export type RewritePreview = RevisionCandidate & {
   selection: EditSelection
@@ -96,8 +96,8 @@ export type PendingConflict = {
   restoreFromArchive?: boolean
 }
 
-export type ChapterReviewResponse = { result: EvalResult } | { error: string; reviewPreferencesVersion?: number }
+export type ChapterReviewResponse = { result: EvalResult } | { error: string; requestId?: string; reviewPreferencesVersion?: number }
 
-export type PendingChapterReview = { requestId: number; signal?: AbortSignal; response: Promise<ChapterReviewResponse | null> }
+export type PendingChapterReview = { requestId: number; controller: AbortController | null; signal?: AbortSignal; response: Promise<ChapterReviewResponse | null> }
 
 export { type WritingReference, type DraftPatchSource, type DraftPatch, type EvalResult, type ParagraphComment, type ConflictDraftInfo, type InstructionState }

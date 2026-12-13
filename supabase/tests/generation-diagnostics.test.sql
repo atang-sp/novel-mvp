@@ -1,5 +1,5 @@
 begin;
-select plan(24);
+select plan(28);
 
 insert into public.invitation_codes(code) values ('GENSTATUSOWNER0000000001'), ('GENSTATUSOTHER0000000002');
 insert into auth.users(id, raw_user_meta_data) values
@@ -48,5 +48,12 @@ update public.generation_diagnostics set recorded_at = now() - interval '15 days
 do $$begin perform public.cleanup_generation_diagnostics(); end$$;
 select is((select array_agg(event) from public.generation_diagnostics where request_id = '00000000-0000-4000-8000-000000000102'), array['preflight_rejected'], 'retention removes old events and preserves current events');
 
+select ok(has_function_privilege('service_role','public.record_generation_diagnostic(uuid,uuid,uuid,text,timestamptz,integer,text,text,integer)','execute'), 'service role can record operation metadata');
+set local role service_role;
+select public.record_generation_diagnostic('00000000-0000-4000-8000-000000000105','00000000-0000-4000-8000-000000000091','00000000-0000-4000-8000-000000000081','eval_review_quality',now(),null,null,'j1:e1:r0:s1:k9:t12:d3:h1',23);
+reset role;
+select is((select elapsed_ms from public.generation_diagnostics where request_id='00000000-0000-4000-8000-000000000105'),23,'quality accepted');
+select is((select outcome from public.generation_diagnostics where event='eval_review_quality' and request_id='00000000-0000-4000-8000-000000000105'),'j1:e1:r0:s1:k9:t12:d3:h1','quality returned unchanged');
+select ok(public.record_generation_diagnostic('00000000-0000-4000-8000-000000000106','00000000-0000-4000-8000-000000000091','00000000-0000-4000-8000-000000000081','refine_progress',now(),null,'model_stalled','q5:f20:l45',50), 'progress accepted');
 select * from finish();
 rollback;

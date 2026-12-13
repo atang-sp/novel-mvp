@@ -138,7 +138,7 @@ ${JSON.stringify(input.directionSources)}
       memoryText && `[剧情进度与既定事实]\n${memoryText}`,
       input.priorEnding && chapterHandoffPrompt(input.priorEnding),
       input.refillGuidance,
-      prose && `[本章已有草稿]\n${prose.length <= 8000 ? prose : `${prose.slice(0, 4000)}\n…\n${prose.slice(-4000)}`}\n从断点规划剩余篇幅，承接本章已发生的事。`,
+      prose && `[本章已有草稿]\n${prose.length <= 8000 ? prose : `${prose.slice(0, 4000)}\n…\n${prose.slice(-4000)}`}\n区分已有正文中已经完成的事件和待推进事项，只规划断点之后的新增部分。沿用相容事实，按最新指示展开人物选择、互动与后果，慢写时不强加冲突或转折。`,
     ].filter(Boolean).join('\n\n').toWellFormed()
 
     const abortSignal = input.signal

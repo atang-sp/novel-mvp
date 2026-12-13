@@ -189,7 +189,7 @@ export async function POST(request: Request) {
     const referenceDirections = [
       ...(input.supplementalInstruction ? [{ key: input.requestId, text: input.supplementalInstruction }] : []), ...planSources,
     ]
-    const stageLength = input.length && stageLengthTarget(input.length, authorInstruction === undefined ? 4 - input.stage : 1, existingLength)
+    const stageLength = input.length && stageLengthTarget(input.length, authorInstruction === undefined ? 4 - input.stage : 1, existingLength, input.instruction)
     const redirect = Boolean(input.refreshPlan || requestsChapterPlanChange(input.supplementalInstruction || '') ||
       effectiveInstructionState?.planRefreshPending)
     const scopedRefresh = hasExistingProse && redirect && Boolean(input.supplementalInstruction)

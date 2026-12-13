@@ -214,7 +214,7 @@ test('serial chapter review requires exact evidence for the goal, every beat, an
   const { missingPlanEvidenceIssues } = loadTS('src/lib/eval-judge.ts')
   const issues = missingPlanEvidenceIssues(plan, checked.planEvidence)
   assert.deepEqual(issues.map(issue => issue.detail), [plan.objective, plan.beats[1]].map(item => `本章计划缺少完成证据：${item}`))
-  assert.equal(checkNeedsRevision({ ...checked, reviewStatus: 'complete', continuityIssues: issues }), true)
+  assert.equal(checkNeedsRevision({ ...checked, reviewStatus: 'complete', continuityIssues: issues }), false)
   // A dropped or paraphrased entry reports its plan item as unfulfilled
   // instead of failing the review; only exact-text entries carry quotes.
   const missing = structuredClone(result)

@@ -21,6 +21,7 @@ export function operationDiagnostics(
   scope: OperationScope,
   operation: 'eval' | 'refine',
   startedAt: number,
+  input?: { kind: string; characters: number; trace?: string },
 ) {
   const pending: Promise<unknown>[] = []
   const prefix = operation
@@ -36,7 +37,7 @@ export function operationDiagnostics(
     )
   }
 
-  record(`${prefix}_started`, { outcome: operation }, startedAt)
+  record(`${prefix}_started`, { outcome: input ? `${input.kind}:${input.characters}${input.trace ? ':' + input.trace : ''}` : operation }, startedAt)
 
   return {
     contextLoaded: (elapsed?: number) =>
@@ -71,16 +72,18 @@ export function operationDiagnostics(
       highScoreUnverified: number
     }) =>
       record(`${prefix}_review_quality`, {
+        // RPC permits 64 characters, alphanumeric plus colon, hyphen and underscore.
         outcome: [
-          metrics.jsonValid ? 'json:ok' : 'json:fail',
-          metrics.evidenceValid ? 'evidence:ok' : 'evidence:fail',
-          metrics.rubricIncomplete ? 'rubric:incomplete' : 'rubric:ok',
-          metrics.scorePending ? 'score:pending' : 'score:ok',
-          `comments:${metrics.paragraphCommentsKept}/${metrics.paragraphCommentsTotal}`,
-          `dropped:${metrics.paragraphCommentsDropped}`,
-          `unverified_high:${metrics.highScoreUnverified}`,
-        ].join(','),
+          `j${+metrics.jsonValid}`, `e${+metrics.evidenceValid}`, `r${+metrics.rubricIncomplete}`, `s${+metrics.scorePending}`,
+          `k${metrics.paragraphCommentsKept}`, `t${metrics.paragraphCommentsTotal}`,
+          `d${metrics.paragraphCommentsDropped}`, `h${metrics.highScoreUnverified}`,
+        ].join(':'),
         elapsedMs: Date.now() - startedAt,
+      }),
+
+    progress: (first: number | null, last: number | null, queue: number | null, code?: string) =>
+      record(`${prefix}_progress`, {
+        outcome: `q${queue ?? '-'}:f${first ?? '-'}:l${last ?? '-'}`, code, elapsedMs: Date.now() - startedAt,
       }),
 
     completed: (code: string, httpStatus?: number) =>
