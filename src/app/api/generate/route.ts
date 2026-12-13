@@ -1,8 +1,7 @@
 import { readRefillContext, refillHandoffPrompt, refillLore, storeRefillPlan } from '@/lib/refill-context'
-import { refillSchema } from '@/lib/refill-target'
 import { classifyAiProviderError } from '@/lib/app-error-log'
 import { applyRetiredPlanDirections, planAtBreakpoint } from '@/lib/scoped-chapter-plan'
-import { activeBreakpointDirections, finishContinuation, formatWritingDirections, instructionStateSchema, requestsChapterPlanChange } from '@/lib/chapter-instructions'
+import { activeBreakpointDirections, finishContinuation, formatWritingDirections, requestsChapterPlanChange } from '@/lib/chapter-instructions'
 import { resolveChapterInstructions } from '@/lib/resolve-chapter-instructions'
 import { streamText } from 'ai'
 import { z } from 'zod'
@@ -12,7 +11,7 @@ import { getAiModel } from '@/lib/ai-provider'
 import { DEFAULT_GENERATION_TEMPERATURE } from '@/lib/ai-config'
 import { acquireAiSlot, AiThrottleTimeoutError } from '@/lib/ai-throttle'
 import { chapterStreamResponse, GenerationMessage, streamFinishErrorCode } from '@/lib/chapter-stream'
-import { generationTarget, outputTokenBudget } from '@/lib/chapter-lengths'
+import { chapterLengths, generationTarget, outputTokenBudget } from '@/lib/chapter-lengths'
 import { MAX_CHAPTER_LENGTH, chapterLengthLimit } from '@/lib/chapter-limits'
 import { getPromptProvider } from '@/lib/prompts'
 import { activeLorePrompt, formatPinnedLorePrefix } from '@/lib/lore-activation'
@@ -21,10 +20,9 @@ import { advancedStoryInstruction, advancedWritingSystem, buildAdvancedWritingPr
 import { analyzeDisciplineContext } from '@/lib/prompts/shared'
 import { checkChapterPlanLimit, ensureChapterPlan } from '@/lib/chapter-planning'
 import { formatHandoffSearchText, formatWritingMemory, resolveEstablishedPov, writingMemory, writingOutline } from '@/lib/memory-context'
-import { factSelectionSchema } from '@/lib/generation-writing-context'
 import { formatWritingReferences, withoutReferencedFacts, writingContextForSnapshot, writingReferenceCatalog, writingReferencesForRequest } from '@/lib/writing-references'
 import { chapterContextWindow, chapterEnding, chapterHandoffPrompt } from '@/lib/chapter-handoff'
-import { generationPromptReference, promptRequestIdsSchema, promptSnapshotUnavailable } from '@/lib/generation-prompt'
+import { promptSnapshotUnavailable } from '@/lib/generation-prompt'
 import { recordGenerationPrompt } from '@/lib/record-generation-prompt'
 import { sameChapterContinuationTask } from '@/lib/chapter-boundary'
 import { chapterGenerationRun, generationInterruption } from '@/lib/chapter-generation-run'
@@ -32,37 +30,12 @@ import { generationCancelled } from '@/lib/generation-cancellation'
 import { generationDiagnostics, reservationRejection, unassociatedGenerationRejection } from '@/lib/generation-diagnostics'
 import { recordLatencyMetric } from '@/lib/latency-metrics'
 import { measureContextSections } from '@/lib/context-budget'
+import { requestSchema } from '@/lib/generate-request-schema'
 
 const requestIdentity = z.object({ requestId: z.string().uuid(), storyId: z.string().uuid() })
 
 export const maxDuration = 240
 export const runtime = 'nodejs'
-
-const requestSchema = z.object({
-  requestId: z.string().uuid(), storyId: z.string().uuid(),
-  ...generationPromptReference,
-  refill: refillSchema.optional(),
-  instruction: z.string().trim().max(4000),
-  isDefaultInstruction: z.boolean().default(false),
-  supplementalInstruction: z.string().trim().max(4000).optional(),
-  promptRequestIds: promptRequestIdsSchema.optional(),
-  referenceIds: factSelectionSchema.optional(),
-  instructionState: instructionStateSchema.optional(),
-  legacyInstruction: z.string().max(4000).optional(),
-  length: z.enum(['initial', 'standard', 'short']).transform(() => 'initial' as const),
-  // Accepted for older clients. The previous defaults were sent even without a user choice.
-  continuationLength: z.enum(['short', 'standard', 'long']).optional(),
-  sequence: z.number().int().min(1).max(1000000),
-  continuation: z.string().max(MAX_CHAPTER_LENGTH).optional(),
-  reservationId: z.string().uuid().optional(),
-  temperature: z.number().min(0).max(1.5).optional(),
-  variant: z.enum(['psychology', 'action', 'plot']).optional(),
-  refreshPlan: z.boolean().optional(),
-  clearChapterGoal: z.boolean().optional(),
-}).superRefine((value, context) => {
-  if (value.refill && (!value.draftId || value.reservationId || value.variant)) context.addIssue({ code: 'custom', message: 'Refill requires a chapter draft' })
-  if (Boolean(value.reservationId) !== Boolean(value.variant)) context.addIssue({ code: 'custom', message: 'reservationId and variant must be supplied together' })
-})
 
 function sceneProgression(locale: string) {
   if (locale === 'en') return 'Follow the latest requested length and pace, including a quiet scene. Count only new prose. Skip completed beats. Develop the next compatible beat through interaction, choices, actions and consequences. Avoid recap, repeated feelings, padding, forced twists or a formulaic ending. Output only new prose in this chapter.'
@@ -262,8 +235,9 @@ export async function POST(request: Request) {
     const authorInstruction = advancedStoryInstruction(settings, story.premise || '')
     const missingPlan = !existingPlan && !inheritedPlan
     const locale = (settings.language as string) || 'zh'
-    const target = generationTarget(hasProse ? latestDirection : input.instruction, existingLength, locale)
+    const target = generationTarget(hasProse ? latestDirection : input.instruction, existingLength, locale, input.length)
     const lengthRange = target.range
+    const defaultProseTarget = Math.round(chapterLengths[input.length].max * 0.9)
     const redirect = Boolean(input.refreshPlan || requestsChapterPlanChange(latestDirection) || instructionState?.planRefreshPending)
     const scopedRefresh = hasProse && redirect && Boolean(latestDirection)
     const refreshPlan = Boolean(redirect ||
@@ -341,10 +315,10 @@ export async function POST(request: Request) {
       baseSystem,
       sceneProgression(locale),
       target.useDefaultLength && (locale === 'en'
-        ? 'Unless directed otherwise, plan about 4500 new characters privately. Give the response to each decision room to unfold before moving on. Do not stop at the first beat.'
-        : locale === 'ja' ? '作者の指定がなければ、追加の本文約4500文字を目安に配分する。最初の展開で止めず、選択への反応とその先まで描く。'
-          : locale === 'zh-TW' ? '作者未指定時，以新增約4500字安排場景。第一個節拍完成後，繼續寫出對方的回應、試探和決定帶來的實際變化。不要輸出篇幅規劃。'
-            : '作者未指定时，按新增约4500字预先分配场景篇幅，直接写正文。不要在第一个节拍完成时停笔，留足篇幅让人物在互动中试探、做决定、面对结果。慢场景可以留在原地，细写态度和关系怎样逐步变化。'),
+        ? `Unless directed otherwise, plan about ${defaultProseTarget} new characters privately. Give the response to each decision room to unfold before moving on. Do not stop at the first beat.`
+        : locale === 'ja' ? `作者の指定がなければ、追加の本文約${defaultProseTarget}文字を目安に配分する。最初の展開で止めず、選択への反応とその先まで描く。`
+          : locale === 'zh-TW' ? `作者未指定時，以新增約${defaultProseTarget}字安排場景。第一個節拍完成後，繼續寫出對方的回應、試探和決定帶來的實際變化。不要輸出篇幅規劃。`
+            : `作者未指定时，按新增约${defaultProseTarget}字预先分配场景篇幅，直接写正文。不要在第一个节拍完成时停笔，留足篇幅让人物在互动中试探、做决定、面对结果。慢场景可以留在原地，细写态度和关系怎样逐步变化。`),
       continuationTask,
       latestDirection ? localizedContinuationPriorityNote(locale) : '',
     ].filter(Boolean).join('\n')

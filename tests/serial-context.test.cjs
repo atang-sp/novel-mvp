@@ -8,8 +8,7 @@ const { createHarness, createSandbox, draftId, storyId } = require('../scripts/w
 const { modelResponse } = require('../scripts/writing/browser-fixture.cjs')
 
 const userMessage = call => call.body.messages.find(message => message.role === 'user').content
-const { chapterLengths } = loadTS('src/lib/chapter-lengths.ts')
-const currentLengthRange = chapterLengths.initial.range
+const { generationTarget } = loadTS('src/lib/chapter-lengths.ts')
 
 for (const id of ['through-3', 'recall-5', 'new-chapter', 'time-shift', 'plan-reorient']) {
   test(`serial context at the provider boundary: ${id}`, async () => {
@@ -20,6 +19,7 @@ for (const id of ['through-3', 'recall-5', 'new-chapter', 'time-shift', 'plan-re
     assert.deepEqual(row.calls.map(call => call.step),
       sample.ordinary ? ['plan', 'write'] : ['write'])
     if (id === 'recall-5') assert.equal(row.snapshot.history_incomplete, true)
+    const expectedRange = generationTarget(sample.instruction, sample.prefix?.length ?? 0, 'zh', 'short').range
     for (const call of row.calls) {
       const prompt = userMessage(call)
       assert(!prompt.includes(oldMarker), `${call.step} leaked saved chapter prose`)
@@ -28,7 +28,7 @@ for (const id of ['through-3', 'recall-5', 'new-chapter', 'time-shift', 'plan-re
       assert(prompt.includes(sample.fact))
       assert(prompt.includes('以人物现场行动推进交接与调查。'))
       assert(prompt.includes(`第3章：${sample.fact}`))
-      assert(prompt.includes(currentLengthRange) || prompt.includes('500–800 字'), `${call.step} missing length range`)
+      assert(prompt.includes(expectedRange), `${call.step} missing length range`)
       if (sample.due) {
         assert(prompt.includes(sample.due))
         assert(prompt.includes('左腕扭伤，不能负重'))

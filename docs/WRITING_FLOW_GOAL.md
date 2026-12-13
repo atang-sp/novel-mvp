@@ -24,6 +24,7 @@
 
 - probe-old.log 中从沉浸切到专业后可见 4000–5000 字，HTTP 仍为 standard。快速开篇及其下一轮均 short。构建 CSS 后原流程通过（base-styled.log）。新增路由断言在旧版失败（red-length.log）。
 - ReaderClient 不再选择或发送 continuationLength。/api/generate 仍解析三个旧值，但统一忽略，作者文字指令优先。chapter-lengths 计算本次新增目标、预算及剩余空间，默认 12288 tokens，low 加 4096。规划与四语言普通、进阶写作提示共用目标。仅临近 50000 时留收句空间并提示手动分章，保留流式硬上限。数字篇幅做保守识别，其他表达仍交给模型。首章按剩余阶段分配。
+- 2026-12-13 S1 长度档位恢复，取代上一条中“浏览器不发送分档、服务端统一忽略、默认 12288”的描述：chapter-lengths 恢复 `initial`（4000–5000 字 / 12288 tokens）、`standard`（1200–2000 字 / 6144 tokens）、`short`（600–900 字 / 2048 tokens）三档；ReaderClient 按策略发送档位，首章 `initial`、第 2 章起默认 `standard`、同章续写或补段 `short`；服务端删除 `continuationLength` 并让 `length` 真正参与目标与预算计算，direction 中显式字数仍优先于档位。`generation_requests.cost` 分档不在本次范围。
 - 生成相关 46 项通过（gen.log），沉浸用例、lint、tsc 通过。冻结实验用 git archive c57e877 src tests messages 解到 .test-artifacts/baseline，前两臂设置 WRITING_APPLICATION_DIR 指向该目录，第三臂清空。依次 node scripts/writing/flow-length.cjs standard、length、progression，真实模型追加 --live。先验证出口只变篇幅及预算，再验证只变系统提示，夹具 6/6。进程凭据 401 api_key_expired，独立本机 CLI 探针 200，输入/输出 7/2 tokens，真实实验结果如下。凭据均未落盘。
 
 ## 第二组 · 保存与诊断
