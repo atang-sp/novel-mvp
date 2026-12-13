@@ -233,6 +233,11 @@ export async function deleteAdminUser(userId: string, locale: string) {
   }
 
   const adminSupabase = getSupabaseAdmin()
+  const { error: purgeError } = await adminSupabase.rpc('purge_user_ledger', { p_user_id: userId })
+  if (purgeError) {
+    console.error('Failed to purge user ledger', purgeError)
+    throw new Error(t('deleteFailed'))
+  }
   const { error } = await adminSupabase.auth.admin.deleteUser(userId)
 
   if (error) {
@@ -295,6 +300,8 @@ export async function batchDeleteUsers(userIds: string[], locale: string) {
 
   for (const uid of userIds) {
     if (!UUID_RE.test(uid)) { errors.push(uid); continue }
+    const { error: purgeError } = await adminSupabase.rpc('purge_user_ledger', { p_user_id: uid })
+    if (purgeError) { console.error(`Failed to purge ledger for ${uid}`, purgeError); errors.push(uid); continue }
     const { error } = await adminSupabase.auth.admin.deleteUser(uid)
     if (error) { console.error(`Failed to delete ${uid}`, error); errors.push(uid) }
   }

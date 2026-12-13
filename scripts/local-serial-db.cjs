@@ -118,6 +118,10 @@ async function createLocalSerialDb(applicationRoot = root, { beforeReviewMigrati
     if (fs.existsSync(path.join(applicationRoot, 'supabase/migrations', aiAccessMigration))) await apply(aiAccessMigration)
     const activationMigration = '20261213060000_decoupled_activation.sql'
     if (fs.existsSync(path.join(applicationRoot, 'supabase/migrations', activationMigration))) await apply(activationMigration)
+    const privacyRetentionMigration = '20261213070000_privacy_retention.sql'
+    if (fs.existsSync(path.join(applicationRoot, 'supabase/migrations', privacyRetentionMigration))) await apply(privacyRetentionMigration)
+    const accountDeletionMigration = '20261213080000_account_deletion_ledger.sql'
+    if (fs.existsSync(path.join(applicationRoot, 'supabase/migrations', accountDeletionMigration))) await apply(accountDeletionMigration)
     return pg
   } catch (error) {
     await pg.close()
@@ -125,4 +129,4 @@ async function createLocalSerialDb(applicationRoot = root, { beforeReviewMigrati
   }
 }
 
-module.exports = { createLocalSerialDb, migrationCount: migrations.length + finalMigrations.length + writingDiagnosticsMigrations.length + 16, reviewMigration }
+module.exports = { createLocalSerialDb, migrationCount: migrations.length + finalMigrations.length + writingDiagnosticsMigrations.length + 18, reviewMigration }
