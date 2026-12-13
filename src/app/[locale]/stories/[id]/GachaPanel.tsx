@@ -48,7 +48,7 @@ function GachaOption({ storyId, isDefaultInstruction, length, sequence, requestP
   batchId: string
   requestId: string
   onSelect: (content: string, requestId: string) => void
-  onGenerateComplete: () => void
+  onGenerateComplete: (blocked: boolean) => void
 }) {
   const t = useTranslations('GachaPanel')
   const tReader = useTranslations('Reader')
@@ -70,6 +70,7 @@ function GachaOption({ storyId, isDefaultInstruction, length, sequence, requestP
     abort.current = controller
     stoppedByUser.current = false
     let active = true
+    let blocked = false
     const generate = async () => {
       if (controller.signal.aborted) return
       try {
@@ -83,6 +84,11 @@ function GachaOption({ storyId, isDefaultInstruction, length, sequence, requestP
           const code = stoppedByUser.current || controller.signal.aborted || failure?.transport?.phase === 'stream_eof'
             ? 'GENERATION_INCOMPLETE'
             : failure?.code ?? (cause instanceof Error ? cause.message : 'GENERATION_FAILED')
+          // A stopped stream can take a moment to settle. The new slot is still reserved.
+          if (code === 'GACHA_CANDIDATE_BUSY') {
+            blocked = true
+            return
+          }
           setError(code)
           if (!stoppedByUser.current && !controller.signal.aborted) {
             reportClientError({
@@ -98,7 +104,7 @@ function GachaOption({ storyId, isDefaultInstruction, length, sequence, requestP
       } finally {
         if (active) {
           setIsLoading(false)
-          onGenerateComplete()
+          onGenerateComplete(blocked)
         }
       }
     }
@@ -115,7 +121,7 @@ function GachaOption({ storyId, isDefaultInstruction, length, sequence, requestP
     : tReader('generationError')
 
   return (
-    <div className={`flex flex-col h-[500px] sm:h-[600px] border rounded-xl p-4 transition-all shadow-sm ${variant.color}`}>
+    <div className={`flex flex-col h-full min-h-0 border rounded-xl p-4 transition-all shadow-sm ${variant.color}`}>
       <div className="flex items-center justify-between mb-4 border-b pb-2 border-stone-200/50">
         <h3 className="font-semibold text-stone-700 flex items-center gap-2">
           {t(variant.type)}
@@ -171,37 +177,74 @@ export default function GachaPanel({ storyId, isDefaultInstruction, length, sequ
   onCancel: () => void
 }) {
   const t = useTranslations('GachaPanel')
+  const tStatus = useTranslations('GenerationStatus')
+  const [blocked, setBlocked] = useState(false)
+  const [drawn, setDrawn] = useState(1)
+  const [selected, setSelected] = useState(0)
+  const [busy, setBusy] = useState(true)
+  const [expired, setExpired] = useState(false)
+  useEffect(() => {
+    const timer = setTimeout(() => setExpired(true), 10 * 60 * 1000)
+    return () => clearTimeout(timer)
+  }, [])
   const settledCount = useRef(0)
-  const completed = useCallback(() => {
+  const completed = useCallback((wasBlocked: boolean) => {
+    setBusy(false)
+    if (wasBlocked && settledCount.current > 0) {
+      setBlocked(true)
+      setDrawn(settledCount.current)
+      setSelected(settledCount.current - 1)
+      return
+    }
     settledCount.current += 1
     if (settledCount.current === VARIANTS.length) watchBatchCredits(batchId)
   }, [batchId])
 
   return (
-    <div className="fixed inset-0 z-50 flex flex-col bg-white/80 backdrop-blur-sm p-4 sm:p-8">
-      <div className="flex justify-between items-center mb-6 max-w-7xl mx-auto w-full">
+    <div className="fixed inset-0 z-50 flex flex-col bg-white/95 backdrop-blur-sm p-3 sm:p-8">
+      <div className="flex justify-between items-center mb-3 gap-2 max-w-3xl mx-auto w-full">
         <div>
-          <h2 className="text-2xl font-bold text-stone-800">{t('title')}</h2>
+          <h2 className="text-xl font-bold text-stone-800">{t('title')}</h2>
           <p className="text-stone-500 text-sm mt-1">{t('description')}</p>
         </div>
         <Button variant="ghost" onClick={onCancel}>{t('cancel')}</Button>
       </div>
       
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4 max-w-7xl mx-auto w-full flex-1 overflow-y-auto pb-20">
-        {VARIANTS.map(variant => (
-          <GachaOption 
-            key={variant.type}
-            sequence={sequence}
-            storyId={storyId}
-            isDefaultInstruction={isDefaultInstruction}
-            length={length}
-            requestPrompt={requestPrompt}
-            batchId={batchId}
-            requestId={requestIds[variant.type]}
-            variant={variant}
-            onSelect={onSelect}
-            onGenerateComplete={completed}
-          />
+      <div className="mx-auto mb-3 flex w-full max-w-3xl flex-wrap items-center gap-2">
+        {VARIANTS.slice(0, drawn).map((variant, index) => (
+          <Button key={variant.type} size="sm" variant={selected === index ? 'default' : 'outline'}
+            aria-pressed={selected === index} title={t(variant.type)} onClick={() => setSelected(index)}>
+            {t('candidate', { number: index + 1 })}
+            {busy && index === drawn - 1 && <Loader2 className="ml-1 h-3 w-3 animate-spin" />}
+          </Button>
+        ))}
+        {drawn < VARIANTS.length && (expired
+          ? <span className="text-xs text-stone-600">{t('expired')}</span>
+          : <Button size="sm" className="ml-auto" disabled={busy} onClick={() => {
+              setBlocked(false)
+              setBusy(true)
+              setSelected(drawn)
+              setDrawn(drawn + 1)
+            }}>{t('reroll', { count: VARIANTS.length - drawn })}</Button>)}
+      </div>
+      {blocked && <p role="alert" className="mx-auto mb-2 w-full max-w-3xl text-sm text-amber-800">{tStatus('busy')}</p>}
+      {/* Keep earlier streams mounted so looking back never resubmits a request. */}
+      <div className="mx-auto w-full max-w-3xl flex-1 min-h-0">
+        {VARIANTS.slice(0, drawn).map((variant, index) => (
+          <div key={variant.type} hidden={selected !== index} className="h-full">
+            <GachaOption
+              sequence={sequence}
+              storyId={storyId}
+              isDefaultInstruction={isDefaultInstruction}
+              length={length}
+              requestPrompt={requestPrompt}
+              batchId={batchId}
+              requestId={requestIds[variant.type]}
+              variant={variant}
+              onSelect={onSelect}
+              onGenerateComplete={completed}
+            />
+          </div>
         ))}
       </div>
     </div>

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { readRefillContext, refillHandoffPrompt, refillLore, storeRefillPlan } from '@/lib/refill-context'
 import { classifyAiProviderError } from '@/lib/app-error-log'
 import { applyRetiredPlanDirections, planAtBreakpoint } from '@/lib/scoped-chapter-plan'
@@ -170,7 +171,12 @@ export async function POST(request: Request) {
     if (reservation.error) return reject(...reservationRejection(reservation.error.message))
     if (!reservation.data) return reject('GENERATION_STATUS_UNAVAILABLE', 503)
     if (reservation.data !== 'reserved') return reject('REQUEST_ALREADY_PROCESSED', 409, { status: reservation.data })
-    const { data: claim, error: claimError } = await admin.rpc('mark_generation_running', { p_request_id: input.requestId })
+    const { data: claim, error: claimError } = await admin.rpc('claim_gacha_candidate', {
+      p_request_id: input.requestId, p_batch_id: input.reservationId,
+      p_input_hash: createHash('sha256').update(JSON.stringify({ ...input, requestId: undefined, variant: undefined })).digest('hex'),
+    })
+    if (claim === 'sibling_running') return reject('GACHA_CANDIDATE_BUSY', 409)
+    if (claim === 'expired' || claim === 'conflict') return reject('REQUEST_ALREADY_PROCESSED', 409)
     if (claimError || !claim || claim === 'missing') return reject('GENERATION_STATUS_UNAVAILABLE', 503)
     if (claim !== 'claimed') return reject('REQUEST_ALREADY_RUNNING', 409, { status: claim })
   } else {

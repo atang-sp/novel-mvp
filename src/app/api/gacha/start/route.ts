@@ -6,6 +6,7 @@ import { apiJsonError, resolveRequestId, withRequestId } from '@/lib/api-error'
 import { logAppError } from '@/lib/app-error-log'
 
 const schema = z.object({
+  onDemand: z.boolean().optional(),
   storyId: z.string().uuid(), batchId: z.string().uuid(),
   requests: z.object({ psychology: z.string().uuid(), action: z.string().uuid(), plot: z.string().uuid() }),
 })
@@ -35,7 +36,7 @@ export async function POST(request: Request) {
     return apiJsonError('AI_NOT_CONFIGURED', 503, requestId)
   }
   const { batchId, requests } = parsed.data
-  const { data, error } = await supabase.rpc('reserve_generation_batch', {
+  const { data, error } = await supabase.rpc(parsed.data.onDemand ? 'reserve_gacha_round' : 'reserve_generation_batch', {
     p_batch_id: batchId, p_story_id: parsed.data.storyId,
     p_psychology_id: requests.psychology, p_action_id: requests.action, p_plot_id: requests.plot,
   })

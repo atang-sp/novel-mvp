@@ -257,7 +257,10 @@ test('memory GET reports failureCategory/errorSummary when last_error exists and
     '@/utils/supabase/server': {
       createClient: async () => ({
         auth: { getUser: async () => ({ data: { user: { id: userId } } }) },
-        rpc: async () => ({ data: null, error: { message: 'insufficient credits' } }),
+        rpc: async name => {
+          assert.equal(name, 'reserve_gacha_round')
+          return { data: null, error: { message: 'insufficient credits' } }
+        },
       }),
     },
     '@/lib/ai-provider': { getAiModel: async () => ({ model: {} }) },
@@ -274,6 +277,7 @@ test('memory GET reports failureCategory/errorSummary when last_error exists and
     body: JSON.stringify({
       storyId,
       batchId,
+      onDemand: true,
       requests: {
         psychology: '00000000-0000-4000-8000-000000000011',
         action: '00000000-0000-4000-8000-000000000012',

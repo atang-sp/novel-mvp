@@ -375,7 +375,8 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
     }
     if (req.url === '/api/gacha/start') {
       let body = ''; for await (const chunk of req) body += chunk;
-      const { batchId, requests } = JSON.parse(body);
+      const { batchId, requests, onDemand } = JSON.parse(body);
+      assert.equal(onDemand, true);
       res.setHeader('Content-Type', 'application/json');
       res.end(JSON.stringify({ batchId, requests })); return;
     }
@@ -406,6 +407,10 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
       const input = JSON.parse(body);
       lastRequest = input;
       generationInputs.push(input);
+      if (thisMode === 'gacha-busy' && input.variant === 'action') {
+        res.writeHead(409, { 'Content-Type': 'application/json' });
+        res.end('{"error":"GACHA_CANDIDATE_BUSY"}'); return;
+      }
       if (thisMode === 'gacha-pending' || (thisMode === 'gacha-pick' && input.variant !== 'psychology')) {
         pendingCandidates.push({ input, res });
         res.writeHead(200, { 'Content-Type': 'text/event-stream' });
@@ -1281,10 +1286,16 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
     mode = 'rule-gacha';
     reviewMode = 'complete';
     const gachaReviewStart = reviewRequests.length;
-    await gachaPage.getByRole('button', {name: '抽卡（消耗 3 点）'}).click();
+    await gachaPage.getByRole('button', {name: '抽卡（消耗 1 点）'}).click();
     await gachaPage.getByRole('alert').filter({ hasText: /暂时无法保存生成提示词/ }).waitFor();
     assert.equal(await gachaPage.getByRole('button', {name: '就选这个'}).first().isDisabled(), true);
-    await gachaPage.getByRole('button', {name: '就选这个'}).nth(1).click();
+    await gachaPage.getByRole('button', {name: '换一个（剩 2 次）'}).click();
+    await gachaPage.getByRole('button', {name: '换一个（剩 1 次）'}).click();
+    await gachaPage.getByRole('button', {name: '就选这个'}).click({ trial: true });
+    assert.equal(await gachaPage.getByRole('button', {name: /换一个/}).count(), 0);
+    await gachaPage.getByRole('button', {name: '版本 2'}).click();
+    await gachaPage.getByRole('button', {name: '就选这个'}).click();
+    assert.deepEqual(generationInputs.slice(-3).map(item => item.variant), ['psychology', 'action', 'plot']);
     await gachaPage.locator('[data-paragraph="1"]').getByText('雪松的冷香中，空气仿佛凝固。', {exact: true}).waitFor();
     await gachaPage.waitForFunction(() => !!localStorage.getItem('novel-draft:00000000-0000-4000-8000-000000000001'));
     assert.equal(reviewRequests.length, gachaReviewStart);
@@ -1996,15 +2007,15 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
     await pendingPage.route('**/rest/v1/generation_requests?**', route => route.fulfill({json: Array(3).fill({status:'refunded'})}));
     await pendingPage.goto(fixtureUrl);
     mode = 'gacha-pending';
-    await pendingPage.getByRole('button', {name:'抽卡（消耗 3 点）'}).click();
-    for (let tries = 0; pendingCandidates.length < 3 && tries < 100; tries++) await delay(50);
-    assert.equal(pendingCandidates.length, 3);
+    await pendingPage.getByRole('button', {name:'抽卡（消耗 1 点）'}).click();
+    for (let tries = 0; pendingCandidates.length < 1 && tries < 100; tries++) await delay(50);
+    assert.equal(pendingCandidates.length, 1);
     const cancellation = pendingPage.waitForResponse(response => response.url().endsWith('/cancel') && response.ok());
     await pendingPage.getByRole('button', {name:'放弃本次抽卡'}).click();
     await cancellation;
     for (let tries = 0; pendingCandidates.some(({res}) => !res.destroyed) && tries < 100; tries++) await delay(50);
     assert.ok(pendingCandidates.every(({res}) => res.destroyed), 'closing the batch must abort every in-flight candidate');
-    assert.equal(pendingCandidates.length, 3, 'one HTTP request per candidate');
+    assert.equal(pendingCandidates.length, 1, 'one HTTP request per candidate');
     await pendingPage.close();
 
     const gachaPickPage = await browser.newPage();
@@ -2012,10 +2023,20 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
     await gachaPickPage.goto(fixtureUrl);
     mode = 'gacha-pick';
     const beforePick = pendingCandidates.length;
-    await gachaPickPage.getByRole('button', {name:'抽卡（消耗 3 点）'}).click();
-    for (let tries = 0; pendingCandidates.length - beforePick < 2 && tries < 100; tries++) await delay(50);
+    await gachaPickPage.getByRole('button', {name:'抽卡（消耗 1 点）'}).click();
+    await gachaPickPage.getByRole('button', {name: '就选这个'}).click({ trial: true });
+    mode = 'gacha-busy';
+    await gachaPickPage.getByRole('button', {name: '换一个（剩 2 次）'}).click();
+    await gachaPickPage.getByRole('alert').filter({hasText:'创作服务繁忙'}).waitFor();
+    const blockedId = lastRequest.requestId;
+    mode = 'gacha-pick';
+    await gachaPickPage.getByRole('button', {name: '换一个（剩 2 次）'}).click();
+    for (let tries = 0; pendingCandidates.length - beforePick < 1 && tries < 100; tries++) await delay(50);
     const siblings = pendingCandidates.slice(beforePick);
-    assert.equal(siblings.length, 2);
+    assert.equal(siblings.length, 1);
+    assert.equal(siblings[0].input.requestId, blockedId);
+    assert.ok(await gachaPickPage.getByRole('button', {name: /换一个/}).isDisabled());
+    await gachaPickPage.getByRole('button', {name: '版本 1'}).click();
     const pickCleanup = gachaPickPage.waitForResponse(response =>
       response.url().endsWith(`/api/gacha/${siblings[0].input.reservationId}/cancel`) && response.ok());
     await gachaPickPage.getByRole('button', {name:'就选这个'}).first().click();
@@ -2029,10 +2050,10 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
     await incompletePage.goto(fixtureUrl);
     mode = 'eof';
     const beforeIncompleteGacha = generationInputs.length;
-    await incompletePage.getByRole('button', {name:'抽卡（消耗 3 点）'}).click();
-    await incompletePage.getByRole('alert').filter({hasText:'此候选未完整生成'}).nth(2).waitFor();
+    await incompletePage.getByRole('button', {name:'抽卡（消耗 1 点）'}).click();
+    await incompletePage.getByRole('alert').filter({hasText:'此候选未完整生成'}).waitFor();
     for (const choice of await incompletePage.getByRole('button', {name:'就选这个'}).all()) assert.ok(await choice.isDisabled());
-    assert.equal(generationInputs.length - beforeIncompleteGacha, 3);
+    assert.equal(generationInputs.length - beforeIncompleteGacha, 1);
     await incompletePage.close();
 
     const capacityPage = await browser.newPage();
