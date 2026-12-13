@@ -426,7 +426,7 @@ export async function POST(request: Request) {
 
   let ai
   try {
-    ai = await getAiModel()
+    ai = await getAiModel({ purpose: 'judge' })
   } catch (configError) {
     resultCode = 'REVIEW_PROVIDER_CONFIG'
     await logAppError({ requestId, source: 'eval_config', route: '/api/evaluate', errorCode: resultCode, httpStatus: 503, userId: user.id, storyId: parsed.data.storyId, error: configError })

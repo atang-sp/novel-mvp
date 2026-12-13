@@ -102,7 +102,7 @@ export async function ensureChapterPlan(input: PlanInput): Promise<PlanResult> {
   let providerName: string | undefined
   let lastRawText = ''
   try {
-    const ai = await getAiModel()
+    const ai = await getAiModel({ purpose: 'judge' })
     providerName = ai.provider
     const preferences = input.reviewPreferences?.trim()
     const directions = input.directions?.trim()

@@ -103,7 +103,7 @@ export async function POST(request: Request) {
   if (!segments.length) return responseError('NO_CHAPTERS', 400)
 
   let ai: Awaited<ReturnType<typeof getAiModel>>
-  try { ai = await getAiModel() }
+  try { ai = await getAiModel({ purpose: 'judge' }) }
   catch (configError) {
     await logAppError({ requestId, source: 'story_revision_scan', route: '/api/story-revision/scan', errorCode: 'AI_UNAVAILABLE', httpStatus: 503, userId: user.id, storyId, error: configError })
     return responseError('AI_UNAVAILABLE', 503)

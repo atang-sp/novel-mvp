@@ -129,7 +129,7 @@ export async function POST(request: Request) {
       return responseError('RATE_LIMITED', 429)
     }
 
-    const ai = await getAiModel()
+    const ai = await getAiModel({ purpose: 'judge' })
     providerName = ai.provider
     const { model } = ai
     const budgetDeadline = Date.now() + IMPACT_BUDGET_MS

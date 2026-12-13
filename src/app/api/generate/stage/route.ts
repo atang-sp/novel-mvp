@@ -41,7 +41,7 @@ const schema = z.object({
   ...generationPromptReference,
   instruction: z.string().trim().max(4000).optional(),
   supplementalInstruction: z.string().trim().max(4000).optional(),
-  length: z.enum(['initial', 'standard', 'short']).transform(() => 'initial' as const).optional(),
+  length: z.enum(['initial', 'standard', 'short']).optional(),
   refreshPlan: z.boolean().optional(),
   promptRequestIds: promptRequestIdsSchema.optional(),
   referenceIds: factSelectionSchema.optional(),
@@ -122,7 +122,7 @@ export async function POST(request: Request) {
   let provider
   let admin
   try {
-    provider = await getAiModel(reasoning === 'low' ? { reasoning } : undefined)
+    provider = await getAiModel({ purpose: 'generate', ...(reasoning === 'low' ? { reasoning } : {}) })
     admin = getSupabaseAdmin()
   }
   catch (error) {
@@ -189,7 +189,7 @@ export async function POST(request: Request) {
     const referenceDirections = [
       ...(input.supplementalInstruction ? [{ key: input.requestId, text: input.supplementalInstruction }] : []), ...planSources,
     ]
-    const stageLength = input.length && stageLengthTarget(input.length, authorInstruction === undefined ? 4 - input.stage : 1, existingLength, input.instruction)
+    const stageLength = stageLengthTarget(input.length ?? 'initial', authorInstruction === undefined ? 4 - input.stage : 1, existingLength, input.instruction)
     const redirect = Boolean(input.refreshPlan || requestsChapterPlanChange(input.supplementalInstruction || '') ||
       effectiveInstructionState?.planRefreshPending)
     const scopedRefresh = hasExistingProse && redirect && Boolean(input.supplementalInstruction)
@@ -501,6 +501,7 @@ export async function POST(request: Request) {
               run.recordStreamFailure(new Error(outcome))
             }
             diagnostics.modelEnd(outcome)
+            diagnostics.recordUsage(provider.modelName, totalUsage)
             if (await run.settle(outcome)) throw new GenerationMessage(generationCancelled)
           }
           write({ type: 'finish' })

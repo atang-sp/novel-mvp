@@ -101,7 +101,7 @@ export async function extractWorldRules(
   let release: (() => void) | undefined
   try {
     release = await acquireAiSlot(8000)
-    const { model } = await getAiModel({ reasoning: 'off' })
+    const { model } = await getAiModel({ purpose: 'summarize', reasoning: 'off' })
     const { text: responseText } = await generateText({
       model,
       system,

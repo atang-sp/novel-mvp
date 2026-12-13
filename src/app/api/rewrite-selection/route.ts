@@ -120,7 +120,7 @@ export async function POST(request: Request) {
     const directions = formatWritingDirections(relevant, { includePremise: false, excludeKinds: ['premise', 'preferences'] })
     const preferenceBlock = reviewPreferences ? `[作品偏好]\n${reviewPreferences}\n\n` : ''
     const directionsBlock = directions ? `${directions}\n\n` : ''
-    const provider = await getAiModel()
+    const provider = await getAiModel({ purpose: 'judge' })
     providerName = provider.provider
     const result = await throttledGenerateText({
       // eslint-disable-next-line @typescript-eslint/no-explicit-any

@@ -290,7 +290,7 @@ async function refine(
   const reasoning: 'off' | 'low' = input.revisionInstruction ? 'low' : 'off'
   const timing: RefineTiming = { requestId, attempt: 0, queueMs: null, firstProgressMs: null, lastProgressMs: null, reasoning }
   try {
-    try { ai = await getAiModel(reasoning === 'low' ? { reasoning } : undefined) }
+    try { ai = await getAiModel({ purpose: 'generate', ...(reasoning === 'low' ? { reasoning } : {}) }) }
     catch (configError) {
       await logAppError({ requestId, source: 'refine', route: '/api/refine', errorCode: 'AI_UNAVAILABLE', httpStatus: 503, userId, storyId: input.storyId, error: configError })
       return errorJson('AI_UNAVAILABLE', 503)
@@ -433,7 +433,7 @@ ${refillGuidance}`
         timing.reasoning = reasoning
         const response = input.revisionInstruction
           ? await generateRequestedRevision(options, signal, startedAt, timing, ai.provider === 'opencode'
-            ? async () => (await getAiModel({ reasoning: 'off', modelName: ai!.modelName })).model : undefined)
+            ? async () => (await getAiModel({ purpose: 'generate', reasoning: 'off', modelName: ai!.modelName })).model : undefined)
           : await throttledGenerateText({
               ...options, abortSignal: AbortSignal.any([signal, AbortSignal.timeout(90000)]), maxRetries: 1,
             })

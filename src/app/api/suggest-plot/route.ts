@@ -136,7 +136,7 @@ export async function POST(request: Request) {
       })
       return apiJsonError(code, status, requestId)
     }
-    const provider = await getAiModel()
+    const provider = await getAiModel({ purpose: 'judge' })
     providerName = provider.provider
     modelName = provider.modelName
     const promptText = authorInstruction === undefined

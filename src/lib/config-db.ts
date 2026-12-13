@@ -1,7 +1,12 @@
 import 'server-only'
 import { getSupabaseAdmin } from '@/lib/supabase-admin'
 
-const ALLOWED_KEYS = new Set(['ACTIVE_AI_PROVIDER'])
+const ALLOWED_KEYS = new Set([
+  'ACTIVE_AI_PROVIDER',
+  'AI_MODEL_GENERATE',
+  'AI_MODEL_JUDGE',
+  'AI_MODEL_SUMMARIZE',
+])
 
 const CONFIG_TTL_MS = 30_000
 const configCache = new Map<string, { value: string | null; expiresAt: number }>()
@@ -39,7 +44,11 @@ export function invalidateSystemConfigCache(key?: string) {
 
 export async function setSystemConfig(key: string, value: string): Promise<void> {
   if (!ALLOWED_KEYS.has(key)) throw new Error('Unsupported system configuration key')
-  if (!['opencode', 'google'].includes(value)) throw new Error('Unsupported AI provider')
+  if (key === 'ACTIVE_AI_PROVIDER') {
+    if (!['opencode', 'google'].includes(value)) throw new Error('Unsupported AI provider')
+  } else if (!/^[A-Za-z0-9._:-]{1,64}$/.test(value)) {
+    throw new Error('Unsupported AI model name')
+  }
   const { error } = await getSupabaseAdmin()
     .from('system_configs')
     .upsert({ key, value, updated_at: new Date().toISOString() });

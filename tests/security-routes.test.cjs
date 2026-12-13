@@ -88,8 +88,10 @@ test('SSO callback has no password login or email auto-link path', () => {
 
 test('generation accepts structured instructions and never accepts a full client prompt', () => {
   const route = read('src/app/api/generate/route.ts')
-  assert.match(route, /instruction:\s*z\.string\(\).*max\(4000\)/)
-  assert.match(route, /continuation:\s*z\.string\(\)\.max\(MAX_CHAPTER_LENGTH\)/)
+  const schema = read('src/lib/generate-request-schema.ts')
+  assert.match(schema, /instruction:\s*z\.string\(\).*max\(4000\)/)
+  assert.match(schema, /continuation:\s*z\.string\(\)\.max\(MAX_CHAPTER_LENGTH\)/)
+  assert.match(route, /requestSchema/)
   assert.doesNotMatch(route, /body\.prompt|input\.prompt/)
   assert.match(route, /admin\.rpc\('reserve_cancellable_generation'/)
   assert.match(route, /run\.settle/)

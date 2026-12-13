@@ -245,7 +245,7 @@ test('/api/generate expands maxOutputTokens for reasoning continuations and logs
   await okResponse.text()
   assert.equal(normalRes.streamCalls[0].maxOutputTokens, chapterLengths.initial.tokens)
 
-  const usage = { inputTokens: 1200, outputTokens: 2048, reasoningTokens: 2048, totalTokens: 3248 }
+  const usage = { inputTokens: 1200, outputTokens: 2048, reasoningTokens: 2048, totalTokens: 3248, inputTokenDetails: { cacheReadTokens: 700, noCacheTokens: 500, cacheWriteTokens: 0 } }
   const continuation = createGenerateFixture({
     input: {
       continuation: '已有开头正文。',
@@ -273,6 +273,13 @@ test('/api/generate expands maxOutputTokens for reasoning continuations and logs
   assert.equal(streamErr.details.reasoning, 'low')
   assert.equal(streamErr.details.maxOutputTokens, chapterLengths.initial.tokens + LOW_REASONING_TOKEN_RESERVE)
   assert.deepEqual(streamErr.details.usage, usage)
+  const usageCall = continuation.rpcCalls.find(c => c.name === 'record_generation_usage')
+  assert.ok(usageCall)
+  assert.equal(usageCall.args.p_request_id, requestId)
+  assert.equal(usageCall.args.p_model, 'deepseek-v4.1-flash')
+  assert.equal(usageCall.args.p_prompt_tokens, 1200)
+  assert.equal(usageCall.args.p_completion_tokens, 2048)
+  assert.equal(usageCall.args.p_cached_tokens, 700)
 })
 
 test('/api/generate reports GENERATION_CONTENT_FILTERED when content-filter ends stream before prose', async () => {
@@ -320,6 +327,12 @@ test('/api/generate/stage expands maxOutputTokens for reasoning continuations an
   assert.equal(streamErr.details.reasoning, 'low')
   assert.equal(streamErr.details.stage, 2)
   assert.deepEqual(streamErr.details.usage, usage)
+  const usageCall = staged.rpcCalls.find(c => c.name === 'record_generation_usage')
+  assert.ok(usageCall)
+  assert.equal(usageCall.args.p_model, 'deepseek-v4.1-flash')
+  assert.equal(usageCall.args.p_prompt_tokens, 900)
+  assert.equal(usageCall.args.p_completion_tokens, 512)
+  assert.equal(usageCall.args.p_cached_tokens, null)
 })
 
 test('/api/refine expands paragraph maxOutputTokens when revisionInstruction enables low reasoning', async () => {

@@ -308,7 +308,7 @@ test('P0: in-chapter continuation uses dedicated continuation prompt, strips fin
   }))
   assert.equal(response.status, 200)
   await response.text()
-  assert.deepEqual(aiOptions[0], { reasoning: 'low' })
+  assert.deepEqual(aiOptions[0], { purpose: 'generate', reasoning: 'low' })
   const { system, prompt, temperature } = captured[0]
   assert.equal(temperature, DEFAULT_GENERATION_TEMPERATURE)
   assert.ok(!system.includes('even if the author requests a different scene, time, or direction'))
@@ -468,7 +468,7 @@ test('P1: Stage route injects supplementalInstruction & review_preferences, and 
   }))
   assert.equal(stageRes.status, 200)
   await stageRes.text()
-  assert.deepEqual(stageCaptured[0].opts, { reasoning: 'low' })
+  assert.deepEqual(stageCaptured[0].opts, { purpose: 'generate', reasoning: 'low' })
   assert.ok(stageCaptured[1].prompt.includes('本阶段不要写脱裤挨打，改为正面谈判'))
   assert.ok(stageCaptured[1].prompt.includes('第一阶段偏重对话交锋，不要提前惩罚'))
   assert.ok(!stageCaptured[1].prompt.includes('强迫其在本阶段褪去下身衣物并露臀待罚'))

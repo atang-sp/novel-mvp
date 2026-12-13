@@ -63,6 +63,8 @@ const writingDiagnosticsMigrations = [
   '20261206500000_fix_latency_metrics_privileges.sql',
 ]
 const plotFailureMigration = '20261211000000_plot_suggestion_failure_details.sql'
+const tokenUsageMigration = '20261213000000_generation_token_usage.sql'
+const aiModelPurposeMigration = '20261213010000_ai_model_purpose_config.sql'
 const generationCheckpointMigration = '20261212000000_checkpoint_generation_output.sql'
 const root = path.resolve(__dirname, '..')
 
@@ -110,6 +112,8 @@ async function createLocalSerialDb(applicationRoot = root, { beforeReviewMigrati
     if (fs.existsSync(path.join(applicationRoot, 'supabase/migrations', usageMetricsMigration))) await apply(usageMetricsMigration)
     const writingFlowMigration = '20261212200000_writing_diagnostics.sql'
     if (fs.existsSync(path.join(applicationRoot, 'supabase/migrations', writingFlowMigration))) await apply(writingFlowMigration)
+    if (fs.existsSync(path.join(applicationRoot, 'supabase/migrations', tokenUsageMigration))) await apply(tokenUsageMigration)
+    if (fs.existsSync(path.join(applicationRoot, 'supabase/migrations', aiModelPurposeMigration))) await apply(aiModelPurposeMigration)
     return pg
   } catch (error) {
     await pg.close()
@@ -117,4 +121,4 @@ async function createLocalSerialDb(applicationRoot = root, { beforeReviewMigrati
   }
 }
 
-module.exports = { createLocalSerialDb, migrationCount: migrations.length + finalMigrations.length + writingDiagnosticsMigrations.length + 12, reviewMigration }
+module.exports = { createLocalSerialDb, migrationCount: migrations.length + finalMigrations.length + writingDiagnosticsMigrations.length + 14, reviewMigration }

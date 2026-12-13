@@ -125,7 +125,6 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const [selectedId, setSelectedId] = useState<string | null>(() =>
     refill ? null : (initialSegments.find(segment => segment.sequence === initialChapter) || initialSegments.at(-1))?.id || null)
   const [instruction, setInstruction] = useState('')
-  const length: ChapterLength = 'initial'
   const [flavorScope, setFlavorScope] = useState<'last' | 'next' | 'chapter'>('last')
   const roundKey = `novel-round-v2:${storyId}`
   const [round, setRound] = useState<CandidateRound | null>(() => {
@@ -1569,6 +1568,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       id: crypto.randomUUID(), sequence: activeWritingSequence ?? allocatedSequence + 1, prompt: basePrompt, content: '',
       prompt_request_ids: [], cloudRevision: 0, deviceId: deviceId.current || crypto.randomUUID(), localDirty: true,
     }
+    const requestLength: ChapterLength = requestDraft.content.trim() ? 'short' : requestDraft.sequence <= 1 ? 'initial' : 'standard'
     let nextInstructionState = requestDraft.instruction_state
     if (supplementalInstruction && nextInstructionState?.unfinishedContinuation) {
       nextInstructionState = finishContinuation(nextInstructionState)
@@ -1615,7 +1615,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         referenceIds: nextWritingReferences.map(item => item.id),
         refreshPlan: overrideGoal || undefined,
         legacyInstruction: basePrompt, promptRequestIds: requestDraft.prompt_request_ids, instructionState: nextInstructionState,
-        length, sequence: requestDraft.sequence, continuation: resume ? requestDraft.content : undefined,
+        length: requestLength, sequence: requestDraft.sequence, continuation: resume ? requestDraft.content : undefined,
       }, controller.signal, text => {
         if (!generation.isReading(requestId) || !text.trim() || liveDraft.current?.id !== requestDraft.id) return
         const start = requestDraft.content.length
@@ -1692,7 +1692,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       generating.current = false
       setIsGenerating(false)
     }
-  }, [advanced, chapterHeadings, continueThroughEnd, commitDraftPatch, draft, generation, getDraftSource, installDraft, instruction, isSaving, length, memoryUpdate?.status, nextWritingReferences, saveError, allocatedSequence, storyId, t, activeWritingSequence, checkpointLocal, refill, refillClosed, syncCloudDraft])
+  }, [advanced, chapterHeadings, continueThroughEnd, commitDraftPatch, draft, generation, getDraftSource, installDraft, instruction, isSaving, memoryUpdate?.status, nextWritingReferences, saveError, allocatedSequence, storyId, t, activeWritingSequence, checkpointLocal, refill, refillClosed, syncCloudDraft])
 
   const handleRegenerate = () => {
     if (!currentRound || !activeChoice || busy || draft?.syncChoiceRequired) return
@@ -1803,7 +1803,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
           body: JSON.stringify({ requestId, storyId, draftId: workingDraft.id, stage,
             previousRequestId: workingDraft.prompt_request_ids[0],
             referenceIds: nextWritingReferences.map(item => item.id),
-            instruction: workingDraft.prompt, length,
+            instruction: workingDraft.prompt, length: 'initial',
             ...(overrideGoal && stage === startStage ? { refreshPlan: true } : {}),
             ...(stageSupplement ? { supplementalInstruction: stageSupplement } : {}),
             promptRequestIds: workingDraft.prompt_request_ids, instructionState: stageInstructionState, context: workingDraft.content.slice(0, offset), partial: stagePartial }),
@@ -1943,7 +1943,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       generating.current = false
       setIsGenerating(false)
     }
-  }, [advanced, chapterHeadings, checkpointLocal, commitDraftPatch, continueThroughEnd, generation, getDraftSource, installDraft, instruction, isSaving, length, nextWritingReferences, saveError, allocatedSequence, memoryUpdate, storyId, t])
+  }, [advanced, chapterHeadings, checkpointLocal, commitDraftPatch, continueThroughEnd, generation, getDraftSource, installDraft, instruction, isSaving, nextWritingReferences, saveError, allocatedSequence, memoryUpdate, storyId, t])
 
   const handleFetchSuggestions = useCallback(() => {
     if (fetchingSuggestions) return
@@ -2486,8 +2486,9 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const paragraphSpans = useMemo(() => proseParagraphSpans(visibleText), [visibleText])
   const memoryReady = !refillClosed && (!memoryUpdate || memoryUpdate.status === 'complete')
   const hasDraftProse = !!draftText.trim()
-  const targetLength = generationTarget(instruction, draftText.length, locale)
   const writingContinuation = hasDraftProse && !draftStage
+  const targetLength = generationTarget(instruction, draftText.length, locale,
+    writingContinuation ? 'short' : nextSequence > 1 ? 'standard' : 'initial')
   const writingActionLabel = (() => {
     if (isSaving) return t('saving')
     if (saveError) return t(retryNeedsReview ? 'reviewAndSave' : 'retrySave')
@@ -4781,7 +4782,7 @@ ${quote}` : quote
       {gachaMode && gachaReservation && (
         <GachaPanel
           storyId={storyId}
-          length={length}
+          length={allocatedSequence > 0 ? 'standard' : 'initial'}
           sequence={allocatedSequence + 1}
           requestPrompt={gachaPrompt}
           batchId={gachaReservation.batchId}
