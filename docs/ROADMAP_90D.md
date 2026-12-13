@@ -72,7 +72,11 @@ length: z.enum(['initial', 'standard', 'short']).transform(() => 'initial' as co
 
 ### W3 匿名阅读路由
 
-**W3.1 `/read/[token]`（4–5 天）**
+**W3.1 匿名沉浸式试读**
+
+2026-12-13，S2.1 已完成本地验收，尚未上线。作者可复制 `/{locale}/read/[id]`，读者确认成年后分段跨章阅读，也可进入注册或新建作品。四个合成会话已核对八类事件，统计查询与截图见 [S2.1 验收](S2_TRIAL_READER_ACCEPTANCE.md)。真实转化率待上线验证。
+
+**后续设想（原 token 方案，未纳入 S2.1）**
 - token = HMAC(story_id + exp + 随机盐)，服务端签发，可撤销、可限时（默认 7 天）。
 - **不需要账号**，18+ cookie 确认即可。
 - 竖屏、单屏一段、底部整条热区"继续"。

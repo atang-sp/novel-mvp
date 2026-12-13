@@ -243,7 +243,17 @@
     "hasAccount": "Already have an account?",
     "backToLogin": "Back to sign in"
   },
+  "TrialReader": {
+    "next": "Continue reading",
+    "write": "Write my own story",
+    "end": "You’re all caught up",
+    "full": "Full reader",
+    "retry": "Retry",
+    "unavailable": "This story is unavailable"
+  },
   "StoryShareModal": {
+    "trial": "Copy preview link",
+    "trialHelp": "Anyone with this link can read your public story. Making it private disables the link. Publishing again restores the same link.",
     "title": "Share Story",
     "close": "Close sharing dialog",
     "readError": "Could not read the current sharing status.",

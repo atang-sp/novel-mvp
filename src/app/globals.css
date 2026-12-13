@@ -150,3 +150,8 @@ html.reading-mode [data-reading-chrome] {
     @apply font-sans;
   }
 }
+
+body:has(.trial-reader) > header,
+body:has(.trial-reader) > footer.site-footer {
+  display: none;
+}

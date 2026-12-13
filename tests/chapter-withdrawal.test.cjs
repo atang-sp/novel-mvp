@@ -165,6 +165,7 @@ test('chapter 6 withdrawal and restoration replay retained prose and change actu
     './actions': {},
     './ReaderClient': () => null,
     './PublicReaderClient': () => null,
+    './AgeGate': () => null,
     'next/headers': { cookies: async () => ({ get: () => ({ value: '1' }) }) },
     'next-intl/server': { getTranslations: async () => key => key },
     'next/navigation': { notFound: () => { throw new Error('CHAPTER_PAGE_NOT_FOUND') } },

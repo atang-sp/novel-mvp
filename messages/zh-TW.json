@@ -243,7 +243,17 @@
     "hasAccount": "已有帳號？",
     "backToLogin": "返回登入"
   },
+  "TrialReader": {
+    "next": "繼續閱讀",
+    "write": "我也想寫",
+    "end": "已讀完目前內容",
+    "full": "完整閱讀",
+    "retry": "重試",
+    "unavailable": "作品暫時無法閱讀"
+  },
   "StoryShareModal": {
+    "trial": "複製試讀連結",
+    "trialHelp": "試讀連結屬於公開分享。取消公開後失效，重新公開後原連結可再次存取。",
     "title": "分享故事",
     "close": "關閉分享視窗",
     "readError": "無法讀取目前的分享狀態。",
