@@ -83,7 +83,7 @@ export async function POST(request: Request) {
   }
 
   let ai: Awaited<ReturnType<typeof getAiModel>>
-  try { ai = await getAiModel() }
+  try { ai = await getAiModel({ purpose: 'judge' }) }
   catch (configError) {
     await logAppError({ requestId, source: 'story_revision_suggest', route: '/api/story-revision/suggest', errorCode: 'AI_UNAVAILABLE', httpStatus: 503, userId: user.id, storyId, error: configError })
     return responseError('AI_UNAVAILABLE', 503)

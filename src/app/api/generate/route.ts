@@ -140,7 +140,7 @@ export async function POST(request: Request) {
   let provider: Awaited<ReturnType<typeof getAiModel>>
   let admin: ReturnType<typeof getSupabaseAdmin>
   try {
-    provider = await getAiModel(reasoning === 'low' ? { reasoning } : undefined)
+    provider = await getAiModel({ purpose: 'generate', ...(reasoning === 'low' ? { reasoning } : {}) })
     admin = getSupabaseAdmin()
   }
   catch (error) {

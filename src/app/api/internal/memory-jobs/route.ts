@@ -123,7 +123,7 @@ async function processOneJob(admin: ReturnType<typeof getSupabaseAdmin>, job: an
     if (preflight.some(item => item.blocking)) throw new Error(`Continuity blocked: ${JSON.stringify(preflight)}`)
     if (await hasEarlierParagraph(admin, job.story_id, segment.sequence, segment.content)) throw new Error('Continuity blocked: REPEATED_PARAGRAPH')
 
-    const provider = await getAiModel()
+    const provider = await getAiModel({ purpose: 'summarize' })
     phase = 'extraction'
     const extractionStartedAt = Date.now()
     const prompt = `[近期大纲]\n${recentOutline(story.long_term_outline) || '无'}\n[用户设定卡]\n${memoryLoreContext(lore || [])}\n${serialExtractionPrompt(priorState, segment.sequence, segment.content, advanced, rebuilding)}${job.last_error ? `\n[上次提取失败，必须修正]\n${String(job.last_error).slice(0, 500)}` : ''}`
