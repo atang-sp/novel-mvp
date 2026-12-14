@@ -106,7 +106,7 @@ test('a scoped recheck sees only eligible prose, keeps negative findings and rej
  const missing=[{id:'a',status:'unverified',gap:'quote'}]
  const answer={id:'a',evidence:'走到码头',status:'met',detail:'有实际行动'}
  const run=async findings=>supplementScopedQuotes(version,missing,[],async prompt=>{
-   assert.equal(JSON.parse(prompt)[0].passage,'他走到码头。')
+   assert.equal(JSON.parse(prompt).passages[0],'他走到码头。')
    return {findings}
  })
  assert.equal((await run([answer]))[0].status,'met')

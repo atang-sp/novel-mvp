@@ -26,7 +26,7 @@ import { chapterDirection, instructionStateSchema, instructionsForPrompt, reloca
 import { instructionStateForReview, resolveChapterInstructions, type ChapterInstructionInput } from '@/lib/resolve-chapter-instructions'
 import { EXTRACTION_PROMPT, RequirementExtractionError, REQUIREMENT_REVIEW_PROMPT, REQUIREMENT_SOURCE_REVIEW_PROMPT, addAuthorRequirements, extractAuthorRequirements, hash, requirementChecklistVersion, reviewOriginalRequirements, verifiedPlanOverrides, type Requirement } from '@/lib/author-requirements'
 import { ESTABLISHED_FACT_REVIEW_PROMPT, FACT_COMPARISON_INSTRUCTIONS, requiredFactChecks, type FactReviewSources } from '@/lib/established-fact-review'
-import { assessFactEvidence, supplementScopedQuotes, SCOPE_EVIDENCE_PROMPT, FACT_EVIDENCE_SUPPLEMENT_PROMPT } from '@/lib/fact-evidence-supplement'
+import { assessFactEvidence, reviewScopePrompt, supplementScopedQuotes, SCOPE_EVIDENCE_PROMPT, FACT_EVIDENCE_SUPPLEMENT_PROMPT } from '@/lib/fact-evidence-supplement'
 import { lookupSaveReview, rememberSaveReview } from '@/lib/save-review-cache'
 import { issueChapterReceipt } from '@/lib/chapter-receipt'
 import { apiJsonError, resolveRequestId, withRequestId } from '@/lib/api-error'
@@ -800,13 +800,13 @@ requestAdherence 必须在指定范围内逐项核查上述要求。范围外原
 范围内冲突的旧写法要求以本次要求为准，不因删去被明确排除的内容而扣分。只有改稿落实全部要求、保留指定内容且未漏掉无关的必要情节时，才返回 followed=true。
 明确排除的内容即使换成同义词、间接描写或相同情节，仍应判为未落实。followed=false 时，basis.source 必须是 "instruction"，basis.quote 逐字引用未落实的要求，detail 指出遗漏或引用改稿里仍有冲突的原句。`
       : 'requestAdherence 只核查适用的明确要求；有依据的遗漏或违背才设 followed 为 false，说明要求如何适用并附 basis。'
-    const scopes = new Map<string, string>()
+    const scopes = new Map<string, { start: number; end: number }>()
     let remainingScopeText = 50000
     for (const { source: { range } } of requirements) {
       if (!range || range === 'chapter' || range.end - range.start > remainingScopeText) continue
       const key = `${range.start}:${range.end}`
       if (scopes.has(key)) continue
-      scopes.set(key, rawText.slice(range.start, range.end))
+      scopes.set(key, range)
       remainingScopeText -= range.end - range.start
     }
     const factOutputGuidance = reviewFactRequirements
@@ -845,7 +845,7 @@ ${isChapterRevision ? '同时比较原稿与改稿，独立判断改稿是否实
 [生效指令原文及适用范围]
 ${JSON.stringify(instructionsForPrompt(effective.sources))}
 [适用范围对应的逐字正文]
-${JSON.stringify(Object.fromEntries(scopes))}
+${reviewScopePrompt(scopes, rawText, coreReview)}
 [逐条核查清单]
 ${JSON.stringify(requirements.map(item => {
   return { id: item.id, quote: item.quote, sourceKey: item.source.key, source: item.source.kind, scope: item.source.range, ...factChecklistFields(item) }
@@ -881,7 +881,10 @@ ${JSON.stringify(scopedReviewPlan.promptScopes)}
         reviewPreferencesVersion, instructionInput, effective.sources, receiptRefill, ai.provider, ai.modelName, system, basePrompt]))
       : undefined
     const cachedJson = cacheKey && lookupSaveReview(cacheKey)
-    let freshJson: string | undefined
+    const cached: { review: unknown; scoped?: { key: string; response: unknown } } | undefined =
+      cachedJson ? JSON.parse(cachedJson) : undefined
+    let freshReview: unknown
+    let scopedResponse: { key: string; response: unknown } | undefined
     const validateReview = (parsedReview: unknown) => {
       const reportedComments = (parsedReview as { paragraphComments?: unknown })?.paragraphComments
       if (coreReview && !Array.isArray(reportedComments)) throw new Error('Missing continuity check')
@@ -924,7 +927,7 @@ ${JSON.stringify(scopedReviewPlan.promptScopes)}
     request.signal.throwIfAborted()
     reused = coreReview ? !!cachedJson : undefined
     if (!reused) diag?.modelStarted()
-    const modelReview = cachedJson ? validateReview(JSON.parse(cachedJson)) : await runStreamWithRetry(reviewDeadline, async ({ attempt, abortSignal, attemptStartedAt, getFirstTextMs, markRetryable, setCode, onChunk, onError, throwIfAborted }) => {
+    const modelReview = cached ? validateReview(cached.review) : await runStreamWithRetry(reviewDeadline, async ({ attempt, abortSignal, attemptStartedAt, getFirstTextMs, markRetryable, setCode, onChunk, onError, throwIfAborted }) => {
       modelCalls++
       const response = streamText({
         model: ai.model,
@@ -967,7 +970,7 @@ ${JSON.stringify(scopedReviewPlan.promptScopes)}
       const parsedReview: unknown = JSON.parse(clean.trim())
       setCode('REVIEW_INVALID_EVIDENCE')
       const reviewed = validateReview(parsedReview)
-      if (cacheKey) freshJson = clean.trim()
+      if (cacheKey) freshReview = parsedReview
       return reviewed
     }, failedCode => {
       if (failedCode === 'REVIEW_OUTPUT_TRUNCATED' || failedCode === 'REVIEW_INVALID_JSON' || failedCode === 'REVIEW_INVALID_EVIDENCE') {
@@ -1017,7 +1020,15 @@ ${JSON.stringify(scopedReviewPlan.promptScopes)}
     ], factSources, outputLocale, contextComplete && sourceReview.complete && !sourceReview.conflict ? supplementFactEvidence : undefined, protectedQuotes)
     const findings = coreReview && contextComplete && sourceReview.complete && !sourceReview.conflict && !evidenceGap
       ? await supplementScopedQuotes({ version: 'chapter', requirements, reported: sourceReview.findings, content: rawText },
-        factFindings, protectedQuotes, prompt => supplementFactEvidence(prompt, true))
+        factFindings, protectedQuotes, async prompt => {
+          // Reuse only the response to the identical scoped request. The
+          // verifier still checks each citation before a new receipt is issued.
+          const key = hash(SCOPE_EVIDENCE_PROMPT + prompt)
+          if (cached?.scoped?.key === key) return cached.scoped.response
+          const response = await supplementFactEvidence(prompt, true)
+          scopedResponse = { key, response }
+          return response
+        })
       : factFindings
     evalResult.requirementFindings = findings
     evalResult.requirementConflict = sourceReview.conflict
@@ -1104,7 +1115,9 @@ ${JSON.stringify(scopedReviewPlan.promptScopes)}
         throw new Error('Review context changed during evaluation')
       }
       passedReceiptIssued = canIssueSaveReceipt
-      if (cacheKey && freshJson && passedReceiptIssued && !request.signal.aborted) rememberSaveReview(cacheKey, freshJson)
+      if (cacheKey && freshReview && passedReceiptIssued && !request.signal.aborted) {
+        rememberSaveReview(cacheKey, JSON.stringify({ review: freshReview, scoped: scopedResponse }))
+      }
     } else if (!await reviewPreferencesAreCurrent()) {
       throw new Error('Review preferences changed during evaluation')
     }
