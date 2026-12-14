@@ -1,4 +1,5 @@
 import { WritingMetrics } from './WritingMetrics'
+import { ForumCreditMetrics, type ForumCreditMetricsData } from './ForumCreditMetrics'
 import { getSupabaseAdmin } from '@/lib/supabase-admin'
 import { Users, Zap, Activity, TrendingUp } from 'lucide-react'
 import { getLocale, getTranslations } from 'next-intl/server'
@@ -16,7 +17,10 @@ export default async function AdminAnalyticsPage({ searchParams }: { searchParam
   const data = await getAnalyticsData()
   const { days } = await searchParams
   const period = days === '1' ? 1 : days === '14' ? 14 : 7
-  const result = await getSupabaseAdmin().rpc('admin_writing_metrics', { p_days: period })
+  const [result, forumResult] = await Promise.all([
+    getSupabaseAdmin().rpc('admin_writing_metrics', { p_days: period }),
+    getSupabaseAdmin().rpc('admin_forum_credit_metrics', { p_days: period }),
+  ])
 
   return (
     <div className="py-8 px-4 sm:px-6">
@@ -62,6 +66,11 @@ export default async function AdminAnalyticsPage({ searchParams }: { searchParam
         </div>
 
         <WritingMetrics data={result.error ? null : result.data} period={period} locale={locale} />
+
+        <ForumCreditMetrics
+          data={forumResult.error ? null : forumResult.data as ForumCreditMetricsData}
+          locale={locale}
+        />
 
         {/* Registration Trend */}
         <div className="bg-white rounded-2xl border border-stone-200 shadow-sm overflow-hidden">

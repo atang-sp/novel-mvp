@@ -1990,5 +1990,21 @@
     "success": "兑换成功，已到账 {credits} 创作点。",
     "amountLabel": "兑换创作点数",
     "invalidAmount": "请输入有效的兑换数量。"
+  },
+  "AdminForumCredits": {
+    "title": "论坛积分兑换",
+    "completed": "成功兑换",
+    "points": "消耗论坛积分",
+    "credits": "发放创作点",
+    "failedPending": "失败 / 处理中",
+    "empty": "暂无兑换记录",
+    "time": "时间",
+    "user": "用户",
+    "status": "状态",
+    "event": "Score event",
+    "failed": "失败",
+    "completedStatus": "完成",
+    "pendingStatus": "处理中",
+    "unavailable": "论坛兑换统计暂不可用。"
   }
 }
