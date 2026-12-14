@@ -1977,7 +1977,7 @@
     "scoreUnavailable": "暫時無法讀取論壇積分，請稍後再試。",
     "noCredits": "目前積分不足，至少需要達到兌換比例才能兌換。",
     "cooldown": "剛剛已兌換過，請稍後再試。",
-    "quote": "將使用 {points} 論壇積分兌換 {credits} 創作點。",
+    "quote": "目前最多可兌換 {credits} 創作點（{points} 論壇積分）。",
     "convert": "確認兌換",
     "note": "兌換成功後創作點立即到帳；論壇積分扣除可能需要最多一小時在積分榜刷新。",
     "notLinkedShort": "未綁定論壇帳號",
@@ -1987,6 +1987,8 @@
     "failed": "兌換失敗，請稍後再試。",
     "forumFailed": "扣除論壇積分失敗，未發放創作點。",
     "grantFailed": "論壇積分已扣除，但創作點入帳失敗，請聯絡管理員。",
-    "success": "兌換成功，已到帳 {credits} 創作點。"
+    "success": "兌換成功，已到帳 {credits} 創作點。",
+    "amountLabel": "兌換創作點數",
+    "invalidAmount": "請輸入有效的兌換數量。"
   }
 }

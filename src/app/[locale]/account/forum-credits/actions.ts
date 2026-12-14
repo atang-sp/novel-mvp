@@ -63,14 +63,20 @@ export async function convertForumPoints(formData: FormData) {
 
   const quote = forumConversionQuote(score)
   if (quote.credits < 1) fail(locale, t('noCredits'))
+  const requestedCredits = Number.parseInt(String(formData.get('credits') || ''), 10)
+  if (!Number.isSafeInteger(requestedCredits) || requestedCredits < 1 || requestedCredits > quote.credits) {
+    fail(locale, t('invalidAmount'))
+  }
+  const credits = requestedCredits
+  const points = credits * quote.rate
 
   let conversionId: string
   try {
     const { data, error } = await admin.rpc('begin_forum_conversion', {
       p_user_id: user.id,
       p_external_id: externalId,
-      p_points: quote.points,
-      p_credits: quote.credits,
+      p_points: points,
+      p_credits: credits,
       p_cooldown_seconds: forumConversionCooldownSeconds(),
     })
     if (error) throw error
@@ -89,7 +95,7 @@ export async function convertForumPoints(formData: FormData) {
 
   let eventId: number
   try {
-    eventId = await deductForumPoints(externalId, quote.points)
+    eventId = await deductForumPoints(externalId, points)
   } catch (error) {
     await admin.rpc('fail_forum_conversion', {
       p_id: conversionId,
@@ -117,5 +123,5 @@ export async function convertForumPoints(formData: FormData) {
   }
 
   revalidatePath('/', 'layout')
-  redirect(`/${locale}/account/forum-credits?message=${encodeURIComponent(t('success', { credits: quote.credits }))}`)
+  redirect(`/${locale}/account/forum-credits?message=${encodeURIComponent(t('success', { credits }))}`)
 }
