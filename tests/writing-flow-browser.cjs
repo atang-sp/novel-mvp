@@ -21,6 +21,7 @@ module.exports = async function writingFlow(page, report) {
   await page.route('**/api/generate',async route=>{
     const body = route.request().postDataJSON()
     assert.equal(body.continuationLength,undefined)
+    assert.equal(body.length,'initial')
     if(requests) assert.equal(body.continuation,(await draft()).content)
     const i=++requests
     if(i===2) assert.equal(body.instruction,'改去东门，慢慢写。')
@@ -58,9 +59,10 @@ module.exports = async function writingFlow(page, report) {
       await page.locator('#chapter-instruction').fill('改去东门，慢慢写。')
       await page.getByLabel('此要求持续到本章结束').check()
     }
+    await page.getByText(/篇幅.*4000–5000 字/).first().waitFor()
     await button(i?'继续写第 3 章':'创作第 3 章').click()
     await page.waitForFunction(({key,i})=>JSON.parse(localStorage.getItem(key)||'null')?.content.includes('第'+(i+1)+'场第49段'),{key,i})
-    await button('换一个').waitFor()
+    await button('继续写第 3 章').waitFor()
   }
   const initial=await draft()
   const source=initial.content

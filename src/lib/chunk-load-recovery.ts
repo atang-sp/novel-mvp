@@ -47,6 +47,10 @@ export function reportBoundaryError(error: Error & { digest?: string }, source: 
     message: chunkFailed ? 'Page asset failed to load' : networkFailed ? 'Browser network error' : undefined,
     details: {
       digest: error.digest && /^[\w.-]{1,100}$/.test(error.digest) ? error.digest : null,
+      ...(error.name === 'TypeError' && { errorKind:
+        /cannot read (?:properties|property) of (?:null|undefined)/i.test(error.message) ? 'missing_value'
+          : /is not a function/i.test(error.message) ? 'not_callable'
+          : /is not iterable/i.test(error.message) ? 'not_iterable' : 'other_type_error' }),
       operation: chunkFailed ? 'load_chunk' : networkFailed ? 'network' : 'render',
       errorName: /^[\w]{1,64}$/.test(error.name) ? error.name : 'Error',
       stackFrames: sameOriginAssets(error.stack, 3),

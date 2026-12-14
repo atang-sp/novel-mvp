@@ -76,12 +76,13 @@ export async function POST(request: Request) {
   const { data: { user }, error: authError } = await supabase.auth.getUser()
   if (authError || !user) {
     const requestId = z.string().uuid().safeParse(request.headers.get('X-Generation-Request-Id')).data
-    return unassociatedGenerationRejection(requestId, 'UNAUTHORIZED', 401, { route: '/api/generate/stage', error: authError })
+    const accessStage = !authError || authError.name === 'AuthSessionMissingError' ? 'session_missing' : 'session_check'
+    return unassociatedGenerationRejection(requestId, 'UNAUTHORIZED', 401, { route: '/api/generate/stage', accessStage })
   }
   const access = await checkAiAccess(user.id, 'generate')
   if (!access.ok) {
     const accessRequestId = z.string().uuid().safeParse(request.headers.get('X-Generation-Request-Id')).data
-    return unassociatedGenerationRejection(accessRequestId, access.error, access.status, { route: '/api/generate/stage', userId: user.id })
+    return unassociatedGenerationRejection(accessRequestId, access.error, access.status, { route: '/api/generate/stage', userId: user.id, accessStage: access.stage })
   }
   const raw = await request.json().catch(() => null)
   const identity = requestIdentity.safeParse(raw)

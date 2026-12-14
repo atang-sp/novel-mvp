@@ -173,6 +173,9 @@ test('reading error telemetry keeps its incident reference and only same-origin 
   assert.equal(reports[0].details.errorName, 'TypeError')
   assert.equal(reports[0].details.operation, 'network')
   assert.equal(reports[0].details.online, false)
+  reportBoundaryError(new TypeError("Cannot read properties of undefined (reading 'private-text')"), 'route_error_boundary')
+  assert.equal(reports[1].details.errorKind, 'missing_value')
+  assert.doesNotMatch(JSON.stringify(reports[1]), /private-text/)
   assert.equal(reports[0].details.stackFrames, '/_next/static/chunks/reader.js:5:7')
 })
 

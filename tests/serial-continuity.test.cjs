@@ -238,6 +238,12 @@ test('serial chapter review requires exact evidence for the goal, every beat, an
   const whitespace = structuredClone(result)
   whitespace.planEvidence.objectiveQuote = ' '
   assert.equal(validateEvalEvidence(whitespace, content, plan).planEvidence.objectiveQuote, '')
+  const { planEvidence: omitted, ...withoutPlan } = result
+  const unverified = validateEvalEvidence(withoutPlan, content, plan)
+  const advisory = missingPlanEvidenceIssues(plan, unverified.planEvidence)
+  assert.equal(advisory.length, 1 + plan.beats.length + plan.requiredPayoffs.length)
+  assert.ok(advisory.every(issue => issue.blocking === false))
+  assert.equal(unverified.planEvidence.objectiveQuote, '')
   const legacyNonSerial = { ...result, planEvidence: undefined }
   assert.equal(validateEvalEvidence(legacyNonSerial, content).final_score, 100)
 })
