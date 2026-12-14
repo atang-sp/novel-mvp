@@ -142,7 +142,7 @@ function fixtureServer(run, database, bundle, evidence, reader = { title: 'æ¸¡å
           atMs: performance.now(), elapsedMs: performance.now() - started })
         return send(result)
       }
-      const route = routeFor(pathname)
+      const route = req.method === 'PUT' && pathname.endsWith('/draft') ? 'writeDraft' : routeFor(pathname)
       if (!route) return send({}, 404)
       const controller = new AbortController()
       res.on('close', () => controller.abort())

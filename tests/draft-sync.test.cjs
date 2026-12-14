@@ -100,3 +100,35 @@ test('stale writes and deletes preserve the other tab, including prompt-only edi
   tab.write(local)
   assert.equal(localStorage.getItem('draft'), null)
 })
+
+test('draft PUT preserves conflict, missing and refill outcomes across deployments', async t => {
+  const { saveDraftToCloud } = require('./load-ts.cjs')('src/lib/draft-upload.ts')
+  const refill = { segmentId: crypto.randomUUID(), visibilityVersion: 3 }
+  const draft = { ...local, cloudRevision: 7, instruction_state: null, expectedCloudId: 'never replace' }
+  const mock = t.mock.method(globalThis, 'fetch', async (url, init) => {
+    assert.equal(url, '/api/stories/story/draft')
+    assert.equal(init.method, 'PUT')
+    assert.equal(init.headers['Content-Type'], 'application/json')
+    const body = JSON.parse(init.body)
+    assert.deepEqual(body.refill, refill)
+    assert.equal(body.cloudRevision, 7)
+    for (const field of ['instruction_state', 'expectedCloudId', 'localDirty']) assert.ok(!(field in body))
+    return Response.json({ success: true, revision: 8 })
+  })
+  const upload = () => saveDraftToCloud('story', draft, refill)
+  assert.deepEqual(await upload(), { success: true, revision: 8 })
+  const failure = { success: false, conflict: false }
+  const conflict = { success: false, conflict: true, serverDraft: cloud }
+  for (const [status, body, expected] of [
+    [409, conflict, conflict],
+    [409, { error: 'REFILL_TARGET_CHANGED' }, { ...failure, targetChanged: true }],
+    [503, { ...failure, missing: true }, { ...failure, missing: true }],
+    [503, failure, failure],
+    [401, { error: 'UNAUTHORIZED' }, failure],
+    [200, { success: true }, failure],
+    [500, { success: true, revision: 8 }, failure],
+  ]) {
+    mock.mock.mockImplementationOnce(async () => Response.json(body, { status }))
+    assert.deepEqual(await upload(), expected)
+  }
+})

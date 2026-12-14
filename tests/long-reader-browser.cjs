@@ -27,7 +27,7 @@ const chapters = Array.from({ length: 1201 }, (_, index) => ({ id: `chapter-${in
     build.onResolve({ filter: /^@\/i18n\/routing$/ }, () => ({ path: 'routing', namespace: 'fixture' }))
     build.onLoad({ filter: /^routing$/, namespace: 'fixture' }, () => ({ loader: 'jsx', resolveDir: root, contents: "import React from 'react'; export const Link=({href,children,...props})=><a href={href} {...props}>{children}</a>" }))
   } }, { name: 'actions', setup(build) {
-    build.onResolve({ filter: /actions$/ }, args => /(?:ReaderClient|DraftConflictHistory|StoryShareModal|StoryRevisionPanel|FeedbackDialog)\.tsx$|\/restore-reader-draft\.ts$/.test(args.importer) ? { path: 'actions', namespace: 'fixture' } : undefined)
+    build.onResolve({ filter: /(actions|draft-upload)$/ }, args => /(?:ReaderClient|DraftConflictHistory|StoryShareModal|StoryRevisionPanel|FeedbackDialog)\.tsx$|\/restore-reader-draft\.ts$/.test(args.importer) ? { path: 'actions', namespace: 'fixture' } : undefined)
     build.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({ loader: 'js', contents: `
       export async function getChapterVersions(){return []}
       export async function getStoryShareStatus(){return {isPublic:false,reason:''}}
