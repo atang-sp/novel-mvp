@@ -79,7 +79,7 @@ function generationRejection(requestId: string | undefined, code: string, status
   return Response.json({ error: code, requestId: requestId ?? null, ...extra }, { status, headers })
 }
 
-export function unassociatedGenerationRejection(
+export async function unassociatedGenerationRejection(
   requestId: string | undefined,
   code: string,
   status: number,
@@ -87,7 +87,7 @@ export function unassociatedGenerationRejection(
 ) {
   requestId ??= crypto.randomUUID()
   console.info('[generation.preflight.unassociated]', { requestId, code, httpStatus: status })
-  void logAppError({
+  await logAppError({
     requestId,
     source: 'generation_preflight',
     route: options.route ?? '/api/generate',
