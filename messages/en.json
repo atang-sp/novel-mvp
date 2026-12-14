@@ -1990,5 +1990,21 @@
     "success": "Converted successfully: {credits} writing credits added.",
     "amountLabel": "Credits to convert",
     "invalidAmount": "Enter a valid conversion amount."
+  },
+  "AdminForumCredits": {
+    "title": "Forum point conversions",
+    "completed": "Completed",
+    "points": "Forum points used",
+    "credits": "Credits issued",
+    "failedPending": "Failed / pending",
+    "empty": "No conversions yet",
+    "time": "Time",
+    "user": "User",
+    "status": "Status",
+    "event": "Score event",
+    "failed": "Failed",
+    "completedStatus": "Completed",
+    "pendingStatus": "Pending",
+    "unavailable": "Forum conversion metrics are unavailable."
   }
 }

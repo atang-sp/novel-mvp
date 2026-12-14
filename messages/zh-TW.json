@@ -1990,5 +1990,21 @@
     "success": "兌換成功，已到帳 {credits} 創作點。",
     "amountLabel": "兌換創作點數",
     "invalidAmount": "請輸入有效的兌換數量。"
+  },
+  "AdminForumCredits": {
+    "title": "論壇積分兌換",
+    "completed": "成功兌換",
+    "points": "消耗論壇積分",
+    "credits": "發放創作點",
+    "failedPending": "失敗 / 處理中",
+    "empty": "暫無兌換記錄",
+    "time": "時間",
+    "user": "使用者",
+    "status": "狀態",
+    "event": "Score event",
+    "failed": "失敗",
+    "completedStatus": "完成",
+    "pendingStatus": "處理中",
+    "unavailable": "論壇兌換統計暫不可用。"
   }
 }
