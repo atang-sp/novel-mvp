@@ -242,6 +242,7 @@ export async function POST(request: Request) {
       route: '/api/refine',
       level: guard.status >= 500 ? 'error' : 'warn',
       errorCode: guard.error,
+      details: { accessStage: guard.stage },
       httpStatus: guard.status,
       userId: user.id,
       storyId: parsed.data.storyId,
@@ -270,6 +271,7 @@ async function refine(
         characters: input.originalText.length, trace,
       })
     : null
+  let modelStart: number | undefined
   const emitLatency = (resultCode: string, httpStatus: number) => {
     void recordLatencyMetric({
       requestId,
@@ -277,6 +279,10 @@ async function refine(
       storyId: input.storyId,
       operation: 'refine',
       totalMs: Date.now() - startedAt,
+      contextMs: modelStart === undefined ? undefined : modelStart - startedAt,
+      modelMs: modelStart === undefined ? undefined : Date.now() - modelStart,
+      retried: timing.attempt > 1 || (ai?.attempts ?? 0) > 1,
+      characters: input.originalText.length,
       resultCode,
       httpStatus,
     })
@@ -418,6 +424,7 @@ ${refillGuidance}`
       const issueEvidence = input.singleIssue && evidence ? `\n[定位证据]\n${evidence}` : ''
       const storyRevisionBlock = input.storyRevisionContext ? `[全书修订背景（本次修订属于跨章节统一调整，以下是本章的具体扫描结果）]\n${input.storyRevisionContext}\n` : ''
       const basePrompt = `[原始设定]\n${premise}\n${outline ? outline + '\n' : ''}[作品创作与质检偏好]\n${reviewPreferences || '无'}\n[本章创作指令]\n${chapterInstruction || '无'}\n仅在标示的原文范围内执行局部要求。同一范围的冲突按较新的要求处理。段落标记仅供定位，输出时省略。\n${context}\n[质检意见（仅供参考）]\n${feedback}${issueEvidence}\n${storyRevisionBlock}${input.revisionInstruction ? '注意：本章原文后方有本次必须遵循的修改要求。\n' : ''}[本章原文]\n${numberedProse}\n\n${'='.repeat(20)}\n[本次修改要求及需保留内容（必须逐条落实）]\n${input.revisionInstruction || '未提供；参考适用的创作指令和评审建议'}\n${'='.repeat(20)}\n\n严格遵循上述每一条要求，输出完整修订正文。输出语言：${input.locale === 'ja' ? '日本語' : input.locale === 'en' ? 'English' : input.locale === 'zh-TW' ? '繁體中文' : '简体中文'}。`
+      modelStart = Date.now()
       diag?.modelStarted()
       let correction = ''
       let content = ''
@@ -504,6 +511,7 @@ ${refillGuidance}`
     const localText = target && originalText.length > 8000
       ? originalText.slice(Math.max(0, target.start - 1800), target.end + 1800) : originalText
     const prompt = `${premise ? `[原始设定]\n${premise}\n` : ''}[作品创作与质检偏好]\n${reviewPreferences || '无'}\n${instructionBlock}${handoff}${localText === originalText ? '[全章正文]' : '[目标及相邻正文]'}\n${localText}\n[编辑建议]\n${feedback}\n[问题类型]\n${issueCode || '文学评价'}\n[定位证据]\n${evidence || '无'}${target ? `\n[只能修改第${paragraph}${multiple ? '至' + input.lastParagraph : ''}段，old 必须来自此范围${multiple ? '' : '，改后仍为一段'}]\n${originalText.slice(target.start, target.end)}` : ''}\n[本段修改要求]\n${input.revisionInstruction || '无，参考编辑建议'}\n请精确复制要替换的原文字串，保持修改范围之外的章节事实、日期和角色身份。`
+    modelStart = Date.now()
     diag?.modelStarted()
     let correction = ''
     for (let attempt = 0; attempt < 2; attempt++) {

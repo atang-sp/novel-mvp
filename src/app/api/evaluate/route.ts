@@ -27,6 +27,7 @@ import { instructionStateForReview, resolveChapterInstructions, type ChapterInst
 import { EXTRACTION_PROMPT, RequirementExtractionError, REQUIREMENT_REVIEW_PROMPT, REQUIREMENT_SOURCE_REVIEW_PROMPT, addAuthorRequirements, extractAuthorRequirements, hash, requirementChecklistVersion, reviewOriginalRequirements, verifiedPlanOverrides, type Requirement } from '@/lib/author-requirements'
 import { ESTABLISHED_FACT_REVIEW_PROMPT, FACT_COMPARISON_INSTRUCTIONS, requiredFactChecks, type FactReviewSources } from '@/lib/established-fact-review'
 import { assessFactEvidence, supplementScopedQuotes, SCOPE_EVIDENCE_PROMPT, FACT_EVIDENCE_SUPPLEMENT_PROMPT } from '@/lib/fact-evidence-supplement'
+import { lookupSaveReview, rememberSaveReview } from '@/lib/save-review-cache'
 import { issueChapterReceipt } from '@/lib/chapter-receipt'
 import { apiJsonError, resolveRequestId, withRequestId } from '@/lib/api-error'
 import { classifyAiProviderError, logAppError } from '@/lib/app-error-log'
@@ -78,6 +79,11 @@ export async function POST(request: Request) {
   let failureCode = 'REVIEW_PROVIDER_ERROR'
   let phase: 'context' | 'requirements' | 'paragraph' | 'review' | 'validation' | 'receipt' = 'context'
   let modelCalls = 0
+  let modelMs = 0
+  let contextMs: number | undefined
+  let retried = false
+  let reused: boolean | undefined
+  let failureStatus: number | undefined
   let resultCode = 'NOT_COMPLETED'
   let blockingRuleIds: string[] = []
   const startedAt = Date.now()
@@ -95,8 +101,9 @@ export async function POST(request: Request) {
   if (!savePreflight) {
     const acquired = await acquireAiRequestGuard(user.id, 'evaluate')
     if (!acquired.ok) {
+      failureStatus = acquired.status
       resultCode = acquired.error
-      await logAppError({ requestId, source: 'eval_guard', route: '/api/evaluate', level: acquired.status >= 500 ? 'error' : 'warn', errorCode: acquired.error, httpStatus: acquired.status, userId: user.id, storyId: parsed.data.storyId })
+      await logAppError({ requestId, source: 'eval_guard', route: '/api/evaluate', level: acquired.status >= 500 ? 'error' : 'warn', errorCode: acquired.error, httpStatus: acquired.status, userId: user.id, storyId: parsed.data.storyId, details: { accessStage: acquired.stage } })
       return apiJsonError(acquired.error, acquired.status, requestId, { extra: { retryable: acquired.status === 503 } })
     }
     guard = acquired
@@ -190,6 +197,7 @@ export async function POST(request: Request) {
       return savePreflight ? preflightFailure('CONTINUITY_CONTEXT_PENDING') : apiJsonError('STORY_CONTEXT_UNAVAILABLE', 503, requestId)
     }
     if (!story) {
+      failureStatus = 404
       resultCode = 'STORY_NOT_FOUND'
       return apiJsonError(resultCode, 404, requestId)
     }
@@ -412,27 +420,29 @@ export async function POST(request: Request) {
     return apiJsonError('SOURCE_CHANGED', 409, requestId)
   }
 
+  contextMs = Date.now() - routeStartedAt
   diag?.contextLoaded()
 
-  if (!guard) {
-    const acquired = await acquireAiRequestGuard(user.id, 'evaluate')
-    if (!acquired.ok) {
-      resultCode = acquired.error
-      await logAppError({ requestId, source: 'eval_guard', route: '/api/evaluate', level: acquired.status >= 500 ? 'error' : 'warn', errorCode: acquired.error, httpStatus: acquired.status, userId: user.id, storyId: parsed.data.storyId })
-      return apiJsonError(acquired.error, acquired.status, requestId, { extra: { retryable: acquired.status === 503 } })
-    }
-    guard = acquired
+  // Load configuration while the save guard runs. No model request starts before authorization.
+  const [acquired, modelConfig] = await Promise.all([
+    guard ?? acquireAiRequestGuard(user.id, 'evaluate'),
+    getAiModel({ purpose: 'judge' }).then(ai => ({ ai }), (error: unknown) => ({ error })),
+  ])
+  if (!acquired.ok) {
+    failureStatus = acquired.status
+    resultCode = acquired.error
+    await logAppError({ requestId, source: 'eval_guard', route: '/api/evaluate', level: acquired.status >= 500 ? 'error' : 'warn', errorCode: acquired.error, httpStatus: acquired.status, userId: user.id, storyId: parsed.data.storyId, details: { accessStage: acquired.stage } })
+    return apiJsonError(acquired.error, acquired.status, requestId, { extra: { retryable: acquired.status === 503 } })
   }
-
-  let ai
-  try {
-    ai = await getAiModel({ purpose: 'judge' })
-  } catch (configError) {
+  guard = acquired
+  if ('error' in modelConfig) {
+    failureStatus = 503
     resultCode = 'REVIEW_PROVIDER_CONFIG'
-    await logAppError({ requestId, source: 'eval_config', route: '/api/evaluate', errorCode: resultCode, httpStatus: 503, userId: user.id, storyId: parsed.data.storyId, error: configError })
+    await logAppError({ requestId, source: 'eval_config', route: '/api/evaluate', errorCode: resultCode, httpStatus: 503, userId: user.id, storyId: parsed.data.storyId, error: modelConfig.error })
     return apiJsonError(resultCode, 503, requestId)
   }
 
+  const { ai } = modelConfig
   try {
     const inputInstruction = parsed.data.instruction || ''
     const mirrorsChapterInstruction = parsed.data.chapterInstruction?.trim() === inputInstruction.trim()
@@ -452,8 +462,10 @@ export async function POST(request: Request) {
       if (remaining <= 0) throw new Error('Requirement extraction budget exhausted')
       const signal = AbortSignal.any([request.signal, AbortSignal.timeout(remaining)])
       signal.throwIfAborted()
+      if (retry) retried = true
       if (retry) console.warn('[ai.evaluate.requirements_retry]', { requestId, failures: retry })
       const release = await acquireAiSlot(Math.min(MAX_QUEUE_WAIT_MS, remaining), signal)
+      const extractionStart = Date.now()
       try {
         signal.throwIfAborted()
         modelCalls++
@@ -471,7 +483,10 @@ export async function POST(request: Request) {
       } catch (error) {
         if (error instanceof SyntaxError || NoObjectGeneratedError.isInstance(error)) return undefined
         throw error
-      } finally { release() }
+      } finally {
+        modelMs += Date.now() - extractionStart
+        release()
+      }
     })
     const canSupplementRequirements = effective.sources.length > 0 && !paragraph
     const checklistVersion = canSupplementRequirements ? requirementChecklistVersion(effective.sources,
@@ -484,6 +499,7 @@ export async function POST(request: Request) {
     if (checklistVersion && confirmation?.version === checklistVersion) {
       const supplemented = addAuthorRequirements(effective.sources, requirements, confirmation.items)
       if (!supplemented) {
+        failureStatus = 422
         resultCode = 'INVALID_REQUIREMENT_CONFIRMATION'
         return Response.json({ error: resultCode, reviewPreferencesVersion }, { status: 422 })
       }
@@ -554,9 +570,11 @@ export async function POST(request: Request) {
       if (request.signal.aborted || remaining < 1000) return null
       const signal = AbortSignal.any([request.signal, AbortSignal.timeout(remaining)])
       let release: (() => void) | undefined
+      let supplementStart: number | undefined
       try {
         release = await acquireAiSlot(Math.min(2500, remaining), signal)
         signal.throwIfAborted()
+        supplementStart = Date.now()
         modelCalls++
         const response = await generateText({
           model: ai.model, output: Output.json(), prompt,
@@ -569,6 +587,7 @@ export async function POST(request: Request) {
         console.warn('[eval.fact_supplement]', { code: signal.aborted ? 'ABORTED' : 'UNAVAILABLE' })
         return null
       } finally {
+        if (supplementStart !== undefined) modelMs += Date.now() - supplementStart
         release?.()
       }
     }
@@ -604,6 +623,7 @@ export async function POST(request: Request) {
         const idleTimeout = new DOMException('Review stream stopped making progress', 'TimeoutError')
         const totalTimeout = new DOMException('Review deadline exceeded', 'TimeoutError')
         const attemptStartedAt = Date.now()
+        if (attempt > 1) retried = true
         let firstTextMs: number | undefined
         let streamError: unknown
         let retryable = false
@@ -665,6 +685,7 @@ export async function POST(request: Request) {
           onRetry?.(failureCode)
         } finally {
           clearTimeout(idleTimer)
+          modelMs += Date.now() - attemptStartedAt
           clearTimeout(deadlineTimer)
           releaseSlot()
         }
@@ -761,6 +782,7 @@ Return beforeRequirementFindings and afterRequirementFindings (when a replacemen
         result.resolvedBlocking ||= [...missed].some(id => !missedNow.has(id))
       }
       if (!await reviewPreferencesAreCurrent()) {
+        failureStatus = 409
         resultCode = 'REVIEW_PREFERENCES_CHANGED'
         return Response.json({ error: resultCode, reviewPreferencesVersion }, { status: 409 })
       }
@@ -850,18 +872,64 @@ ${JSON.stringify(scopedReviewPlan.promptScopes)}
       (scopedReviewPlan?.hasScopedPlan || focusedReferences.some(item => item.kind !== 'promise'))
     const checklistOutput = effective.sources.length
       ? '先完整输出 requirementFindings（逐个填写清单 ID）及 unlistedRequirements（无漏项用 []），再输出核查结果、计划证据和批注。两数组是必填字段。\n' : ''
+    const system = `${checklistOutput}${coreReview ? CORE_CHAPTER_PROMPT : CRITIC_CHAPTER_PROMPT}\n\n${languageInstruction}${factOutputGuidance}${sourceReviewOutput}`
+    const basePrompt = [reviewPrompt, refillGuidance, refillHandoff && (outputLocale === 'en'
+      ? 'Return refillHandoffIssues (an array, empty if consistent). For each definite transition conflict give detail, draftQuote copied verbatim from this chapter, and nextQuote copied verbatim from the transition target. Allow an explained transition.'
+      : '返回 refillHandoffIssues 数组，无衔接冲突则为空。每个明确冲突包括 detail、逐字引用本章的 draftQuote、逐字引用后章衔接目标的 nextQuote。允许正文明确交代过渡。')].filter(Boolean).join('\n\n')
+    const cacheKey = coreReview && contextComplete && chapterId && !reviewingSavedText && !parsed.data.revisionOriginal
+      ? hash(JSON.stringify([user.id, parsed.data, chapterId, reviewedContextVersion, reviewedMemorySequence,
+        reviewPreferencesVersion, instructionInput, effective.sources, receiptRefill, ai.provider, ai.modelName, system, basePrompt]))
+      : undefined
+    const cachedJson = cacheKey && lookupSaveReview(cacheKey)
+    let freshJson: string | undefined
+    const validateReview = (parsedReview: unknown) => {
+      const reportedComments = (parsedReview as { paragraphComments?: unknown })?.paragraphComments
+      if (coreReview && !Array.isArray(reportedComments)) throw new Error('Missing continuity check')
+      const blockers = Array.isArray(reportedComments) ? reportedComments.filter(item => item?.severity === 'blocking').length : 0
+      const reviewed = validateCriticChapter(parsedReview, rawText, chapterPlan, reviewSources, reviewingSavedText || coreReview)
+      evidenceGap = blockers !== reviewed.paragraphComments?.filter(item => item.severity === 'blocking').length
+      const adherence = reviewed.requestAdherence
+      if (manualRevisionInstruction && !parsed.data.revisionId && (!adherence || (!adherence.followed && adherence.basis?.source !== 'instruction'))) {
+        throw new Error('Missing verified adherence verdict for the requested revision')
+      }
+      if (manualRevisionInstruction && adherence?.followed) {
+        const conflict = reviewed.paragraphComments?.find(comment => comment.severity === 'blocking' && comment.basis?.source === 'instruction')
+        if (conflict) reviewed.requestAdherence = { followed: false, detail: conflict.issue, basis: conflict.basis }
+      }
+      reported = parsedReview as typeof reported
+      if (reviewScopedRequirements && (!Array.isArray(reported.requirementFindings) || !Array.isArray(reported.unlistedRequirements))) {
+        throw new Error('Missing requirement findings or unlisted requirements')
+      }
+      if (refillHandoff) {
+        const issues = z.array(z.object({
+          detail: z.string().trim().min(1).max(800),
+          draftQuote: z.string().trim().min(3).max(300),
+          nextQuote: z.string().trim().min(3).max(300),
+        })).max(10).parse((parsedReview as { refillHandoffIssues?: unknown }).refillHandoffIssues)
+        const next = refillHandoff
+        refillHandoffIssues = issues.map(issue => {
+          if (!rawText.includes(issue.draftQuote) || !next.excerpt.includes(issue.nextQuote)) {
+            throw new Error('Invalid refill transition evidence')
+          }
+          return {
+            code: 'REFILL_HANDOFF_CONFLICT', detail: issue.detail, evidence: issue.draftQuote,
+            downstream: { sequence: next.sequence, quote: issue.nextQuote }, blocking: true,
+          }
+        })
+      }
+      return reviewed
+    }
     let correction = ''
     phase = 'review'
-    diag?.modelStarted()
-    const modelReview = await runStreamWithRetry(reviewDeadline, async ({ attempt, abortSignal, attemptStartedAt, getFirstTextMs, markRetryable, setCode, onChunk, onError, throwIfAborted }) => {
+    request.signal.throwIfAborted()
+    reused = coreReview ? !!cachedJson : undefined
+    if (!reused) diag?.modelStarted()
+    const modelReview = cachedJson ? validateReview(JSON.parse(cachedJson)) : await runStreamWithRetry(reviewDeadline, async ({ attempt, abortSignal, attemptStartedAt, getFirstTextMs, markRetryable, setCode, onChunk, onError, throwIfAborted }) => {
       modelCalls++
       const response = streamText({
         model: ai.model,
         output: Output.json(),
-        system: `${checklistOutput}${coreReview ? CORE_CHAPTER_PROMPT : CRITIC_CHAPTER_PROMPT}\n\n${languageInstruction}${factOutputGuidance}${sourceReviewOutput}`,
-        prompt: [reviewPrompt, refillGuidance, refillHandoff && (outputLocale === 'en'
-          ? 'Return refillHandoffIssues (an array, empty if consistent). For each definite transition conflict give detail, draftQuote copied verbatim from this chapter, and nextQuote copied verbatim from the transition target. Allow an explained transition.'
-          : '返回 refillHandoffIssues 数组，无衔接冲突则为空。每个明确冲突包括 detail、逐字引用本章的 draftQuote、逐字引用后章衔接目标的 nextQuote。允许正文明确交代过渡。'), correction].filter(Boolean).join('\n\n'),
+        system, prompt: correction ? basePrompt + '\n\n' + correction : basePrompt,
         temperature: 0.1,
         maxOutputTokens: 8000,
         abortSignal,
@@ -898,40 +966,8 @@ ${JSON.stringify(scopedReviewPlan.promptScopes)}
       setCode('REVIEW_INVALID_JSON')
       const parsedReview: unknown = JSON.parse(clean.trim())
       setCode('REVIEW_INVALID_EVIDENCE')
-      const reportedComments = (parsedReview as { paragraphComments?: unknown })?.paragraphComments
-      if (coreReview && !Array.isArray(reportedComments)) throw new Error('Missing continuity check')
-      const blockers = Array.isArray(reportedComments) ? reportedComments.filter(item => item?.severity === 'blocking').length : 0
-      const reviewed = validateCriticChapter(parsedReview, rawText, chapterPlan, reviewSources, reviewingSavedText || coreReview)
-      evidenceGap = blockers !== reviewed.paragraphComments?.filter(item => item.severity === 'blocking').length
-      const adherence = reviewed.requestAdherence
-      if (manualRevisionInstruction && !parsed.data.revisionId && (!adherence || (!adherence.followed && adherence.basis?.source !== 'instruction'))) {
-        throw new Error('Missing verified adherence verdict for the requested revision')
-      }
-      if (manualRevisionInstruction && adherence?.followed) {
-        const conflict = reviewed.paragraphComments?.find(comment => comment.severity === 'blocking' && comment.basis?.source === 'instruction')
-        if (conflict) reviewed.requestAdherence = { followed: false, detail: conflict.issue, basis: conflict.basis }
-      }
-      reported = parsedReview as typeof reported
-      if (reviewScopedRequirements && (!Array.isArray(reported.requirementFindings) || !Array.isArray(reported.unlistedRequirements))) {
-        throw new Error('Missing requirement findings or unlisted requirements')
-      }
-      if (refillHandoff) {
-        const issues = z.array(z.object({
-          detail: z.string().trim().min(1).max(800),
-          draftQuote: z.string().trim().min(3).max(300),
-          nextQuote: z.string().trim().min(3).max(300),
-        })).max(10).parse((parsedReview as { refillHandoffIssues?: unknown }).refillHandoffIssues)
-        const next = refillHandoff
-        refillHandoffIssues = issues.map(issue => {
-          if (!rawText.includes(issue.draftQuote) || !next.excerpt.includes(issue.nextQuote)) {
-            throw new Error('Invalid refill transition evidence')
-          }
-          return {
-            code: 'REFILL_HANDOFF_CONFLICT', detail: issue.detail, evidence: issue.draftQuote,
-            downstream: { sequence: next.sequence, quote: issue.nextQuote }, blocking: true,
-          }
-        })
-      }
+      const reviewed = validateReview(parsedReview)
+      if (cacheKey) freshJson = clean.trim()
       return reviewed
     }, failedCode => {
       if (failedCode === 'REVIEW_OUTPUT_TRUNCATED' || failedCode === 'REVIEW_INVALID_JSON' || failedCode === 'REVIEW_INVALID_EVIDENCE') {
@@ -939,7 +975,7 @@ ${JSON.stringify(scopedReviewPlan.promptScopes)}
       }
     })
     phase = 'validation'
-    diag?.modelCompleted(modelReview ? 'ok' : 'failed')
+    diag?.modelCompleted(reused ? 'reused' : modelReview ? 'ok' : 'failed')
     if (diag) {
       const rawComments = Array.isArray((reported as { paragraphComments?: unknown })?.paragraphComments)
         ? ((reported as { paragraphComments: unknown[] }).paragraphComments).length : 0
@@ -1068,6 +1104,7 @@ ${JSON.stringify(scopedReviewPlan.promptScopes)}
         throw new Error('Review context changed during evaluation')
       }
       passedReceiptIssued = canIssueSaveReceipt
+      if (cacheKey && freshJson && passedReceiptIssued && !request.signal.aborted) rememberSaveReview(cacheKey, freshJson)
     } else if (!await reviewPreferencesAreCurrent()) {
       throw new Error('Review preferences changed during evaluation')
     }
@@ -1108,6 +1145,7 @@ ${JSON.stringify(scopedReviewPlan.promptScopes)}
         error,
         details: { phase, purpose: parsed.data.purpose || 'paragraph', elapsedMs: Date.now() - startedAt },
       })
+      failureStatus = 503
       return apiJsonError(resultCode, 503, requestId, { extra: { retryable: !request.signal.aborted } })
     }
     await logAppError({
@@ -1149,7 +1187,7 @@ ${JSON.stringify(scopedReviewPlan.promptScopes)}
   }
   } finally {
     await guard?.release()
-    const evalHttpStatus = resultCode === 'NOT_COMPLETED' ? 500 : 200
+    const evalHttpStatus = failureStatus ?? (resultCode === 'NOT_COMPLETED' ? 500 : 200)
     diag?.progress(firstProgress, lastProgress, null, phase)
     diag?.completed(resultCode, evalHttpStatus)
     await diag?.flush()
@@ -1159,6 +1197,7 @@ ${JSON.stringify(scopedReviewPlan.promptScopes)}
       storyId: parsed.data.storyId,
       operation: 'evaluate',
       totalMs: Date.now() - routeStartedAt,
+      contextMs, modelMs: modelCalls ? modelMs : undefined, retried, reused, characters: rawText.length,
       resultCode,
       httpStatus: evalHttpStatus,
     })

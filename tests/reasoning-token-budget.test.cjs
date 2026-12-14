@@ -13,6 +13,7 @@ const userId = '00000000-0000-4000-8000-000000000003'
 function createGenerateFixture({ parts, input = {} }) {
   const state = defaultSerialState('前章结尾', '设定')
   state.chapterPlans.push({ chapter: 1, objective: '推进', beats: ['第一步', '第二步'], requiredPayoffs: [] })
+  const metrics = []
   const streamCalls = []
   const errorLogs = []
   const rpcCalls = []
@@ -77,6 +78,7 @@ function createGenerateFixture({ parts, input = {} }) {
       checkChapterPlanLimit: async () => ({ ok: true, status: 200 }),
       ensureChapterPlan: async () => ({ ok: true, state }),
     },
+    '@/lib/latency-metrics': { recordLatencyMetric: async metric => metrics.push(metric) },
     '@/lib/prompts': {
       getPromptProvider: () => ({
         formatChapterSegment: () => '',
@@ -109,7 +111,7 @@ function createGenerateFixture({ parts, input = {} }) {
       ...input,
     }),
   })
-  return { route, request, streamCalls, errorLogs, rpcCalls }
+  return { route, request, metrics, streamCalls, errorLogs, rpcCalls }
 }
 
 function createStageFixture({ parts, input = {} }) {
@@ -243,6 +245,9 @@ test('/api/generate expands maxOutputTokens for reasoning continuations and logs
   const okResponse = await normalRes.route.POST(normalRes.request)
   assert.equal(okResponse.status, 200)
   await okResponse.text()
+  const [metric] = normalRes.metrics
+  assert.ok(metric.firstTextMs >= 0 && metric.firstTextMs <= metric.totalMs)
+  assert.ok(metric.modelMs >= 0 && metric.modelMs <= metric.totalMs)
   assert.equal(normalRes.streamCalls[0].maxOutputTokens, chapterLengths.initial.tokens)
 
   const usage = { inputTokens: 1200, outputTokens: 2048, reasoningTokens: 2048, totalTokens: 3248, inputTokenDetails: { cacheReadTokens: 700, noCacheTokens: 500, cacheWriteTokens: 0 } }
@@ -261,6 +266,7 @@ test('/api/generate expands maxOutputTokens for reasoning continuations and logs
   assert.equal(response.status, 200)
   const body = await response.text()
   assert.match(body, /GENERATION_NO_PROSE/)
+  assert.equal(continuation.metrics[0].firstTextMs, undefined)
   assert.equal(continuation.streamCalls[0].maxOutputTokens, chapterLengths.initial.tokens + LOW_REASONING_TOKEN_RESERVE)
 
   const settle = continuation.rpcCalls.find(c => c.name === 'settle_cancellable_generation')

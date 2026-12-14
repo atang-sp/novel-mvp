@@ -81,14 +81,15 @@ export async function POST(request: Request) {
   const { data: { user }, error: authError } = await supabase.auth.getUser()
   if (authError || !user) {
     const requestId = z.string().uuid().safeParse(request.headers.get('X-Generation-Request-Id')).data
-    return unassociatedGenerationRejection(requestId, 'UNAUTHORIZED', 401)
+    const accessStage = !authError || authError.name === 'AuthSessionMissingError' ? 'session_missing' : 'session_check'
+    return unassociatedGenerationRejection(requestId, 'UNAUTHORIZED', 401, { accessStage })
   }
   const rateCheck = await getSupabaseAdmin().rpc('check_rate_limit', { p_scope: 'generate:minute', p_subject_hash: user.id, p_window_seconds: 60, p_limit: 20 })
   if (rateCheck.data === false) return unassociatedGenerationRejection(undefined, 'RATE_LIMITED', 429)
   const access = await checkAiAccess(user.id, 'generate')
   if (!access.ok) {
     const accessRequestId = z.string().uuid().safeParse(request.headers.get('X-Generation-Request-Id')).data
-    return unassociatedGenerationRejection(accessRequestId, access.error, access.status, { userId: user.id })
+    return unassociatedGenerationRejection(accessRequestId, access.error, access.status, { userId: user.id, accessStage: access.stage })
   }
   const raw = await request.json().catch(() => null)
   const identity = requestIdentity.safeParse(raw)
@@ -108,19 +109,6 @@ export async function POST(request: Request) {
   const { refill } = input
   const existingLength = input.continuation?.length ?? 0
   if (existingLength >= MAX_CHAPTER_LENGTH) return reject(chapterLengthLimit, 409)
-  const tailGap = story.chapter_visibility_revision > 0 && story.last_allocated_sequence > story.last_memory_sequence
-  const segments = supabase.from('story_segments')
-  const latestChapter = tailGap ? segments.select('sequence, content') : segments.select('sequence')
-  const [{ data: latestSegment, error: segmentsError }, { data: allLoreCards, error: loreError }] = await Promise.all([
-    latestChapter.eq('story_id', storyId).order('sequence', { ascending: false }).limit(1),
-    supabase.from('lore_cards').select('id, name, aliases, category, content, entity_state, pinned, archived').eq('story_id', storyId),
-  ])
-  if (segmentsError || loreError) return reject('CONTINUITY_CONTEXT_UNAVAILABLE', 503)
-  if ([...(story.premise || '')].length > 40000) return reject('PREMISE_TOO_LONG', 409)
-
-  const latestRetained = latestSegment?.[0]?.sequence ?? 0
-  const lastChapter = latestSegment?.[0]
-  const tailEnding = tailGap && lastChapter && 'content' in lastChapter ? chapterEnding(lastChapter.content) : ''
   const liveSettings = (story.settings || {}) as Record<string, unknown>
   if (!input.instruction && (!input.isDefaultInstruction || !isAdvancedStory(liveSettings))) {
     return reject('INVALID_REQUEST', 400)
@@ -144,10 +132,24 @@ export async function POST(request: Request) {
 
   const reasoning: 'off' | 'low' = needsCarefulReasoning ? 'low' : 'off'
 
-  let provider: Awaited<ReturnType<typeof getAiModel>>
+  const tailGap = story.chapter_visibility_revision > 0 && story.last_allocated_sequence > story.last_memory_sequence
+  const segments = supabase.from('story_segments')
+  const latestChapter = tailGap ? segments.select('sequence, content') : segments.select('sequence')
+  const [{ data: latestSegment, error: segmentsError }, { data: allLoreCards, error: loreError }, modelConfig] = await Promise.all([
+    latestChapter.eq('story_id', storyId).order('sequence', { ascending: false }).limit(1),
+    supabase.from('lore_cards').select('id, name, aliases, category, content, entity_state, pinned, archived').eq('story_id', storyId),
+    getAiModel({ purpose: 'generate', ...(reasoning === 'low' ? { reasoning } : {}) })
+      .then(provider => ({ provider }), (error: unknown) => ({ error })),
+  ])
+  if (segmentsError || loreError) return reject('CONTINUITY_CONTEXT_UNAVAILABLE', 503)
+  if ([...(story.premise || '')].length > 40000) return reject('PREMISE_TOO_LONG', 409)
+
+  const latestRetained = latestSegment?.[0]?.sequence ?? 0
+  const lastChapter = latestSegment?.[0]
+  const tailEnding = tailGap && lastChapter && 'content' in lastChapter ? chapterEnding(lastChapter.content) : ''
   let admin: ReturnType<typeof getSupabaseAdmin>
   try {
-    provider = await getAiModel({ purpose: 'generate', ...(reasoning === 'low' ? { reasoning } : {}) })
+    if ('error' in modelConfig) throw modelConfig.error
     admin = getSupabaseAdmin()
   }
   catch (error) {
@@ -156,6 +158,7 @@ export async function POST(request: Request) {
     return reject(failure.code, failure.status, { retryable: failure.retryable, cause: error, upstreamStatus: failure.upstreamStatus })
   }
 
+  const { provider } = modelConfig
   const context = refill ? await readRefillContext(supabase, admin, storyId, refill, story, input.draftId) : null
   if (context && !context.ok) return reject(context.code, context.status)
   if (context) input.sequence = context.sequence
@@ -516,6 +519,8 @@ export async function POST(request: Request) {
     const maxOutputTokens = outputTokenBudget(target.tokens, reasoning)
     await run.beforeModel()
     const modelAbort = new AbortController()
+    const priorAttempts = provider.attempts
+    const modelStartedAt = Date.now()
     const result = streamText({
       model: provider.model, system, prompt,
       temperature: input.temperature ?? DEFAULT_GENERATION_TEMPERATURE, headers: { 'x-opencode-session': `novel-mvp-story-${story.id}` },
@@ -525,6 +530,7 @@ export async function POST(request: Request) {
       onError: () => { /* Stream errors are handled and logged while consuming the result. */ },
     })
     async function* settledStream() {
+      let firstTextMs: number | undefined
       let reason = 'stream_incomplete'
       let finishReason: string | undefined
       let totalUsage: unknown
@@ -540,7 +546,10 @@ export async function POST(request: Request) {
         for await (const part of result.fullStream) {
           if (part.type === 'text-delta') {
             const { text, truncated } = await run.acceptProse(part.text)
-            if (text) yield { ...part, text }
+            if (text) {
+              firstTextMs ??= Date.now() - startedAt
+              yield { ...part, text }
+            }
             if (truncated) {
               reason = chapterLengthLimit
               modelAbort.abort()
@@ -595,6 +604,7 @@ export async function POST(request: Request) {
         } else if (reason === 'provider_error') {
           run.recordStreamFailure(new Error(reason))
         }
+        const modelEndedAt = Date.now()
         diagnostics.modelEnd(reason)
         diagnostics.recordUsage(provider.modelName, totalUsage)
         void recordLatencyMetric({
@@ -602,8 +612,13 @@ export async function POST(request: Request) {
           userId: user!.id,
           storyId,
           operation: 'generate',
-          totalMs: Date.now() - startedAt,
-          resultCode: reason,
+          totalMs: modelEndedAt - startedAt,
+          firstTextMs,
+          contextMs: modelStartedAt - startedAt,
+          characters: run.characters,
+          retried: provider.attempts - priorAttempts > 1,
+          modelMs: modelEndedAt - modelStartedAt,
+          resultCode: reason === 'finish:stop' && !run.hasProse ? 'no_prose' : reason,
           httpStatus: reason.startsWith('finish') ? 200 : 500,
         })
         if (await run.settle(reason)) throw new GenerationMessage(generationCancelled)

@@ -9,6 +9,9 @@ type LatencyRecord = {
   firstTextMs?: number | null
   modelMs?: number | null
   contextMs?: number | null
+  characters?: number
+  retried?: boolean
+  reused?: boolean
   resultCode: string
   httpStatus: number
 }
@@ -18,7 +21,8 @@ type LatencyRecord = {
  */
 export async function recordLatencyMetric(record: LatencyRecord): Promise<void> {
   try {
-    const { error } = await getSupabaseAdmin().rpc('record_latency_metric', {
+    const admin = getSupabaseAdmin()
+    const base = {
       p_request_id: record.requestId,
       p_user_id: record.userId,
       p_story_id: record.storyId ?? null,
@@ -29,7 +33,18 @@ export async function recordLatencyMetric(record: LatencyRecord): Promise<void> 
       p_context_ms: record.contextMs != null ? Math.round(record.contextMs) : null,
       p_result_code: record.resultCode.slice(0, 64),
       p_http_status: record.httpStatus,
+    }
+    let { error } = await admin.rpc('record_latency_metric', {
+      ...base,
+      p_characters: record.characters ?? null,
+      p_retried: record.retried ?? null,
+      p_reused: record.reused ?? null,
     })
+    // Older schema during rollout. Never repeat a write on ambiguous network errors.
+    if (error?.code === 'PGRST202' || error?.code === '42883') {
+      const fallback = await admin.rpc('record_latency_metric', base)
+      error = fallback.error
+    }
     if (error) console.error('[latency.metric.write_failed]', { op: record.operation, code: error.code })
   } catch (err) {
     console.error('[latency.metric.write_failed]', { op: record.operation, err })

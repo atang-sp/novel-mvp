@@ -99,16 +99,34 @@ export type AppAlertRow = {
   created_at: string
 }
 
-export async function readLatencyPercentiles(user: { id: string } | null) {
+export type LatencySummary = {
+  minutes: 60 | 1440
+  operation: 'generate' | 'evaluate' | 'refine'
+  outcome: 'ok' | 'issues' | 'failed'
+  samples: number
+  retries: number
+  retry_samples: number
+  reuses: number
+  fresh_saves: number
+  fresh_ms: number | null
+  reused_ms: number | null
+  p50_ms: number
+  p95_ms: number
+  p99_ms: number
+  first_ms: number | null
+  model_ms: number | null
+  context_ms: number | null
+  per_k_ms: number | null
+}
+
+export async function readWritingLatency(user: { id: string } | null) {
   if (!isAdminUser(user)) return null
-  const admin = getSupabaseAdmin()
-  const ops = ['generate', 'evaluate', 'refine'] as const
-  const results = await Promise.all(
-    ops.map(op => admin.rpc('latency_percentiles', { p_operation: op, p_window_minutes: 60 }))
-  )
-  return Object.fromEntries(
-    ops.map((op, i) => [op, results[i].data?.[0] ?? null])
-  ) as Record<string, { sample_count: number; p50_total_ms: number | null; p95_total_ms: number | null; p99_total_ms: number | null; p50_first_text_ms: number | null; p95_first_text_ms: number | null; p50_model_ms: number | null; p95_model_ms: number | null } | null>
+  try {
+    const { data, error } = await getSupabaseAdmin().rpc('writing_latency_summary')
+    return error ? null : (data ?? []) as LatencySummary[]
+  } catch {
+    return null
+  }
 }
 
 export async function readRecentAlerts(user: { id: string } | null, limit = 20) {

@@ -27,7 +27,12 @@ test('OpenCode Go is pinned to DeepSeek V4.1 Flash across default and memory cal
       '@/lib/config-db': { getSystemConfig: async key => config[key] ?? null },
       '@/lib/ai-config': { aiModel, aiBaseURL },
     })
-    assert.equal((await getAiModel()).modelName, aiModel)
+    const first = await getAiModel()
+    assert.equal(first.modelName, aiModel)
+    await options.fetch('data:text/plain,first')
+    await options.fetch('data:text/plain,retry')
+    assert.equal(first.attempts, 2)
+    assert.equal((await getAiModel()).attempts, 0)
     assert.equal(options.baseURL, aiBaseURL)
     assert.match(options.headers['x-opencode-session'], /^novel-mvp-[0-9a-f-]{36}$/)
     await assert.rejects(getAiModel({ modelName: 'kimi-k3' }), /restricted/)

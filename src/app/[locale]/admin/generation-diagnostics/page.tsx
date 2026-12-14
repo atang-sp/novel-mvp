@@ -2,12 +2,17 @@ import { z } from 'zod'
 import { getLocale, getTranslations } from 'next-intl/server'
 import { Link } from '@/i18n/routing'
 import { createClient } from '@/utils/supabase/server'
-import { readGenerationDiagnostics, readRecentAppErrors, readRecentAlerts, readLatencyPercentiles, type AppErrorLogRow, type AppAlertRow } from '@/lib/read-generation-diagnostics'
+import { readGenerationDiagnostics, readRecentAppErrors, readRecentAlerts, readWritingLatency, type AppErrorLogRow, type AppAlertRow } from '@/lib/read-generation-diagnostics'
 
 export const dynamic = 'force-dynamic'
 
 function paramString(value: string | string[] | undefined, max = 100): string {
   return typeof value === 'string' ? value.trim().slice(0, max) : ''
+}
+
+function seconds(ms: number | null) {
+  if (ms == null) return '—'
+  return ms < 1000 ? Math.round(ms) + ' ms' : (ms / 1000).toFixed(2) + ' s'
 }
 
 function ErrorLogTable({
@@ -96,7 +101,7 @@ export default async function GenerationDiagnosticsPage({ searchParams }: {
     validId ? readGenerationDiagnostics(user, requestId) : Promise.resolve(null),
     readRecentAppErrors(user, { errorCode, source, level, storyId, limit: 30 }),
     readRecentAlerts(user, 20),
-    readLatencyPercentiles(user),
+    readWritingLatency(user),
   ])
   const date = new Intl.DateTimeFormat(locale, { dateStyle: 'short', timeStyle: 'medium', timeZone: 'UTC' })
   const timestamp = (value: string | null) => value ? date.format(new Date(value)) : '—'
@@ -161,35 +166,57 @@ export default async function GenerationDiagnosticsPage({ searchParams }: {
             </section>
           </>
         )}
-        {latency && (
-          <section className="space-y-3 border-t border-blue-200 pt-6">
-            <h2 className="text-lg font-semibold text-blue-900">Latency (last 60 min)</h2>
-            <div className="grid gap-4 sm:grid-cols-3">
-              {(['generate', 'evaluate', 'refine'] as const).map(op => {
-                const d = latency[op]
-                return (
-                  <div key={op} className="rounded-lg border border-blue-200 bg-white p-4 text-sm">
-                    <h3 className="mb-2 font-semibold capitalize">{op}</h3>
-                    {d ? (
-                      <dl className="grid grid-cols-2 gap-1 text-xs">
-                        <dt>Samples</dt><dd className="font-mono">{d.sample_count}</dd>
-                        <dt>P50</dt><dd className="font-mono">{d.p50_total_ms != null ? `${Math.round(d.p50_total_ms)}ms` : '—'}</dd>
-                        <dt>P95</dt><dd className="font-mono">{d.p95_total_ms != null ? `${Math.round(d.p95_total_ms)}ms` : '—'}</dd>
-                        <dt>P99</dt><dd className="font-mono">{d.p99_total_ms != null ? `${Math.round(d.p99_total_ms)}ms` : '—'}</dd>
-                        {op === 'generate' && d.p50_first_text_ms != null && (
-                          <><dt>First text P50</dt><dd className="font-mono">{Math.round(d.p50_first_text_ms)}ms</dd></>
-                        )}
-                        {d.p50_model_ms != null && (
-                          <><dt>Model P50</dt><dd className="font-mono">{Math.round(d.p50_model_ms)}ms</dd></>
-                        )}
-                      </dl>
-                    ) : <p className="text-xs text-stone-500">No data</p>}
-                  </div>
-                )
-              })}
-            </div>
-          </section>
-        )}
+        <section className="space-y-3 border-t border-stone-200 pt-6">
+          <h2 className="text-lg font-semibold">{t('latency.title')}</h2>
+          {!latency ? <p role="status">{t('unavailable')}</p> : <>
+            <p className="text-xs text-stone-600">{t('latency.note')}</p>
+            {([60, 1440] as const).map(minutes => {
+              const saves = latency.find(row => row.minutes === minutes && row.operation === 'evaluate' && row.outcome === 'ok')
+              return (
+                <div key={minutes} className="overflow-x-auto rounded-lg border bg-white">
+                  <table className="w-full whitespace-nowrap text-right text-xs tabular-nums">
+                    <caption className="whitespace-normal px-3 py-2 text-left text-sm font-semibold">
+                      {t(minutes === 60 ? 'latency.hour' : 'latency.day')}
+                      {saves && (saves.fresh_saves > 0 || saves.reuses > 0) && (
+                        <span className="ml-4 text-xs font-normal text-stone-700">
+                          {t('latency.save')} · {t('latency.fresh')} {seconds(saves.fresh_ms)} (n={saves.fresh_saves})
+                          {' · '}{t('latency.reused')} {seconds(saves.reused_ms)} (n={saves.reuses})
+                        </span>
+                      )}
+                    </caption>
+                    <thead className="bg-stone-100">
+                      <tr>
+                        {(['operation', 'outcome', 'samples', 'retry', 'reuse'] as const).map(key =>
+                          <th key={key} scope="col" className="px-3 py-2 first:text-left">{t('latency.' + key)}</th>)}
+                        {['P50', 'P95', 'P99', t('latency.first'), t('latency.context'), t('latency.model'), t('latency.perK')].map(label =>
+                          <th key={label} scope="col" className="px-3 py-2">{label}</th>)}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(['generate', 'evaluate', 'refine'] as const).flatMap(op =>
+                        (['ok', 'issues', 'failed'] as const).map(outcome => {
+                          const d = latency.find(row => row.minutes === minutes && row.operation === op && row.outcome === outcome)
+                          if (!d && outcome !== 'ok') return null
+                          return <tr key={op + outcome} className="border-t">
+                            <th scope="row" className="px-3 py-2 text-left">{t('latency.' + op)}</th>
+                            <td className={outcome === 'failed' ? 'text-red-700' : outcome === 'issues' ? 'text-amber-800' : 'text-emerald-800'}>
+                              {t('latency.' + outcome)}
+                            </td>
+                            <td className="px-3">{d?.samples ?? 0}</td>
+                            <td className="px-3">{d?.retry_samples
+                              ? `${(100 * d.retries / d.retry_samples).toFixed(1)}% (${d.retries}/${d.retry_samples})` : '—'}</td>
+                            <td className="px-3">{op === 'evaluate' && d ? d.reuses : '—'}</td>
+                            {(['p50_ms','p95_ms','p99_ms','first_ms','context_ms','model_ms','per_k_ms'] as const).map(key =>
+                              <td className="px-3" key={key}>{seconds(d?.[key] ?? null)}</td>)}
+                          </tr>
+                        }))}
+                    </tbody>
+                  </table>
+                </div>
+              )
+            })}
+          </>}
+        </section>
         {recentAlerts && recentAlerts.rows.length > 0 && (
           <section className="space-y-3 border-t border-red-200 pt-6">
             <h2 className="text-lg font-semibold text-red-900">Alerts</h2>

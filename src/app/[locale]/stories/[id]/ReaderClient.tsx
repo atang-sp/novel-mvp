@@ -11,7 +11,7 @@ import { trySaveSegment, resolveDraftConflict, deleteCloudDraft, getCloudDraft, 
 import ReactMarkdown from 'react-markdown'
 import { AlertTriangle, BookOpen, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Loader2, Square, RotateCcw, Check, Copy, Share2, Download, Dices, Sparkles, MessageSquare, MessageSquareQuote, Ellipsis, Flame, FoldVertical, UnfoldVertical, Save, Wand2, Maximize2 } from 'lucide-react'
 import ProgressStatus from '@/components/ProgressStatus'
-import { generationTarget, type ChapterLength } from '@/lib/chapter-lengths'
+import { generationTarget } from '@/lib/chapter-lengths'
 import { ChapterGenerationError, generationTransportError, readWithIdleTimeout, requestChapter, requireGenerationResponse } from '@/lib/chapter-generation-client'
 import { readApiError, reportClientError } from '@/lib/client-error-report'
 import { useGenerationStatus } from '@/lib/use-generation-status'
@@ -1570,7 +1570,6 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       id: crypto.randomUUID(), sequence: activeWritingSequence ?? allocatedSequence + 1, prompt: basePrompt, content: '',
       prompt_request_ids: [], cloudRevision: 0, deviceId: deviceId.current || crypto.randomUUID(), localDirty: true,
     }
-    const requestLength: ChapterLength = requestDraft.content.trim() ? 'short' : requestDraft.sequence <= 1 ? 'initial' : 'standard'
     let nextInstructionState = requestDraft.instruction_state
     if (supplementalInstruction && nextInstructionState?.unfinishedContinuation) {
       nextInstructionState = finishContinuation(nextInstructionState)
@@ -1617,7 +1616,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         referenceIds: nextWritingReferences.map(item => item.id),
         refreshPlan: overrideGoal || undefined,
         legacyInstruction: basePrompt, promptRequestIds: requestDraft.prompt_request_ids, instructionState: nextInstructionState,
-        length: requestLength, sequence: requestDraft.sequence, continuation: resume ? requestDraft.content : undefined,
+        length: 'initial', sequence: requestDraft.sequence, continuation: resume ? requestDraft.content : undefined,
       }, controller.signal, text => {
         if (!generation.isReading(requestId) || !text.trim() || liveDraft.current?.id !== requestDraft.id) return
         const start = requestDraft.content.length
@@ -2513,8 +2512,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const memoryReady = !refillClosed && (!memoryUpdate || memoryUpdate.status === 'complete')
   const hasDraftProse = !!draftText.trim()
   const writingContinuation = hasDraftProse && !draftStage
-  const targetLength = generationTarget(instruction, draftText.length, locale,
-    writingContinuation ? 'short' : nextSequence > 1 ? 'standard' : 'initial')
+  const targetLength = generationTarget(instruction, draftText.length, locale)
   const writingActionLabel = (() => {
     if (isSaving) return t('saving')
     if (saveError) return t(retryNeedsReview ? 'reviewAndSave' : 'retrySave')
@@ -4834,7 +4832,7 @@ ${quote}` : quote
       {gachaMode && gachaReservation && (
         <GachaPanel
           storyId={storyId}
-          length={allocatedSequence > 0 ? 'standard' : 'initial'}
+          length="initial"
           sequence={allocatedSequence + 1}
           requestPrompt={gachaPrompt}
           batchId={gachaReservation.batchId}

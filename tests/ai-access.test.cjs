@@ -52,7 +52,7 @@ test('AI access enforces aggregate per-user and global daily caps', async () => 
 test('AI access fails closed when the database check is unavailable', async () => {
   const unavailable = accessFixture({ failAt: 'ai_account_activated' })
   assert.deepEqual(await unavailable.checkAiAccess('user-1', 'generate'), {
-    ok: false, status: 503, error: 'AI_ACCESS_UNAVAILABLE',
+    ok: false, status: 503, error: 'AI_ACCESS_UNAVAILABLE', stage: 'activation',
   })
 })
 
@@ -71,4 +71,17 @@ test('an optional global token fuse stops spend before the next call', async () 
     if (previous === undefined) delete process.env.AI_GLOBAL_DAILY_TOKEN_BUDGET
     else process.env.AI_GLOBAL_DAILY_TOKEN_BUDGET = previous
   }
+})
+
+test('generation preflight logs a matching correlation ID without exposing session details', async () => {
+  const events = []
+  const { unassociatedGenerationRejection } = loadTS('src/lib/generation-diagnostics.ts', {
+    '@/lib/supabase-admin': {},
+    '@/lib/app-error-log': { logAppError: event => events.push(event) },
+  })
+  const response = unassociatedGenerationRejection(undefined, 'UNAUTHORIZED', 401, { accessStage: 'session_missing' })
+  assert.match(events[0].requestId, /^[0-9a-f-]{36}$/)
+  assert.equal(events[0].details.accessStage, 'session_missing')
+  assert.equal(response.headers.get('X-Request-Id'), events[0].requestId)
+  assert.deepEqual(await response.json(), { requestId: events[0].requestId, error: 'UNAUTHORIZED' })
 })

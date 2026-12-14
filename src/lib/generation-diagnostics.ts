@@ -83,8 +83,9 @@ export function unassociatedGenerationRejection(
   requestId: string | undefined,
   code: string,
   status: number,
-  options: { route?: string; userId?: string | null; storyId?: string | null; error?: unknown } = {},
+  options: { route?: string; userId?: string | null; storyId?: string | null; error?: unknown; accessStage?: string } = {},
 ) {
+  requestId ??= crypto.randomUUID()
   console.info('[generation.preflight.unassociated]', { requestId, code, httpStatus: status })
   void logAppError({
     requestId,
@@ -96,6 +97,7 @@ export function unassociatedGenerationRejection(
     userId: options.userId ?? null,
     storyId: options.storyId ?? null,
     error: options.error,
+    details: { accessStage: options.accessStage },
   })
   return generationRejection(requestId, code, status)
 }

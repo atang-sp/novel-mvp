@@ -23,7 +23,7 @@ export type AiAccessError =
 
 export type AiAccessResult =
   | { ok: true }
-  | { ok: false; status: 403 | 429 | 503; error: AiAccessError }
+  | { ok: false; status: 403 | 429 | 503; error: AiAccessError; stage?: string }
 
 function envLimit(name: string, fallback: number): number {
   const parsed = Number.parseInt(process.env[name] || '', 10)
@@ -36,9 +36,9 @@ function reasonText(reason: unknown): string {
   return String(reason ?? 'invalid RPC response')
 }
 
-function unavailable(endpoint: AiAccessEndpoint, reason: unknown): AiAccessResult {
-  console.error('[ai.access.unavailable]', { endpoint, reason: reasonText(reason) })
-  return { ok: false, status: 503, error: 'AI_ACCESS_UNAVAILABLE' }
+function unavailable(endpoint: AiAccessEndpoint, stage: string, reason: unknown): AiAccessResult {
+  console.error('[ai.access.unavailable]', { endpoint, stage, reason: reasonText(reason) })
+  return { ok: false, status: 503, error: 'AI_ACCESS_UNAVAILABLE', stage }
 }
 
 /**
@@ -48,15 +48,17 @@ function unavailable(endpoint: AiAccessEndpoint, reason: unknown): AiAccessResul
  * fuse measured from generation diagnostics.
  */
 export async function checkAiAccess(userId: string, endpoint: AiAccessEndpoint): Promise<AiAccessResult> {
+  let stage = 'admin'
   let admin: ReturnType<typeof getSupabaseAdmin>
   try {
     admin = getSupabaseAdmin()
   } catch (error) {
-    return unavailable(endpoint, error)
+    return unavailable(endpoint, stage, error)
   }
 
   try {
-    const [activated, terms, userDay, globalDay] = await Promise.all([
+    stage = 'access_checks'
+    const checks = await Promise.allSettled([
       admin.rpc('ai_account_activated', { p_user_id: userId }),
       admin.rpc('ai_terms_accepted', { p_user_id: userId, p_terms_version: AI_TERMS_VERSION }),
       admin.rpc('check_rate_limit', {
@@ -72,30 +74,34 @@ export async function checkAiAccess(userId: string, endpoint: AiAccessEndpoint):
         p_limit: envLimit('AI_GLOBAL_DAILY_REQUESTS', 10000),
       }),
     ])
-    if ([activated, terms, userDay, globalDay].some(result => result.error)) {
-      return unavailable(endpoint, activated.error || terms.error || userDay.error || globalDay.error)
+    const stages = ['activation', 'terms', 'user_daily', 'global_daily']
+    const verified: boolean[] = []
+    for (const [index, check] of checks.entries()) {
+      if (check.status === 'rejected') return unavailable(endpoint, stages[index], check.reason)
+      if (check.value?.error || typeof check.value?.data !== 'boolean') {
+        return unavailable(endpoint, stages[index], check.value?.error || 'invalid RPC response')
+      }
+      verified.push(check.value.data)
     }
-    if (typeof activated.data !== 'boolean' || typeof terms.data !== 'boolean'
-      || typeof userDay.data !== 'boolean' || typeof globalDay.data !== 'boolean') {
-      return unavailable(endpoint, 'invalid account or budget response')
-    }
-    if (!activated.data) return { ok: false, status: 403, error: 'INVITE_REQUIRED' }
-    if (!terms.data) return { ok: false, status: 403, error: 'TERMS_ACCEPTANCE_REQUIRED' }
-    if (!userDay.data || !globalDay.data) return { ok: false, status: 429, error: 'RATE_LIMITED' }
+    const [activated, terms, userDay, globalDay] = verified
+    if (!activated) return { ok: false, status: 403, error: 'INVITE_REQUIRED' }
+    if (!terms) return { ok: false, status: 403, error: 'TERMS_ACCEPTANCE_REQUIRED' }
+    if (!userDay || !globalDay) return { ok: false, status: 429, error: 'RATE_LIMITED' }
 
     const tokenBudget = envLimit('AI_GLOBAL_DAILY_TOKEN_BUDGET', 0)
     if (tokenBudget > 0) {
+      stage = 'token_usage'
       const usage = await admin.rpc('ai_token_usage_since', { p_hours: 24 })
       if (usage.error || usage.data === null || usage.data === undefined) {
-        return unavailable(endpoint, usage.error || 'invalid token usage response')
+        return unavailable(endpoint, stage, usage.error || 'invalid token usage response')
       }
       const used = Number(usage.data)
-      if (!Number.isFinite(used) || used < 0) return unavailable(endpoint, 'invalid token usage value')
+      if (!Number.isFinite(used) || used < 0) return unavailable(endpoint, stage, 'invalid token usage value')
       if (used >= tokenBudget) return { ok: false, status: 503, error: 'AI_BUDGET_EXHAUSTED' }
     }
 
     return { ok: true }
   } catch (error) {
-    return unavailable(endpoint, error)
+    return unavailable(endpoint, stage, error)
   }
 }

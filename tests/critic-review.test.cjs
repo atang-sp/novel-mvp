@@ -338,7 +338,7 @@ function contextualReview({ replacement = false, issueReceipt = true, blocking =
   const snapshot = planOnlyInLiveState || missingPlan ? { ...state, chapterPlans: [] } : state
   if (missingPlan) state.chapterPlans = []
   state.facts.push({ key: '凭证', value: '前章保留的封存记录', evidence: { chapter: 1, quote: '封存记录' } })
-  let prompt = '', system = '', receipt = null
+  let prompt = '', system = '', receipt = null, contextVersion = 7
   const cache = requirementCache()
   const extracted = requirements ?? [
     ...(blocking ? [{ quote: '必须确认凭证来源', status: 'unmet' }] : []),
@@ -349,7 +349,7 @@ function contextualReview({ replacement = false, issueReceipt = true, blocking =
     auth: { getUser: async () => ({ data: { user: { id: 'owner' } } }) },
     from(table) {
       if (table === 'author_requirement_extractions') return cache
-      const data = table === 'stories' ? { premise, settings: { serialState: state }, last_memory_sequence: sequence - 1, review_context_version: 7,
+      const data = table === 'stories' ? { premise, settings: { serialState: state }, last_memory_sequence: sequence - 1, review_context_version: contextVersion,
         review_preferences: preferences, review_preferences_version: preferencesVersion }
         : table === 'lore_cards' ? [
           { name: '凭证', aliases: [], category: 'rule', content: '未来第五章的结案结论', entity_state: { source: 'memory-worker' }, pinned: true },
@@ -400,9 +400,47 @@ function contextualReview({ replacement = false, issueReceipt = true, blocking =
     '@/lib/ai-request-guard': { acquireAiRequestGuard: async () => ({ ok: true, release: async () => {} }) },
   })
   const request = async overrides => (await POST(new Request('http://localhost/api/evaluate', { method: 'POST', body: JSON.stringify({ storyId, sequence, purpose, text, revisionSuggestion, ...(replacement ? { replacementSegmentId: segmentId } : { draftId }), ...requestInput, ...overrides }) }))).json()
-  return { run: request,
+  return { run: request, changeContext: () => { contextVersion++ },
     get prompt() { return prompt }, get system() { return system }, get receipt() { return receipt } }
 }
+
+test('identical save reviews reuse only passed model output and reissue the receipt', async () => {
+  for (const blocking of [false, true]) {
+    let calls = 0
+    const fixture = contextualReview({ purpose: 'save', blocking, modelReview: () => { calls++; return {} } })
+    const first = await fixture.run()
+    const receipt = fixture.receipt
+    const second = await fixture.run()
+    assert.equal(calls, blocking ? 2 : 1)
+    assert.notEqual(first.requestId, second.requestId)
+    assert.equal(second.saveReviewReady, blocking ? undefined : true)
+    if (!blocking) assert.notEqual(fixture.receipt, receipt)
+    await fixture.run({ text: chapter + '又核对了一遍。' })
+    assert.equal(calls, blocking ? 3 : 2)
+    await fixture.run({ instruction: '检查合同。' })
+    assert.equal(calls, blocking ? 4 : 3)
+    fixture.changeContext()
+    await fixture.run()
+    assert.equal(calls, blocking ? 5 : 4)
+  }
+})
+
+test('save review treats omitted plan evidence as advisory while enforcing author requirements', async () => {
+  for (const blocking of [false, true]) {
+    let calls = 0
+    const fixture = contextualReview({ purpose: 'save', blocking, modelReview: () => {
+      calls++
+      return { planEvidence: undefined }
+    } })
+    const result = await fixture.run()
+    assert.match(fixture.system, /planEvidence/)
+    assert.equal(calls, 1)
+    assert.equal(result.reviewStatus, 'complete')
+    assert.ok(result.continuityIssues.some(issue => issue.code === 'PLAN_NOT_FULFILLED' && !issue.blocking))
+    assert.equal(result.needsRevision, blocking)
+    assert.equal(fixture.receipt === null, blocking)
+  }
+})
 
 test('saved chapter review uses prior snapshot lore and preserves manual cards without future memory', async () => {
   const fixture = contextualReview({ replacement: true })
