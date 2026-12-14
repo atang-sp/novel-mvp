@@ -256,8 +256,8 @@ async function main() {
     await legacy.getByRole('button', { name: '关闭' }).press('Enter')
     await page.locator('#chapter-select').selectOption({ label: '第 7 章' })
 
-    const syncRoute = '**/writing-action/saveDraftToCloud'
-    await page.route(syncRoute, route => route.fulfill({ json: { success: false } }))
+    const syncRoute = '**/api/stories/*/draft'
+    await page.route(syncRoute, route => route.request().method() === 'PUT' ? route.fulfill({ status: 503, json: { success: false } }) : route.continue())
     await write(1, '创作第 8 章', eighthGoal)
     await write(2, '继续写第 8 章', supplement)
     await scan(8, await local(), 'two-record-control')

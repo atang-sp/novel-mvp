@@ -29,7 +29,7 @@ async function main() {
       chapters: 'chapters', 'generation-status': 'generationStatus', 'generation-events': 'generationEvent',
       'revision-impact': 'revisionImpact',
     }
-    const actions = new Set(['getStoryShareStatus', 'saveDraftToCloud', 'getCloudDraft', 'deleteCloudDraft', 'getCommittedChapter',
+    const actions = new Set(['getStoryShareStatus', 'getCloudDraft', 'deleteCloudDraft', 'getCommittedChapter',
       'trySaveSegment', 'resolveDraftConflict', 'listDraftConflicts', 'readDraftConflict', 'getChapterVersions'])
     const errors = []
     server = createServer(async (req, res) => {
@@ -50,7 +50,8 @@ async function main() {
           return json(await book.action(name, ...args))
         }
         if (path.startsWith('/api/')) {
-          const route = name === 'chapter-withdrawals' ? req.method === 'POST' ? 'withdraw' : 'withdrawn'
+          const route = name === 'draft' && req.method === 'PUT' ? 'writeDraft'
+            : name === 'chapter-withdrawals' ? req.method === 'POST' ? 'withdraw' : 'withdrawn'
             : name === 'chapter-plan' ? 'chapterPlan'
             : name === 'prompts' ? path.endsWith('/draft/prompts') ? 'draftPrompts' : 'chapterPrompts'
             : routes[name]

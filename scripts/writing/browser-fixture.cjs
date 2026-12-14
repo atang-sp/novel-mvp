@@ -173,6 +173,12 @@ async function main() {
       let raw = ''
       for await (const chunk of req) raw += chunk
       const input = raw ? JSON.parse(raw) : null
+      // Simulate an open tab whose old Server Action no longer exists after deployment.
+      if (pathname === '/writing-action/saveDraftToCloud') return json({ error: 'Failed to find Server Action' }, 404)
+      if (pathname === `/api/stories/${storyId}/draft` && req.method === 'PUT') {
+        const result = actions.saveDraftToCloud(storyId, input)
+        return json(result, result.conflict ? 409 : 200)
+      }
       if (pathname.startsWith('/writing-action/')) return json(actions[pathname.split('/').at(-1)]?.(...input) ?? null)
       if (pathname.endsWith('/generation-status')) {
         const id = url.searchParams.get('requestId')
@@ -232,6 +238,29 @@ async function main() {
   let page
   try {
     browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH })
+    const tab = await browser.newPage()
+    const key = 'novel-draft:' + storyId
+    const pending = { id: crypto.randomUUID(), sequence: 1, prompt: '', content: '首段。续写。', deviceId: 'old-tab',
+      cloudRevision: 17, localDirty: true, prompt_request_ids: [crypto.randomUUID(), crypto.randomUUID()] }
+    draft = { id: pending.id, sequence: 1, prompt: '', content: '首段。', device_id: pending.deviceId,
+      revision: 17, prompt_request_ids: pending.prompt_request_ids.slice(0, 1) }
+    await tab.addInitScript(({ key, pending }) => {
+      localStorage.setItem('novel_reader_mode', 'professional')
+      localStorage.setItem(key, JSON.stringify(pending))
+    }, { key, pending })
+    const upload = tab.waitForResponse(response => response.url().endsWith('/saveDraftToCloud') ||
+      (response.url().endsWith('/draft') && response.request().method() === 'PUT'), { timeout: 10000 })
+    await tab.goto(`http://127.0.0.1:${server.address().port}/zh/stories/${storyId}?init=quick`)
+    const response = await upload
+    const status = tab.locator('[data-draft-checkpoint]')
+    await status.filter({ hasText: /云端已同步|云端同步失败/ }).waitFor({ timeout: 10000 })
+    assert.match(await status.innerText(), /云端已同步/)
+    assert.equal(response.status(), 200)
+    assert.equal(draft.revision, 18)
+    assert.equal(draft.content, pending.content)
+    assert.deepEqual(draft.prompt_request_ids, pending.prompt_request_ids)
+    await tab.close()
+    draft = null
     const fresh = async () => {
       const context = await browser.newContext()
       page = await context.newPage()

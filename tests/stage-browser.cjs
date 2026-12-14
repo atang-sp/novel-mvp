@@ -24,7 +24,7 @@ process.env.LD_LIBRARY_PATH = [localLib, process.env.LD_LIBRARY_PATH].filter(Boo
   alias: { '@': root + '/src' },
   define: { 'process.env.NEXT_PUBLIC_SUPABASE_URL': '"http://127.0.0.1:54321"', 'process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY': '"test-key"' },
   plugins: [browserIntlFixture(), { name: 'mock-actions', setup(build) {
-    build.onResolve({ filter: /actions$/ }, args => /(?:ReaderClient|DraftConflictHistory|StoryShareModal|StoryRevisionPanel|FeedbackDialog)\.tsx$|\/restore-reader-draft\.ts$/.test(args.importer) ? { path: 'actions', namespace: 'fixture' } : undefined)
+    build.onResolve({ filter: /(actions|draft-upload)$/ }, args => /(?:ReaderClient|DraftConflictHistory|StoryShareModal|StoryRevisionPanel|FeedbackDialog)\.tsx$|\/restore-reader-draft\.ts$/.test(args.importer) ? { path: 'actions', namespace: 'fixture' } : undefined)
     build.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({ loader: 'js', contents: `
       import { partitionChapter } from '@/lib/chapter-boundary'
       export async function trySaveSegment(...args){

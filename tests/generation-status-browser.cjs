@@ -125,13 +125,13 @@ async function exercise(browser, bundle, css, mode, beforeProse, { continuous = 
       }
       if (url.pathname === '/api/memory') return json({ status: 'complete' })
       if (url.pathname.endsWith('/chapter-plan')) return json({ plan })
-      if (url.pathname.endsWith('/draft') || url.pathname.endsWith('/getCloudDraft')) return json(cloudDraft)
-      if (url.pathname.endsWith('/saveDraftToCloud')) {
-        const value = input[1]
+      if (url.pathname.endsWith('/getCloudDraft')) return json(cloudDraft)
+      if (url.pathname.endsWith('/draft') && req.method === 'PUT') {
+        const value = input
         if (cloudDraft && (value.id !== cloudDraft.id || value.cloudRevision !== cloudDraft.revision)) {
-          return json({ success: false, conflict: true, serverDraft: cloudDraft })
+          return json({ success: false, conflict: true, serverDraft: cloudDraft }, 409)
         }
-        if (!cloudDraft && value.cloudRevision > 0) return json({ success: false, conflict: false, missing: true })
+        if (!cloudDraft && value.cloudRevision > 0) return json({ success: false, conflict: false, missing: true }, 503)
         cloudDraft = { id: value.id, sequence: value.sequence, prompt: value.prompt, content: value.content,
           prompt_request_ids: value.prompt_request_ids, instruction_state: value.instruction_state,
           revision: (cloudDraft?.revision ?? 0) + 1, device_id: value.deviceId }
