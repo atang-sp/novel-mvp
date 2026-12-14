@@ -1977,7 +1977,7 @@
     "scoreUnavailable": "Could not read your forum points. Please try again later.",
     "noCredits": "Not enough points to convert yet.",
     "cooldown": "A conversion just completed. Please try again later.",
-    "quote": "Convert {points} forum points into {credits} writing credits.",
+    "quote": "You can convert up to {credits} writing credits ({points} forum points).",
     "convert": "Convert",
     "note": "Writing credits arrive immediately. The forum leaderboard may take up to one hour to reflect the deduction.",
     "notLinkedShort": "Forum account not linked",
@@ -1987,6 +1987,8 @@
     "failed": "Conversion failed. Please try again later.",
     "forumFailed": "Could not deduct forum points. No credits were granted.",
     "grantFailed": "Forum points were deducted, but credits could not be granted. Contact the administrator.",
-    "success": "Converted successfully: {credits} writing credits added."
+    "success": "Converted successfully: {credits} writing credits added.",
+    "amountLabel": "Credits to convert",
+    "invalidAmount": "Enter a valid conversion amount."
   }
 }

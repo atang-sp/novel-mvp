@@ -96,6 +96,18 @@ export default async function ForumCreditsPage({
         ) : (
           <form action={convertForumPoints} className="space-y-4">
             <input type="hidden" name="locale" value={locale} />
+            <label className="block space-y-1.5 text-sm font-medium text-stone-700">
+              {t('amountLabel')}
+              <input
+                name="credits"
+                type="number"
+                min={1}
+                max={quote.credits}
+                defaultValue={1}
+                required
+                className="block h-10 w-32 rounded-lg border border-stone-200 bg-stone-50 px-3 text-sm"
+              />
+            </label>
             <p className="text-sm text-stone-700">
               {t('quote', { points: quote.points, credits: quote.credits })}
             </p>
