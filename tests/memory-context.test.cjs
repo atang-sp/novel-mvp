@@ -1,7 +1,7 @@
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const loadTS = require('./load-ts.cjs')
-const { appendChapterOutline, formatWritingMemory, memoryLoreContext, recentOutline, resolveEstablishedPov, serialMemoryCards, writingMemory, writingOutline } = loadTS('src/lib/memory-context.ts')
+const { appendChapterOutline, formatWritingMemory, memoryLoreContext, normalizeChapterTitle, recentOutline, resolveEstablishedPov, serialMemoryCards, writingMemory, writingOutline } = loadTS('src/lib/memory-context.ts')
 const { defaultSerialState, detectNarrativePov, initialSerialState, serialPromptState, serialExtractionPrompt } = loadTS('src/lib/serial-continuity.ts')
 
 test('long outlines keep every saved chapter while model input uses a bounded recent view', () => {
@@ -161,4 +161,40 @@ test('P1: serialExtractionPrompt asks for chapter-end handoff states and advance
   )
   assert.match(renderedAdv, /第一人称/)
   assert.doesNotMatch(renderedAdv, /"pov"|"protagonist"/)
+})
+
+test('normalizeChapterTitle collapses whitespace and clamps overlong titles by Unicode code points', () => {
+  assert.equal(normalizeChapterTitle(null), '')
+  assert.equal(normalizeChapterTitle('   \n\t  '), '')
+  assert.equal(normalizeChapterTitle('  第一章\n  核对凭证  '), '第一章 核对凭证')
+
+  const exact = '字'.repeat(100)
+  assert.equal(normalizeChapterTitle(exact), exact)
+
+  const overlong = '字'.repeat(150)
+  const clamped = normalizeChapterTitle(overlong)
+  assert.equal([...clamped].length, 100)
+  assert.ok(clamped.endsWith('…'))
+
+  const emojiOverlong = '🔥'.repeat(120)
+  const emojiClamped = normalizeChapterTitle(emojiOverlong)
+  assert.equal([...emojiClamped].length, 100)
+  assert.ok(emojiClamped.endsWith('…'))
+})
+
+test('serialMemoryCards clamps overlong character names and roles to database check limits', () => {
+  const state = defaultSerialState('我核对凭证', '主角：林晚')
+  state.characters.push({
+    id: 'long-char',
+    name: '角'.repeat(150),
+    aliases: [],
+    role: '职'.repeat(12000),
+    evidence: { chapter: 1, quote: '主角' },
+  })
+  const cards = serialMemoryCards(state)
+  assert.equal(cards.length, 1)
+  assert.equal([...cards[0].name].length, 100)
+  assert.ok(cards[0].name.endsWith('…'))
+  assert.equal([...cards[0].content].length, 10000)
+  assert.ok(cards[0].content.endsWith('…'))
 })

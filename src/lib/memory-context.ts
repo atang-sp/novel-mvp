@@ -12,13 +12,37 @@ type LoreCard = {
   pinned?: boolean | null
 }
 
+function clampText(value: string | null | undefined, maxChars: number, fallback: string): string {
+  const cleaned = (value ?? '').replace(/\s+/g, ' ').trim()
+  if (!cleaned) return fallback
+  const chars = [...cleaned]
+  if (chars.length <= maxChars) return cleaned
+  if (maxChars <= 1) return chars.slice(0, Math.max(0, maxChars)).join('')
+  return `${chars.slice(0, maxChars - 1).join('').trimEnd()}…`
+}
+
+export function normalizeChapterTitle(raw: string | null | undefined, maxChars = 100): string {
+  const cleaned = (raw ?? '').replace(/\s+/g, ' ').trim()
+  if (!cleaned) return ''
+  const chars = [...cleaned]
+  if (chars.length <= maxChars) return cleaned
+  if (maxChars <= 1) return chars.slice(0, Math.max(0, maxChars)).join('')
+  return `${chars.slice(0, maxChars - 1).join('').trimEnd()}…`
+}
+
 export function serialMemoryCards(state: SerialState, previous?: SerialState) {
   // The atomic writer upserts supplied cards; unchanged cards already exist.
   // Keep the complete state separately for audits and chapter snapshots.
   const characters = new Map(previous?.characters.map(item => [item.id, item]))
   return [
     ...state.characters.filter(item => JSON.stringify(item) !== JSON.stringify(characters.get(item.id)))
-      .map(item => ({ name: item.name, aliases: item.aliases, category: 'character', content: item.role, entity_state: { source: 'memory-worker', identityId: item.id, physicalState: item.physicalState, mentalState: item.mentalState, evidence: item.evidence, stateEvidence: item.stateEvidence, aliasEvidence: item.aliasEvidence } })),
+      .map(item => ({
+        name: clampText(item.name, 100, clampText(item.id, 100, '未命名角色')),
+        aliases: item.aliases,
+        category: 'character',
+        content: clampText(item.role, 10000, '角色'),
+        entity_state: { source: 'memory-worker', identityId: item.id, physicalState: item.physicalState, mentalState: item.mentalState, evidence: item.evidence, stateEvidence: item.stateEvidence, aliasEvidence: item.aliasEvidence },
+      })),
   ]
 }
 

@@ -5,7 +5,7 @@ import { getAiModel } from '@/lib/ai-provider'
 import { throttledGenerateText } from '@/lib/ai-throttle'
 import { applySerialDelta, auditSerialChapter, canonicalizeSerialDelta, defaultSerialState, detectNarrativePov, discardUnsupportedDelta, extractThemeDirectives, inspectChapter, mergeSerialState, normalizeSerialDeltaShape, parseJsonObject, serialExtractionPrompt, SerialDeltaSchema, SerialStateSchema, tryRepairJson } from '@/lib/serial-continuity'
 import { hasEarlierParagraph } from '@/lib/paragraph-summary'
-import { appendChapterOutline, memoryLoreContext, recentOutline, serialMemoryCards } from '@/lib/memory-context'
+import { appendChapterOutline, memoryLoreContext, normalizeChapterTitle, recentOutline, serialMemoryCards } from '@/lib/memory-context'
 import { NoObjectGeneratedError } from 'ai'
 import { ZodError } from 'zod'
 import { classifyAiProviderError, logAppError } from '@/lib/app-error-log'
@@ -208,7 +208,9 @@ async function processOneJob(admin: ReturnType<typeof getSupabaseAdmin>, job: an
         entity_state: merged.state },
     ]
     const updatedOutline = appendChapterOutline(story.long_term_outline, segment.sequence, delta.facts.map(item => item.value))
-    const chapterTitle = advanced ? '' : priorState.chapterPlans.find(item => item.chapter === segment.sequence)?.objective || ''
+    const chapterTitle = advanced
+      ? ''
+      : normalizeChapterTitle(priorState.chapterPlans.find(item => item.chapter === segment.sequence)?.objective)
 
     phase = 'commit'
     const commitStartedAt = Date.now()
