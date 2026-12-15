@@ -940,7 +940,12 @@
     "closeVersions": "履歴を閉じる",
     "expandNotes": "すべて展開",
     "collapseNotes": "すべて折りたたむ",
-    "exportNotes": "コメントをコピー"
+    "exportNotes": "コメントをコピー",
+    "lengthTierSelect": "章の分量プランを選択",
+    "lengthTierInitial": "長編章",
+    "lengthTierSerial": "連載章",
+    "lengthTierStandard": "標準章",
+    "lengthTierShort": "短章"
   },
   "ProgressStatus": {
     "generated": "生成済み",
@@ -1203,7 +1208,8 @@
     "reseedLoading": "生成中…",
     "reseedSuccess": "初期設定から設定カードを生成しました。",
     "reseedExists": "初期設定カードはすでに存在します。",
-    "reseedFailed": "設定カードの生成に失敗しました。しばらくしてから再試行してください。"
+    "reseedFailed": "設定カードの生成に失敗しました。しばらくしてから再試行してください。",
+    "categoryVoice": "声質・口調カード"
   },
   "Account": {
     "manageUsers": "ユーザー管理",
@@ -1804,7 +1810,29 @@
     "option_forced_apology": "規則の復唱を強制",
     "option_group_witness": "多数の目撃者",
     "custom": "カスタム",
-    "customPlaceholder": "この項目を自分の言葉で記述してください…"
+    "customPlaceholder": "この項目を自分の言葉で記述してください…",
+    "category_relationship": "関係性タイプ",
+    "category_implement": "主な道具",
+    "category_intensity": "お仕置きの強度",
+    "category_aftercare": "事後ケアの比重",
+    "option_rel_sibling": "家族：兄による指導",
+    "option_rel_parent_adult": "家族：親と成人の子",
+    "option_rel_spouse": "家族：夫婦・パートナー",
+    "option_rel_mentor": "師弟関係",
+    "option_rel_contract": "契約パートナー",
+    "option_rel_master_servant": "主従・従属契約",
+    "option_imp_cane": "藤鞭",
+    "option_imp_ruler": "木尺・戒尺",
+    "option_imp_paddle": "木板・パドル",
+    "option_imp_belt": "革ベルト",
+    "option_imp_hand": "素手",
+    "option_imp_switch": "細鞭",
+    "option_int_light": "軽め・抑制的",
+    "option_int_medium": "中程度・厳格",
+    "option_int_heavy": "重罰・高圧",
+    "option_care_minimal": "冷たく引き締める",
+    "option_care_moderate": "節度ある手当て",
+    "option_care_deep": "手厚いケアと修復"
   },
   "Mobile": {
     "brand": "窈歌AI 小説創作",

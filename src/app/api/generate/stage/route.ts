@@ -42,7 +42,7 @@ const schema = z.object({
   ...generationPromptReference,
   instruction: z.string().trim().max(4000).optional(),
   supplementalInstruction: z.string().trim().max(4000).optional(),
-  length: z.enum(['initial', 'standard', 'short']).optional(),
+  length: z.enum(['initial', 'serial', 'standard', 'short']).optional(),
   refreshPlan: z.boolean().optional(),
   promptRequestIds: promptRequestIdsSchema.optional(),
   referenceIds: factSelectionSchema.optional(),

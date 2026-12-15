@@ -207,6 +207,7 @@ export default function LorebookPanel({ storyId, onClose }: { storyId: string, o
                 <option value="location">{t('categoryLocation')}</option>
                 <option value="item">{t('categoryItem')}</option>
                 <option value="rule">{t('categoryRule')}</option>
+                <option value="voice">{t('categoryVoice')}</option>
               </select>
             </div>
             <div className="space-y-2">
@@ -227,7 +228,7 @@ export default function LorebookPanel({ storyId, onClose }: { storyId: string, o
         <Input aria-label={t('search')} placeholder={t('search')} value={search} onChange={e => setSearch(e.target.value)} />
         <div className="flex gap-2">
           <select aria-label={t('category')} className="flex-1 rounded border p-2 text-sm" value={filter} onChange={e => setFilter(e.target.value)}>
-            <option value="all">{t('allCategories')}</option><option value="character">{t('categoryCharacter')}</option><option value="location">{t('categoryLocation')}</option><option value="item">{t('categoryItem')}</option><option value="rule">{t('categoryRule')}</option>
+            <option value="all">{t('allCategories')}</option><option value="character">{t('categoryCharacter')}</option><option value="location">{t('categoryLocation')}</option><option value="item">{t('categoryItem')}</option><option value="rule">{t('categoryRule')}</option><option value="voice">{t('categoryVoice')}</option>
           </select>
           <Button variant="outline" onClick={() => setShowArchived(!showArchived)}>{showArchived ? t('showActive') : t('showArchived')}</Button>
         </div>
@@ -245,7 +246,7 @@ export default function LorebookPanel({ storyId, onClose }: { storyId: string, o
                     <h4 className="font-bold text-stone-800 flex items-center gap-2 flex-wrap">
                       {card.name}
                       <span className="text-[10px] px-1.5 py-0.5 bg-stone-100 rounded text-stone-500">
-                        {card.category === 'character' ? t('categoryCharacter') : card.category === 'location' ? t('categoryLocation') : card.category === 'item' ? t('categoryItem') : card.category === 'rule' ? t('categoryRule') : t('categorySetting')}
+                        {card.category === 'character' ? t('categoryCharacter') : card.category === 'location' ? t('categoryLocation') : card.category === 'item' ? t('categoryItem') : card.category === 'rule' ? t('categoryRule') : card.category === 'voice' ? t('categoryVoice') : t('categorySetting')}
                       </span>
                       {(() => {
                         const src = cardSource(card.entity_state)

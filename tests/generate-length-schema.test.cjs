@@ -10,7 +10,7 @@ const route = loadTS('src/lib/generate-request-schema.ts')
 const base = { requestId, storyId, instruction: '写一章', sequence: 1 }
 
 test('/api/generate accepts every length tier without rewriting it', () => {
-  for (const tier of ['initial', 'standard', 'short']) {
+  for (const tier of ['initial', 'serial', 'standard', 'short']) {
     assert.equal(route.requestSchema.parse({ ...base, length: tier }).length, tier)
   }
 })

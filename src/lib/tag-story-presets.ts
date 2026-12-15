@@ -65,7 +65,7 @@ export const tagCategories: TagCategory[] = [
   {
     id: 'conflict',
     label: '核心错因',
-    description: '引发本次惩罚的原因（可多选）',
+    description: '核心管教冲突与规矩来源（可多选）',
     multiSelect: true,
     options: [
       { id: 'betrayal', label: '欺瞒与背叛', prompt: '受罚者向对方撒了一个自以为天衣无缝的谎言，或隐瞒了重大事件，结果东窗事发。' },
@@ -101,6 +101,56 @@ export const tagCategories: TagCategory[] = [
       { id: 'waiting', label: '晾晒与等待', prompt: '不急于动手，而是让受罚者保持屈辱的姿势长时间等待，描写空气的触感和未知的恐慌。' },
       { id: 'forced_apology', label: '低头认错', prompt: '受罚者在极大压力下被迫剖白心虚与真实过错、向施罚者低头认错，认错与剖白必须贴合当下具体事由与人物心理，绝不套用流水线话术或机械报数模板。' },
       { id: 'group_witness', label: '多人在场围观', prompt: '惩罚时有多名旁观者（如其他下属、同门师兄弟、同事）在场围观。受罚者在众目睽睽之下被剥去体面，羞耻感达到极致。' }
+    ]
+  },
+  {
+    id: 'relationship',
+    label: '关系类型',
+    description: '管教双方的核心关系定位（单选）',
+    multiSelect: false,
+    options: [
+      { id: 'rel_sibling', label: '家庭：兄长管教', prompt: '关系设定为成年兄长与成年弟弟/妹妹之间基于家庭责任与家法的严肃管教关系。' },
+      { id: 'rel_parent_adult', label: '家庭：父母管教成年子女', prompt: '关系设定为父母与已成年子女之间因底线或家族责任维持的家法管教关系（所有角色均为明确成年人）。' },
+      { id: 'rel_spouse', label: '家庭：夫妻/伴侣规训', prompt: '关系设定为合法夫妻或长期伴侣之间基于互相承诺与生活规约的合意管教关系。' },
+      { id: 'rel_mentor', label: '师徒传承', prompt: '关系设定为师父/导师与成年徒弟之间严厉却有深层托付的师门管教关系。' },
+      { id: 'rel_contract', label: '契约伴侣', prompt: '关系设定为签订了明确书面规约与奖惩条款的成年契约搭档/伴侣关系。' },
+      { id: 'rel_master_servant', label: '主仆/从属契约', prompt: '关系设定为旧式世家或契约体系下主位与成年侍从之间等级分明但讲求规矩与照料的管教关系。' }
+    ]
+  },
+  {
+    id: 'implement',
+    label: '常用刑具',
+    description: '全书主要采用的责罚工具（可多选）',
+    multiSelect: true,
+    options: [
+      { id: 'imp_cane', label: '藤条', prompt: '主要刑具为藤条，抽击清脆凌厉、易留棱痕，压迫感极强。' },
+      { id: 'imp_ruler', label: '木尺/戒尺', prompt: '主要刑具为厚重木尺或戒尺，讲求仪式感与规矩分量，落肉沉痛。' },
+      { id: 'imp_paddle', label: '木板/拍子', prompt: '主要刑具为宽面木板或皮革拍子，打击面积大、震痛与炙热感强烈。' },
+      { id: 'imp_belt', label: '皮带', prompt: '主要刑具为皮带，沉闷厚重、带有生活气息与突发威慑感。' },
+      { id: 'imp_hand', label: '徒手掌掴', prompt: '以徒手直接责打光屁股为主，近身贴合感与羞耻感极强。' },
+      { id: 'imp_switch', label: '细枝/马鞭', prompt: '使用细韧竹枝或马鞭等细长刑具，落点刁钻火辣。' }
+    ]
+  },
+  {
+    id: 'intensity',
+    label: '惩罚强度',
+    description: '全书体罚与伤情基调（单选）',
+    multiSelect: false,
+    options: [
+      { id: 'int_light', label: '克制偏轻（红热立威）', prompt: '整体惩罚强度克制偏轻，重在脱裤羞耻、立规警示与心理破防，伤情通常当日或次日消退。' },
+      { id: 'int_medium', label: '中等严格（明显红肿淤青）', prompt: '整体惩罚强度中等严格，会留下跨章可见的红肿或青紫伤痕，影响后续行动与坐姿。' },
+      { id: 'int_heavy', label: '重罚高压（深重伤痕与长期恢复）', prompt: '整体惩罚强度极重，往往伴随严重肿痛甚至破皮见血，需要数章护理恢复并直接牵制后续剧情。' }
+    ]
+  },
+  {
+    id: 'aftercare',
+    label: '事后安抚比重',
+    description: '惩后照料与温情修复篇幅（单选）',
+    multiSelect: false,
+    options: [
+      { id: 'care_minimal', label: '冷硬收束（极少安抚）', prompt: '惩后极少温情安抚，受罚者需自行整理衣物、承担余痛或独自领悟规矩。' },
+      { id: 'care_moderate', label: '克制照料（上药定规）', prompt: '惩后给予克制但实际的照料（如递药、盖毯或简短交代），点到为止但暗含关切。' },
+      { id: 'care_deep', label: '厚重温存（细致安抚与修复）', prompt: '惩后留出充足篇幅描写涂药、抱持安抚、情绪释放与关系重建，形成先严后暖的张力闭环。' }
     ]
   }
 ]
@@ -145,6 +195,24 @@ const localizedOptionPrompts: Record<string, Record<string, string>> = {
     waiting: 'No rush to begin. The recipient is made to hold a humiliating position for a long time, feeling the air on exposed skin and the terror of the unknown.',
     forced_apology: 'Under heavy pressure, the recipient is forced to confront their specific fault and genuinely apologize, grounded in the moment and psychology rather than formulaic checklists or mechanical counting.',
     group_witness: 'Multiple bystanders (other subordinates, sect brothers, colleagues) are present to watch. The recipient is stripped of dignity under all their eyes.',
+    rel_sibling: 'Adult sibling dynamic grounded in family duty and household rules.',
+    rel_parent_adult: 'Parent and adult child maintaining strict household discipline and family obligations (all characters are explicitly adults).',
+    rel_spouse: 'Married or long-term adult partners bound by mutual agreements and household rules.',
+    rel_mentor: 'Strict master-apprentice mentorship combining exacting standards with deep responsibility.',
+    rel_contract: 'Consenting adult contractual partners operating under explicit written rules and consequences.',
+    rel_master_servant: 'Hierarchical master-retainer household dynamic governed by strict etiquette, accountability, and care.',
+    imp_cane: 'Primary implement: cane — sharp, biting strikes leaving clear welts.',
+    imp_ruler: 'Primary implement: wooden ruler/paddle — formal, heavy authority and deep sting.',
+    imp_paddle: 'Primary implement: wide wooden or leather paddle — broad impact and intense heat.',
+    imp_belt: 'Primary implement: leather belt — heavy, immediate domestic/strict authority.',
+    imp_hand: 'Primary implement: bare hand — close-quarters shame and stinging heat.',
+    imp_switch: 'Primary implement: slender switch/crop — focused, fiery sting.',
+    int_light: 'Light, restrained intensity: emphasizes exposure shame and deterrence; marks fade quickly.',
+    int_medium: 'Medium strict intensity: leaves clear swelling/bruising carrying into subsequent chapters.',
+    int_heavy: 'Heavy intensity: severe soreness/welts requiring multi-chapter recovery and affecting posture.',
+    care_minimal: 'Minimal aftercare: cold, clipped closure where the subject tends to themselves.',
+    care_moderate: 'Moderate aftercare: restrained practical care (salve, quiet instruction) without sentimentality.',
+    care_deep: 'Deep aftercare: generous space for tending injuries, emotional release, and trust repair.',
   },
   ja: {
     modern_corp: '現代都市の背景。権力は上司と部下の間に厳密な職場階級として存在する。',
@@ -185,6 +253,24 @@ const localizedOptionPrompts: Record<string, Record<string, string>> = {
     waiting: '急がない。受罰者は屈辱的な姿勢を長時間保たされ、露出した肌に当たる空気と未知の恐怖を感じる。',
     forced_apology: '重い圧力の下で、受罰者はその場の具体的な状況と心理に即して本当の本心や過ちを告白し謝罪させられること。テンプレート的な問答や機械的な回数カウントは避けること。',
     group_witness: '複数の傍観者（他の部下、同門の兄弟、同僚）が見守る中で罰が行われる。衆目の下で体面を剥がれる極限の羞恥。',
+    rel_sibling: '成人した兄と弟／妹の間の、家族の責任と家法に基づく厳格な指導関係。',
+    rel_parent_adult: '親と成人の子の間で、家法と責任を守るために維持される規律関係（登場人物は全員明確な成人）。',
+    rel_spouse: '合意と約束に基づく夫婦・パートナー間の規律関係。',
+    rel_mentor: '師匠と成人の弟子の間の、厳しさと深い信頼が交錯する師弟関係。',
+    rel_contract: '明確な契約条項と罰則を結んだ成人パートナー同士の合意規律関係。',
+    rel_master_servant: '厳格な礼法と庇護責任に基づく主従・契約関係。',
+    imp_cane: '主な道具：藤の鞭（鋭い音と明確な痕を残す）。',
+    imp_ruler: '主な道具：木尺・戒尺（格式と重みのある痛み）。',
+    imp_paddle: '主な道具：木板・パドル（広い面での強い衝撃と熱感）。',
+    imp_belt: '主な道具：革ベルト（重く威圧感のある打撃）。',
+    imp_hand: '主な道具：素手（至近距離での羞恥と熱さ）。',
+    imp_switch: '主な道具：細鞭（鋭くピンポイントな痛み）。',
+    int_light: '軽め・抑制的：露出の羞恥と戒めを重視し、痕は早期に引く。',
+    int_medium: '中程度・厳格：次章にも残る腫れや青あざを残す。',
+    int_heavy: '重罰・高圧：数章にわたる手当てと回復を要する重い負傷を伴う。',
+    care_minimal: '事後ケア少なめ：冷たく引き締めた余韻で締めくくる。',
+    care_moderate: '節度あるケア：薬を渡すなど現実的で抑制された気遣い。',
+    care_deep: '手厚いケア：手当てと慰め・信頼修復に十分な余白を取る。',
   },
 }
 

@@ -8,10 +8,10 @@ export type ActivatableLoreCard = {
 const INTERNAL_STATE_KEYS = new Set(['source', 'identityId', 'evidence', 'stateEvidence', 'aliasEvidence'])
 
 const STATE_FIELD_LABELS: Record<string, Record<string, string>> = {
-  zh: { aliases: '别名', physicalState: '身体状态', physical_state: '身体状态', mentalState: '心理状态', mental_state: '心理状态' },
-  'zh-TW': { aliases: '別名', physicalState: '身體狀態', physical_state: '身體狀態', mentalState: '心理狀態', mental_state: '心理狀態' },
-  en: { aliases: 'Aliases', physicalState: 'Physical state', physical_state: 'Physical state', mentalState: 'Mental state', mental_state: 'Mental state' },
-  ja: { aliases: '別名', physicalState: '身体状態', physical_state: '身体状態', mentalState: '心理状態', mental_state: '心理状態' },
+  zh: { aliases: '别名', physicalState: '身体状态', physical_state: '身体状态', mentalState: '心理状态', mental_state: '心理状态', title: '称谓', catchphrase: '口头禅', lectureStyle: '训话风格', bottomLine: '底线' },
+  'zh-TW': { aliases: '別名', physicalState: '身體狀態', physical_state: '身體狀態', mentalState: '心理狀態', mental_state: '心理狀態', title: '稱謂', catchphrase: '口頭禪', lectureStyle: '訓話風格', bottomLine: '底線' },
+  en: { aliases: 'Aliases', physicalState: 'Physical state', physical_state: 'Physical state', mentalState: 'Mental state', mental_state: 'Mental state', title: 'Address/Title', catchphrase: 'Catchphrase', lectureStyle: 'Lecture style', bottomLine: 'Bottom line' },
+  ja: { aliases: '別名', physicalState: '身体状態', physical_state: '身体状態', mentalState: '心理状態', mental_state: '心理状態', title: '呼称', catchphrase: '口癖', lectureStyle: '説諭スタイル', bottomLine: '一線' },
 }
 
 export function formatLoreEntityState(state: unknown, locale = 'zh', aliases?: string[] | null): string {
@@ -52,6 +52,7 @@ export function formatPinnedLorePrefix(category: string, name: string, locale = 
     if (normalized === 'rule') return `[全局常駐規則：${name}。創作中必須持續遵守此規則。]`
     if (normalized === 'location') return `[全局常駐地點：${name}。保持該地點的環境特徵與空間關係一致。]`
     if (normalized === 'item') return `[全局常駐道具：${name}。保持該道具的屬性、外觀與持有狀態一致。]`
+    if (normalized === 'voice') return `[全局常駐聲線卡：${name}。保持該角色的稱謂、口頭禪、訓話風格與底線一致。]`
     return `[全局常駐設定：${name}]`
   }
   if (locale === 'en') {
@@ -59,6 +60,7 @@ export function formatPinnedLorePrefix(category: string, name: string, locale = 
     if (normalized === 'rule') return `[Pinned rule: ${name}. Follow this rule consistently throughout writing.]`
     if (normalized === 'location') return `[Pinned location: ${name}. Keep this location's features and spatial layout consistent.]`
     if (normalized === 'item') return `[Pinned item: ${name}. Keep this item's traits, appearance, and possession state consistent.]`
+    if (normalized === 'voice') return `[Pinned voice card: ${name}. Maintain this character's address forms, catchphrases, lecture style, and hard boundaries.]`
     return `[Pinned lore: ${name}]`
   }
   if (locale === 'ja') {
@@ -66,12 +68,14 @@ export function formatPinnedLorePrefix(category: string, name: string, locale = 
     if (normalized === 'rule') return `[常駐ルール：${name}。執筆中は常にこのルールを厳守してください。]`
     if (normalized === 'location') return `[常駐ロケーション：${name}。この場所の特徴や空間配置を一貫して維持してください。]`
     if (normalized === 'item') return `[常駐アイテム：${name}。このアイテムの特性・外観・所持状態を一貫して維持してください。]`
+    if (normalized === 'voice') return `[常駐ボイスカード：${name}。この人物の呼称・口癖・説諭スタイル・譲れない一線を維持してください。]`
     return `[常駐設定：${name}]`
   }
   if (normalized === 'character') return `[全局常驻角色：${name}。即使只出现代词，也应保持身份与性格；不要擅自改名。]`
   if (normalized === 'rule') return `[全局常驻规则：${name}。创作中必须持续遵守此规则。]`
   if (normalized === 'location') return `[全局常驻地点：${name}。保持该地点的环境特征与空间关系一致。]`
   if (normalized === 'item') return `[全局常驻道具：${name}。保持该道具的属性、外观与持有状态一致。]`
+  if (normalized === 'voice') return `[全局常驻声线卡：${name}。保持该角色的称谓、口头禅、训话风格与底线一致。]`
   return `[全局常驻设定：${name}]`
 }
 
