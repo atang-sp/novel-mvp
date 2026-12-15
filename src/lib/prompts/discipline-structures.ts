@@ -147,6 +147,7 @@ export const DISCIPLINE_STRUCTURES: readonly DisciplineStructureDef[] = [
 export function selectNextDisciplineStructure(
   recentLog: Pick<DisciplineLogEntry, 'structure' | 'chapter'>[] = [],
   sequence = 1,
+  previousSuggestedId?: string,
 ): DisciplineStructureDef {
   const sorted = [...recentLog].sort((a, b) => a.chapter - b.chapter)
   const lastUsed = [...sorted].reverse().find(entry => entry.structure)?.structure
@@ -158,6 +159,9 @@ export function selectNextDisciplineStructure(
   }
   if (candidates.length === 0) {
     candidates = [...DISCIPLINE_STRUCTURES]
+  }
+  if (previousSuggestedId && candidates.length > 1) {
+    candidates = candidates.filter(s => s.id !== previousSuggestedId)
   }
   const index = Math.abs(Math.max(1, sequence) - 1) % candidates.length
   return candidates[index]
