@@ -67,6 +67,21 @@ import type { Segment, Draft, SplitPreview, GachaReservation, GachaRun, RewriteM
 import { flavorPresets, getFlavorLabel } from '@/lib/flavor-presets'
 import { revisionCandidate, draftInstructionContext, incompleteReview, requestChapterReview, conflictLocalInfo } from './reader-utils'
 
+function waitAbortable(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.reject(signal.reason ?? new DOMException('Aborted', 'AbortError'))
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      window.clearTimeout(timer)
+      reject(signal.reason ?? new DOMException('Aborted', 'AbortError'))
+    }
+    const timer = window.setTimeout(() => {
+      signal.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
 export default function ReaderClient({ storyId, title, initialSegments, initialChapterCount, initialLatestSequence, initialAllocatedSequence, memoryRevision = 0, reviewContextVersion = 0, initialCloudDraft, premise, initialOutline = '', initialChapterPlan = null, initialReviewPreferencesVersion = 0, advanced = false, initQuickStart, initAutoStart, initMultiStage, initialChapter, preferInitialChapter = false, initialIsPublic = false, initialMemoryUpdate = null, refill }: {
   storyId: string
   refill?: RefillTarget & { sequence: number; active: boolean }
@@ -508,7 +523,23 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const draftVersion = useRef(0)
   const receipt = useRef<{ key: string; until: number; context: number; result: EvalResult } | null>(null)
   const completionRequest = useRef<AbortController | null>(null)
-  useEffect(() => () => completionRequest.current?.abort(), [])
+  const suggestionRequest = useRef<AbortController | null>(null)
+  const pageLeaving = useRef(false)
+  useEffect(() => {
+    const onPageHide = () => {
+      pageLeaving.current = true
+      suggestionRequest.current?.abort()
+    }
+    const onPageShow = () => { pageLeaving.current = false }
+    window.addEventListener('pagehide', onPageHide)
+    window.addEventListener('pageshow', onPageShow)
+    return () => {
+      window.removeEventListener('pagehide', onPageHide)
+      window.removeEventListener('pageshow', onPageShow)
+      completionRequest.current?.abort()
+      suggestionRequest.current?.abort()
+    }
+  }, [])
   const candidateReceipt = useRef<typeof receipt.current>(null)
   const saveReviewedVersion = useRef<number | null>(null)
   const unreviewedSaveVersion = useRef<number | null>(null)
@@ -518,6 +549,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       !samePromptRequests(before?.prompt_request_ids, next?.prompt_request_ids) ||
       !sameInstructionState(before?.instruction_state, next?.instruction_state)) {
       draftVersion.current++
+      suggestionRequest.current?.abort()
       setPlotSuggestions([])
       if (before) {
         receipt.current = null
@@ -1007,19 +1039,44 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   }, [segments, selectChapter, storyId, t])
 
   const fetchSuggestions = useCallback(async (segmentId: string | undefined, retryFailed = false, draftTail?: string) => {
+    suggestionRequest.current?.abort()
+    const controller = new AbortController()
+    suggestionRequest.current = controller
     const version = draftVersion.current
+    const isStaleOrBackground = () =>
+      controller.signal.aborted ||
+      pageLeaving.current ||
+      version !== draftVersion.current ||
+      (typeof document !== 'undefined' && document.visibilityState === 'hidden')
     setFetchingSuggestions(true)
+    let networkRetries = 0
     try {
       let finished = false
       let lastRequestId: string | undefined
       let lastErrorCode = 'SUGGESTION_FAILED'
       let lastStatus: number | undefined
+      let contactedServer = false
       for (let attempt = 0; attempt < 70; attempt++) {
-        const res = await fetch('/api/suggest-plot', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ storyId, segmentId, draftTail, retryFailed: attempt === 0 && retryFailed }),
-        })
+        if (controller.signal.aborted || pageLeaving.current || version !== draftVersion.current) return
+        let res: Response
+        try {
+          res = await fetch('/api/suggest-plot', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            signal: controller.signal,
+            body: JSON.stringify({ storyId, segmentId, draftTail, retryFailed: !contactedServer && retryFailed }),
+          })
+        } catch (err) {
+          if (isStaleOrBackground()) return
+          const online = typeof navigator === 'undefined' || navigator.onLine !== false
+          if (networkRetries < 2 && attempt < 69 && online) {
+            networkRetries++
+            await waitAbortable(1500, controller.signal)
+            continue
+          }
+          throw err
+        }
+        contactedServer = true
         if (!res.ok && res.status !== 202) {
           const info = await readApiError(res, 'SUGGESTION_FAILED')
           lastRequestId = info.requestId
@@ -1028,7 +1085,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
           break
         }
         const data = await res.json() as { status?: string; suggestions?: string[]; error?: string; requestId?: string } | string[]
-        if (version !== draftVersion.current) return
+        if (controller.signal.aborted || version !== draftVersion.current) return
         if (Array.isArray(data)) {
           if (data.length) setPlotSuggestions(data)
           finished = true
@@ -1045,7 +1102,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
           lastStatus = res.status
           break
         }
-        await new Promise(resolve => window.setTimeout(resolve, 1500))
+        await waitAbortable(1500, controller.signal)
       }
       if (!finished) {
         const ref = lastRequestId ? t('requestRef', { id: lastRequestId }) : ''
@@ -1060,16 +1117,24 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         })
       }
     } catch (err) {
+      if (isStaleOrBackground()) return
       setNotice(t('suggestPlotFailed'))
       reportClientError({
         source: 'suggest_plot',
         errorCode: 'SUGGESTION_NETWORK_FAILED',
         storyId,
         message: err instanceof Error ? err.message : undefined,
-        details: { segmentId: segmentId ?? null },
+        details: {
+          segmentId: segmentId ?? null,
+          networkRetries,
+          online: typeof navigator !== 'undefined' ? navigator.onLine : null,
+        },
       })
     } finally {
-      setFetchingSuggestions(false)
+      if (suggestionRequest.current === controller) {
+        suggestionRequest.current = null
+        setFetchingSuggestions(false)
+      }
     }
   }, [storyId, t])
 
