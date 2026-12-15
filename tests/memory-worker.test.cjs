@@ -367,3 +367,74 @@ test('memory truncation gets one compact re-extraction and commits only its evid
   assert.ok(state.facts.some(fact => fact.key === 'verified'))
   assert.ok(!state.facts.some(fact => fact.key === 'discarded-partial'))
 })
+
+test('memory worker normalizes and clamps overlong chapter plan objectives before atomic commit', async () => {
+  const fixture = workerFixture({})
+  fixture.state.chapterPlans[1].objective = `  ${'很长的章节目标'.repeat(30)}\n跨行说明  `
+  const response = await runWorker(fixture)
+  assert.equal(response.status, 200)
+  const title = fixture.commit.p_chapter_title
+  assert.equal([...title].length, 100)
+  assert.ok(title.endsWith('…'))
+  assert.doesNotMatch(title, /\n/)
+})
+
+test('commit_claimed_memory_job clamps overlong titles/lore cards in PostgreSQL and migration re-queues title_check failures', async () => {
+  const fs = require('node:fs')
+  const path = require('node:path')
+  const crypto = require('node:crypto')
+  const { createLocalSerialDb } = require('../scripts/local-serial-db.cjs')
+  const db = await createLocalSerialDb()
+  try {
+    assert.equal((await db.query("select has_function_privilege('authenticated','public.commit_memory_job(uuid,uuid,uuid,jsonb,text,text,integer)','EXECUTE') as allowed")).rows[0].allowed, false)
+    assert.equal((await db.query("select has_function_privilege('service_role','public.commit_memory_job(uuid,uuid,uuid,jsonb,text,text,integer)','EXECUTE') as allowed")).rows[0].allowed, false)
+
+    const owner = crypto.randomUUID()
+    const storyId = crypto.randomUUID()
+    const seg1 = crypto.randomUUID()
+    const seg2 = crypto.randomUUID()
+    const content1 = '第一段正文内容足够长，用于验证原子提交长度保护。'
+    const content2 = '第二段正文内容，用于验证无关失败任务不会被误重排。'
+    const hash1 = crypto.createHash('sha256').update(content1).digest('hex')
+
+    await db.exec("insert into public.invitation_codes(code) values ('MEMORYTITLECHECKFIX0001')")
+    await db.query("insert into auth.users(id, raw_user_meta_data) values ($1, '{\"invite_code\":\"MEMORYTITLECHECKFIX0001\"}')", [owner])
+    await db.query("insert into public.stories(id,user_id,title) values ($1,$2,'标题长度兜底测试')", [storyId, owner])
+    await db.query("insert into public.story_segments(id,story_id,sequence,content,model) values ($1,$2,1,$3,'test'),($4,$2,2,$5,'test')", [seg1, storyId, content1, seg2, content2])
+
+    const claimed = (await db.query('select * from public.claim_memory_job()')).rows[0]
+    assert.equal(claimed.segment_id, seg1)
+
+    const overlongTitle = `${'长目标'.repeat(45)}\n额外描述`
+    const overlongCardName = '角'.repeat(130)
+    const loreCards = [{ name: overlongCardName, aliases: [], category: 'character', content: '描述', entity_state: { source: 'memory-worker' } }]
+    await db.query('select public.commit_claimed_memory_job($1,$2,$3,$4::jsonb,$5,$6,1,$7,$8,0)', [
+      claimed.id, storyId, seg1, JSON.stringify(loreCards), overlongTitle, '第1章：完成', claimed.locked_at, hash1,
+    ])
+
+    const savedTitle = (await db.query('select title from public.story_segments where id=$1', [seg1])).rows[0].title
+    assert.equal([...savedTitle].length, 100)
+    assert.ok(savedTitle.endsWith('…'))
+
+    const savedCard = (await db.query("select name from public.lore_cards where story_id=$1 and entity_state->>'source'='memory-worker'", [storyId])).rows[0]
+    assert.equal([...savedCard.name].length, 100)
+
+    const seg3 = crypto.randomUUID()
+    await db.query("insert into public.story_segments(id,story_id,sequence,content,model) values ($1,$2,3,'第三段正文','test')", [seg3, storyId])
+    await db.query("update public.memory_jobs set status='failed', attempts=5, last_error='Atomic commit failed: new row for relation \"story_segments\" violates check constraint \"story_segments_title_check\"' where segment_id=$1", [seg2])
+    await db.query("update public.memory_jobs set status='failed', attempts=5, last_error='Provider unavailable' where segment_id=$1", [seg3])
+
+    await db.exec(fs.readFileSync(path.join(__dirname, '../supabase/migrations/20261215000000_guard_memory_commit_title_length.sql'), 'utf8'))
+
+    const jobs = (await db.query('select segment_id, status, attempts, last_error from public.memory_jobs where story_id=$1 order by sequence', [storyId])).rows
+    const retried = jobs.find(j => j.segment_id === seg2)
+    const untouched = jobs.find(j => j.segment_id === seg3)
+    assert.equal(retried.status, 'retry')
+    assert.equal(retried.attempts, 0)
+    assert.match(retried.last_error, /auto_retry/)
+    assert.equal(untouched.status, 'failed')
+    assert.equal(untouched.attempts, 5)
+  } finally {
+    await db.close()
+  }
+})
