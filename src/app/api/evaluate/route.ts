@@ -9,7 +9,21 @@ import { evaluateRequestSchema, revisionGoalSchema, REVIEW_BUDGET_MS, PARAGRAPH_
 import { createClient } from '@/utils/supabase/server'
 import { getSupabaseAdmin } from '@/lib/supabase-admin'
 import { getAiModel } from '@/lib/ai-provider'
-import { CORE_CHAPTER_PROMPT, CRITIC_CHAPTER_PROMPT, calibrateLiteraryScores, checkNeedsRevision, missingPlanEvidenceIssues, reviewParagraphs, validateCriticChapter, type ReviewSources } from '@/lib/eval-judge'
+import {
+  CORE_CHAPTER_PROMPT,
+  CRITIC_CHAPTER_PROMPT,
+  SP_EVAL_RUBRIC_ADDON,
+  calibrateLiteraryScores,
+  checkNeedsRevision,
+  inspectSpChapterQuality,
+  isSpEvaluationEnabled,
+  missingPlanEvidenceIssues,
+  reviewParagraphs,
+  validateCriticChapter,
+  validateSpEvaluationFindings,
+  type ReviewSources,
+  type SpEvalFinding,
+} from '@/lib/eval-judge'
 import { hasRequiredLocalArc, inspectChapter, parseJsonObject, serialPromptState, advancedSerialPromptState, SerialStateSchema, type ContinuityIssue, type SerialState } from '@/lib/serial-continuity'
 import { acquireAiRequestGuard } from '@/lib/ai-request-guard'
 import { acquireAiSlot, AiThrottleTimeoutError, recordCircuitSuccess, recordCircuitFailure, isProviderFailure } from '@/lib/ai-throttle'
@@ -112,6 +126,8 @@ export async function POST(request: Request) {
   let advanced = false
   let contextComplete = false
   let serialState: SerialState | null = null
+  let spTagIds: string[] = []
+  let spElementIds: string[] = []
   let scopedReviewPlan: ReturnType<typeof planForSaveReview>
   let chapterPlan: SerialState['chapterPlans'][number] | undefined
   let reviewedMemorySequence = 0
@@ -224,6 +240,12 @@ export async function POST(request: Request) {
     const previousSequence = prior?.[0]?.sequence ?? 0
     const nextAllocated = (story.last_allocated_sequence ?? story.last_memory_sequence) + 1
     const settings = context?.settings ?? story.settings ?? {}
+    spTagIds = Array.isArray((settings as Record<string, unknown>).tagIds)
+      ? ((settings as Record<string, unknown>).tagIds as unknown[]).filter((id): id is string => typeof id === 'string')
+      : []
+    spElementIds = Array.isArray((settings as Record<string, unknown>).elementIds)
+      ? ((settings as Record<string, unknown>).elementIds as unknown[]).filter((id): id is string => typeof id === 'string')
+      : []
     longTermDirection = writingOutline(settings, refill || parsed.data.replacementSegmentId ? undefined : story.long_term_outline)
     const authorInstruction = advancedStoryInstruction(story.settings || {}, story.premise || '')
     advanced = authorInstruction !== undefined
@@ -872,7 +894,12 @@ ${JSON.stringify(scopedReviewPlan.promptScopes)}
       (scopedReviewPlan?.hasScopedPlan || focusedReferences.some(item => item.kind !== 'promise'))
     const checklistOutput = effective.sources.length
       ? '先完整输出 requirementFindings（逐个填写清单 ID）及 unlistedRequirements（无漏项用 []），再输出核查结果、计划证据和批注。两数组是必填字段。\n' : ''
-    const system = `${checklistOutput}${coreReview ? CORE_CHAPTER_PROMPT : CRITIC_CHAPTER_PROMPT}\n\n${languageInstruction}${factOutputGuidance}${sourceReviewOutput}`
+    const spEnabled = isSpEvaluationEnabled({
+      tagIds: spTagIds,
+      elementIds: spElementIds,
+      disciplineLog: serialState?.disciplineLog,
+    })
+    const system = `${checklistOutput}${coreReview ? CORE_CHAPTER_PROMPT : `${CRITIC_CHAPTER_PROMPT}${spEnabled ? `\n${SP_EVAL_RUBRIC_ADDON}` : ''}`}\n\n${languageInstruction}${factOutputGuidance}${sourceReviewOutput}`
     const basePrompt = [reviewPrompt, refillGuidance, refillHandoff && (outputLocale === 'en'
       ? 'Return refillHandoffIssues (an array, empty if consistent). For each definite transition conflict give detail, draftQuote copied verbatim from this chapter, and nextQuote copied verbatim from the transition target. Allow an explained transition.'
       : '返回 refillHandoffIssues 数组，无衔接冲突则为空。每个明确冲突包括 detail、逐字引用本章的 draftQuote、逐字引用后章衔接目标的 nextQuote。允许正文明确交代过渡。')].filter(Boolean).join('\n\n')
@@ -890,6 +917,21 @@ ${JSON.stringify(scopedReviewPlan.promptScopes)}
       if (coreReview && !Array.isArray(reportedComments)) throw new Error('Missing continuity check')
       const blockers = Array.isArray(reportedComments) ? reportedComments.filter(item => item?.severity === 'blocking').length : 0
       const reviewed = validateCriticChapter(parsedReview, rawText, chapterPlan, reviewSources, reviewingSavedText || coreReview)
+      if (spEnabled) {
+        const modelSpFindings = validateSpEvaluationFindings((parsedReview as { spEvaluation?: unknown })?.spEvaluation, rawText)
+        const deterministicSpFindings = inspectSpChapterQuality(rawText, serialState, parsed.data.sequence ?? 1)
+        const combined: SpEvalFinding[] = []
+        const seenSp = new Set<string>()
+        for (const item of [...deterministicSpFindings, ...modelSpFindings]) {
+          const key = `${item.dimension}::${item.quote}`
+          if (seenSp.has(key)) continue
+          seenSp.add(key)
+          combined.push(item)
+        }
+        reviewed.spEvaluation = { enabled: true, findings: combined }
+      } else {
+        delete reviewed.spEvaluation
+      }
       evidenceGap = blockers !== reviewed.paragraphComments?.filter(item => item.severity === 'blocking').length
       const adherence = reviewed.requestAdherence
       if (manualRevisionInstruction && !parsed.data.revisionId && (!adherence || (!adherence.followed && adherence.basis?.source !== 'instruction'))) {

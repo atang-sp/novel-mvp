@@ -940,7 +940,12 @@
     "closeVersions": "Close versions",
     "expandNotes": "Expand all",
     "collapseNotes": "Collapse all",
-    "exportNotes": "Copy comments"
+    "exportNotes": "Copy comments",
+    "lengthTierSelect": "Select chapter length tier",
+    "lengthTierInitial": "Long Chapter",
+    "lengthTierSerial": "Serial Chapter",
+    "lengthTierStandard": "Standard",
+    "lengthTierShort": "Short"
   },
   "ProgressStatus": {
     "generated": "Generated",
@@ -1203,7 +1208,8 @@
     "reseedLoading": "Generating…",
     "reseedSuccess": "Setting cards generated from initial settings.",
     "reseedExists": "Initial setting cards already exist.",
-    "reseedFailed": "Could not generate setting cards. Please try again later."
+    "reseedFailed": "Could not generate setting cards. Please try again later.",
+    "categoryVoice": "Character Voice"
   },
   "Account": {
     "manageUsers": "User management",
@@ -1912,7 +1918,29 @@
     "option_forced_apology": "Forced recitation of rules",
     "option_group_witness": "Group witnesses",
     "custom": "Custom",
-    "customPlaceholder": "Describe this aspect in your own words..."
+    "customPlaceholder": "Describe this aspect in your own words...",
+    "category_relationship": "Relationship Dynamic",
+    "category_implement": "Primary Implements",
+    "category_intensity": "Discipline Intensity",
+    "category_aftercare": "Aftercare Balance",
+    "option_rel_sibling": "Family: Older Sibling",
+    "option_rel_parent_adult": "Family: Parent & Adult Child",
+    "option_rel_spouse": "Family: Spouses / Partners",
+    "option_rel_mentor": "Mentor & Apprentice",
+    "option_rel_contract": "Contractual Partners",
+    "option_rel_master_servant": "Master & Retainer",
+    "option_imp_cane": "Cane",
+    "option_imp_ruler": "Wooden Ruler",
+    "option_imp_paddle": "Paddle",
+    "option_imp_belt": "Leather Belt",
+    "option_imp_hand": "Bare Hand",
+    "option_imp_switch": "Switch / Crop",
+    "option_int_light": "Light & Restrained",
+    "option_int_medium": "Medium Strict",
+    "option_int_heavy": "Heavy & High-Pressure",
+    "option_care_minimal": "Minimal / Cold Closure",
+    "option_care_moderate": "Restrained Practical Care",
+    "option_care_deep": "Deep Warmth & Repair"
   },
   "GenerationStatus": {
     "cancel": "Cancel generation",

@@ -2,7 +2,16 @@ import { chapterHandoffPrompt } from '@/lib/chapter-handoff'
 import { generateText, Output } from 'ai'
 import { z, ZodError } from 'zod'
 import { getAiModel } from '@/lib/ai-provider'
-import { GeneratedChapterPlanSchema, SerialStateSchema, parseJsonObject, tryRepairJson, type SerialState } from '@/lib/serial-continuity'
+import {
+  GeneratedChapterPlanSchema,
+  SerialStateSchema,
+  getCurrentVolume,
+  parseJsonObject,
+  shouldPromptNextVolume,
+  suggestNextDisciplineBeat,
+  tryRepairJson,
+  type SerialState,
+} from '@/lib/serial-continuity'
 import type { getSupabaseAdmin } from '@/lib/supabase-admin'
 import { formatHandoffSearchText, formatWritingMemory, writingMemory, writingOutline } from '@/lib/memory-context'
 import { activeLorePrompt, type ActivatableLoreCard } from '@/lib/lore-activation'
@@ -118,10 +127,22 @@ export async function ensureChapterPlan(input: PlanInput): Promise<PlanResult> {
       [focus, input.premise, prose, formatHandoffSearchText(memory)].filter(Boolean).join('\n'),
       card => prompts.formatLoreCard(card.name, card.category, card.content, card.entity_state, card.aliases), 4000, focus)
     const priorPlan = scopedPrior ?? (input.refresh ? current.chapterPlans.find(plan => plan.chapter === input.sequence) : undefined)
+    const currentVolume = getCurrentVolume(current, input.sequence)
+    const suggestedBeat = (currentVolume || current.disciplineLog.length > 0 || current.chapterPlans.some(p => p.disciplineBeat))
+      ? suggestNextDisciplineBeat(current.chapterPlans, input.sequence, currentVolume)
+      : undefined
+    const volumePromptNote = currentVolume
+      ? `[当前分卷目标] 第${currentVolume.index}卷「${currentVolume.title}」（第${currentVolume.chapterRange[0]}–${currentVolume.chapterRange[1]}章）：${currentVolume.goal}｜关系阶段：${currentVolume.relationshipStage}｜卷末高潮：${currentVolume.climax}｜惩罚强度：${currentVolume.punishmentIntensity}${shouldPromptNextVolume(current, input.sequence) ? '。本卷即将收尾，请在 requiredPayoffs 或结尾交代向下一卷过渡的引子，并提示作者规划下一卷。' : ''}`
+      : ''
+    const beatNote = suggestedBeat
+      ? `建议本章 disciplineBeat 为 "${suggestedBeat}"（若前两章连续安排了正面惩罚 scene，本章建议转为 aftermath 或 none，避免节奏疲劳；可选返回 disciplineBeat）。`
+      : ''
     const prompt = [
       latestDirection && `[作者本次指令]\n${latestDirection}`,
       directions && `[作者当前生效指令]\n${directions}`,
       `请为第${input.sequence}章给出 objective、2 至 5 个 beats 和 0 至 6 个 requiredPayoffs。objective 为字符串，beats 与 requiredPayoffs 均为字符串数组。每项须能由正文中的事件或原句核验。`,
+      volumePromptNote,
+      beatNote,
       input.lengthRange && `本次目标新增篇幅：${input.lengthRange}。作者另有指定时以作者为准。`,
       '依据既定事实和章末交接规划。需要改变时间、地点、人物状态或物品归属时，安排可理解的过渡。安排行将到期或已经到期的承诺。',
       priorPlan && `[待调整的本章计划]\n${JSON.stringify(priorPlan)}`,

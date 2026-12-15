@@ -138,6 +138,8 @@ async function createLocalSerialDb(applicationRoot = root, { beforeReviewMigrati
     if (fs.existsSync(path.join(applicationRoot, 'supabase/migrations', guardMemoryTitleMigration))) await apply(guardMemoryTitleMigration)
     const detailedAnalyticsMigration = '20261215120000_admin_detailed_analytics.sql'
     if (fs.existsSync(path.join(applicationRoot, 'supabase/migrations', detailedAnalyticsMigration))) await apply(detailedAnalyticsMigration)
+    const voiceCategoryMigration = '20261215160000_lore_cards_voice_category.sql'
+    if (fs.existsSync(path.join(applicationRoot, 'supabase/migrations', voiceCategoryMigration))) await apply(voiceCategoryMigration)
     return pg
   } catch (error) {
     await pg.close()
@@ -145,4 +147,4 @@ async function createLocalSerialDb(applicationRoot = root, { beforeReviewMigrati
   }
 }
 
-module.exports = { createLocalSerialDb, migrationCount: migrations.length + finalMigrations.length + writingDiagnosticsMigrations.length + 26, reviewMigration }
+module.exports = { createLocalSerialDb, migrationCount: migrations.length + finalMigrations.length + writingDiagnosticsMigrations.length + 27, reviewMigration }

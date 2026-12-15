@@ -2,6 +2,7 @@ import { MAX_CHAPTER_LENGTH } from './chapter-limits'
 
 export const chapterLengths = {
   initial: { label: '长章', range: '4000–5000 字', min: 4000, max: 5000, tokens: 12288 },
+  serial: { label: '连载章', range: '3000–4000 字', min: 3000, max: 4000, tokens: 10240 },
   standard: { label: '常规章', range: '1200–2000 字', min: 1200, max: 2000, tokens: 6144 },
   short: { label: '短段', range: '600–900 字', min: 600, max: 900, tokens: 2048 },
 } as const

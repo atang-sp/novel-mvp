@@ -11,7 +11,7 @@ import { trySaveSegment, resolveDraftConflict, deleteCloudDraft, getCloudDraft, 
 import ReactMarkdown from 'react-markdown'
 import { AlertTriangle, BookOpen, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Loader2, Square, RotateCcw, Check, Copy, Share2, Download, Dices, Sparkles, MessageSquare, MessageSquareQuote, Ellipsis, Flame, FoldVertical, UnfoldVertical, Save, Wand2, Maximize2 } from 'lucide-react'
 import ProgressStatus from '@/components/ProgressStatus'
-import { generationTarget } from '@/lib/chapter-lengths'
+import { chapterLengths, generationTarget, type ChapterLength } from '@/lib/chapter-lengths'
 import { ChapterGenerationError, generationTransportError, readWithIdleTimeout, requestChapter, requireGenerationResponse } from '@/lib/chapter-generation-client'
 import { readApiError, reportClientError } from '@/lib/client-error-report'
 import { useGenerationStatus } from '@/lib/use-generation-status'
@@ -117,6 +117,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const [activeChapterPlan, setActiveChapterPlan] = useState<ChapterPlanSummary | null>(initialChapterPlan)
   const [nextWritingReferences, setNextWritingReferences] = useState<WritingReference[]>([])
   const [continueThroughEnd, setContinueThroughEnd] = useState<boolean | null>(null)
+  const [lengthTier, setLengthTier] = useState<ChapterLength>('initial')
   const [constraintsExpanded, setConstraintsExpanded] = useState(false)
   const [constraintsLoading, setConstraintsLoading] = useState(false)
   const [refreshingPlanBusy, setRefreshingPlanBusy] = useState(false)
@@ -1681,7 +1682,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         referenceIds: nextWritingReferences.map(item => item.id),
         refreshPlan: overrideGoal || undefined,
         legacyInstruction: basePrompt, promptRequestIds: requestDraft.prompt_request_ids, instructionState: nextInstructionState,
-        length: 'initial', sequence: requestDraft.sequence, continuation: resume ? requestDraft.content : undefined,
+        length: lengthTier, sequence: requestDraft.sequence, continuation: resume ? requestDraft.content : undefined,
       }, controller.signal, text => {
         if (!generation.isReading(requestId) || !text.trim() || liveDraft.current?.id !== requestDraft.id) return
         const start = requestDraft.content.length
@@ -1758,7 +1759,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       generating.current = false
       setIsGenerating(false)
     }
-  }, [advanced, chapterHeadings, continueThroughEnd, commitDraftPatch, draft, generation, getDraftSource, installDraft, instruction, isSaving, memoryUpdate?.status, nextWritingReferences, saveError, allocatedSequence, storyId, t, activeWritingSequence, checkpointLocal, refill, refillClosed, syncCloudDraft])
+  }, [advanced, chapterHeadings, continueThroughEnd, commitDraftPatch, draft, generation, getDraftSource, installDraft, instruction, isSaving, lengthTier, memoryUpdate?.status, nextWritingReferences, saveError, allocatedSequence, storyId, t, activeWritingSequence, checkpointLocal, refill, refillClosed, syncCloudDraft])
 
   const handleRegenerate = () => {
     if (!currentRound || !activeChoice || busy || draft?.syncChoiceRequired) return
@@ -1869,7 +1870,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
           body: JSON.stringify({ requestId, storyId, draftId: workingDraft.id, stage,
             previousRequestId: workingDraft.prompt_request_ids[0],
             referenceIds: nextWritingReferences.map(item => item.id),
-            instruction: workingDraft.prompt, length: 'initial',
+            instruction: workingDraft.prompt, length: lengthTier,
             ...(overrideGoal && stage === startStage ? { refreshPlan: true } : {}),
             ...(stageSupplement ? { supplementalInstruction: stageSupplement } : {}),
             promptRequestIds: workingDraft.prompt_request_ids, instructionState: stageInstructionState, context: workingDraft.content.slice(0, offset), partial: stagePartial }),
@@ -2009,7 +2010,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       generating.current = false
       setIsGenerating(false)
     }
-  }, [advanced, chapterHeadings, checkpointLocal, commitDraftPatch, continueThroughEnd, generation, getDraftSource, installDraft, instruction, isSaving, nextWritingReferences, saveError, allocatedSequence, memoryUpdate, storyId, t])
+  }, [advanced, chapterHeadings, checkpointLocal, commitDraftPatch, continueThroughEnd, generation, getDraftSource, installDraft, instruction, isSaving, lengthTier, nextWritingReferences, saveError, allocatedSequence, memoryUpdate, storyId, t])
 
   const handleFetchSuggestions = useCallback(() => {
     if (fetchingSuggestions) return
@@ -2577,7 +2578,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const memoryReady = !refillClosed && (!memoryUpdate || memoryUpdate.status === 'complete')
   const hasDraftProse = !!draftText.trim()
   const writingContinuation = hasDraftProse && !draftStage
-  const targetLength = generationTarget(instruction, draftText.length, locale)
+  const targetLength = generationTarget(instruction, draftText.length, locale, lengthTier)
   const writingActionLabel = (() => {
     if (isSaving) return t('saving')
     if (saveError) return t(retryNeedsReview ? 'reviewAndSave' : 'retrySave')
@@ -4360,9 +4361,23 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
                   <BookOpen className="h-3.5 w-3.5" />
                   {t('lorebook')}
                 </button>
-                <span className={`text-xs ${theme === 'night' ? 'text-stone-400' : 'text-stone-500'}`}>
-                  {t(writingContinuation ? 'generationLength' : 'length')}：{targetLength.range}
-                </span>
+                <label className={`inline-flex items-center gap-1.5 text-xs ${theme === 'night' ? 'text-stone-400' : 'text-stone-500'}`}>
+                  <span>{t(writingContinuation ? 'generationLength' : 'length')}：</span>
+                  <select
+                    aria-label={t('lengthTierSelect')}
+                    value={lengthTier}
+                    onChange={event => setLengthTier(event.target.value as ChapterLength)}
+                    className={`rounded border px-1.5 py-0.5 text-xs ${
+                      theme === 'night' ? 'border-stone-700 bg-stone-900 text-stone-200' : 'border-stone-200 bg-white text-stone-700'
+                    }`}
+                  >
+                    <option value="initial">{t('lengthTierInitial')} ({chapterLengths.initial.min}–{chapterLengths.initial.max})</option>
+                    <option value="serial">{t('lengthTierSerial')} ({chapterLengths.serial.min}–{chapterLengths.serial.max})</option>
+                    <option value="standard">{t('lengthTierStandard')} ({chapterLengths.standard.min}–{chapterLengths.standard.max})</option>
+                    <option value="short">{t('lengthTierShort')} ({chapterLengths.short.min}–{chapterLengths.short.max})</option>
+                  </select>
+                  <span>{targetLength.range}</span>
+                </label>
               </div>
             </div>
             {(Boolean(draft) || Boolean(activeChapterPlan) || !advanced) && (
@@ -4897,7 +4912,7 @@ ${quote}` : quote
       {gachaMode && gachaReservation && (
         <GachaPanel
           storyId={storyId}
-          length="initial"
+          length={lengthTier}
           sequence={allocatedSequence + 1}
           requestPrompt={gachaPrompt}
           batchId={gachaReservation.batchId}

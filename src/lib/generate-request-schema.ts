@@ -16,7 +16,7 @@ export const requestSchema = z.object({
   referenceIds: factSelectionSchema.optional(),
   instructionState: instructionStateSchema.optional(),
   legacyInstruction: z.string().max(4000).optional(),
-  length: z.enum(['initial', 'standard', 'short']).default('initial'),
+  length: z.enum(['initial', 'serial', 'standard', 'short']).default('initial'),
   sequence: z.number().int().min(1).max(1000000),
   continuation: z.string().max(MAX_CHAPTER_LENGTH).optional(),
   reservationId: z.string().uuid().optional(),

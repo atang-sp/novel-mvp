@@ -17,7 +17,10 @@ export const enPromptProvider: PromptProvider = {
   getSystemPrompt(options) {
     const base = getGlobalWritingBaseline('en', { mode: 'standard' })
     if (options?.suppressDefaultTrope) return base
-    return `${base}\n\n${getDisciplineCraftGuidance('en')}`
+    return `${base}\n\n${getDisciplineCraftGuidance('en', {
+      recentDisciplineLog: options?.recentDisciplineLog,
+      sequence: options?.sequence,
+    })}`
   },
 
   getVariantInstruction(variant) {

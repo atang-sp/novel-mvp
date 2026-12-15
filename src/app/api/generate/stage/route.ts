@@ -42,7 +42,7 @@ const schema = z.object({
   ...generationPromptReference,
   instruction: z.string().trim().max(4000).optional(),
   supplementalInstruction: z.string().trim().max(4000).optional(),
-  length: z.enum(['initial', 'standard', 'short']).optional(),
+  length: z.enum(['initial', 'serial', 'standard', 'short']).optional(),
   refreshPlan: z.boolean().optional(),
   promptRequestIds: promptRequestIdsSchema.optional(),
   referenceIds: factSelectionSchema.optional(),
@@ -270,7 +270,11 @@ export async function POST(request: Request) {
       sequence: 1,
     })
     const baseSystem = authorInstruction === undefined
-      ? prompts.getSystemPrompt({ suppressDefaultTrope: discipline.suppressDisciplineGuidance })
+      ? prompts.getSystemPrompt({
+          suppressDefaultTrope: discipline.suppressDisciplineGuidance,
+          recentDisciplineLog: currentState.data.disciplineLog,
+          sequence: 1,
+        })
       : advancedWritingSystem(locale, { suppressDefaultTrope: discipline.suppressDisciplineGuidance })
     const continuationTask = hasExistingProse ? sameChapterContinuationTask(1, locale) : ''
     const system = [
@@ -333,7 +337,12 @@ export async function POST(request: Request) {
       directions: [input.supplementalInstruction ?? '', remainingText, instruction],
       existingProse: rawExistingProse,
     })
-    const formattedMemory = formatWritingMemory(rawMemory, locale, { establishedPov })
+    const formattedMemory = formatWritingMemory(rawMemory, locale, {
+      establishedPov,
+      negatesPunishment: discipline.negatesPunishment,
+      sequence: 1,
+      advanced: authorInstruction !== undefined,
+    })
     const memory = [referencePrompt, formattedMemory].filter(Boolean).join('\n\n')
     const outline = writingOutline(settings, story.long_term_outline, locale)
     const hasChapterOverride = Boolean(

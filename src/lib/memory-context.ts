@@ -1,4 +1,6 @@
 import { detectExplicitPov, detectNarrativePov, hasRequiredLocalArc, type SerialState } from './serial-continuity'
+import type { DisciplineLogEntry } from './serial-continuity-schema'
+import { formatRecentDisciplineSummary } from './prompts/discipline-structures'
 import { normalizePromptLocale } from './prompts/shared'
 import type { Locale } from './prompts/types'
 
@@ -150,9 +152,124 @@ function selectWorldRules(
   return selected
 }
 
+export const SP_DISCIPLINE_CONTINUITY_BUDGET = 1600
+export const SP_ANTI_REPEAT_BUDGET = 900
+
 export type ContextBudgetOverrides = {
   maxDuePromises?: number
   maxWorldRuleChars?: number
+  maxDisciplineContinuityChars?: number
+  maxAntiRepeatChars?: number
+}
+
+export type DisciplineContinuitySnapshot = {
+  sequence: number
+  injuries: {
+    who: string
+    area: string
+    severity: string
+    sinceChapter: number
+    expectedHealChapter?: number
+    chapterDistance: number
+  }[]
+  houseRules: {
+    rule: string
+    violationCount: number
+    escalation?: string
+  }[]
+  pendingPunishments: {
+    who: string
+    owedTo?: string
+    description: string
+    amount?: string
+    dueTrigger?: string
+  }[]
+  relationships: {
+    pair: [string, string]
+    stage: string
+    trust?: number
+  }[]
+}
+
+function buildDisciplineContinuity(
+  state: SerialState,
+  sequence: number,
+  maxChars: number,
+): DisciplineContinuitySnapshot | undefined {
+  const result: DisciplineContinuitySnapshot = {
+    sequence,
+    injuries: [],
+    houseRules: [],
+    pendingPunishments: [],
+    relationships: [],
+  }
+  let used = 0
+  const tryPush = <K extends 'injuries' | 'houseRules' | 'pendingPunishments' | 'relationships'>(
+    key: K,
+    item: DisciplineContinuitySnapshot[K][number],
+  ) => {
+    const cost = JSON.stringify(item).length + 4
+    if (used + cost > maxChars) return false
+    result[key] = [...result[key], item] as DisciplineContinuitySnapshot[K]
+    used += cost
+    return true
+  }
+
+  const activeInjuries = (state.injuries ?? [])
+    .filter(item => !item.healedBy && item.sinceChapter < sequence)
+    .sort((a, b) => b.sinceChapter - a.sinceChapter)
+  for (const item of activeInjuries) {
+    tryPush('injuries', {
+      who: item.who.slice(0, 80),
+      area: item.area.slice(0, 80),
+      severity: item.severity.slice(0, 80),
+      sinceChapter: item.sinceChapter,
+      expectedHealChapter: item.expectedHealChapter,
+      chapterDistance: Math.max(1, sequence - item.sinceChapter),
+    })
+  }
+
+  const rules = [...(state.houseRules ?? [])]
+    .filter(item => item.evidence.chapter < sequence)
+    .sort((a, b) => b.violations.length - a.violations.length || a.evidence.chapter - b.evidence.chapter)
+  for (const item of rules) {
+    tryPush('houseRules', {
+      rule: item.rule.slice(0, 180),
+      violationCount: item.violations.length,
+      escalation: item.escalation?.slice(0, 120),
+    })
+  }
+
+  const debts = (state.pendingPunishments ?? [])
+    .filter(item => !item.resolvedBy && item.evidence.chapter < sequence)
+    .sort((a, b) => a.evidence.chapter - b.evidence.chapter)
+  for (const item of debts) {
+    tryPush('pendingPunishments', {
+      who: item.who.slice(0, 80),
+      owedTo: item.owedTo?.slice(0, 80),
+      description: item.description.slice(0, 180),
+      amount: item.amount?.slice(0, 80),
+      dueTrigger: item.dueTrigger?.slice(0, 120),
+    })
+  }
+
+  const rels = (state.relationships ?? [])
+    .filter(item => item.lastShift.chapter < sequence)
+    .sort((a, b) => b.lastShift.chapter - a.lastShift.chapter)
+  for (const item of rels) {
+    tryPush('relationships', {
+      pair: [item.pair[0].slice(0, 80), item.pair[1].slice(0, 80)],
+      stage: item.stage.slice(0, 120),
+      trust: item.trust,
+    })
+  }
+
+  const hasAny =
+    result.injuries.length > 0 ||
+    result.houseRules.length > 0 ||
+    result.pendingPunishments.length > 0 ||
+    result.relationships.length > 0
+  return hasAny ? result : undefined
 }
 
 export function writingMemory(state: SerialState, sequence: number, focusText: string, advanced = false, budgets?: ContextBudgetOverrides) {
@@ -206,10 +323,27 @@ export function writingMemory(state: SerialState, sequence: number, focusText: s
     state.worldRules.map(r => ({ id: r.id, rule: r.rule.slice(0, 300), source: r.source })),
     budgets?.maxWorldRuleChars,
   )
+  const disciplineContinuity = advanced
+    ? undefined
+    : buildDisciplineContinuity(
+        state,
+        sequence,
+        budgets?.maxDisciplineContinuityChars ?? SP_DISCIPLINE_CONTINUITY_BUDGET,
+      )
+  const recentPunishments: DisciplineLogEntry[] = advanced
+    ? []
+    : (state.disciplineLog ?? [])
+        .filter(item => item.chapter < sequence)
+        .sort((a, b) => a.chapter - b.chapter)
+        .slice(-5)
+  const antiRepeatBudget = budgets?.maxAntiRepeatChars ?? SP_ANTI_REPEAT_BUDGET
 
   return {
     handoff,
     worldRules,
+    disciplineContinuity,
+    recentPunishments,
+    antiRepeatBudget,
     archive: {
       pov: advanced ? undefined : state.pov,
       protagonist: advanced ? undefined : state.protagonist.slice(0, 100),
@@ -285,6 +419,11 @@ const MEMORY_LABELS: Record<Locale, {
   facts: string
   unresolved: string
   chapterSuffix: (chapter: number) => string
+  disciplineContinuity: string
+  injuryLine: (i: DisciplineContinuitySnapshot['injuries'][number], currentSeq: number) => string
+  houseRuleLine: (r: DisciplineContinuitySnapshot['houseRules'][number]) => string
+  pendingLine: (p: DisciplineContinuitySnapshot['pendingPunishments'][number]) => string
+  relationshipLine: (rel: DisciplineContinuitySnapshot['relationships'][number]) => string
 }> = {
   zh: {
     identity: '[叙事与主线设定]',
@@ -310,6 +449,23 @@ const MEMORY_LABELS: Record<Locale, {
     facts: '[已确立关键事实]',
     unresolved: '[未解线索]',
     chapterSuffix: c => `（第${c}章）`,
+    disciplineContinuity: '[训诫连续性]',
+    injuryLine: (i, seq) => {
+      const stage = i.expectedHealChapter && seq >= i.expectedHealChapter
+        ? '已近预期愈合期，若尚未痊愈仍应有残余酸痛或小心护伤'
+        : i.chapterDistance <= 1
+          ? '新伤初成，触碰或坐卧仍应有剧烈痛感与活动受限'
+          : '仍处于恢复期，不可无视伤处活动或毫无不适地坐下'
+      return `- 未痊愈伤势：${i.who}｜${i.area}（${i.severity}，第${i.sinceChapter}章起，距今${i.chapterDistance}章；${stage}）`
+    },
+    houseRuleLine: r => {
+      const repeat = r.violationCount >= 2
+        ? `；累犯，应体现加重${r.escalation ? `（升级规则：${r.escalation}）` : ''}`
+        : r.escalation ? `（违例升级：${r.escalation}）` : ''
+      return `- 生效家规：${r.rule}｜已违规 ${r.violationCount} 次${repeat}`
+    },
+    pendingLine: p => `- 未结清欠账：${p.who}${p.owedTo ? `→${p.owedTo}` : ''}｜${p.description}${p.amount ? `（${p.amount}）` : ''}${p.dueTrigger ? `｜触发时机：${p.dueTrigger}` : ''}`,
+    relationshipLine: rel => `- 关系阶段：${rel.pair.join(' / ')}｜${rel.stage}${rel.trust !== undefined ? `（信任度 ${rel.trust}/10）` : ''}`,
   },
   'zh-TW': {
     identity: '[敘事與主線設定]',
@@ -335,6 +491,23 @@ const MEMORY_LABELS: Record<Locale, {
     facts: '[已確立關鍵事實]',
     unresolved: '[未解線索]',
     chapterSuffix: c => `（第${c}章）`,
+    disciplineContinuity: '[訓誡連續性]',
+    injuryLine: (i, seq) => {
+      const stage = i.expectedHealChapter && seq >= i.expectedHealChapter
+        ? '已近預期癒合期，若尚未痊癒仍應有殘餘痠痛'
+        : i.chapterDistance <= 1
+          ? '新傷初成，觸碰或坐臥仍應有明顯痛感與受限'
+          : '仍在恢復期，不可無視傷處活動'
+      return `- 未痊癒傷勢：${i.who}｜${i.area}（${i.severity}，第${i.sinceChapter}章起，距今${i.chapterDistance}章；${stage}）`
+    },
+    houseRuleLine: r => {
+      const repeat = r.violationCount >= 2
+        ? `；累犯，應體現加重${r.escalation ? `（升級：${r.escalation}）` : ''}`
+        : ''
+      return `- 生效家規：${r.rule}｜已違規 ${r.violationCount} 次${repeat}`
+    },
+    pendingLine: p => `- 未結清欠帳：${p.who}${p.owedTo ? `→${p.owedTo}` : ''}｜${p.description}${p.amount ? `（${p.amount}）` : ''}${p.dueTrigger ? `｜觸發時機：${p.dueTrigger}` : ''}`,
+    relationshipLine: rel => `- 關係階段：${rel.pair.join(' / ')}｜${rel.stage}${rel.trust !== undefined ? `（信任度 ${rel.trust}/10）` : ''}`,
   },
   en: {
     identity: '[Narrative & Arc Baseline]',
@@ -360,6 +533,23 @@ const MEMORY_LABELS: Record<Locale, {
     facts: '[Established Key Facts]',
     unresolved: '[Open Threads]',
     chapterSuffix: c => ` (Ch ${c})`,
+    disciplineContinuity: '[Discipline Continuity Ledger]',
+    injuryLine: (i, seq) => {
+      const stage = i.expectedHealChapter && seq >= i.expectedHealChapter
+        ? 'nearing expected recovery window, still tender if unhealed'
+        : i.chapterDistance <= 1
+          ? 'fresh injury, sharp soreness and restricted movement/sitting'
+          : 'still healing across chapters, must affect posture and movement'
+      return `- Unhealed injury: ${i.who} | ${i.area} (${i.severity}, since Ch ${i.sinceChapter}, ${i.chapterDistance} ch ago; ${stage})`
+    },
+    houseRuleLine: r => {
+      const repeat = r.violationCount >= 2
+        ? `; repeat offense — reflect escalation${r.escalation ? ` (${r.escalation})` : ''}`
+        : ''
+      return `- Active house rule: ${r.rule} | violations: ${r.violationCount}${repeat}`
+    },
+    pendingLine: p => `- Unsettled punishment debt: ${p.who}${p.owedTo ? ` -> ${p.owedTo}` : ''} | ${p.description}${p.amount ? ` (${p.amount})` : ''}${p.dueTrigger ? ` | trigger: ${p.dueTrigger}` : ''}`,
+    relationshipLine: rel => `- Relationship stage: ${rel.pair.join(' / ')} | ${rel.stage}${rel.trust !== undefined ? ` (trust ${rel.trust}/10)` : ''}`,
   },
   ja: {
     identity: '【語り口と物語の基軸】',
@@ -385,6 +575,23 @@ const MEMORY_LABELS: Record<Locale, {
     facts: '【確定済みの重要事実】',
     unresolved: '【未解決の伏線】',
     chapterSuffix: c => `（第${c}章）`,
+    disciplineContinuity: '【訓戒の連続性台帳】',
+    injuryLine: (i, seq) => {
+      const stage = i.expectedHealChapter && seq >= i.expectedHealChapter
+        ? '回復予定時期に近いが完治未確認のため違和感が残る'
+        : i.chapterDistance <= 1
+          ? '新しい負傷のため強い痛みと動作制限が残る'
+          : '回復途上のため姿勢や着座に影響が残る'
+      return `- 未完治の負傷：${i.who}｜${i.area}（${i.severity}、第${i.sinceChapter}章より${i.chapterDistance}章経過；${stage}）`
+    },
+    houseRuleLine: r => {
+      const repeat = r.violationCount >= 2
+        ? `；再犯のため加重を反映すること${r.escalation ? `（${r.escalation}）` : ''}`
+        : ''
+      return `- 有効な規律：${r.rule}｜違反回数 ${r.violationCount} 回${repeat}`
+    },
+    pendingLine: p => `- 未精算の罰：${p.who}${p.owedTo ? `→${p.owedTo}` : ''}｜${p.description}${p.amount ? `（${p.amount}）` : ''}${p.dueTrigger ? `｜実行条件：${p.dueTrigger}` : ''}`,
+    relationshipLine: rel => `- 関係段階：${rel.pair.join(' / ')}｜${rel.stage}${rel.trust !== undefined ? `（信頼度 ${rel.trust}/10）` : ''}`,
   },
 }
 
@@ -392,7 +599,12 @@ const MEMORY_LABELS: Record<Locale, {
 export function formatWritingMemory(
   memory: WritingMemorySnapshot,
   localeInput?: string,
-  options?: { establishedPov?: 'first' | 'third' },
+  options?: {
+    establishedPov?: 'first' | 'third'
+    negatesPunishment?: boolean
+    sequence?: number
+    advanced?: boolean
+  },
 ): string {
   const locale = normalizePromptLocale(localeInput)
   const L = MEMORY_LABELS[locale]
@@ -402,7 +614,7 @@ export function formatWritingMemory(
   const openParen = locale === 'en' ? ' (' : '（'
   const closeParen = locale === 'en' ? ')' : '）'
   const sections: string[] = []
-  const { handoff, worldRules, archive } = memory
+  const { handoff, worldRules, disciplineContinuity, recentPunishments, antiRepeatBudget, archive } = memory
 
   const pov = options?.establishedPov ?? archive.pov
   const identityLines = [
@@ -479,6 +691,29 @@ export function formatWritingMemory(
   const unresolvedLines = archive.openThreads.map(u => `- ${u.key}${sep}${u.value}${L.chapterSuffix(u.chapter)}`)
   if (unresolvedLines.length > 0) {
     sections.push(`${L.unresolved}\n${unresolvedLines.join('\n')}`)
+  }
+
+  if (!options?.advanced && disciplineContinuity) {
+    const seq = options?.sequence ?? disciplineContinuity.sequence
+    const continuityLines = [
+      ...disciplineContinuity.injuries.map(i => L.injuryLine(i, seq)),
+      ...disciplineContinuity.houseRules.map(r => L.houseRuleLine(r)),
+      ...disciplineContinuity.pendingPunishments.map(p => L.pendingLine(p)),
+      ...disciplineContinuity.relationships.map(rel => L.relationshipLine(rel)),
+    ]
+    if (continuityLines.length > 0) {
+      sections.push(`${L.disciplineContinuity}\n${continuityLines.join('\n')}`)
+    }
+  }
+
+  if (!options?.negatesPunishment && !options?.advanced && recentPunishments && recentPunishments.length > 0) {
+    const antiRepeat = formatRecentDisciplineSummary(
+      recentPunishments,
+      options?.sequence ?? 1,
+      locale,
+      antiRepeatBudget,
+    )
+    if (antiRepeat) sections.push(antiRepeat)
   }
 
   return sections.join('\n\n')

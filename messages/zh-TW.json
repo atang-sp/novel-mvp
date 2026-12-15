@@ -940,7 +940,12 @@
     "closeVersions": "收起歷史版本",
     "expandNotes": "展開全部",
     "collapseNotes": "全部摺疊",
-    "exportNotes": "複製意見"
+    "exportNotes": "複製意見",
+    "lengthTierSelect": "選擇章節篇幅檔位",
+    "lengthTierInitial": "長章",
+    "lengthTierSerial": "連載章",
+    "lengthTierStandard": "常規章",
+    "lengthTierShort": "短段"
   },
   "ProgressStatus": {
     "generated": "已生成",
@@ -1203,7 +1208,8 @@
     "reseedLoading": "正在產生…",
     "reseedSuccess": "已從初始設定產生設定卡片。",
     "reseedExists": "初始設定卡片已存在。",
-    "reseedFailed": "產生設定卡片失敗，請稍後重試。"
+    "reseedFailed": "產生設定卡片失敗，請稍後重試。",
+    "categoryVoice": "角色聲線卡"
   },
   "Account": {
     "manageUsers": "使用者管理",
@@ -1912,7 +1918,29 @@
     "option_forced_apology": "被迫複述規矩",
     "option_group_witness": "多人在場圍觀",
     "custom": "自訂",
-    "customPlaceholder": "用你自己的文字描述這個維度的設定……"
+    "customPlaceholder": "用你自己的文字描述這個維度的設定……",
+    "category_relationship": "關係類型",
+    "category_implement": "常用刑具",
+    "category_intensity": "懲罰強度",
+    "category_aftercare": "事後安撫比重",
+    "option_rel_sibling": "家庭：兄長管教",
+    "option_rel_parent_adult": "家庭：父母管教成年子女",
+    "option_rel_spouse": "家庭：夫妻／伴侶規訓",
+    "option_rel_mentor": "師徒傳承",
+    "option_rel_contract": "契約伴侶",
+    "option_rel_master_servant": "主僕／從屬契約",
+    "option_imp_cane": "藤條",
+    "option_imp_ruler": "木尺／戒尺",
+    "option_imp_paddle": "木板／拍子",
+    "option_imp_belt": "皮帶",
+    "option_imp_hand": "徒手掌摑",
+    "option_imp_switch": "細枝／馬鞭",
+    "option_int_light": "克制偏輕（紅熱立威）",
+    "option_int_medium": "中等嚴格（明顯紅腫瘀青）",
+    "option_int_heavy": "重罰高壓（深重傷痕與長期恢復）",
+    "option_care_minimal": "冷硬收束（極少安撫）",
+    "option_care_moderate": "克制照料（上藥定規）",
+    "option_care_deep": "厚重溫存（細緻安撫與修復）"
   },
   "GenerationStatus": {
     "cancel": "取消生成",

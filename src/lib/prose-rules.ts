@@ -29,8 +29,17 @@ export const PROSE_RULES: ProseRule[] = [
   {
     id: 'formal-undress',
     category: 'banned_cliche',
-    pattern: /褪去(?:衣物|长裤|裤子)/gu,
+    pattern: /褪[去下](?:衣物|长裤|裤子|外裤|内裤)/gu,
     description: '视语境考虑更直白的动作描述。',
+    replacement: null,
+    severity: 'warning',
+    locales: ['zh', 'zh-TW']
+  },
+  {
+    id: 'euphemism-exposed-skin',
+    category: 'banned_cliche',
+    pattern: /(?:裸露的皮肤|裸露的肌肤|光洁的肌肤|粉嫩的肌肤)/gu,
+    description: '涉及身体暴露时改用自然直白的白话描写。',
     replacement: null,
     severity: 'warning',
     locales: ['zh', 'zh-TW']

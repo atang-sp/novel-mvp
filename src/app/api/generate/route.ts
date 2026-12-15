@@ -323,7 +323,11 @@ export async function POST(request: Request) {
       sequence: input.sequence,
     })
     const baseSystem = authorInstruction === undefined
-      ? prompts.getSystemPrompt({ suppressDefaultTrope: discipline.suppressDisciplineGuidance })
+      ? prompts.getSystemPrompt({
+          suppressDefaultTrope: discipline.suppressDisciplineGuidance,
+          recentDisciplineLog: serialState.data.disciplineLog,
+          sequence: input.sequence,
+        })
       : advancedWritingSystem(locale, { suppressDefaultTrope: discipline.suppressDisciplineGuidance })
     const continuationTask = hasProse ? sameChapterContinuationTask(input.sequence, locale) : ''
     const system = [
@@ -348,7 +352,12 @@ export async function POST(request: Request) {
       directions: [latestDirection, activeDirections, effectiveOriginalGoal],
       existingProse: input.continuation,
     })
-    const formattedMemory = formatWritingMemory(memory, locale, { establishedPov })
+    const formattedMemory = formatWritingMemory(memory, locale, {
+      establishedPov,
+      negatesPunishment: discipline.negatesPunishment,
+      sequence: input.sequence,
+      advanced: authorInstruction !== undefined,
+    })
     const handoffSearchText = formatHandoffSearchText(memory)
     const priorText = [
       referencePrompt,
@@ -394,7 +403,7 @@ export async function POST(request: Request) {
       { label: 'outline', content: outline, priority: 3 },
       { label: 'memory', content: formattedMemory, priority: 2 },
       { label: 'lore', content: loreText, priority: 3 },
-      { label: 'existingProse', content: existingProseText, priority: 2 },
+      { label: 'existingProse', content: existingProseText, priority: 1 },
       { label: 'priorText', content: priorText, priority: 2 },
       { label: 'chapterPlan', content: chapterPlanText, priority: 3 },
       { label: 'activeDirections', content: activeDirections, priority: 1 },
