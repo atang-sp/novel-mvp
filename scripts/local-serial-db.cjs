@@ -114,6 +114,12 @@ async function createLocalSerialDb(applicationRoot = root, { beforeReviewMigrati
     if (fs.existsSync(path.join(applicationRoot, 'supabase/migrations', writingFlowMigration))) await apply(writingFlowMigration)
     if (fs.existsSync(path.join(applicationRoot, 'supabase/migrations', tokenUsageMigration))) await apply(tokenUsageMigration)
     if (fs.existsSync(path.join(applicationRoot, 'supabase/migrations', aiModelPurposeMigration))) await apply(aiModelPurposeMigration)
+    const trialReadEventsMigration = '20261213020000_trial_read_events.sql'
+    if (fs.existsSync(path.join(applicationRoot, 'supabase/migrations', trialReadEventsMigration))) await apply(trialReadEventsMigration)
+    const onDemandGachaMigration = '20261213030000_on_demand_gacha.sql'
+    if (fs.existsSync(path.join(applicationRoot, 'supabase/migrations', onDemandGachaMigration))) await apply(onDemandGachaMigration)
+    const adminWritingMetricsMigration = '20261213040000_admin_writing_metrics.sql'
+    if (fs.existsSync(path.join(applicationRoot, 'supabase/migrations', adminWritingMetricsMigration))) await apply(adminWritingMetricsMigration)
     const aiAccessMigration = '20261213050000_ai_access_guard.sql'
     if (fs.existsSync(path.join(applicationRoot, 'supabase/migrations', aiAccessMigration))) await apply(aiAccessMigration)
     const activationMigration = '20261213060000_decoupled_activation.sql'
@@ -126,6 +132,10 @@ async function createLocalSerialDb(applicationRoot = root, { beforeReviewMigrati
     if (fs.existsSync(path.join(applicationRoot, 'supabase/migrations', forumCreditsMigration))) await apply(forumCreditsMigration)
     const forumMetricsMigration = '20261214000000_admin_forum_credit_metrics.sql'
     if (fs.existsSync(path.join(applicationRoot, 'supabase/migrations', forumMetricsMigration))) await apply(forumMetricsMigration)
+    const writingLatencyMigration = '20261214010000_writing_latency.sql'
+    if (fs.existsSync(path.join(applicationRoot, 'supabase/migrations', writingLatencyMigration))) await apply(writingLatencyMigration)
+    const detailedAnalyticsMigration = '20261215120000_admin_detailed_analytics.sql'
+    if (fs.existsSync(path.join(applicationRoot, 'supabase/migrations', detailedAnalyticsMigration))) await apply(detailedAnalyticsMigration)
     return pg
   } catch (error) {
     await pg.close()
@@ -133,4 +143,4 @@ async function createLocalSerialDb(applicationRoot = root, { beforeReviewMigrati
   }
 }
 
-module.exports = { createLocalSerialDb, migrationCount: migrations.length + finalMigrations.length + writingDiagnosticsMigrations.length + 20, reviewMigration }
+module.exports = { createLocalSerialDb, migrationCount: migrations.length + finalMigrations.length + writingDiagnosticsMigrations.length + 25, reviewMigration }
