@@ -1,8 +1,14 @@
+import type { DisciplineLogEntry } from '../serial-continuity-schema';
+
 export type Locale = 'zh' | 'en' | 'zh-TW' | 'ja';
 export type PromptVariant = 'psychology' | 'action' | 'plot';
 
 export interface PromptProvider {
-  getSystemPrompt(options?: { suppressDefaultTrope?: boolean }): string;
+  getSystemPrompt(options?: {
+    suppressDefaultTrope?: boolean;
+    recentDisciplineLog?: Pick<DisciplineLogEntry, 'structure' | 'chapter'>[];
+    sequence?: number;
+  }): string;
   getVariantInstruction(variant?: PromptVariant): string;
   formatLoreCard(name: string, category: string, content: string, state: unknown, aliases?: string[] | null): string;
   buildGenerationPrompt(params: {

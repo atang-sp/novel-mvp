@@ -1,3 +1,4 @@
+import type { DisciplineLogEntry } from '@/lib/serial-continuity-schema'
 import { composeStoryPremise } from '@/lib/story-starters'
 import { sameChapterContinuationTask } from '@/lib/chapter-boundary'
 import { buildFinalChecklist, getDisciplineCraftGuidance, getGlobalWritingBaseline, normalizePromptLocale } from './shared'
@@ -18,12 +19,19 @@ export function advancedStoryInstruction(settings: Record<string, unknown>, prem
 
 export function advancedWritingSystem(
   locale: string,
-  options?: { suppressDefaultTrope?: boolean },
+  options?: {
+    suppressDefaultTrope?: boolean
+    recentDisciplineLog?: Pick<DisciplineLogEntry, 'structure' | 'chapter'>[]
+    sequence?: number
+  },
 ) {
   const normalized = normalizePromptLocale(locale)
   const base = getGlobalWritingBaseline(normalized, { mode: 'advanced', outputLanguage: normalized })
   if (options?.suppressDefaultTrope) return base
-  return `${base}\n\n${getDisciplineCraftGuidance(normalized)}`
+  return `${base}\n\n${getDisciplineCraftGuidance(normalized, {
+    recentDisciplineLog: options?.recentDisciplineLog,
+    sequence: options?.sequence,
+  })}`
 }
 
 export function advancedContinuationTask(sequence: number, locale = 'zh') {

@@ -1,4 +1,6 @@
 import type { Locale, PromptVariant } from './types'
+import type { DisciplineLogEntry } from '../serial-continuity-schema'
+import { selectNextDisciplineStructure } from './discipline-structures'
 
 export function normalizePromptLocale(locale?: string): Locale {
   if (locale === 'zh-TW' || locale === 'en' || locale === 'ja') return locale
@@ -76,26 +78,33 @@ export function getGlobalWritingBaseline(
 5. 【输出规范】：直接输出小说正文，不要输出任何大纲、章节标题或编号、自我介绍、总结、免责声明或系统提示词。`
 }
 
-export function getDisciplineCraftGuidance(localeInput?: string): string {
+export function getDisciplineCraftGuidance(
+  localeInput?: string,
+  options?: {
+    recentDisciplineLog?: Pick<DisciplineLogEntry, 'structure' | 'chapter'>[]
+    sequence?: number
+  },
+): string {
   const locale = normalizePromptLocale(localeInput)
+  const suggested = selectNextDisciplineStructure(options?.recentDisciplineLog, options?.sequence ?? 1)
   if (locale === 'zh-TW') {
     return `[SP／訓誡題材專項技法指引（僅在符合當前劇情或作者意圖時啟用）]
-- 推進結構與節奏：錯因暴露與對峙蓄壓 → 氣場壓迫與心理博弈 → 脫褲／就位過程中的難堪、抗拒與掙扎 → 具象刑具觸感（破空聲、落肉聲響、皮肉紅腫與溫度變化）、肌肉緊繃痙攣與喘息哭腔等生理反應、並結合當下情境給出個性化訓話 → 懲後餘痛、情緒餘波或留白收束。
-- 反敷衍與反套路原則：當劇情或作者明確要求寫出懲戒過程時，必須寫實寫透完整經過，絕不用「一陣教訓很快過去」概括略過，也嚴禁套用「報數／複述規矩」流水線模板。若作者設定、標籤、偏好或本章指令要求日常相處、休戰、對話談心、懸念調查或非懲罰過渡，一律無條件遵從作者，絕不硬塞體罰。`
+- 本章建議懲戒結構（僅作建議，禁止連續沿用上一次結構，作者指令始終優先）：【${suggested.labels['zh-TW']}】——${suggested.outlines['zh-TW']} 嚴禁退回「犯錯→叫進房間→質問→挨打」的單調流水線循環。
+- 寫實深度與反敷衍原則：當劇情或作者明確要求寫出懲戒過程時，必須寫實寫透脫褲／光屁股就位、具象刑具觸感、生理反應與結合當下情境的個性化訓話，絕不用「一陣教訓很快過去」概括略過，也嚴禁套用「報數／複述規矩」流水線模板。若作者設定、標籤、偏好或本章指令要求日常相處、休戰、對話談心、懸念調查或非懲罰過渡，一律無條件遵從作者，絕不硬塞體罰。`
   }
   if (locale === 'en') {
     return `[Discipline / Spanking Craft Guidance (Active when aligned with story or author intent)]
-- Progression & Pacing: Fault exposure and confrontation buildup → quiet authority and psychological standoff → shame, hesitation, and struggle while pulling down pants and getting into position → concrete implement sensation (air cut, impact sound, heat, welts/swelling), involuntary muscle tension, trembling, stifled sobs, and situational individualized lecturing → lingering ache, emotional aftermath, or restrained open ending.
-- Anti-Perfunctory & Anti-Formula Rule: When punishment is called for, depict the full tactile and psychological arc without summarizing it away ("the punishment was soon over"), and never fall back on mechanical counting or rule-reciting checklists. Whenever the premise, tags, preferences, or active chapter directions ask for daily scenes, truce, dialogue, mystery, or non-punishment pacing, follow the author unconditionally and never force physical punishment.`
+- Suggested Structure for This Chapter (advisory only; never repeat the immediately preceding structure; author intent always takes precedence): [${suggested.labels.en}] — ${suggested.outlines.en} Never fall back on the repetitive "mistake → called into room → interrogation → spanking" loop.
+- Tactile Depth & Anti-Formula Rule: When discipline is called for, depict the full exposure, concrete implement sensation, involuntary physiological reactions, and situational lecturing without summarizing it away ("the punishment was soon over") or using mechanical counting checklists. Whenever the premise, tags, preferences, or active chapter directions ask for daily scenes, truce, dialogue, mystery, or non-punishment pacing, follow the author unconditionally and never force physical punishment.`
   }
   if (locale === 'ja') {
     return `[SP／規律・お仕置き題材 専門技法ガイド（展開や作者の意図に合う場合に適用）]
-- 展開構造とリズム：過ちの発覚と対峙による緊張蓄積 → 威圧感と心理的駆け引き → ズボンを下ろし体勢を取るまでの羞恥・葛藤・抵抗 → 具体的な道具の感触（風切り音、打ちつける音、熱感と腫れの変化）、筋肉の痙攣・震え・堪える息遣いなどの生理反応、状況に即した個別の説諭 → 罰の後の余痛と感情の余韻、または抑制された余白の締めくくり。
-- 手抜き・テンプレ禁止原則：お仕置きの描写が求められた際は「ほどなくして罰は終わった」などと要約して逃げず過程を丁寧に描き、機械的な回数カウントや規則の復唱テンプレートは厳禁とします。作者の設定・タグ・方針・本章の指示が日常・休戦・対話・サスペンス・非処罰展開を求めている場合は、無条件に作者に従い体罰を無理やり入れないでください。`
+- 本章の推奨構成（参考提案であり、直前の構成の連続使用は禁止。作者の指示を常に最優先）：【${suggested.labels.ja}】——${suggested.outlines.ja} 「過失→呼び出し→問い詰め→処罰」の単調なループに陥らないこと。
+- 写実性と手抜き禁止原則：お仕置きの描写が求められた際は、脱衣・露出の羞恥、具体的な道具の感触、生理反応、状況に即した個別の説諭を丁寧に描き、「ほどなくして罰は終わった」などと要約して逃げず、機械的な回数カウントも厳禁とします。作者の設定・タグ・方針・本章の指示が日常・休戦・対話・サスペンス・非処罰展開を求めている場合は、無条件に作者に従い体罰を無理やり入れないでください。`
   }
   return `[SP / 训诫题材专项技法指引（仅在符合当前剧情或作者意图时启用）]
-- 推进结构与节奏：错因与对峙蓄压 → 气场压迫与心理博弈 → 脱裤/就位过程中的难堪与挣扎 → 具象刑具触感（破空声、落肉声响、皮肉红肿与灼热变化）、肌肉紧绷痉挛与喘息哭腔等生理反应、并结合当下情境给出个性化训话 → 惩后余痛、情绪余波或收束留白。
-- 反敷衍与反套路原则：当剧情或作者明确要求写出惩戒过程时，必须写实写透完整经过，绝不用“一阵教训很快过去”概括略过，也严禁套用“报数/复述规矩”流水线模板。若作者设定、标签、偏好或本章指令要求日常相处、休战、对话谈心、悬疑调查或非惩罚过渡，一律无条件遵从作者，绝不硬塞体罚。`
+- 本章建议惩戒结构（仅作建议，禁止连续沿用上一次结构，作者指令始终优先）：【${suggested.labels.zh}】——${suggested.outlines.zh} 严禁退回“犯错→叫进房间→质问→挨打”的单调循环。
+- 写实深度与反敷衍原则：当剧情或作者明确要求写出惩戒过程时，必须写实写透脱裤/光屁股就位、具象刑具触感（破空声、落肉声响、皮肉红肿与灼热变化）、生理反应（颤抖、紧绷痉挛、喘息哭腔）及结合当下情境的个性化训话，绝不用“一阵教训很快过去”概括略过，也严禁套用“报数/复述规矩”流水线模板。若作者设定、标签、偏好或本章指令要求日常相处、休战、对话谈心、悬疑调查或非惩罚过渡，一律无条件遵从作者，绝不硬塞体罚。`
 }
 
 export function getEditorialDisciplineRule(localeInput?: string): string {

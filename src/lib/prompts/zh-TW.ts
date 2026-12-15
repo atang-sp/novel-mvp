@@ -16,7 +16,10 @@ export const zhTWPromptProvider: PromptProvider = {
   getSystemPrompt(options) {
     const base = getGlobalWritingBaseline('zh-TW', { mode: 'standard' })
     if (options?.suppressDefaultTrope) return base
-    return `${base}\n\n${getDisciplineCraftGuidance('zh-TW')}`
+    return `${base}\n\n${getDisciplineCraftGuidance('zh-TW', {
+      recentDisciplineLog: options?.recentDisciplineLog,
+      sequence: options?.sequence,
+    })}`
   },
 
   getVariantInstruction(variant) {
