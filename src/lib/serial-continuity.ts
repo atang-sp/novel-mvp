@@ -1,11 +1,56 @@
 import { z } from 'zod'
 import { inspectProseDates } from './prose-dates'
-export { ChapterPlanSchema, GeneratedChapterPlanSchema, SerialStateSchema, SerialDeltaSchema } from './serial-continuity-schema'
-export type { ThemeDirective, WorldRule, SerialState, Evidence, ContinuityIssue, SerialDelta } from './serial-continuity-schema'
-export { exactSourceQuote, canonicalizeSerialDelta, discardUnsupportedDelta, applySerialDelta, parseJsonObject, tryRepairJson, normalizeSerialDeltaShape, mergeWorldRules } from './serial-continuity-delta'
+export {
+  ChapterPlanSchema,
+  GeneratedChapterPlanSchema,
+  SerialStateSchema,
+  SerialDeltaSchema,
+  disciplineLogEntry,
+  injuryEntry,
+  houseRuleViolation,
+  houseRuleEntry,
+  pendingPunishmentEntry,
+  relationshipEntry,
+} from './serial-continuity-schema'
+export type {
+  ThemeDirective,
+  WorldRule,
+  SerialState,
+  Evidence,
+  ContinuityIssue,
+  SerialDelta,
+  DisciplineLogEntry,
+  InjuryEntry,
+  HouseRuleViolation,
+  HouseRuleEntry,
+  PendingPunishmentEntry,
+  RelationshipEntry,
+} from './serial-continuity-schema'
+export {
+  exactSourceQuote,
+  canonicalizeSerialDelta,
+  discardUnsupportedDelta,
+  applySerialDelta,
+  parseJsonObject,
+  tryRepairJson,
+  normalizeSerialDeltaShape,
+  mergeWorldRules,
+  mergeDisciplineLog,
+  mergeInjuries,
+  mergeHouseRules,
+  mergePendingPunishments,
+  mergeRelationships,
+} from './serial-continuity-delta'
 import { SerialStateSchema, promise } from './serial-continuity-schema'
 import type { SerialState, ContinuityIssue, Evidence, ThemeDirective, WorldRule } from './serial-continuity-schema'
-import { mergeWorldRules } from './serial-continuity-delta'
+import {
+  mergeDisciplineLog,
+  mergeHouseRules,
+  mergeInjuries,
+  mergePendingPunishments,
+  mergeRelationships,
+  mergeWorldRules,
+} from './serial-continuity-delta'
 
 // Keep model input bounded while retaining the complete state for deterministic checks.
 export function serialPromptState(state: SerialState, chapter: number, maxChars = 12000) {
@@ -390,6 +435,97 @@ export function mergeSerialState(previous: SerialState, proposed: SerialState, c
   }
   // World rules: merge by id, premise-sourced rules are immutable.
   next.worldRules = mergeWorldRules(previous.worldRules, proposed.worldRules)
+
+  // Discipline log: upsert by id, require verbatim chapter evidence for new/changed entries.
+  const prevDiscipline = new Map((previous.disciplineLog ?? []).map(item => [item.id, item]))
+  const validDiscipline = (proposed.disciplineLog ?? []).filter(item => {
+    const old = prevDiscipline.get(item.id)
+    if (old && JSON.stringify(old) === JSON.stringify(item)) return true
+    if (!evidenceInText(item.evidence, chapter, content)) {
+      issues.push({ code: 'UNSUPPORTED_DISCIPLINE_LOG', detail: item.id, evidence: item.evidence.quote, blocking: false })
+      return false
+    }
+    return true
+  })
+  next.disciplineLog = mergeDisciplineLog(previous.disciplineLog ?? [], validDiscipline)
+
+  // Injuries: upsert by id, sticky healedBy closure.
+  const prevInjuries = new Map((previous.injuries ?? []).map(item => [item.id, item]))
+  const validInjuries = (proposed.injuries ?? []).filter(item => {
+    const old = prevInjuries.get(item.id)
+    if (old && JSON.stringify(old) === JSON.stringify(item)) return true
+    if (!old && !evidenceInText(item.evidence, chapter, content)) {
+      issues.push({ code: 'UNSUPPORTED_INJURY', detail: item.id, evidence: item.evidence.quote, blocking: false })
+      return false
+    }
+    if (old?.healedBy && item.healedBy && JSON.stringify(old.healedBy) !== JSON.stringify(item.healedBy)) {
+      issues.push({ code: 'INJURY_RESOLUTION_CONFLICT', detail: item.id, evidence: item.healedBy.quote, blocking: false })
+      return false
+    }
+    if (item.healedBy && !old?.healedBy && !evidenceInText(item.healedBy, chapter, content)) {
+      issues.push({ code: 'UNSUPPORTED_INJURY_HEALING', detail: item.id, evidence: item.healedBy.quote, blocking: false })
+      return false
+    }
+    return true
+  })
+  next.injuries = mergeInjuries(previous.injuries ?? [], validInjuries)
+
+  // House rules: upsert by id, append-only verified violations.
+  const prevHouseRules = new Map((previous.houseRules ?? []).map(item => [item.id, item]))
+  const validHouseRules = (proposed.houseRules ?? []).flatMap(item => {
+    const old = prevHouseRules.get(item.id)
+    if (old && JSON.stringify(old) === JSON.stringify(item)) return [item]
+    if (!old && !evidenceInText(item.evidence, chapter, content)) {
+      issues.push({ code: 'UNSUPPORTED_HOUSE_RULE', detail: item.id, evidence: item.evidence.quote, blocking: false })
+      return []
+    }
+    const oldViolationKeys = new Set((old?.violations ?? []).map(v => `${v.chapter}::${v.evidence.quote}`))
+    const validViolations = (item.violations ?? []).filter(v => {
+      if (oldViolationKeys.has(`${v.chapter}::${v.evidence.quote}`)) return true
+      if (!evidenceInText(v.evidence, chapter, content)) {
+        issues.push({ code: 'UNSUPPORTED_RULE_VIOLATION', detail: item.id, evidence: v.evidence.quote, blocking: false })
+        return false
+      }
+      return true
+    })
+    return [{ ...item, violations: validViolations }]
+  })
+  next.houseRules = mergeHouseRules(previous.houseRules ?? [], validHouseRules)
+
+  // Pending punishments: upsert by id, sticky resolvedBy closure.
+  const prevPending = new Map((previous.pendingPunishments ?? []).map(item => [item.id, item]))
+  const validPending = (proposed.pendingPunishments ?? []).filter(item => {
+    const old = prevPending.get(item.id)
+    if (old && JSON.stringify(old) === JSON.stringify(item)) return true
+    if (!old && !evidenceInText(item.evidence, chapter, content)) {
+      issues.push({ code: 'UNSUPPORTED_PENDING_PUNISHMENT', detail: item.id, evidence: item.evidence.quote, blocking: false })
+      return false
+    }
+    if (old?.resolvedBy && item.resolvedBy && JSON.stringify(old.resolvedBy) !== JSON.stringify(item.resolvedBy)) {
+      issues.push({ code: 'PENDING_PUNISHMENT_RESOLUTION_CONFLICT', detail: item.id, evidence: item.resolvedBy.quote, blocking: false })
+      return false
+    }
+    if (item.resolvedBy && !old?.resolvedBy && !evidenceInText(item.resolvedBy, chapter, content)) {
+      issues.push({ code: 'UNSUPPORTED_PENDING_RESOLUTION', detail: item.id, evidence: item.resolvedBy.quote, blocking: false })
+      return false
+    }
+    return true
+  })
+  next.pendingPunishments = mergePendingPunishments(previous.pendingPunishments ?? [], validPending)
+
+  // Relationships: upsert by id, require lastShift evidence in current chapter when updated.
+  const prevRels = new Map((previous.relationships ?? []).map(item => [item.id, item]))
+  const validRels = (proposed.relationships ?? []).filter(item => {
+    const old = prevRels.get(item.id)
+    if (old && JSON.stringify(old) === JSON.stringify(item)) return true
+    if (!evidenceInText(item.lastShift, chapter, content)) {
+      issues.push({ code: 'UNSUPPORTED_RELATIONSHIP_SHIFT', detail: item.id, evidence: item.lastShift.quote, blocking: false })
+      return false
+    }
+    return true
+  })
+  next.relationships = mergeRelationships(previous.relationships ?? [], validRels)
+
   if (!issues.some(item => item.blocking)) next.lastReviewedChapter = chapter
   return { state: next, issues }
 }
@@ -447,6 +583,20 @@ export function auditSerialBook(state: SerialState, chapters: string[]): Continu
   })
   if (state.localArc.resolvedBy) check(state.localArc.resolvedBy, `局部目标：${state.localArc.goal}`)
   else if (hasRequiredLocalArc(state) && state.localArc.dueChapter <= chapters.length) issues.push({ code: 'LOCAL_ARC_OPEN', detail: state.localArc.goal, blocking: false })
+  for (const item of state.disciplineLog ?? []) check(item.evidence, `惩罚记录：${item.id}`)
+  for (const item of state.injuries ?? []) {
+    check(item.evidence, `伤势记录：${item.id}`)
+    if (item.healedBy) check(item.healedBy, `伤势痊愈：${item.id}`)
+  }
+  for (const item of state.houseRules ?? []) {
+    check(item.evidence, `家规：${item.rule}`)
+    for (const v of item.violations) check(v.evidence, `违规记录：${item.rule}`)
+  }
+  for (const item of state.pendingPunishments ?? []) {
+    check(item.evidence, `待执行惩罚：${item.description}`)
+    if (item.resolvedBy) check(item.resolvedBy, `惩罚结清：${item.description}`)
+  }
+  for (const item of state.relationships ?? []) check(item.lastShift, `关系变化：${item.pair.join(' / ')}`)
   return issues
 }
 
@@ -470,5 +620,19 @@ export function auditSerialChapter(state: SerialState, chapter: number, content:
   for (const candidate of explicitCommitments(content, chapter)) if (!commitmentAlreadyTracked(candidate, state.promises)) {
     issues.push({ code: 'UNTRACKED_COMMITMENT', detail: candidate.description, evidence: candidate.evidence.quote, blocking: false })
   }
+  for (const item of state.disciplineLog ?? []) check(item.evidence, `惩罚记录：${item.id}`)
+  for (const item of state.injuries ?? []) {
+    check(item.evidence, `伤势记录：${item.id}`)
+    check(item.healedBy, `伤势痊愈：${item.id}`)
+  }
+  for (const item of state.houseRules ?? []) {
+    check(item.evidence, `家规：${item.rule}`)
+    for (const v of item.violations) check(v.evidence, `违规记录：${item.rule}`)
+  }
+  for (const item of state.pendingPunishments ?? []) {
+    check(item.evidence, `待执行惩罚：${item.description}`)
+    check(item.resolvedBy, `惩罚结清：${item.description}`)
+  }
+  for (const item of state.relationships ?? []) check(item.lastShift, `关系变化：${item.pair.join(' / ')}`)
   return issues
 }

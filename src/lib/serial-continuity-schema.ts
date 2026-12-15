@@ -29,6 +29,76 @@ const worldRule = z.object({
 })
 export type WorldRule = z.infer<typeof worldRule>
 
+const disciplineSeverity = z.enum(['light', 'medium', 'heavy', 'severe'])
+
+const disciplineLogEntry = z.object({
+  id: z.string().min(1).max(120),
+  chapter: z.number().int().positive(),
+  reason: z.string().min(1).max(300),
+  by: z.string().min(1).max(100),
+  to: z.string().min(1).max(100),
+  implement: z.string().min(1).max(100).optional(),
+  position: z.string().min(1).max(100).optional(),
+  location: z.string().min(1).max(100).optional(),
+  severity: disciplineSeverity,
+  witnesses: z.array(z.string().min(1).max(100)).default([]),
+  lectureAngle: z.string().min(1).max(200).optional(),
+  structure: z.string().min(1).max(80).optional(),
+  interrupted: z.boolean().optional(),
+  aftercare: z.string().min(1).max(200).optional(),
+  evidence,
+})
+export type DisciplineLogEntry = z.infer<typeof disciplineLogEntry>
+
+const injuryEntry = z.object({
+  id: z.string().min(1).max(120),
+  who: z.string().min(1).max(100),
+  area: z.string().min(1).max(120),
+  severity: z.string().min(1).max(120),
+  sinceChapter: z.number().int().positive(),
+  expectedHealChapter: z.number().int().positive().optional(),
+  healedBy: evidence.optional(),
+  evidence,
+})
+export type InjuryEntry = z.infer<typeof injuryEntry>
+
+const houseRuleViolation = z.object({
+  chapter: z.number().int().positive(),
+  evidence,
+})
+export type HouseRuleViolation = z.infer<typeof houseRuleViolation>
+
+const houseRuleEntry = z.object({
+  id: z.string().min(1).max(120),
+  rule: z.string().min(1).max(300),
+  setBy: z.string().min(1).max(100).optional(),
+  violations: z.array(houseRuleViolation).default([]),
+  escalation: z.string().min(1).max(200).optional(),
+  evidence,
+})
+export type HouseRuleEntry = z.infer<typeof houseRuleEntry>
+
+const pendingPunishmentEntry = z.object({
+  id: z.string().min(1).max(120),
+  who: z.string().min(1).max(100),
+  owedTo: z.string().min(1).max(100).optional(),
+  description: z.string().min(1).max(300),
+  amount: z.string().min(1).max(120).optional(),
+  dueTrigger: z.string().min(1).max(200).optional(),
+  evidence,
+  resolvedBy: evidence.optional(),
+})
+export type PendingPunishmentEntry = z.infer<typeof pendingPunishmentEntry>
+
+const relationshipEntry = z.object({
+  id: z.string().min(1).max(120),
+  pair: z.tuple([z.string().min(1).max(100), z.string().min(1).max(100)]),
+  stage: z.string().min(1).max(160),
+  trust: z.number().min(0).max(10).optional(),
+  lastShift: evidence,
+})
+export type RelationshipEntry = z.infer<typeof relationshipEntry>
+
 export const SerialStateSchema = z.object({
   version: z.literal(1),
   pov: z.enum(['first', 'third']),
@@ -46,6 +116,11 @@ export const SerialStateSchema = z.object({
   themeDirectives: z.array(themeDirective).max(8).default([]),
   worldRules: z.array(worldRule).max(20).default([]),
   povConfirmed: z.boolean().optional(),
+  disciplineLog: z.array(disciplineLogEntry).max(200).default([]),
+  injuries: z.array(injuryEntry).default([]),
+  houseRules: z.array(houseRuleEntry).default([]),
+  pendingPunishments: z.array(pendingPunishmentEntry).default([]),
+  relationships: z.array(relationshipEntry).default([]),
 })
 export type SerialState = z.infer<typeof SerialStateSchema>
 export type Evidence = z.infer<typeof evidence>
@@ -61,7 +136,28 @@ export const SerialDeltaSchema = z.object({
   localArcResolvedBy: evidence.nullable().optional(),
   futurePlans: z.array(ChapterPlanSchema).default([]),
   worldRules: z.array(worldRule).max(20).default([]),
+  disciplineLog: z.array(disciplineLogEntry).default([]),
+  injuries: z.array(injuryEntry).default([]),
+  houseRules: z.array(houseRuleEntry).default([]),
+  pendingPunishments: z.array(pendingPunishmentEntry).default([]),
+  relationships: z.array(relationshipEntry).default([]),
 })
 export type SerialDelta = z.infer<typeof SerialDeltaSchema>
 
-export { evidence, fact, character, promise, resolvedThread, plan, themeDirective, worldRule }
+export {
+  evidence,
+  fact,
+  character,
+  promise,
+  resolvedThread,
+  plan,
+  themeDirective,
+  worldRule,
+  disciplineSeverity,
+  disciplineLogEntry,
+  injuryEntry,
+  houseRuleViolation,
+  houseRuleEntry,
+  pendingPunishmentEntry,
+  relationshipEntry,
+}

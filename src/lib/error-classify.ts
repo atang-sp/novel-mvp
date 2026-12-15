@@ -134,6 +134,8 @@ const SENSITIVE_DETAIL_KEYS = new Set([
   'content', 'prose', 'draft', 'draftcontent', 'story', 'storytext', 'text',
   'prompt', 'prompttext', 'generationprompt', 'systemprompt', 'instruction',
   'authorinstruction', 'supplementalinstruction', 'chapterinstruction', 'excerpt',
+  'disciplinelog', 'injuries', 'houserules', 'pendingpunishments', 'relationships',
+  'serialstate', 'spcontinuity',
 ])
 
 function isSensitiveKey(key: string) {
