@@ -68,9 +68,15 @@ export function serialPromptState(state: SerialState, chapter: number, maxChars 
     timeline: [] as { key: string; value: string }[],
     promises: [] as SerialState['promises'],
     unresolved: [] as { key: string; value: string }[],
+    injuries: [] as SerialState['injuries'],
+    houseRules: [] as { id: string; rule: string; violationCount: number; escalation?: string; evidence: Evidence }[],
+    pendingPunishments: [] as SerialState['pendingPunishments'],
+    relationships: [] as { id: string; pair: [string, string]; stage: string; trust?: number }[],
+    recentDiscipline: [] as { id: string; chapter: number; implement?: string; structure?: string }[],
   }
   let contextChars = JSON.stringify(context).length
-  const add = <K extends 'characters' | 'facts' | 'timeline' | 'promises' | 'unresolved'>(key: K, item: typeof context[K][number]) => {
+  type ListKey = 'characters' | 'facts' | 'timeline' | 'promises' | 'unresolved' | 'injuries' | 'houseRules' | 'pendingPunishments' | 'relationships' | 'recentDiscipline'
+  const add = <K extends ListKey>(key: K, item: typeof context[K][number]) => {
     // Account for one serialized item and its comma instead of serializing the
     // whole growing context for every historical fact, including rejected ones.
     const addedChars = JSON.stringify(item).length + Number(context[key].length > 0)
@@ -82,6 +88,27 @@ export function serialPromptState(state: SerialState, chapter: number, maxChars 
     [...items].sort((left, right) => right.evidence.chapter - left.evidence.chapter)
   // Unresolved obligations are the most important facts for the next chapter.
   for (const item of [...state.promises.filter(item => !item.resolvedBy)].sort((left, right) => left.dueChapter - right.dueChapter)) add('promises', item)
+  for (const item of (state.injuries ?? []).filter(item => !item.healedBy)) add('injuries', item)
+  for (const item of (state.pendingPunishments ?? []).filter(item => !item.resolvedBy)) add('pendingPunishments', item)
+  for (const item of (state.houseRules ?? [])) add('houseRules', {
+    id: item.id,
+    rule: item.rule.slice(0, 200),
+    violationCount: item.violations.length,
+    escalation: item.escalation?.slice(0, 120),
+    evidence: item.evidence,
+  })
+  for (const item of (state.relationships ?? [])) add('relationships', {
+    id: item.id,
+    pair: item.pair,
+    stage: item.stage.slice(0, 120),
+    trust: item.trust,
+  })
+  for (const item of [...(state.disciplineLog ?? [])].slice(-5).reverse()) add('recentDiscipline', {
+    id: item.id,
+    chapter: item.chapter,
+    implement: item.implement,
+    structure: item.structure,
+  })
   for (const item of recent(state.unresolved)) add('unresolved', { key: item.key, value: item.value.slice(0, 500) })
   for (const item of recent(state.characters)) add('characters', {
     id: item.id, name: item.name.slice(0, 100), aliases: item.aliases.slice(0, 10).map(alias => alias.slice(0, 100)),
@@ -102,9 +129,9 @@ export function isReviewedShareReady(rawState: unknown, lastMemorySequence: numb
 
 export function serialExtractionPrompt(previous: SerialState, chapter: number, content: string, advanced = false, rebuilding = false): string {
   const context = advanced ? advancedSerialPromptState(previous, chapter) : serialPromptState(previous, chapter)
-  return `仅输出 JSON，不要 Markdown。提取本章新增/兑现的事实，旧条目由程序保留无需重复。角色无变化时不输出；只记录对后续剧情有持续影响的人物，忽略一次性路人；事实优先记录对后续有影响的变化，保留承诺和连续性所需的事件；value/description 尽量在80字符内；quote 选能证明变化的最短完整原句（最多300字符），不复制整段；同一事件不跨数组重复记录。把可能影响下一章开场承接的章末最后状态（包括角色所处空间位置与环境条件、身体姿态、衣物穿脱或暴露状态、关键物件的位置与持有人、尚未收尾的即时对话或动作悬停点，以及角色最新伤情/痛感与情绪心境）准确记录在 characters 的 physicalState/mentalState 或 facts 中。若同一状态在本章内有多次变化，优先记录最后有正文证据的状态。
-字段：characters[≤6] {id,name,aliases:[],role,physicalState?,mentalState?,evidence:{chapter,quote}}；facts[≤8]/timeline[≤6]/unresolved[≤6] {key,value,evidence}；promises[≤6] {id,dueChapter(正整数),description,evidence,resolvedBy?}；resolvedThreads {key,resolvedBy}；worldRules[≤6] {id,rule,source:"chapter",evidence:{chapter,quote}}——本章正文中新确立、明示或强化的世界观规则/契约/禁忌/人际约束（如"管教关系是契约性的""家法不可违抗""组织绝不容许叛逃"等），仅记录对后续全书持续生效的规则，不记录单次事件；已存在于[既有全书档案].worldRules中的不重复；id 格式 rule:简短英文标识${advanced ? '。不预测或规划后续情节。' : `；localArcResolvedBy: evidence|null${rebuilding ? '。不预测或规划后续情节。' : '；futurePlans[] {chapter,objective,beats,requiredPayoffs}。'}`}
-规则：evidence.chapter=${chapter}，quote 原样摘录本章正文。key/id 稳定。旧 facts/timeline 的 key 不得改写 value，新事件用新 key。旧承诺兑现时原样复制 id/dueChapter/description/evidence 仅加 resolvedBy，不得改 dueChapter。未来事不标完成。无法定期限的放 unresolved 不捏造 dueChapter。已完成即时行动提取为 facts 不新增过期承诺。resolvedThreads 的 key 只能原样来自[既有全书档案]中的 unresolved 数组，不能缩写或自造；该数组为空时必须[]。同一事项不可同时写入 unresolved 和 resolvedThreads。本章新出现又解决的只进 facts。worldRules 的 source 固定为 "chapter"，不要使用 "premise" 或 "author"。
+  return `仅输出 JSON，不要 Markdown。提取本章新增/兑现事实，旧条目由程序保留不重复。忽略路人；value/description≤80字；quote 摘最短完整原句（≤300字）；同事件不跨数组重复。章末最后状态（空间位置、身体姿态、衣物穿脱或暴露状态、物件持有人、动作悬停点、最新伤情与心境）记入 characters.physicalState/mentalState 或 facts。
+字段：characters[≤6]{id,name,aliases:[],role,physicalState?,mentalState?,evidence:{chapter,quote}}；facts[≤8]/timeline[≤6]/unresolved[≤6]{key,value,evidence}；promises[≤6]{id,dueChapter(正整数),description,evidence,resolvedBy?}；resolvedThreads{key,resolvedBy}；worldRules[≤6]{id,rule,source:"chapter",evidence}（id=rule:英文，不重复既有）；disciplineLog[≤3]{id,chapter,reason,by,to,implement?,position?,location?,severity:"light"|"medium"|"heavy"|"severe",witnesses:[],lectureAngle?,structure?,interrupted?,aftercare?,evidence}；injuries[≤4]{id,who,area,severity,sinceChapter,expectedHealChapter?,healedBy?,evidence}；houseRules[≤4]{id,rule,setBy?,violations:[{chapter,evidence}],escalation?,evidence}；pendingPunishments[≤4]{id,who,owedTo?,description,amount?,dueTrigger?,evidence,resolvedBy?}；relationships[≤3]{id,pair:[A,B],stage,trust?,lastShift:{chapter,quote}}${advanced ? '。不预测后续。' : `；localArcResolvedBy:evidence|null${rebuilding ? '。不预测后续。' : '；futurePlans[]{chapter,objective,beats,requiredPayoffs}。'}`}
+规则：evidence.chapter=${chapter}，quote 原样摘自本章。无惩罚/伤情/家规/欠账/关系变化的章节五个账本数组必须为 []，严禁编造。旧伤痊愈/旧账结清/旧承诺兑现保留原 id/evidence 仅加 healedBy/resolvedBy；累犯沿用原家规 id/evidence 并在 violations 追加本章证据。旧 facts/timeline 不改 value；无法定期限放 unresolved；resolvedThreads.key 必须原样来自[既有全书档案].unresolved（空则[]）。worldRules.source="chapter"。
 [既有全书档案]\n${JSON.stringify(context)}\n[第${chapter}章正文]\n${content}`
 }
 
