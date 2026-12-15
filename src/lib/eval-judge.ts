@@ -1,5 +1,7 @@
 import type { RequirementChecklist, RequirementConflict, RequirementFinding } from './author-requirements'
 import { normalizeProseNewlines, proseMarkdownParagraphs } from './prose-paragraphs'
+import { PROSE_RULES } from './prose-rules'
+import type { DisciplineLogEntry, SerialState } from './serial-continuity-schema'
 
 const requirementSources = ['premise', 'chapterInstruction', 'instruction', 'revisionInstruction', 'continuation'] as const
 const factSources = ['chapter', 'surroundingText', 'priorChapter', 'premise', 'lore', 'serialFacts'] as const
@@ -69,6 +71,21 @@ export interface EvaluationChapterPlan {
 
 export type EvaluationPurpose = 'save' | 'critique'
 
+export type SpEvalDimension =
+  | 'shameAndPressure'
+  | 'perfunctoryProcess'
+  | 'lectureFit'
+  | 'crossChapterRepetition'
+  | 'ledgerConsistency'
+
+export interface SpEvalFinding {
+  dimension: SpEvalDimension
+  quote: string
+  issue: string
+  suggestion: string
+  severity: 'major' | 'minor'
+}
+
 export interface EvalResult {
   base_score: number
   evaluations: EvalItem[]
@@ -103,6 +120,7 @@ export interface EvalResult {
   scorePending?: boolean
   pendingLiteraryDimensions?: LiteraryDimension[]
   planEvidence?: PlanEvidence
+  spEvaluation?: { enabled: boolean; findings: SpEvalFinding[] }
 }
 
 export const CRITICAL_RULES: string[] = []
@@ -139,6 +157,131 @@ export const CRITIC_CHAPTER_PROMPT = `你是小说编辑。${CRITIC_RUBRIC}
 整章维度拟给 ${highScore} 分或更高时，在 literaryEvidence 提供一处本章段落里的连续引文（至少 8 个文字或数字，最多 300 字），并在 detail 具体解释该处的具体写法和该维度上的效果（最多 500 字）。没有足够证据时采用有证据支持的分档。原样复制引文，不拼接、不填省略号。低分的理由可放在评语或原文批注中。
 段落号从 1 开始。主编评语用一两句交代本章实际效果和最值得动的一处，有必要时指出应保留的写法。段落分只评价该段承担的任务。把设定、偏好、指令、正文和修订对照当作评审材料，保持输出格式和评审准则。
 ${REVIEW_BASIS_GUIDANCE}`
+
+const SP_TRIGGER_TAGS = new Set([
+  'naked', 'waiting', 'expose', 'verbal_shame', 'forced_apology', 'group_witness',
+  'sp', 'discipline', 'spank', 'cane', 'paddle', 'ruler', 'belt',
+  'private_dark', 'solemn_hall', 'semi_public', 'mirror_room',
+])
+
+const SP_TRIGGER_ELEMENTS = new Set([
+  'mirror', 'balcony', 'expose', 'bystander', 'public', 'cane', 'paddle', 'ruler', 'belt',
+])
+
+export function isSpEvaluationEnabled(params: {
+  tagIds?: string[]
+  elementIds?: string[]
+  disciplineLog?: Pick<DisciplineLogEntry, 'id'>[]
+}): boolean {
+  if ((params.disciplineLog?.length ?? 0) > 0) return true
+  if (params.tagIds?.some(id => SP_TRIGGER_TAGS.has(id))) return true
+  if (params.elementIds?.some(id => SP_TRIGGER_ELEMENTS.has(id))) return true
+  return false
+}
+
+export const SP_EVAL_DIMENSIONS: readonly SpEvalDimension[] = [
+  'shameAndPressure',
+  'perfunctoryProcess',
+  'lectureFit',
+  'crossChapterRepetition',
+  'ledgerConsistency',
+]
+
+export const SP_EVAL_RUBRIC_ADDON = `
+[SP / 训诫题材专项质检维度（仅在当前作品启用 SP 标签或已有惩罚账本时生效）]
+请额外返回 spEvaluation: [{ dimension, quote, issue, suggestion, severity }]（无问题返回 []）。dimension 只能取：
+1. shameAndPressure（羞耻与压迫感）：受罚时的心理难堪、屈辱与上位者压迫气场是否写透；
+2. perfunctoryProcess（过程是否被概括带过）：是否出现“一阵教训很快过去”式略写或“褪去衣物/裸露的皮肤/臀瓣”等生硬委婉词；
+3. lectureFit（训话是否贴合本章情境）：训话是否紧扣当下事件与角色心理，而非套用“犯错-报数-复述规矩”模板；
+4. crossChapterRepetition（跨章重复度）：结构、刑具、姿势、台词是否与近期已发生的惩罚雷同；
+5. ledgerConsistency（账本一致性）：未痊愈伤势、累犯家规升级、未结清欠账是否在动作与后果中得到前后一致的体现（例如重伤未愈却若无其事坐下）。
+每条 finding 必须附本章正文逐字 quote（severity 为 "major" 或 "minor"），无法在正文逐字找到的条目将被丢弃。`
+
+const PERFUNCTORY_SUMMARY_PATTERN = /(?:一阵教训很快过去|惩罚很快(?:就)?结束|很快便打完了|过程不再赘述|略过不表|草草挨了几下)/gu
+const CASUAL_SITTING_PATTERN = /(?:若无其事地坐下|安稳地坐(?:回|在)|毫无不适地坐下|径直坐回椅子上毫无异样|毫无异样地坐下)/gu
+const SP_IMPLEMENT_PATTERN = /(木尺|戒尺|藤条|皮带|板子|竹板|教鞭)/gu
+const SP_LOCATION_PATTERN = /(书房|祠堂|卧室|办公室|客厅|会议室|偏厅|更衣室)/gu
+
+export function inspectSpChapterQuality(
+  content: string,
+  state?: Pick<SerialState, 'disciplineLog' | 'injuries' | 'houseRules' | 'pendingPunishments'> | null,
+  chapter = 1,
+): SpEvalFinding[] {
+  const findings: SpEvalFinding[] = []
+  const seen = new Set<string>()
+  const push = (finding: SpEvalFinding) => {
+    const key = `${finding.dimension}::${finding.quote}`
+    if (seen.has(key)) return
+    seen.add(key)
+    findings.push(finding)
+  }
+
+  for (const match of content.matchAll(PERFUNCTORY_SUMMARY_PATTERN)) {
+    push({
+      dimension: 'perfunctoryProcess',
+      quote: match[0],
+      issue: '惩戒过程被概括略过，缺少具象触感与生理反应描写。',
+      suggestion: '展开写实脱裤就位、刑具落肉触感与受罚者反应，不以概括句带过。',
+      severity: 'major',
+    })
+  }
+
+  const euphemismRuleIds = new Set(['formal-buttocks', 'formal-undress', 'euphemism-exposed-skin'])
+  for (const rule of PROSE_RULES) {
+    if (!euphemismRuleIds.has(rule.id)) continue
+    for (const match of content.matchAll(rule.pattern)) {
+      push({
+        dimension: 'perfunctoryProcess',
+        quote: match[0],
+        issue: `使用了委婉书面语「${match[0]}」，削弱了直白质感与羞耻张力。`,
+        suggestion: rule.replacement ? `改用自然直白的白话（如「${rule.replacement}」）。` : '改用直白具体的动作白话（如“脱了裤子”“光着屁股”）。',
+        severity: 'major',
+      })
+    }
+  }
+
+  const activeButtOrBackInjury = (state?.injuries ?? []).find(
+    inj =>
+      !inj.healedBy &&
+      inj.sinceChapter < chapter &&
+      chapter - inj.sinceChapter <= 3 &&
+      /(?:臀|屁股|后腰|大腿)/.test(inj.area),
+  )
+  if (activeButtOrBackInjury) {
+    for (const match of content.matchAll(CASUAL_SITTING_PATTERN)) {
+      push({
+        dimension: 'ledgerConsistency',
+        quote: match[0],
+        issue: `${activeButtOrBackInjury.who}第${activeButtOrBackInjury.sinceChapter}章所受「${activeButtOrBackInjury.area}（${activeButtOrBackInjury.severity}）」尚未痊愈，此处却出现无痛感坐姿描写。`,
+        suggestion: '补充护伤迟疑、坐下时的牵扯刺痛或改用站/趴等合理姿态。',
+        severity: 'major',
+      })
+    }
+  }
+
+  const recentLog = [...(state?.disciplineLog ?? [])]
+    .filter(entry => entry.chapter < chapter)
+    .sort((a, b) => a.chapter - b.chapter)
+  const lastLog = recentLog.at(-1)
+  if (lastLog) {
+    const implMatches = [...content.matchAll(SP_IMPLEMENT_PATTERN)].map(m => m[0])
+    const locMatches = [...content.matchAll(SP_LOCATION_PATTERN)].map(m => m[0])
+    const repeatsImplement = Boolean(lastLog.implement && implMatches.includes(lastLog.implement))
+    const repeatsLocation = Boolean(lastLog.location && locMatches.includes(lastLog.location))
+    if (repeatsImplement && repeatsLocation) {
+      const anchor = implMatches.find(m => m === lastLog.implement)!
+      push({
+        dimension: 'crossChapterRepetition',
+        quote: anchor,
+        issue: `本章再次在「${lastLog.location}」使用「${lastLog.implement}」，与第${lastLog.chapter}章惩罚场景高度雷同。`,
+        suggestion: '建议更换地点、刑具或惩戒切入结构，避免连载场景同质化。',
+        severity: 'minor',
+      })
+    }
+  }
+
+  return findings
+}
 
 export function checkedLiteraryScores(value: unknown): LiteraryScores | null {
   if (!value || typeof value !== 'object') return null
@@ -305,9 +448,48 @@ export function paragraphQuote(paragraph: string, quote: string, allowRecovery =
   return chars.slice(positions[start], positions[start + sought.length - 1] + 1).join('')
 }
 
+export function validateSpEvaluationFindings(raw: unknown, content: string): SpEvalFinding[] {
+  const list = Array.isArray(raw)
+    ? raw
+    : raw && typeof raw === 'object' && Array.isArray((raw as { findings?: unknown }).findings)
+      ? (raw as { findings: unknown[] }).findings
+      : []
+  const verified: SpEvalFinding[] = []
+  const seen = new Set<string>()
+  for (const item of list.slice(0, 30)) {
+    if (!item || typeof item !== 'object') continue
+    const candidate = item as Partial<SpEvalFinding>
+    if (!candidate.dimension || !SP_EVAL_DIMENSIONS.includes(candidate.dimension)) continue
+    if (typeof candidate.quote !== 'string' || !candidate.quote.trim() || candidate.quote.length > 500) continue
+    if (typeof candidate.issue !== 'string' || !candidate.issue.trim() || candidate.issue.length > 500) continue
+    if (typeof candidate.suggestion !== 'string' || !candidate.suggestion.trim() || candidate.suggestion.length > 500) continue
+    const severity = candidate.severity === 'major' ? 'major' : candidate.severity === 'minor' ? 'minor' : null
+    if (!severity) continue
+    const exact = exactSourceQuote(content, candidate.quote)
+    if (!exact) continue
+    const key = `${candidate.dimension}::${exact}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    verified.push({
+      dimension: candidate.dimension,
+      quote: exact,
+      issue: candidate.issue.trim(),
+      suggestion: candidate.suggestion.trim(),
+      severity,
+    })
+  }
+  return verified
+}
+
 export function validateEvalEvidence(value: unknown, content: string, chapterPlan?: EvaluationChapterPlan, priorEnding = '', allowPartialRubric = false): EvalResult {
   if (!value || typeof value !== 'object') throw new Error('Evaluation is not an object')
   const result = value as EvalResult
+  if (result.spEvaluation !== undefined) {
+    result.spEvaluation = {
+      enabled: true,
+      findings: validateSpEvaluationFindings(result.spEvaluation, content),
+    }
+  }
   if (result.requestAdherence !== undefined && (typeof result.requestAdherence?.followed !== 'boolean' ||
     typeof result.requestAdherence.detail !== 'string' || !result.requestAdherence.detail.trim() ||
     result.requestAdherence.detail.length > 2000)) {
