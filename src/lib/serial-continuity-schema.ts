@@ -5,7 +5,16 @@ const fact = z.object({ key: z.string().min(1), value: z.string().min(1), eviden
 const character = z.object({ id: z.string().min(1), name: z.string().min(1), aliases: z.array(z.string()).default([]), aliasEvidence: z.record(z.string(), evidence).optional(), role: z.string().min(1), physicalState: z.string().optional(), mentalState: z.string().optional(), evidence, stateEvidence: evidence.optional() })
 const promise = z.object({ id: z.string().min(1), dueChapter: z.number().int().positive(), description: z.string().min(1), evidence, resolvedBy: evidence.optional() })
 const resolvedThread = z.object({ key: z.string().min(1), value: z.string().min(1), openedBy: evidence, resolvedBy: evidence })
-const plan = z.object({ chapter: z.number().int().positive(), objective: z.string().min(1).max(300), beats: z.array(z.string().min(1).max(200)).min(1).max(5), requiredPayoffs: z.array(z.string().min(1).max(200)).max(6).default([]) })
+const disciplineBeat = z.enum(['none', 'tension', 'scene', 'aftermath'])
+export type DisciplineBeat = z.infer<typeof disciplineBeat>
+
+const plan = z.object({
+  chapter: z.number().int().positive(),
+  objective: z.string().min(1).max(300),
+  beats: z.array(z.string().min(1).max(200)).min(1).max(5),
+  requiredPayoffs: z.array(z.string().min(1).max(200)).max(6).default([]),
+  disciplineBeat: disciplineBeat.optional(),
+})
 
 export const ChapterPlanSchema = plan
 export const GeneratedChapterPlanSchema = plan.extend({
@@ -13,6 +22,23 @@ export const GeneratedChapterPlanSchema = plan.extend({
   beats: z.array(z.string().trim().min(3).max(200)).min(2).max(5),
   requiredPayoffs: z.array(z.string().trim().min(2).max(200)).max(6).default([]),
 })
+
+const bookArcSchema = z.object({
+  endState: z.string().min(1).max(400),
+  coreConflict: z.string().min(1).max(400),
+})
+export type BookArc = z.infer<typeof bookArcSchema>
+
+const volumePlanSchema = z.object({
+  index: z.number().int().positive(),
+  title: z.string().min(1).max(160),
+  chapterRange: z.tuple([z.number().int().positive(), z.number().int().positive()]),
+  goal: z.string().min(1).max(400),
+  relationshipStage: z.string().min(1).max(200),
+  climax: z.string().min(1).max(300),
+  punishmentIntensity: z.enum(['low', 'medium', 'high']),
+})
+export type VolumePlan = z.infer<typeof volumePlanSchema>
 
 const themeDirective = z.object({
   id: z.string().min(1).max(80),
@@ -121,6 +147,8 @@ export const SerialStateSchema = z.object({
   houseRules: z.array(houseRuleEntry).default([]),
   pendingPunishments: z.array(pendingPunishmentEntry).default([]),
   relationships: z.array(relationshipEntry).default([]),
+  bookArc: bookArcSchema.optional(),
+  volumes: z.array(volumePlanSchema).optional(),
 })
 export type SerialState = z.infer<typeof SerialStateSchema>
 export type Evidence = z.infer<typeof evidence>
@@ -160,4 +188,7 @@ export {
   houseRuleEntry,
   pendingPunishmentEntry,
   relationshipEntry,
+  disciplineBeat,
+  bookArcSchema,
+  volumePlanSchema,
 }

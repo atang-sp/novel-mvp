@@ -11,6 +11,9 @@ export {
   houseRuleEntry,
   pendingPunishmentEntry,
   relationshipEntry,
+  disciplineBeat,
+  bookArcSchema,
+  volumePlanSchema,
 } from './serial-continuity-schema'
 export type {
   ThemeDirective,
@@ -25,6 +28,9 @@ export type {
   HouseRuleEntry,
   PendingPunishmentEntry,
   RelationshipEntry,
+  DisciplineBeat,
+  BookArc,
+  VolumePlan,
 } from './serial-continuity-schema'
 export {
   exactSourceQuote,
@@ -42,7 +48,7 @@ export {
   mergeRelationships,
 } from './serial-continuity-delta'
 import { SerialStateSchema, promise } from './serial-continuity-schema'
-import type { SerialState, ContinuityIssue, Evidence, ThemeDirective, WorldRule } from './serial-continuity-schema'
+import type { SerialState, ContinuityIssue, Evidence, ThemeDirective, WorldRule, BookArc, VolumePlan, DisciplineBeat } from './serial-continuity-schema'
 import {
   mergeDisciplineLog,
   mergeHouseRules,
@@ -176,13 +182,46 @@ export function reconcileExplicitCommitments(state: SerialState, chapter: number
 }
 
 
-function serialStateWithPlans(pov: SerialState['pov'], protagonist: string, localGoal: string, plans: SerialState['chapterPlans']): SerialState {
-  return SerialStateSchema.parse({ version: 1, pov, protagonist, characters: [], facts: [], timeline: [], promises: [], unresolved: [], chapterPlans: plans, localArc: { goal: localGoal, dueChapter: 5 }, lastReviewedChapter: 0 })
+function serialStateWithPlans(
+  pov: SerialState['pov'],
+  protagonist: string,
+  localGoal: string,
+  plans: SerialState['chapterPlans'],
+  options?: { dueChapter?: number; bookArc?: BookArc; volumes?: VolumePlan[] },
+): SerialState {
+  const dueChapter = options?.dueChapter ?? options?.volumes?.[0]?.chapterRange[1] ?? 5
+  return SerialStateSchema.parse({
+    version: 1,
+    pov,
+    protagonist,
+    characters: [],
+    facts: [],
+    timeline: [],
+    promises: [],
+    unresolved: [],
+    chapterPlans: plans,
+    localArc: { goal: localGoal, dueChapter },
+    lastReviewedChapter: 0,
+    ...(options?.bookArc ? { bookArc: options.bookArc } : {}),
+    ...(options?.volumes ? { volumes: options.volumes } : {}),
+  })
 }
 
-export function initialSerialState(pov: SerialState['pov'], protagonist: string, localGoal: string, plans: SerialState['chapterPlans']): SerialState {
-  if (new Set(plans.map(p => p.chapter)).size !== plans.length || plans.length < 5 || !plans.some(p => p.chapter === 5)) throw new Error('Five distinct chapter plans are required')
-  return serialStateWithPlans(pov, protagonist, localGoal, plans)
+export function initialSerialState(
+  pov: SerialState['pov'],
+  protagonist: string,
+  localGoal: string,
+  plans: SerialState['chapterPlans'],
+  options?: { dueChapter?: number; bookArc?: BookArc; volumes?: VolumePlan[] },
+): SerialState {
+  if (new Set(plans.map(p => p.chapter)).size !== plans.length) {
+    throw new Error('Chapter plans must have distinct chapter numbers')
+  }
+  const hasVolumeOrCustomDue = Boolean(options?.dueChapter || options?.volumes?.length)
+  if (!hasVolumeOrCustomDue && (plans.length < 5 || !plans.some(p => p.chapter === 5))) {
+    throw new Error('Five distinct chapter plans are required')
+  }
+  return serialStateWithPlans(pov, protagonist, localGoal, plans, options)
 }
 
 // Do not infer chapter-wide obligations from isolated premise keywords.
@@ -222,12 +261,91 @@ const defaultChapterPlans = [
   { chapter: 5, objective: '兑现开篇的局部目标', beats: ['交代主要冲突的阶段结果', '留下新的后续悬念'], requiredPayoffs: [defaultArcGoal] },
 ]
 
+export const defaultDisciplineChapterPlans: SerialState['chapterPlans'] = [
+  { chapter: 1, objective: '立规：确立管教关系与家法底线', beats: ['明确双方地位、规则边界与约定代价', '埋下性格摩擦与试探伏笔'], requiredPayoffs: [], disciplineBeat: 'tension' },
+  { chapter: 2, objective: '试探：主角隐瞒或试探底线', beats: ['主角因顾虑或侥幸作出越界举动', '施罚者察觉异常但暂未戳破'], requiredPayoffs: [], disciplineBeat: 'tension' },
+  { chapter: 3, objective: '首次破规：正面问责与正式执行', beats: ['越界事实暴露并正面交锋', '完整经历羞耻与惩戒过程并留下伤势或规矩记录'], requiredPayoffs: [], disciplineBeat: 'scene' },
+  { chapter: 4, objective: '记账：惩后余波、带伤相处与未清余账', beats: ['展现惩后身体余痛与双方试探沟通', '暂记未了结的责任或后续条件'], requiredPayoffs: [], disciplineBeat: 'aftermath' },
+  { chapter: 5, objective: '清算与关系转折：兑现旧账并推进信任变化', beats: ['依据新变化清算旧账或调整规矩', '推动双方关系进入新阶段'], requiredPayoffs: [defaultArcGoal], disciplineBeat: 'scene' },
+]
+
 export function isPresetChapterPlan(plan: SerialState['chapterPlans'][number] | undefined) {
   if (!plan) return false
-  const preset = defaultChapterPlans.find(item => item.chapter === plan.chapter)
-  return !!preset && preset.objective === plan.objective &&
-    JSON.stringify(preset.beats) === JSON.stringify(plan.beats) &&
-    JSON.stringify(preset.requiredPayoffs) === JSON.stringify(plan.requiredPayoffs)
+  const matches = (list: SerialState['chapterPlans']) => {
+    const preset = list.find(item => item.chapter === plan.chapter)
+    return !!preset && preset.objective === plan.objective &&
+      JSON.stringify(preset.beats) === JSON.stringify(plan.beats) &&
+      JSON.stringify(preset.requiredPayoffs) === JSON.stringify(plan.requiredPayoffs)
+  }
+  return matches(defaultChapterPlans) || matches(defaultDisciplineChapterPlans)
+}
+
+export function getCurrentVolume(state: Pick<SerialState, 'volumes'>, chapter: number): VolumePlan | undefined {
+  return (state.volumes ?? []).find(v => chapter >= v.chapterRange[0] && chapter <= v.chapterRange[1])
+}
+
+export function shouldPromptNextVolume(state: Pick<SerialState, 'volumes'>, chapter: number): boolean {
+  const volumes = state.volumes ?? []
+  if (volumes.length === 0) return false
+  const current = getCurrentVolume(state, chapter)
+  if (!current) return false
+  const isAtEnd = chapter >= current.chapterRange[1]
+  const hasNext = volumes.some(v => v.chapterRange[0] > current.chapterRange[1])
+  return isAtEnd && !hasNext
+}
+
+export function suggestNextDisciplineBeat(
+  chapterPlans: SerialState['chapterPlans'],
+  chapter: number,
+  volume?: VolumePlan,
+): DisciplineBeat {
+  const prev1 = chapterPlans.find(p => p.chapter === chapter - 1)?.disciplineBeat
+  const prev2 = chapterPlans.find(p => p.chapter === chapter - 2)?.disciplineBeat
+  // Density rule: after two consecutive 'scene' chapters, advise cooling down with 'aftermath' or 'none'.
+  if (prev1 === 'scene' && prev2 === 'scene') {
+    return volume?.punishmentIntensity === 'low' ? 'none' : 'aftermath'
+  }
+  if (volume && chapter >= volume.chapterRange[1]) return 'scene'
+  if (prev1 === 'scene') return 'aftermath'
+  if (prev1 === 'aftermath') return 'tension'
+  if (prev1 === 'tension') return volume?.punishmentIntensity === 'low' ? 'none' : 'scene'
+  return 'tension'
+}
+
+export function generateVolumeRollingPlans(
+  volume: VolumePlan,
+  startChapter: number,
+  count = 5,
+  priorPlans: SerialState['chapterPlans'] = [],
+): SerialState['chapterPlans'] {
+  const endChapter = Math.min(volume.chapterRange[1], startChapter + count - 1)
+  const workingPlans = [...priorPlans]
+  const generated: SerialState['chapterPlans'] = []
+  for (let ch = startChapter; ch <= endChapter; ch++) {
+    const beat = suggestNextDisciplineBeat(workingPlans, ch, volume)
+    const isClimax = ch === volume.chapterRange[1]
+    const plan: SerialState['chapterPlans'][number] = isClimax
+      ? {
+          chapter: ch,
+          objective: `第${volume.index}卷收束高潮：${volume.climax}`,
+          beats: [`围绕「${volume.goal}」完成本卷关键节点`, `推动关系进入「${volume.relationshipStage}」`],
+          requiredPayoffs: [volume.goal],
+          disciplineBeat: beat,
+        }
+      : {
+          chapter: ch,
+          objective: `推进第${volume.index}卷「${volume.title}」：${volume.goal}`,
+          beats: [
+            beat === 'scene' ? '正面交锋并落实现场惩戒与情绪博弈' : beat === 'aftermath' ? '承接前情伤势余波、照料或记账拉锯' : '积累规则张力与试探冲突',
+            `推动人物关系向「${volume.relationshipStage}」演变`,
+          ],
+          requiredPayoffs: [],
+          disciplineBeat: beat,
+        }
+    workingPlans.push(plan)
+    generated.push(plan)
+  }
+  return generated
 }
 
 export function advancedSerialPromptState(state: SerialState, chapter: number, maxChars?: number) {
@@ -294,13 +412,16 @@ export function defaultSerialState(
   opening: string,
   premise: string,
   advanced = false,
-  options?: { includeDefaultPlans?: boolean; worldRules?: WorldRule[] },
+  options?: { includeDefaultPlans?: boolean; worldRules?: WorldRule[]; spGenre?: boolean; bookArc?: BookArc; volumes?: VolumePlan[] },
 ): SerialState {
   if (advanced) {
     const combined = `${opening}\n${premise}`
     const inferredPov = detectExplicitPov(combined) ?? (opening.trim() ? detectNarrativePov(opening, true) : undefined)
     const protagonist = /(?:主角|主人公|姓名)[：:]\s*([^\s，,。；;\n]{2,16})/.exec(premise)?.[1] || '主角'
-    const state = serialStateWithPlans(inferredPov ?? 'third', protagonist, '未指定', [])
+    const state = serialStateWithPlans(inferredPov ?? 'third', protagonist, '未指定', [], {
+      bookArc: options?.bookArc,
+      volumes: options?.volumes,
+    })
     if (inferredPov) state.povConfirmed = true
     if (options?.worldRules?.length) state.worldRules = options.worldRules.slice(0, 20)
     return state
@@ -308,9 +429,16 @@ export function defaultSerialState(
   const narration = narrative(opening)
   const pov = /我|\b(?:I|me|my|mine|we|us|our|ours)\b|(?:私|僕|俺)(?=は|が|の|を)/i.test(narration) ? 'first' : 'third'
   const protagonist = /(?:主角|主人公|姓名)[：:]\s*([\u4e00-\u9fa5]{2,4})/.exec(premise)?.[1] || '主角'
+  const fallbackPlans = options?.spGenre ? defaultDisciplineChapterPlans : defaultChapterPlans
   const state = options?.includeDefaultPlans
-    ? initialSerialState(pov, protagonist, defaultArcGoal, defaultChapterPlans)
-    : serialStateWithPlans(pov, protagonist, defaultArcGoal, [])
+    ? initialSerialState(pov, protagonist, defaultArcGoal, fallbackPlans, {
+        bookArc: options?.bookArc,
+        volumes: options?.volumes,
+      })
+    : serialStateWithPlans(pov, protagonist, defaultArcGoal, [], {
+        bookArc: options?.bookArc,
+        volumes: options?.volumes,
+      })
   state.themeDirectives = extractThemeDirectives(premise)
   if (options?.worldRules?.length) state.worldRules = options.worldRules.slice(0, 20)
   return state
