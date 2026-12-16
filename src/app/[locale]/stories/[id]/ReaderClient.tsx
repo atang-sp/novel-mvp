@@ -22,6 +22,8 @@ import StoryExportModal from '@/components/StoryExportModal'
 import StoryShareModal from '@/components/StoryShareModal'
 import GachaPanel from './GachaPanel'
 import LorebookPanel from './LorebookPanel'
+import DisciplineSpecCard from './DisciplineSpecCard'
+import type { DisciplineSpec } from '@/lib/serial-continuity-schema'
 import DraftConflictDialog from './DraftConflictDialog'
 import DraftConflictHistory from './DraftConflictHistory'
 import CriticPanel from './CriticPanel'
@@ -115,6 +117,8 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const [livePremise, setLivePremise] = useState(premise)
   const [liveOutline, setLiveOutline] = useState(initialOutline)
   const [activeChapterPlan, setActiveChapterPlan] = useState<ChapterPlanSummary | null>(initialChapterPlan)
+  const [chapterPlanEditable, setChapterPlanEditable] = useState(true)
+  const [savingDisciplineSpec, setSavingDisciplineSpec] = useState(false)
   const [nextWritingReferences, setNextWritingReferences] = useState<WritingReference[]>([])
   const [continueThroughEnd, setContinueThroughEnd] = useState<boolean | null>(null)
   const [lengthTier, setLengthTier] = useState<ChapterLength>('initial')
@@ -456,7 +460,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       const currentDraft = draft
       const planPromise = !advanced
         ? fetch(planEndpoint, { cache: 'no-store' })
-            .then(async res => res.ok ? (await res.json() as { chapterPlan?: ChapterPlanSummary | null }).chapterPlan ?? null : null)
+            .then(async res => res.ok ? (await res.json() as { chapterPlan?: ChapterPlanSummary | null; editable?: boolean }) : null)
             .catch(() => null)
         : Promise.resolve(null)
       const missingPromptIds = currentDraft?.prompt_request_ids.some(id => !continuationTextByRequestId[id])
@@ -474,8 +478,11 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
             .then(async res => res.ok ? await res.json() as { history?: ChapterPromptHistory } : null)
             .catch(() => null)
         : Promise.resolve(null)
-      const [plan, promptData] = await Promise.all([planPromise, promptsPromise])
-      if (!advanced) setActiveChapterPlan(plan)
+      const [planData, promptData] = await Promise.all([planPromise, promptsPromise])
+      if (!advanced) {
+        setActiveChapterPlan(planData?.chapterPlan ?? null)
+        setChapterPlanEditable(typeof planData?.editable === 'boolean' ? planData.editable : true)
+      }
       if (currentDraft && promptData?.history?.requests) {
         const nextContinuations: Record<string, string> = {}
         for (const req of promptData.history.requests) {
@@ -520,6 +527,37 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       setRefreshingPlanBusy(false)
     }
   }, [advanced, refreshingPlanBusy, planEndpoint, t])
+
+  const saveChapterDisciplineSpec = useCallback(async (nextSpec: DisciplineSpec | null): Promise<boolean> => {
+    if (advanced || savingDisciplineSpec) return false
+    setSavingDisciplineSpec(true)
+    try {
+      const response = await fetch(planEndpoint, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          disciplineSpec: nextSpec,
+          disciplineBeat: nextSpec === null ? 'none' : 'scene',
+        }),
+      })
+      if (!response.ok) throw new Error('DISCIPLINE_SPEC_SAVE_FAILED')
+      const data = await response.json() as { chapterPlan?: ChapterPlanSummary | null }
+      if (data.chapterPlan) setActiveChapterPlan(data.chapterPlan)
+      receipt.current = null
+      saveReviewedVersion.current = null
+      setImmersiveReviewPending(null)
+      evaluationRequestId.current += 1
+      setIsEvaluating(false)
+      setEvalResult(null)
+      setNotice(t(nextSpec === null ? 'disciplineSpecCleared' : 'disciplineSpecSaved'))
+      return true
+    } catch {
+      setNotice(t('disciplineSpecSaveFailed'))
+      return false
+    } finally {
+      setSavingDisciplineSpec(false)
+    }
+  }, [advanced, savingDisciplineSpec, planEndpoint, t])
   const liveDraft = useRef<Draft | null>(null)
   const draftVersion = useRef(0)
   const receipt = useRef<{ key: string; until: number; context: number; result: EvalResult } | null>(null)
@@ -4399,6 +4437,11 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
                   <span>
                     {t('activeConstraintsTitle')}
                     {constraintCount > 0 ? ` (${constraintCount})` : ''}
+                    {activeChapterPlan?.disciplineSpec ? (
+                      <span className="ml-2 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 dark:text-amber-300">
+                        {t('activePlanHasDisciplineSpec')}
+                      </span>
+                    ) : null}
                   </span>
                   {constraintsExpanded ? <ChevronUp className="h-3.5 w-3.5 shrink-0" /> : <ChevronDown className="h-3.5 w-3.5 shrink-0" />}
                 </button>
@@ -4471,6 +4514,13 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
                         {activeChapterPlan.beats.length > 0 && (
                           <p className="break-words text-[11px] opacity-75">{t('activePlanBeatsPrefix')}{activeChapterPlan.beats.join('；')}</p>
                         )}
+                        <DisciplineSpecCard
+                          plan={activeChapterPlan}
+                          editable={chapterPlanEditable && !busy && !refreshingPlanBusy}
+                          busy={busy || savingDisciplineSpec}
+                          theme={theme}
+                          onSaveSpec={saveChapterDisciplineSpec}
+                        />
                       </div>
                     )}
                   </div>

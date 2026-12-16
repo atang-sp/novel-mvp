@@ -1,4 +1,42 @@
-import type { EvalResult } from './eval-judge'
+import type { EvalResult, SpEvalDimension } from './eval-judge'
+
+const SP_REPORT_HEADER: Record<string, string> = {
+  zh: '训诫专项质检',
+  'zh-TW': '訓誡專項質檢',
+  en: 'Discipline / SP Specialty Check',
+  ja: '規律・SP 専門チェック',
+}
+
+const SP_DIMENSION_LABELS: Record<string, Record<SpEvalDimension, string>> = {
+  zh: {
+    shameAndPressure: '羞耻与压迫感',
+    perfunctoryProcess: '过程敷衍/委婉词',
+    lectureFit: '训话贴合与反报数',
+    crossChapterRepetition: '跨章与章内重复',
+    ledgerConsistency: '账本与伤势连续性',
+  },
+  'zh-TW': {
+    shameAndPressure: '羞恥與壓迫感',
+    perfunctoryProcess: '過程敷衍／委婉詞',
+    lectureFit: '訓話貼合與反報數',
+    crossChapterRepetition: '跨章與章內重複',
+    ledgerConsistency: '帳本與傷勢連續性',
+  },
+  en: {
+    shameAndPressure: 'Shame & Pressure',
+    perfunctoryProcess: 'Perfunctory Process / Euphemism',
+    lectureFit: 'Situational Lecture & Anti-Counting',
+    crossChapterRepetition: 'Cross/Intra-Chapter Repetition',
+    ledgerConsistency: 'Ledger & Injury Continuity',
+  },
+  ja: {
+    shameAndPressure: '羞恥と圧迫感',
+    perfunctoryProcess: '描写の手抜き・婉曲表現',
+    lectureFit: '説諭の適合性と反カウント',
+    crossChapterRepetition: '章間・章内反復',
+    ledgerConsistency: '台帳・負傷の一貫性',
+  },
+}
 
 const highScoreWithoutEvidence: Record<string, string> = {
   zh: '高分引文未能在本章核实。',
@@ -69,6 +107,15 @@ export function reviewReportText(report: EvalResult, locale = 'zh'): string {
     for (const item of report.planEvidence.beats) lines.push(`- ${item.beat}\n  > ${item.quote}`)
     for (const item of report.planOverrides ?? []) lines.push(`- ${item.item} — ${item.detail}\n  > ${item.quote}`)
     for (const item of report.planEvidence.requiredPayoffs) lines.push(`- ${item.payoff}\n  > ${item.quote}`)
+  }
+  if (report.spEvaluation?.enabled && report.spEvaluation.findings.length > 0) {
+    const dimMap = SP_DIMENSION_LABELS[locale] || SP_DIMENSION_LABELS.zh
+    const header = SP_REPORT_HEADER[locale] || SP_REPORT_HEADER.zh
+    lines.push('', `## ${header}`)
+    for (const finding of report.spEvaluation.findings) {
+      const dimLabel = dimMap[finding.dimension] || finding.dimension
+      lines.push(`- [${dimLabel} / ${finding.severity}] ${finding.issue}`, `  > ${finding.quote}`, `  ${labels[9]}: ${finding.suggestion}`)
+    }
   }
   return lines.join('\n').trimEnd() + '\n'
 }

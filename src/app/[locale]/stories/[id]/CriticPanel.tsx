@@ -3,13 +3,13 @@
 import React, { useMemo, useState } from 'react'
 import { AlertTriangle, CheckCircle2, XCircle, RotateCcw, ChevronDown, ChevronUp, Wand2, ShieldAlert, BookOpen, Flame, Check, ChevronRight, Copy, Save, Settings2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { CRITIC_RUBRIC_VERSION, hasSaveReceipt, type EvalResult } from '@/lib/eval-judge'
+import { CRITIC_RUBRIC_VERSION, hasSaveReceipt, type EvalResult, type SpEvalDimension } from '@/lib/eval-judge'
 import { reviewReportText } from '@/lib/review-report'
 import InlineDiff from '@/components/InlineDiff'
 import { useLocale, useTranslations } from 'next-intl'
 import type { RequirementFinding } from '@/lib/author-requirements'
 import { batchIssues } from '@/lib/review-repair'
-import { canRepairContinuityIssue, paragraphRefinementFeedback, requirementRepairFeedback, type ReviewRepair } from '@/lib/refine-review'
+import { canRepairContinuityIssue, paragraphRefinementFeedback, requirementRepairFeedback, spFindingRefinementFeedback, type ReviewRepair } from '@/lib/refine-review'
 
 interface CriticPanelProps {
   refillStoryId?: string
@@ -452,6 +452,92 @@ export default function CriticPanel({
                     </div>
                   )
                 })}
+            </section>
+          )}
+
+          {/* SP / Discipline specialized inspection findings */}
+          {evalReport.spEvaluation?.enabled && (
+            <section aria-label={t('spSectionTitle')} className="space-y-2">
+              <div className="flex items-center justify-between text-xs font-semibold">
+                <span className="flex items-center gap-1.5">
+                  <Flame className="w-3.5 h-3.5 text-rose-500 shrink-0" />
+                  <span>{t('spSectionTitle')}</span>
+                </span>
+                {evalReport.spEvaluation.findings.length === 0 ? (
+                  <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
+                    {t('spNoFindings')}
+                  </span>
+                ) : (
+                  <span className="text-stone-500">{t('spFindingsCount', { count: evalReport.spEvaluation.findings.length })}</span>
+                )}
+              </div>
+              {evalReport.spEvaluation.findings.length > 0 && (
+                [...evalReport.spEvaluation.findings]
+                  .sort((a, b) => (a.severity === b.severity ? 0 : a.severity === 'major' ? -1 : 1))
+                  .map((finding, index) => {
+                    const key = `sp-${finding.dimension}-${index}`
+                    const expanded = finding.severity === 'major' ? !issueDetailsExpanded.has(key) : issueDetailsExpanded.has(key)
+                    const dimKey: `spDimension.${SpEvalDimension}` = `spDimension.${finding.dimension}`
+                    return (
+                      <div
+                        key={key}
+                        className={`rounded-lg border-l-4 p-3 text-xs ${
+                          finding.severity === 'major'
+                            ? 'border-rose-500 bg-rose-50 dark:bg-rose-950/30'
+                            : 'border-sky-500 bg-sky-50 dark:bg-sky-950/30'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          className="w-full flex items-center justify-between gap-2 font-semibold text-left"
+                          onClick={() => toggleIssueDetail(key)}
+                        >
+                          <span className="flex items-center gap-1 min-w-0">
+                            {expanded ? <ChevronDown className="w-3 h-3 shrink-0" /> : <ChevronRight className="w-3 h-3 shrink-0" />}
+                            <span className="truncate">{t(dimKey)} · {t(finding.severity === 'major' ? 'severityMajor' : 'severityMinor')}</span>
+                          </span>
+                          {onJumpToQuote && (
+                            <span
+                              role="button"
+                              tabIndex={0}
+                              onClick={e => { e.stopPropagation(); onJumpToQuote(0, finding.quote) }}
+                              onKeyDown={e => { if (e.key === 'Enter') { e.stopPropagation(); onJumpToQuote(0, finding.quote) } }}
+                              className="shrink-0 underline underline-offset-2"
+                            >
+                              {t('jumpToText')}
+                            </span>
+                          )}
+                        </button>
+                        <p className="mt-1 text-stone-800 dark:text-stone-100">{finding.issue}</p>
+                        {expanded && (
+                          <div className="mt-2 space-y-2">
+                            <blockquote className="border-l-2 border-stone-400 pl-2 text-stone-600 dark:text-stone-300">
+                              &quot;{finding.quote}&quot;
+                            </blockquote>
+                            <p className="text-stone-600 dark:text-stone-300">
+                              <span className="font-semibold">{t('suggestion')} </span>{finding.suggestion}
+                            </p>
+                            <div className="flex flex-wrap gap-2">
+                              {repairButton({ feedback: spFindingRefinementFeedback(finding), evidence: finding.quote })}
+                              {onOpenRevision && (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  className="mt-2"
+                                  disabled={actionsDisabled}
+                                  onClick={() => onOpenRevision(`${finding.issue}：${finding.suggestion}`)}
+                                >
+                                  {t('spReviseChapter')}
+                                </Button>
+                              )}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )
+                  })
+              )}
             </section>
           )}
 
