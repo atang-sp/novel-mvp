@@ -1,6 +1,7 @@
 import { generateText, type LanguageModel } from 'ai'
 import { inspectSpChapterQuality, type SpEvalFinding } from './eval-judge'
 import { extractHardConstraintsAndExclusions } from './prompts/shared'
+import type { RecentChapterProse } from './prose-dedup'
 import { filterProse } from './prose-filter'
 import { normalizeProseNewlines, proseParagraphSpans } from './prose-paragraphs'
 import { normalizeVernacularDisciplineText, PROSE_RULES } from './prose-rules'
@@ -125,7 +126,9 @@ function isEuphemismSpFinding(finding: SpEvalFinding): boolean {
 function isActionableSemanticFinding(finding: SpEvalFinding): boolean {
   if (finding.dimension === 'perfunctoryProcess') return !isEuphemismSpFinding(finding)
   if (finding.dimension === 'lectureFit' || finding.dimension === 'ledgerConsistency') return true
-  if (finding.dimension === 'crossChapterRepetition') return finding.issue.includes('章内存在')
+  if (finding.dimension === 'crossChapterRepetition') {
+    return finding.issue.includes('章内存在') || finding.issue.includes('重合') || finding.issue.includes('套话')
+  }
   return false
 }
 
@@ -156,9 +159,10 @@ export function inspectSpPolishDefects(
   locale: 'zh' | 'zh-TW' = 'zh',
   priorEnding = '',
   expectExecution = false,
+  recentChapters?: readonly RecentChapterProse[],
 ): SpPolishDefectReport {
   const proseResult = filterProse(draftText, locale, priorEnding)
-  const spFindings = inspectSpChapterQuality(draftText, state, sequence, { expectExecution })
+  const spFindings = inspectSpChapterQuality(draftText, state, sequence, { expectExecution, recentChapters, locale })
   const spans = proseParagraphSpans(draftText)
   const paragraphTexts = spans.map(s => normalizeProseNewlines(draftText.slice(s.start, s.end)))
 
@@ -409,6 +413,7 @@ function buildLocalPolishPrompt(options: {
 2. 惩罚过程必须详尽有压迫感：若缺陷指出概括略写或缺少落刑/生理反应，补足具象的刑具破空/落肉触感、红肿灼热变化与受罚者颤抖/冷汗/哭腔求饶。
 3. 训话与结构个性化：若缺陷指出机械报数/模板套路，取消报数流程，改为紧扣当前矛盾与人物关系的追问与压迫。
 4. 严禁损坏或重写未违规片段：只针对列出的缺陷段落返回最小必要的局部 JSON 补丁；不得改动人物身份、视角、既定事实或任何未列入待修范围的段落。
+5. 消除跨章重合与套话：若缺陷指出与前章正文重合或命中高频套话，用贴合本章人物、地点与矛盾的具体动作/对话重写对应句段，严禁保留被点名的套话或复述前章句式。
 只返回纯 JSON 对象：{"patches":[{"paragraph":段落号,"old":"对应待修原文中的连续逐字片段","replacement":"修改后的${langHint}文本"}]}，不要输出 Markdown 围栏或解释。`
 
   const promptParts = [
@@ -483,6 +488,7 @@ export interface SpChapterPolishOptions {
   sequence: number
   state?: Pick<SerialState, 'disciplineLog' | 'injuries' | 'houseRules' | 'pendingPunishments' | 'chapterPlans'> | null
   priorEnding?: string
+  recentChapters?: readonly RecentChapterProse[]
   expectExecution?: boolean
   disciplineSpec?: DisciplineSpec
   directions?: (string | undefined)[]
@@ -521,6 +527,7 @@ export async function polishSpChapterDraft(options: SpChapterPolishOptions): Pro
     locale,
     priorEnding,
     expectExecution,
+    options.recentChapters,
   )
 
   const noChange = (
@@ -570,7 +577,7 @@ export async function polishSpChapterDraft(options: SpChapterPolishOptions): Pro
       options.draftText.length + (hasPerfunctory ? 800 : 400),
     )
     if (trimmed.length < minLen || trimmed.length > maxLen) return null
-    const after = inspectSpPolishDefects(trimmed, options.state, options.sequence, locale, priorEnding, expectExecution)
+    const after = inspectSpPolishDefects(trimmed, options.state, options.sequence, locale, priorEnding, expectExecution, options.recentChapters)
     if (after.defectScore >= baselineReport.defectScore || hasNewSemanticDefects(baselineReport, after)) {
       return null
     }

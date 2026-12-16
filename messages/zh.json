@@ -741,8 +741,12 @@
       "exposureAndPosition": "脱裤与受罚姿势",
       "intensityArc": "落刑节奏与破防点",
       "lectureAngle": "训话切入点",
-      "aftermathState": "惩后留痕与状态"
+      "aftermathState": "惩后留痕与状态",
+      "location": "场景地点",
+      "tone": "施罚者情绪基调",
+      "turningPoint": "本场转折/意外"
     },
+    "disciplineSpecOptionalHint": "可选，可留空",
     "editDisciplineSpec": "编辑规格",
     "saveDisciplineSpec": "保存规格",
     "clearDisciplineSpec": "取消本章惩戒",
