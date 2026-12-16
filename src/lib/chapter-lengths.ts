@@ -34,6 +34,20 @@ export function requestedLength(direction: string, fallback: { min: number; max:
   return min > 0 && min <= max ? { min, max } : fallback
 }
 
+/** Compute a beat-driven prose target bounded within [0.8 * min, 0.9 * max] of the selected tier. */
+export function effectiveProseTarget(
+  length: ChapterLength,
+  options?: { beatCount?: number; hasDisciplineSpec?: boolean },
+): number {
+  const tier = chapterLengths[length]
+  const defaultTarget = Math.round(tier.max * 0.9)
+  const beatCount = options?.beatCount ?? 0
+  if (beatCount <= 0) return defaultTarget
+  const beatDriven = beatCount * 850 + (options?.hasDisciplineSpec ? 1200 : 0)
+  const floor = Math.round(tier.min * 0.8)
+  return Math.max(floor, Math.min(defaultTarget, beatDriven))
+}
+
 export function generationTarget(direction: string, existing: number, locale: string, length: ChapterLength = 'initial') {
   const tier = chapterLengths[length]
   const target = requestedLength(direction, tier)

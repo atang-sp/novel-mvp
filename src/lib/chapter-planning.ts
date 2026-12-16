@@ -5,6 +5,7 @@ import { getAiModel } from '@/lib/ai-provider'
 import {
   GeneratedChapterPlanSchema,
   SerialStateSchema,
+  disciplineSpecSchema,
   getCurrentVolume,
   parseJsonObject,
   shouldPromptNextVolume,
@@ -12,6 +13,7 @@ import {
   tryRepairJson,
   type SerialState,
 } from '@/lib/serial-continuity'
+import { analyzeDisciplineContext } from '@/lib/prompts/shared'
 import type { getSupabaseAdmin } from '@/lib/supabase-admin'
 import { formatHandoffSearchText, formatWritingMemory, writingMemory, writingOutline } from '@/lib/memory-context'
 import { activeLorePrompt, type ActivatableLoreCard } from '@/lib/lore-activation'
@@ -86,7 +88,10 @@ function parsePlanPayload(rawText: string, sequence: number) {
   if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
     throw new SyntaxError('Chapter plan output is not a JSON object')
   }
-  const parsed = { ...obj, chapter: sequence }
+  const parsed: Record<string, unknown> = { ...(obj as Record<string, unknown>), chapter: sequence }
+  if (parsed.disciplineSpec !== undefined && !disciplineSpecSchema.safeParse(parsed.disciplineSpec).success) {
+    delete parsed.disciplineSpec
+  }
   const plan = GeneratedChapterPlanSchema.parse(parsed)
   return { parsed, plan }
 }
@@ -108,14 +113,28 @@ export async function ensureChapterPlan(input: PlanInput): Promise<PlanResult> {
   if (typeof timeoutTimer === 'object' && 'unref' in timeoutTimer) timeoutTimer.unref()
   const basePlan = current.chapterPlans.find(plan => plan.chapter === input.sequence)
   const scopedPrior = input.scopedRefresh ? input.continuationPlan ?? basePlan : undefined
+  const preferences = input.reviewPreferences?.trim()
+  const directions = input.directions?.trim()
+  const latestDirection = input.latestDirection?.trim()
+  const tagIds = Array.isArray(input.settings.tagIds) ? input.settings.tagIds.filter((id): id is string => typeof id === 'string') : []
+  const elementIds = Array.isArray(input.settings.elementIds) ? input.settings.elementIds.filter((id): id is string => typeof id === 'string') : []
+  const discipline = analyzeDisciplineContext({
+    creationMode: typeof input.settings.creationMode === 'string' ? input.settings.creationMode : undefined,
+    styleId: typeof input.settings.styleId === 'string' ? input.settings.styleId : undefined,
+    tagIds,
+    elementIds,
+    background: input.premise,
+    notes: typeof input.settings.notes === 'string' ? input.settings.notes : undefined,
+    reviewPreferences: preferences,
+    chapterGoal: directions,
+    latestDirection,
+    sequence: input.sequence,
+  })
   let providerName: string | undefined
   let lastRawText = ''
   try {
     const ai = await getAiModel({ purpose: 'judge' })
     providerName = ai.provider
-    const preferences = input.reviewPreferences?.trim()
-    const directions = input.directions?.trim()
-    const latestDirection = input.latestDirection?.trim()
     const prose = input.existingProse
     const locale = typeof input.settings.language === 'string' ? input.settings.language : 'zh'
     const outline = writingOutline(input.settings, input.outline, locale)
@@ -137,12 +156,26 @@ export async function ensureChapterPlan(input: PlanInput): Promise<PlanResult> {
     const beatNote = suggestedBeat
       ? `建议本章 disciplineBeat 为 "${suggestedBeat}"（若前两章连续安排了正面惩罚 scene，本章建议转为 aftermath 或 none，避免节奏疲劳；可选返回 disciplineBeat）。`
       : ''
+    const needsDisciplineSpec =
+      !discipline.suppressDisciplineGuidance &&
+      !discipline.negatesPunishment &&
+      (discipline.hasExplicitPunishmentIntent || suggestedBeat === 'scene')
+    const disciplineSpecPrompt = needsDisciplineSpec
+      ? `[惩戒执行规格规划] 若本章包含实际管教或惩罚（且作者未要求“只训不打/打断/暂缓”），请将 disciplineBeat 设为 "scene"，并附加 disciplineSpec 对象（6 个必填字段，避免抽象词）：
+- trigger：本次具体诱因与对质导火索（2-160字，不复用旧章套路）
+- implement：本次选用的具体刑具（1-80字，如作者未指定，尽量避开近期已用刑具）
+- exposureAndPosition：用直白白话明确脱裤/光屁股程度与受罚姿势（2-160字，如“自己脱了裤子光着屁股趴在桌沿”）
+- intensityArc：分阶段落刑节奏与破防点（2-200字，写明起手→加压/挣扎→结束条件，严禁概括略过）
+- lectureAngle：紧扣当下事件的个性化训话切入点（2-160字，严禁报数/复述规矩模板）
+- aftermathState：惩后必须留下的具体伤势、姿势受限或关系变化（2-160字）`
+      : ''
     const prompt = [
       latestDirection && `[作者本次指令]\n${latestDirection}`,
       directions && `[作者当前生效指令]\n${directions}`,
-      `请为第${input.sequence}章给出 objective、2 至 5 个 beats 和 0 至 6 个 requiredPayoffs。objective 为字符串，beats 与 requiredPayoffs 均为字符串数组。每项须能由正文中的事件或原句核验。`,
+      `请为第${input.sequence}章给出 objective、2 至 5 个 beats 和 0 至 6 个 requiredPayoffs。objective 为字符串，beats 与 requiredPayoffs 均为字符串数组。每条 beat 必须写明具体人物行动/对峙/抉择及随之产生的结果变化（避免“渲染气氛”“积累张力”等空泛注水描述），每项须能由正文中的事件或原句核验。`,
       volumePromptNote,
       beatNote,
+      disciplineSpecPrompt,
       input.lengthRange && `本次目标新增篇幅：${input.lengthRange}。作者另有指定时以作者为准。`,
       '依据既定事实和章末交接规划。需要改变时间、地点、人物状态或物品归属时，安排可理解的过渡。安排行将到期或已经到期的承诺。',
       priorPlan && `[待调整的本章计划]\n${JSON.stringify(priorPlan)}`,
@@ -181,7 +214,7 @@ ${JSON.stringify(input.directionSources)}
           prompt: callPrompt,
           temperature: 0.2,
           abortSignal,
-          maxOutputTokens: 1200,
+          maxOutputTokens: 1500,
           maxRetries,
         })
         lastRawText = result.text
@@ -239,6 +272,14 @@ ${JSON.stringify(input.directionSources)}
         ...generatedPlan,
         beats: merge(scopedPrior.beats, changes.replacedBeats, generatedPlan.beats),
         requiredPayoffs: merge(scopedPrior.requiredPayoffs, changes.replacedPayoffs, generatedPlan.requiredPayoffs),
+        disciplineBeat: discipline.negatesPunishment
+          ? (generatedPlan.disciplineBeat ?? 'none')
+          : (generatedPlan.disciplineBeat ?? scopedPrior.disciplineBeat),
+        ...(discipline.negatesPunishment
+          ? { disciplineSpec: undefined }
+          : (generatedPlan.disciplineSpec ?? scopedPrior.disciplineSpec)
+            ? { disciplineSpec: generatedPlan.disciplineSpec ?? scopedPrior.disciplineSpec }
+            : {}),
       }
       const continuationPlan = continuationPlanSchema.parse(reconciled)
       const saved = input.saveRefillPlan ? await saveRefill(continuationPlan) : { ok: true as const, state: current }
@@ -300,6 +341,25 @@ ${JSON.stringify(input.directionSources)}
     if (!saved.success || !saved.data.chapterPlans.some(plan => plan.chapter === input.sequence)) {
       await logAppError({ source: 'chapter_plan_persist', route: 'ensureChapterPlan', errorCode: 'CHAPTER_PLAN_UNAVAILABLE', userId: input.userId, storyId: input.storyId, error: saved.success ? undefined : saved.error, details: { sequence: input.sequence, rpcStatus: result.status } })
       return { ok: false, error: 'CHAPTER_PLAN_UNAVAILABLE' }
+    }
+    if (result.status === 'stored' && (generatedPlan.disciplineBeat || (generatedPlan.disciplineSpec && !discipline.negatesPunishment))) {
+      const overlaidState: SerialState = {
+        ...saved.data,
+        chapterPlans: saved.data.chapterPlans.map(plan =>
+          plan.chapter === input.sequence
+            ? {
+                ...plan,
+                ...(plan.disciplineBeat ? {} : generatedPlan.disciplineBeat ? { disciplineBeat: generatedPlan.disciplineBeat } : {}),
+                ...(plan.disciplineSpec || discipline.negatesPunishment
+                  ? {}
+                  : generatedPlan.disciplineSpec
+                    ? { disciplineSpec: generatedPlan.disciplineSpec }
+                    : {}),
+              }
+            : plan,
+        ),
+      }
+      return { ok: true, state: overlaidState }
     }
     return { ok: true, state: saved.data }
   } catch (error) {

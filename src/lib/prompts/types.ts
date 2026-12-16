@@ -1,4 +1,4 @@
-import type { DisciplineLogEntry } from '../serial-continuity-schema';
+import type { DisciplineLogEntry, DisciplineSpec } from '../serial-continuity-schema';
 
 export type Locale = 'zh' | 'en' | 'zh-TW' | 'ja';
 export type PromptVariant = 'psychology' | 'action' | 'plot';
@@ -8,6 +8,7 @@ export interface PromptProvider {
     suppressDefaultTrope?: boolean;
     recentDisciplineLog?: Pick<DisciplineLogEntry, 'structure' | 'chapter'>[];
     sequence?: number;
+    requireExecution?: boolean;
   }): string;
   getVariantInstruction(variant?: PromptVariant): string;
   formatLoreCard(name: string, category: string, content: string, state: unknown, aliases?: string[] | null): string;
@@ -24,6 +25,8 @@ export interface PromptProvider {
     storyLength?: 'long' | 'short';
     reviewPreferences?: string;
     chapterPlanText?: string;
+    activeDirections?: string;
+    disciplineSpec?: DisciplineSpec;
     hasExplicitInstruction?: boolean;
     defaultGenrePreference?: string;
   }): string;
@@ -45,6 +48,7 @@ export interface PromptProvider {
     lengthRange: string;
     storyLength?: 'long' | 'short';
     continuationTask?: string;
+    disciplineSpec?: DisciplineSpec;
   }): string;
 
   buildMultiStagePrompt(params: {
@@ -65,6 +69,7 @@ export interface PromptProvider {
     negatesPunishment?: boolean;
     hasChapterOverride?: boolean;
     chapterPlanText?: string;
+    disciplineSpec?: DisciplineSpec;
   }): string;
 
   getSuggestPlotPrompt(content: string): string;

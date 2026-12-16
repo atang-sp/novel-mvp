@@ -64,6 +64,7 @@ export function authorOutline(settings: Record<string, unknown>, legacyOutline?:
 }
 
 const LEGACY_OUTLINE_CHAPTER = /^第\d+章[：:]/
+export const LEGACY_OUTLINE_COMPRESS_THRESHOLD = 8000
 
 /** Compress a long legacy outline by keeping a one-line skeleton for older
  *  chapters and full text for the most recent ones. */
@@ -82,12 +83,15 @@ export function compressLegacyOutline(legacy: string, recentCount = 10): string 
     ? chapterIndices[chapterIndices.length - recentCount]
     : 0
 
-  const olderText = lines.slice(0, cutIndex)
+  let olderText = lines.slice(0, cutIndex)
     .map(line => LEGACY_OUTLINE_CHAPTER.test(line) ? line.slice(0, 100) : line)
     .join('\n')
+  if (olderText.length > 2500) {
+    olderText = recentOutline(olderText, 2500)
+  }
   const recentText = lines.slice(cutIndex).join('\n')
 
-  return `${olderText}\n…\n${recentText}`
+  return olderText ? `${olderText}\n…\n${recentText}` : recentText
 }
 
 export function writingOutline(settings: Record<string, unknown>, outline?: string | null, localeInput?: string): string {
@@ -100,7 +104,7 @@ export function writingOutline(settings: Record<string, unknown>, outline?: stri
   }[locale]
   if (typeof settings.authorOutline !== 'string') {
     const legacy = authorOutline(settings, outline)
-    const context = legacy.length <= 50000 ? legacy : compressLegacyOutline(legacy)
+    const context = legacy.length <= LEGACY_OUTLINE_COMPRESS_THRESHOLD ? legacy : compressLegacyOutline(legacy)
     return context ? `${labels.legacy}\n${context}` : ''
   }
   const author = settings.authorOutline.trim()
@@ -160,6 +164,7 @@ export type ContextBudgetOverrides = {
   maxWorldRuleChars?: number
   maxDisciplineContinuityChars?: number
   maxAntiRepeatChars?: number
+  includeSpContinuity?: boolean
 }
 
 export type DisciplineContinuitySnapshot = {
@@ -323,19 +328,20 @@ export function writingMemory(state: SerialState, sequence: number, focusText: s
     state.worldRules.map(r => ({ id: r.id, rule: r.rule.slice(0, 300), source: r.source })),
     budgets?.maxWorldRuleChars,
   )
-  const disciplineContinuity = advanced
-    ? undefined
-    : buildDisciplineContinuity(
+  const includeSp = budgets?.includeSpContinuity ?? !advanced
+  const disciplineContinuity = includeSp
+    ? buildDisciplineContinuity(
         state,
         sequence,
         budgets?.maxDisciplineContinuityChars ?? SP_DISCIPLINE_CONTINUITY_BUDGET,
       )
-  const recentPunishments: DisciplineLogEntry[] = advanced
-    ? []
-    : (state.disciplineLog ?? [])
+    : undefined
+  const recentPunishments: DisciplineLogEntry[] = includeSp
+    ? (state.disciplineLog ?? [])
         .filter(item => item.chapter < sequence)
         .sort((a, b) => a.chapter - b.chapter)
         .slice(-5)
+    : []
   const antiRepeatBudget = budgets?.maxAntiRepeatChars ?? SP_ANTI_REPEAT_BUDGET
 
   return {
@@ -604,6 +610,8 @@ export function formatWritingMemory(
     negatesPunishment?: boolean
     sequence?: number
     advanced?: boolean
+    includeSpContinuity?: boolean
+    requireExecution?: boolean
   },
 ): string {
   const locale = normalizePromptLocale(localeInput)
@@ -672,6 +680,21 @@ export function formatWritingMemory(
     sections.push(`${L.characters}\n${characterLines.join('\n')}`)
   }
 
+  const includeSp = options?.includeSpContinuity ?? !options?.advanced
+
+  if (includeSp && disciplineContinuity) {
+    const seq = options?.sequence ?? disciplineContinuity.sequence
+    const continuityLines = [
+      ...disciplineContinuity.injuries.map(i => L.injuryLine(i, seq)),
+      ...disciplineContinuity.houseRules.map(r => L.houseRuleLine(r)),
+      ...disciplineContinuity.pendingPunishments.map(p => L.pendingLine(p)),
+      ...disciplineContinuity.relationships.map(rel => L.relationshipLine(rel)),
+    ]
+    if (continuityLines.length > 0) {
+      sections.push(`${L.disciplineContinuity}\n${continuityLines.join('\n')}`)
+    }
+  }
+
   const promiseLines = [
     ...archive.duePromises.map(p => `- ${L.dueNow(p.dueChapter)}${p.description}`),
     ...archive.upcomingPromises.map(p => `- ${L.dueLater(p.dueChapter)}${p.description}`),
@@ -693,25 +716,13 @@ export function formatWritingMemory(
     sections.push(`${L.unresolved}\n${unresolvedLines.join('\n')}`)
   }
 
-  if (!options?.advanced && disciplineContinuity) {
-    const seq = options?.sequence ?? disciplineContinuity.sequence
-    const continuityLines = [
-      ...disciplineContinuity.injuries.map(i => L.injuryLine(i, seq)),
-      ...disciplineContinuity.houseRules.map(r => L.houseRuleLine(r)),
-      ...disciplineContinuity.pendingPunishments.map(p => L.pendingLine(p)),
-      ...disciplineContinuity.relationships.map(rel => L.relationshipLine(rel)),
-    ]
-    if (continuityLines.length > 0) {
-      sections.push(`${L.disciplineContinuity}\n${continuityLines.join('\n')}`)
-    }
-  }
-
-  if (!options?.negatesPunishment && !options?.advanced && recentPunishments && recentPunishments.length > 0) {
+  if (!options?.negatesPunishment && includeSp && recentPunishments && recentPunishments.length > 0) {
     const antiRepeat = formatRecentDisciplineSummary(
       recentPunishments,
       options?.sequence ?? 1,
       locale,
       antiRepeatBudget,
+      { requireExecution: options?.requireExecution },
     )
     if (antiRepeat) sections.push(antiRepeat)
   }

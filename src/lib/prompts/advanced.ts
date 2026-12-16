@@ -23,6 +23,7 @@ export function advancedWritingSystem(
     suppressDefaultTrope?: boolean
     recentDisciplineLog?: Pick<DisciplineLogEntry, 'structure' | 'chapter'>[]
     sequence?: number
+    requireExecution?: boolean
   },
 ) {
   const normalized = normalizePromptLocale(locale)
@@ -31,6 +32,7 @@ export function advancedWritingSystem(
   return `${base}\n\n${getDisciplineCraftGuidance(normalized, {
     recentDisciplineLog: options?.recentDisciplineLog,
     sequence: options?.sequence,
+    requireExecution: options?.requireExecution,
   })}`
 }
 

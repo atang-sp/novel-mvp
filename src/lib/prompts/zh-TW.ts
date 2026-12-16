@@ -19,6 +19,7 @@ export const zhTWPromptProvider: PromptProvider = {
     return `${base}\n\n${getDisciplineCraftGuidance('zh-TW', {
       recentDisciplineLog: options?.recentDisciplineLog,
       sequence: options?.sequence,
+      requireExecution: options?.requireExecution,
     })}`
   },
 
@@ -44,6 +45,8 @@ export const zhTWPromptProvider: PromptProvider = {
     storyLength,
     reviewPreferences,
     chapterPlanText,
+    activeDirections,
+    disciplineSpec,
     hasExplicitInstruction,
     defaultGenrePreference,
   }) {
@@ -57,6 +60,8 @@ export const zhTWPromptProvider: PromptProvider = {
         reviewPreferences,
         existingProse: continuation,
         originalChapterGoal: instruction,
+        activeDirections,
+        disciplineSpec,
         variantInstruction,
         sequence,
         lengthRange,
@@ -66,12 +71,22 @@ export const zhTWPromptProvider: PromptProvider = {
 
     const lengthNote = storyLength === 'short'
       ? '這是一篇短篇小說，請直奔主題，精簡世界觀和背景設定的描寫。'
-      : '這是一篇長篇小說，請注重世界觀的細緻鋪墊和背景設定。'
+      : sequence > 1
+        ? `這是長篇連載的第 ${sequence} 章，直接推進本章核心衝突、互動與人物狀態變化，避免重複鋪墊已交代的世界觀和背景。`
+        : '這是一篇長篇小說，請注重世界觀的細緻鋪墊和背景設定。'
 
     const outlineParts = [
       hasMeaningfulText(longTermOutline, '無') && hasMeaningfulText(longTermOutline, '无') ? longTermOutline.trim() : '無',
       chapterPlanText?.trim() ? chapterPlanText.trim() : '',
     ].filter(Boolean).join('\n\n')
+
+    const finalChecklist = buildFinalChecklist('zh-TW', {
+      chapterGoal: instruction,
+      activeDirections,
+      variantInstruction,
+      isContinuation: false,
+      disciplineSpec,
+    })
 
     const sections = [
       `[作者本章要求]\n${instruction?.trim() || '按照大綱與前情自然推進本章劇情。'}\n作者本章要求決定後續劇情。`,
@@ -83,11 +98,13 @@ export const zhTWPromptProvider: PromptProvider = {
       defaultGenrePreference?.trim() && !hasExplicitInstruction
         ? `[預設題材參考（可被作者設定、標籤選擇、作品偏好或本章指令明確覆蓋）]\n${defaultGenrePreference.trim()}`
         : '',
+      activeDirections?.trim() || '',
       `[篇幅與輸出約束]\n${[
         variantInstruction,
         lengthNote,
         `請務必使用繁體中文。只創作第 ${sequence} 章，目標篇幅：${lengthRange}。合理規劃行文節奏，確保本次輸出以完整段落和自然結尾收束，絕不在對話或動作中途斷裂。`,
       ].filter(Boolean).join('\n')}`,
+      finalChecklist,
     ].filter(Boolean)
 
     return sections.join('\n\n')
@@ -109,6 +126,7 @@ export const zhTWPromptProvider: PromptProvider = {
     sequence,
     lengthRange,
     continuationTask,
+    disciplineSpec,
   }) {
     const latest = continuationInstruction?.trim()
     const goal = originalChapterGoal?.trim()
@@ -147,6 +165,7 @@ export const zhTWPromptProvider: PromptProvider = {
       activeDirections,
       variantInstruction,
       isContinuation: true,
+      disciplineSpec,
     })
 
     const sections = [
@@ -183,6 +202,7 @@ export const zhTWPromptProvider: PromptProvider = {
     negatesPunishment,
     hasChapterOverride,
     chapterPlanText,
+    disciplineSpec,
   }) {
     let stageInstruction = ''
     const isShort = storyLength === 'short'
@@ -258,6 +278,7 @@ ${allowImmediateDiscipline ? '結合上下文與作者要求自然推進實質�
       chapterGoal: instruction,
       activeDirections,
       isContinuation: Boolean(context?.trim() || partialBlock?.trim()),
+      disciplineSpec,
     })
 
     const sections = [

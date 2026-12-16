@@ -8,12 +8,23 @@ const resolvedThread = z.object({ key: z.string().min(1), value: z.string().min(
 const disciplineBeat = z.enum(['none', 'tension', 'scene', 'aftermath'])
 export type DisciplineBeat = z.infer<typeof disciplineBeat>
 
+const disciplineSpecSchema = z.object({
+  trigger: z.string().trim().min(2).max(160),
+  implement: z.string().trim().min(1).max(80),
+  exposureAndPosition: z.string().trim().min(2).max(160),
+  intensityArc: z.string().trim().min(2).max(200),
+  lectureAngle: z.string().trim().min(2).max(160),
+  aftermathState: z.string().trim().min(2).max(160),
+})
+export type DisciplineSpec = z.infer<typeof disciplineSpecSchema>
+
 const plan = z.object({
   chapter: z.number().int().positive(),
   objective: z.string().min(1).max(300),
   beats: z.array(z.string().min(1).max(200)).min(1).max(5),
   requiredPayoffs: z.array(z.string().min(1).max(200)).max(6).default([]),
   disciplineBeat: disciplineBeat.optional(),
+  disciplineSpec: disciplineSpecSchema.optional(),
 })
 
 export const ChapterPlanSchema = plan
@@ -189,6 +200,7 @@ export {
   pendingPunishmentEntry,
   relationshipEntry,
   disciplineBeat,
+  disciplineSpecSchema,
   bookArcSchema,
   volumePlanSchema,
 }

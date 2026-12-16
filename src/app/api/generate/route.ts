@@ -13,13 +13,13 @@ import { checkAiAccess } from '@/lib/ai-access'
 import { DEFAULT_GENERATION_TEMPERATURE } from '@/lib/ai-config'
 import { acquireAiSlot, AiThrottleTimeoutError } from '@/lib/ai-throttle'
 import { chapterStreamResponse, GenerationMessage, streamFinishErrorCode } from '@/lib/chapter-stream'
-import { chapterLengths, generationTarget, outputTokenBudget } from '@/lib/chapter-lengths'
+import { effectiveProseTarget, generationTarget, outputTokenBudget } from '@/lib/chapter-lengths'
 import { MAX_CHAPTER_LENGTH, chapterLengthLimit } from '@/lib/chapter-limits'
 import { getPromptProvider } from '@/lib/prompts'
 import { activeLorePrompt, formatPinnedLorePrefix } from '@/lib/lore-activation'
 import { SerialStateSchema, formatChapterPlanForWriting, isPresetChapterPlan } from '@/lib/serial-continuity'
 import { advancedStoryInstruction, advancedWritingSystem, buildAdvancedWritingPrompt, isAdvancedStory, localizedAdvancedTask } from '@/lib/prompts/advanced'
-import { analyzeDisciplineContext } from '@/lib/prompts/shared'
+import { PUNISHMENT_INTENT_PATTERN, analyzeDisciplineContext } from '@/lib/prompts/shared'
 import { checkChapterPlanLimit, ensureChapterPlan } from '@/lib/chapter-planning'
 import { formatHandoffSearchText, formatWritingMemory, resolveEstablishedPov, writingMemory, writingOutline } from '@/lib/memory-context'
 import { formatWritingReferences, withoutReferencedFacts, writingContextForSnapshot, writingReferenceCatalog, writingReferencesForRequest } from '@/lib/writing-references'
@@ -31,7 +31,7 @@ import { chapterGenerationRun, generationInterruption } from '@/lib/chapter-gene
 import { generationCancelled } from '@/lib/generation-cancellation'
 import { generationDiagnostics, reservationRejection, unassociatedGenerationRejection } from '@/lib/generation-diagnostics'
 import { recordLatencyMetric } from '@/lib/latency-metrics'
-import { measureContextSections } from '@/lib/context-budget'
+import { enforceContextBudget, GENERATION_CONTEXT_CHAR_BUDGET } from '@/lib/context-budget'
 import { requestSchema } from '@/lib/generate-request-schema'
 
 const requestIdentity = z.object({ requestId: z.string().uuid(), storyId: z.string().uuid() })
@@ -40,23 +40,23 @@ export const maxDuration = 240
 export const runtime = 'nodejs'
 
 function sceneProgression(locale: string) {
-  if (locale === 'en') return 'Follow the latest requested length and pace, including a quiet scene. Count only new prose. Skip completed beats. Develop the next compatible beat through interaction, choices, actions and consequences. Avoid recap, repeated feelings, padding, forced twists or a formulaic ending. Output only new prose in this chapter.'
-  if (locale === 'ja') return '分量と速度は作者の最新の指定を優先し、静かな場面も尊重する。新規本文だけを数え、済んだ展開を繰り返さない。対話と選択、行動とその結果を丁寧に描く。水増しや感情の反復、無理な逆転や締めを避け、この章の新規本文だけを出力する。'
-  if (locale === 'zh-TW') return '篇幅只計新增正文，優先遵從作者最新的篇幅與節奏要求，尊重慢寫。略過計畫中已發生的事，展開相容的後續互動、選擇、行動與後果。避免重述、反覆抒情、湊字、強加衝突或反轉、刻意收尾。只輸出本章新增正文。'
-  return '篇幅只计新增正文，优先遵从作者最新的篇幅与节奏要求，尊重慢写。略过计划中已发生的事，展开相容的后续互动、选择、行动与后果。避免重述、反复抒情、凑字、强加冲突或反转、刻意收尾。只输出本章新增正文。'
+  if (locale === 'en') return 'Follow the latest requested length and pace, including a quiet scene. Count only new prose. Skip completed beats. Develop the next compatible beat through interaction, choices, actions and consequences. Avoid recap, repeated feelings, identical similes, circular inner monologue, filler silence, padding, forced twists or a formulaic ending. Output only new prose in this chapter.'
+  if (locale === 'ja') return '分量と速度は作者の最新の指定を優先し、静かな場面も尊重する。新規本文だけを数え、済んだ展開を繰り返さない。対話と選択、行動とその結果を丁寧に描く。水増しや感情・比喩の反復、堂々巡りの内省、無意味な沈黙、無理な逆転や締めを避け、この章の新規本文だけを出力する。'
+  if (locale === 'zh-TW') return '篇幅只計新增正文，優先遵從作者最新的篇幅與節奏要求，尊重慢寫。略過計畫中已發生的事，展開相容的後續互動、選擇、行動與後果。避免重述、反覆抒情、重複同一比喻或心理打轉、空洞沉默湊字、強加衝突或反轉、刻意收尾。只輸出本章新增正文。'
+  return '篇幅只计新增正文，优先遵从作者最新的篇幅与节奏要求，尊重慢写。略过计划中已发生的事，展开相容的后续互动、选择、行动与后果。避免重述、反复抒情、重复同一比喻或心理打转、空洞沉默凑字、强加冲突或反转、刻意收尾。只输出本章新增正文。'
 }
 
 function localizedHandoffReminder(locale: string): string {
   if (locale === 'en') {
-    return '\n\n[Continuity Handoff Note] Carry forward established locations, possessions, character conditions and unfinished business. For a jump in time or place, signal the shift and account for changes relevant to the scene.'
+    return '\n\n[Continuity Handoff Note] Carry forward established locations, clothing/exposure state, injuries, possessions, emotional tension, and unfinished business directly from the previous chapter’s ending without recapping. For a jump in time or place, signal the shift and account for changes relevant to the scene.'
   }
   if (locale === 'zh-TW') {
-    return '\n\n[前情銜接提醒] 承接已確立的地點、物品歸屬、人物處境與待辦事項。遇到時空跳轉時，標明轉場並交代與場景相關的變化。'
+    return '\n\n[前情銜接提醒] 直接承接上一章末尾的地點、衣物與暴露狀態、傷情痛感、物品歸屬、情緒張力與待辦事項起筆，不要復述前情。遇到時空跳轉時，標明轉場並交代與場景相關的變化。'
   }
   if (locale === 'ja') {
-    return '\n\n[直前の章からの引き継ぎ注意] 確立された場所、所持品、人物の状況、未完了の事柄を引き継いでください。時間や場所が変わる場合は、切り替わりを示し、場面に関わる変化を伝えてください。'
+    return '\n\n[直前の章からの引き継ぎ注意] 前章末尾の場所・衣服や露出状態・負傷と痛み・所持品・感情の緊張・未完了事項を要約せず直接引き継いで書き始めてください。時間や場所が変わる場合は切り替わりを示し、場面に関わる変化を伝えてください。'
   }
-  return '\n\n[前情衔接提醒] 承接已确立的地点、物品归属、人物处境和待办事项。遇到时空跳转时，标明转场并交代与场景相关的变化。'
+  return '\n\n[前情衔接提醒] 直接承接上一章末尾的地点、衣物与暴露状态、伤情痛感、物品归属、情绪张力与待办事项起笔，不要复述前情。遇到时空跳转时，标明转场并交代与场景相关的变化。'
 }
 
 function localizedContinuationPriorityNote(locale: string): string {
@@ -126,8 +126,15 @@ export async function POST(request: Request) {
   const hasExplicitInstruction = Boolean(latestDirection || instructionState?.continuationThroughEnd?.length ||
     instructionState?.unfinishedContinuation || (!input.isDefaultInstruction && input.instruction))
   const needsCarefulReasoning = Boolean(
-    latestDirection || instructionState?.continuationThroughEnd?.length || instructionState?.unfinishedContinuation ||
-    (hasExplicitInstruction && /不要|不得|禁止|排除|只写|转向|改|暂不|跳过|取消|免去|不写|except|never|must not|skip|cancel/i.test(latestDirection || input.instruction)),
+    latestDirection ||
+    instructionState?.continuationThroughEnd?.length ||
+    instructionState?.unfinishedContinuation ||
+    input.sequence >= 3 ||
+    (hasExplicitInstruction && (
+      (latestDirection || input.instruction).trim().length >= 25 ||
+      PUNISHMENT_INTENT_PATTERN.test(latestDirection || input.instruction) ||
+      /不要|不得|禁止|排除|只写|转向|改|暂不|跳过|取消|免去|不写|except|never|must not|skip|cancel/i.test(latestDirection || input.instruction)
+    )),
   )
 
   const reasoning: 'off' | 'low' = needsCarefulReasoning ? 'low' : 'off'
@@ -252,7 +259,6 @@ export async function POST(request: Request) {
     const locale = (settings.language as string) || 'zh'
     const target = generationTarget(hasProse ? latestDirection : input.instruction, existingLength, locale, input.length)
     const lengthRange = target.range
-    const defaultProseTarget = Math.round(chapterLengths[input.length].max * 0.9)
     const redirect = Boolean(input.refreshPlan || requestsChapterPlanChange(latestDirection) || instructionState?.planRefreshPending)
     const scopedRefresh = hasProse && redirect && Boolean(latestDirection)
     const refreshPlan = Boolean(redirect ||
@@ -322,32 +328,68 @@ export async function POST(request: Request) {
       authorInstruction,
       sequence: input.sequence,
     })
-    const baseSystem = authorInstruction === undefined
+    const continuationPlan = ensuredPlan.continuationPlan ?? inheritedPlan?.plan
+    const currentPlan = continuationPlan ?? serialState.data.chapterPlans.find(plan => plan.chapter === input.sequence)
+    const planOverriddenByLatest = Boolean(hasProse && latestDirection && !continuationPlan && currentPlan)
+    const focusText = [latestDirection, activeDirections, effectiveOriginalGoal].filter(Boolean).join('\n')
+    const isAdvanced = authorInstruction !== undefined
+    const hasSpLedger =
+      (serialState.data.disciplineLog?.length ?? 0) > 0 ||
+      (serialState.data.injuries?.some(i => !i.healedBy) ?? false) ||
+      (serialState.data.houseRules?.length ?? 0) > 0 ||
+      (serialState.data.pendingPunishments?.some(p => !p.resolvedBy) ?? false)
+    const includeSpContinuity = !isAdvanced || !discipline.suppressDisciplineGuidance || (discipline.negatesPunishment && hasSpLedger)
+    const requestsNonExecutionStructure = /(?:只训不打|只訓不打|不落刑|打断|打斷|闯入|闖入|中断|中斷|暂缓执行|暫緩執行|先记账|先記帳|interrupt|lecture only)/i.test(focusText)
+    const planBeat = currentPlan && 'disciplineBeat' in currentPlan
+      ? currentPlan.disciplineBeat
+      : serialState.data.chapterPlans.find(plan => plan.chapter === input.sequence)?.disciplineBeat
+    const rawPlanSpec = currentPlan && 'disciplineSpec' in currentPlan
+      ? currentPlan.disciplineSpec
+      : serialState.data.chapterPlans.find(plan => plan.chapter === input.sequence)?.disciplineSpec
+    const activeDisciplineSpec = !discipline.negatesPunishment && !planOverriddenByLatest ? rawPlanSpec : undefined
+    const proseTarget = effectiveProseTarget(input.length, {
+      beatCount: currentPlan?.beats.length,
+      hasDisciplineSpec: Boolean(activeDisciplineSpec),
+    })
+    const requireExecution =
+      !discipline.suppressDisciplineGuidance &&
+      !discipline.negatesPunishment &&
+      !requestsNonExecutionStructure &&
+      (discipline.hasExplicitPunishmentIntent || planBeat === 'scene' || Boolean(activeDisciplineSpec))
+
+    const baseSystem = !isAdvanced
       ? prompts.getSystemPrompt({
           suppressDefaultTrope: discipline.suppressDisciplineGuidance,
           recentDisciplineLog: serialState.data.disciplineLog,
           sequence: input.sequence,
+          requireExecution,
         })
-      : advancedWritingSystem(locale, { suppressDefaultTrope: discipline.suppressDisciplineGuidance })
+      : advancedWritingSystem(locale, {
+          suppressDefaultTrope: discipline.suppressDisciplineGuidance,
+          recentDisciplineLog: serialState.data.disciplineLog,
+          sequence: input.sequence,
+          requireExecution,
+        })
     const continuationTask = hasProse ? sameChapterContinuationTask(input.sequence, locale) : ''
     const system = [
       baseSystem,
       sceneProgression(locale),
       target.useDefaultLength && (locale === 'en'
-        ? `Unless directed otherwise, plan about ${defaultProseTarget} new characters privately. Give the response to each decision room to unfold before moving on. Do not stop at the first beat.`
-        : locale === 'ja' ? `作者の指定がなければ、追加の本文約${defaultProseTarget}文字を目安に配分する。最初の展開で止めず、選択への反応とその先まで描く。`
-          : locale === 'zh-TW' ? `作者未指定時，以新增約${defaultProseTarget}字安排場景。第一個節拍完成後，繼續寫出對方的回應、試探和決定帶來的實際變化。不要輸出篇幅規劃。`
-            : `作者未指定时，按新增约${defaultProseTarget}字预先分配场景篇幅，直接写正文。不要在第一个节拍完成时停笔，留足篇幅让人物在互动中试探、做决定、面对结果。慢场景可以留在原地，细写态度和关系怎样逐步变化。`),
+        ? `Unless directed otherwise, allocate about ${proseTarget} new characters naturally across the planned beats. Each beat must drive concrete action, dialogue friction, or state change; stop cleanly once the beats resolve instead of padding with repeated feelings or filler silence.`
+        : locale === 'ja' ? `作者の指定がなければ、追加の本文約${proseTarget}文字を目安に各ビートへ自然に配分する。各ビートで具体的な行動・対話・状態変化を進め、同じ感情の反復や無意味な沈黙で字数を稼がず達成次第収束させる。`
+          : locale === 'zh-TW' ? `作者未指定篇幅時，按新增約${proseTarget}字自然分配各節拍篇幅，直接寫正文。每個節拍須推進具體的行動、對白交鋒或狀態變化；寫完即收束，嚴禁為湊字數反覆描寫同一情緒、無意義沉默或原地打轉。`
+            : `作者未指定篇幅时，按新增约${proseTarget}字自然分配各节拍篇幅，直接写正文。每个节拍须推进具体的行动、对白交锋或状态变化；写完即收束，严禁为凑字数反复描写同一情绪、无意义沉默或原地打转。`),
       continuationTask,
       latestDirection ? localizedContinuationPriorityNote(locale) : '',
     ].filter(Boolean).join('\n')
 
-    const focusText = [latestDirection, activeDirections, effectiveOriginalGoal].filter(Boolean).join('\n')
     const sceneFocus = [latestDirection || effectiveOriginalGoal, activeDirections, input.continuation?.slice(-1500)].filter(Boolean).join('\n')
-    const memory = writingMemory(withoutReferencedFacts(serialState.data, references), input.sequence, sceneFocus, authorInstruction !== undefined)
+    const memory = writingMemory(withoutReferencedFacts(serialState.data, references), input.sequence, sceneFocus, isAdvanced, {
+      includeSpContinuity,
+    })
     const establishedPov = resolveEstablishedPov({
       state: serialState.data,
-      advanced: authorInstruction !== undefined,
+      advanced: isAdvanced,
       brief: authorInstruction,
       directions: [latestDirection, activeDirections, effectiveOriginalGoal],
       existingProse: input.continuation,
@@ -356,21 +398,19 @@ export async function POST(request: Request) {
       establishedPov,
       negatesPunishment: discipline.negatesPunishment,
       sequence: input.sequence,
-      advanced: authorInstruction !== undefined,
+      advanced: isAdvanced,
+      includeSpContinuity,
+      requireExecution,
     })
     const handoffSearchText = formatHandoffSearchText(memory)
-    const priorText = [
+    const handoffAndRefs = [
       referencePrompt,
-      formattedMemory,
       priorEnding && chapterHandoffPrompt(priorEnding),
       refillGuidance,
       !hasProse && memory.handoff ? localizedHandoffReminder(locale).trim() : '',
     ].filter(Boolean).join('\n\n')
     const existingProseText = hasProse ? chapterContextWindow(input.continuation, { locale, focusText }) : ''
 
-    const continuationPlan = ensuredPlan.continuationPlan ?? inheritedPlan?.plan
-    const currentPlan = continuationPlan ?? serialState.data.chapterPlans.find(plan => plan.chapter === input.sequence)
-    const planOverriddenByLatest = Boolean(hasProse && latestDirection && !continuationPlan && currentPlan)
     const planSearchText = currentPlan
       ? `${currentPlan.objective}\n${currentPlan.beats.join('\n')}\n${currentPlan.requiredPayoffs.join('\n')}`
       : ''
@@ -384,47 +424,73 @@ export async function POST(request: Request) {
       handoffSearchText,
     ].filter(Boolean).join('\n').toLowerCase()
     const loreText = activeLorePrompt(loreCards || [], searchText, card =>
-      `${card.pinned && authorInstruction === undefined ? `${formatPinnedLorePrefix(card.category, card.name, locale)}\n` : ''}${prompts.formatLoreCard(card.name, card.category, card.content, card.entity_state, card.aliases)}`,
+      `${card.pinned && !isAdvanced ? `${formatPinnedLorePrefix(card.category, card.name, locale)}\n` : ''}${prompts.formatLoreCard(card.name, card.category, card.content, card.entity_state, card.aliases)}`,
     undefined, sceneFocus)
 
     const variantInstruction = prompts.getVariantInstruction(input.variant)
     const outline = writingOutline(settings, outlineSource, locale)
-    const chapterPlanText = authorInstruction === undefined
+    const chapterPlanText = !isAdvanced
       ? formatChapterPlanForWriting(serialState.data, input.sequence, {
           isWeakReference: hasExplicitInstruction,
           overriddenByLatest: planOverriddenByLatest,
           continuationPlan,
           locale,
+          negatesPunishment: discipline.negatesPunishment,
         })
       : ''
 
-    const contextMeasurement = measureContextSections([
+    const rawPremise = isAdvanced
+      ? (input.sequence === 1 ? authorInstruction : (background || authorInstruction))
+      : background
+    const budgetInput = [
       { label: 'system', content: system, priority: 1 },
-      { label: 'outline', content: outline, priority: 3 },
-      { label: 'memory', content: formattedMemory, priority: 2 },
-      { label: 'lore', content: loreText, priority: 3 },
-      { label: 'existingProse', content: existingProseText, priority: 1 },
-      { label: 'priorText', content: priorText, priority: 2 },
-      { label: 'chapterPlan', content: chapterPlanText, priority: 3 },
+      { label: 'chapterGoal', content: effectiveOriginalGoal, priority: 1 },
       { label: 'activeDirections', content: activeDirections, priority: 1 },
       { label: 'latestDirection', content: latestDirection, priority: 1 },
-    ])
+      { label: 'existingProse', content: existingProseText, priority: 1 },
+      { label: 'handoffAndRefs', content: handoffAndRefs, priority: 1 },
+      { label: 'premise', content: rawPremise, priority: isAdvanced ? 1 : 2 },
+      { label: 'reviewPreferences', content: reviewPreferences, priority: 2 },
+      { label: 'chapterPlan', content: chapterPlanText, priority: 2 },
+      { label: 'memory', content: formattedMemory, priority: 2 },
+      { label: 'outline', content: outline, priority: 3 },
+      { label: 'lore', content: loreText, priority: 3 },
+    ]
+    const rawTotalChars = budgetInput.reduce((sum, section) => sum + section.content.length, 0)
+    const budgeted = enforceContextBudget(budgetInput, GENERATION_CONTEXT_CHAR_BUDGET)
+    const sectionByLabel = new Map(budgeted.sections.map(s => [s.label, s.content]))
+    const budgetedPremise = sectionByLabel.get('premise') ?? ''
+    const budgetedOutline = sectionByLabel.get('outline') ?? ''
+    const budgetedLore = sectionByLabel.get('lore') ?? ''
+    const budgetedMemory = sectionByLabel.get('memory') ?? ''
+    const budgetedChapterPlan = sectionByLabel.get('chapterPlan') ?? ''
+    const budgetedReviewPreferences = sectionByLabel.get('reviewPreferences') ?? ''
+    const budgetedPriorText = [
+      referencePrompt,
+      budgetedMemory,
+      priorEnding && chapterHandoffPrompt(priorEnding),
+      refillGuidance,
+      !hasProse && memory.handoff ? localizedHandoffReminder(locale).trim() : '',
+    ].filter(Boolean).join('\n\n')
+
     console.info('[ai.generate.context]', {
       requestId: input.requestId,
       sequence: input.sequence,
-      totalChars: contextMeasurement.totalChars,
-      sections: contextMeasurement.sections.map(s => ({ label: s.label, chars: s.chars })),
+      rawTotalChars,
+      totalChars: budgeted.totalChars,
+      dropped: budgeted.dropped,
+      sections: budgeted.sections.map(s => ({ label: s.label, chars: s.content.length })),
     })
 
     const prompt = (
-      authorInstruction !== undefined
+      isAdvanced
         ? buildAdvancedWritingPrompt({
             locale,
-            authorInstruction: input.sequence === 1 ? authorInstruction : (background || authorInstruction),
-            continuity: priorText,
-            outline,
-            lore: loreText,
-            reviewPreferences,
+            authorInstruction: budgetedPremise,
+            continuity: budgetedPriorText,
+            outline: budgetedOutline,
+            lore: budgetedLore,
+            reviewPreferences: budgetedReviewPreferences,
             existingProse: existingProseText || undefined,
             chapterInstruction: effectiveOriginalGoal || undefined,
             activeDirections,
@@ -441,13 +507,13 @@ export async function POST(request: Request) {
         : hasProse
           ? prompts.buildContinuationPrompt
             ? prompts.buildContinuationPrompt({
-                premise: background,
-                longTermOutline: outline,
-                chapterPlanText,
+                premise: budgetedPremise,
+                longTermOutline: budgetedOutline,
+                chapterPlanText: budgetedChapterPlan,
                 planOverriddenByLatest,
-                loreText,
-                priorText,
-                reviewPreferences,
+                loreText: budgetedLore,
+                priorText: budgetedPriorText,
+                reviewPreferences: budgetedReviewPreferences,
                 existingProse: existingProseText,
                 originalChapterGoal: effectiveOriginalGoal,
                 activeDirections,
@@ -457,17 +523,19 @@ export async function POST(request: Request) {
                 lengthRange,
                 storyLength: (settings.storyLength as 'long' | 'short') || 'long',
                 continuationTask,
+                disciplineSpec: activeDisciplineSpec,
               })
             : [
                 prompts.buildGenerationPrompt({
-                  premise: background,
-                  longTermOutline: outline,
-                  chapterPlanText,
-                  loreText,
-                  priorText,
-                  reviewPreferences,
+                  premise: budgetedPremise,
+                  longTermOutline: budgetedOutline,
+                  chapterPlanText: budgetedChapterPlan,
+                  loreText: budgetedLore,
+                  priorText: budgetedPriorText,
+                  reviewPreferences: budgetedReviewPreferences,
                   instruction: latestDirection || effectiveOriginalGoal,
                   continuation: existingProseText,
+                  disciplineSpec: activeDisciplineSpec,
                   variantInstruction,
                   sequence: input.sequence,
                   lengthRange,
@@ -478,23 +546,22 @@ export async function POST(request: Request) {
                 latestDirection ? `[本次续写补充指令]\n${latestDirection}` : '',
                 continuationTask,
               ].filter(Boolean).join('\n\n')
-          : [
-              prompts.buildGenerationPrompt({
-                premise: background,
-                longTermOutline: outline,
-                chapterPlanText,
-                loreText,
-                priorText,
-                reviewPreferences,
-                instruction: latestDirection || effectiveOriginalGoal,
-                variantInstruction,
-                sequence: input.sequence,
-                lengthRange,
-                storyLength: (settings.storyLength as 'long' | 'short') || 'long',
-                hasExplicitInstruction,
-              }),
+          : prompts.buildGenerationPrompt({
+              premise: budgetedPremise,
+              longTermOutline: budgetedOutline,
+              chapterPlanText: budgetedChapterPlan,
+              loreText: budgetedLore,
+              priorText: budgetedPriorText,
+              reviewPreferences: budgetedReviewPreferences,
+              instruction: latestDirection || effectiveOriginalGoal,
               activeDirections,
-            ].filter(Boolean).join('\n\n')
+              disciplineSpec: activeDisciplineSpec,
+              variantInstruction,
+              sequence: input.sequence,
+              lengthRange,
+              storyLength: (settings.storyLength as 'long' | 'short') || 'long',
+              hasExplicitInstruction,
+            })
     ).toWellFormed()
 
     const interrupted = () => run.cancelled ? generationCancelled : request.signal.aborted ? 'aborted' : 'timeout'

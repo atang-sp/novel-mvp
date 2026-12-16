@@ -269,13 +269,44 @@ export async function POST(request: Request) {
       authorInstruction,
       sequence: 1,
     })
-    const baseSystem = authorInstruction === undefined
+    const continuationPlan = ensuredPlan.continuationPlan ?? inheritedPlan?.plan
+    const plan1 = continuationPlan ?? currentState.data.chapterPlans.find(plan => plan.chapter === 1)
+    const focusText = [input.supplementalInstruction, ...remainingDirections.map(source => source.text), instruction].filter(Boolean).join('\n')
+    const isAdvanced = authorInstruction !== undefined
+    const hasSpLedger =
+      (currentState.data.disciplineLog?.length ?? 0) > 0 ||
+      (currentState.data.injuries?.some(i => !i.healedBy) ?? false) ||
+      (currentState.data.houseRules?.length ?? 0) > 0 ||
+      (currentState.data.pendingPunishments?.some(p => !p.resolvedBy) ?? false)
+    const includeSpContinuity = !isAdvanced || !discipline.suppressDisciplineGuidance || (discipline.negatesPunishment && hasSpLedger)
+    const requestsNonExecutionStructure = /(?:只训不打|只訓不打|不落刑|打断|打斷|闯入|闖入|中断|中斷|暂缓执行|暫緩執行|先记账|先記帳|interrupt|lecture only)/i.test(focusText)
+    const planBeat = plan1 && 'disciplineBeat' in plan1
+      ? plan1.disciplineBeat
+      : currentState.data.chapterPlans.find(plan => plan.chapter === 1)?.disciplineBeat
+    const rawPlanSpec = plan1 && 'disciplineSpec' in plan1
+      ? plan1.disciplineSpec
+      : currentState.data.chapterPlans.find(plan => plan.chapter === 1)?.disciplineSpec
+    const planOverriddenByLatest = Boolean(hasExistingProse && input.supplementalInstruction && !continuationPlan && plan1)
+    const activeDisciplineSpec = !discipline.negatesPunishment && !planOverriddenByLatest ? rawPlanSpec : undefined
+    const requireExecution =
+      !discipline.suppressDisciplineGuidance &&
+      !discipline.negatesPunishment &&
+      !requestsNonExecutionStructure &&
+      (discipline.hasExplicitPunishmentIntent || planBeat === 'scene' || Boolean(activeDisciplineSpec))
+
+    const baseSystem = !isAdvanced
       ? prompts.getSystemPrompt({
           suppressDefaultTrope: discipline.suppressDisciplineGuidance,
           recentDisciplineLog: currentState.data.disciplineLog,
           sequence: 1,
+          requireExecution,
         })
-      : advancedWritingSystem(locale, { suppressDefaultTrope: discipline.suppressDisciplineGuidance })
+      : advancedWritingSystem(locale, {
+          suppressDefaultTrope: discipline.suppressDisciplineGuidance,
+          recentDisciplineLog: currentState.data.disciplineLog,
+          sequence: 1,
+          requireExecution,
+        })
     const continuationTask = hasExistingProse ? sameChapterContinuationTask(1, locale) : ''
     const system = [
       baseSystem,
@@ -283,12 +314,9 @@ export async function POST(request: Request) {
       input.supplementalInstruction || continuationSources.length ? localizedStageContinuationPriorityNote(locale) : '',
     ].filter(Boolean).join('\n')
 
-    const continuationPlan = ensuredPlan.continuationPlan ?? inheritedPlan?.plan
-    const plan1 = continuationPlan ?? currentState.data.chapterPlans.find(plan => plan.chapter === 1)
     const plan1SearchText = plan1
       ? `${plan1.objective}\n${plan1.beats.join('\n')}\n${plan1.requiredPayoffs.join('\n')}`
       : ''
-    const focusText = [input.supplementalInstruction, ...remainingDirections.map(source => source.text), instruction].filter(Boolean).join('\n')
     const sceneFocus = [input.supplementalInstruction || instruction, ...remainingDirections.map(source => source.text), rawExistingProse.slice(-1500)]
       .filter(Boolean).join('\n')
     const searchText = [
@@ -315,13 +343,13 @@ export async function POST(request: Request) {
       ? chapterContextWindow(input.partial, { tailChars: 1800, prefixSummaryChars: 600, locale, focusText })
       : input.partial
 
-    const planOverriddenByLatest = Boolean(hasExistingProse && input.supplementalInstruction && !continuationPlan && plan1)
     const chapterPlanText = authorInstruction === undefined
       ? formatChapterPlanForWriting(currentState.data, 1, {
           isWeakReference: Boolean(chapterGoal || input.supplementalInstruction || continuationSources.length),
           overriddenByLatest: planOverriddenByLatest,
           continuationPlan,
           locale,
+          negatesPunishment: discipline.negatesPunishment,
         })
       : ''
     const activeDirections = formatWritingDirections(remainingDirections, {
@@ -329,10 +357,12 @@ export async function POST(request: Request) {
       includePremise: false,
       locale,
     })
-    const rawMemory = writingMemory(withoutReferencedFacts(currentState.data, references), 1, sceneFocus, authorInstruction !== undefined)
+    const rawMemory = writingMemory(withoutReferencedFacts(currentState.data, references), 1, sceneFocus, isAdvanced, {
+      includeSpContinuity,
+    })
     const establishedPov = resolveEstablishedPov({
       state: currentState.data,
-      advanced: authorInstruction !== undefined,
+      advanced: isAdvanced,
       brief: authorInstruction,
       directions: [input.supplementalInstruction ?? '', remainingText, instruction],
       existingProse: rawExistingProse,
@@ -341,7 +371,9 @@ export async function POST(request: Request) {
       establishedPov,
       negatesPunishment: discipline.negatesPunishment,
       sequence: 1,
-      advanced: authorInstruction !== undefined,
+      advanced: isAdvanced,
+      includeSpContinuity,
+      requireExecution,
     })
     const memory = [referencePrompt, formattedMemory].filter(Boolean).join('\n\n')
     const outline = writingOutline(settings, story.long_term_outline, locale)
@@ -401,6 +433,7 @@ export async function POST(request: Request) {
               negatesPunishment: discipline.negatesPunishment,
               hasChapterOverride,
               storyLength: (settings.storyLength as 'long' | 'short') || 'long',
+              disciplineSpec: activeDisciplineSpec,
             }),
             continuationTask
               ? `${locale.startsWith('zh') ? '[本次输出要求]' : '[Output for this request]'}\n${continuationTask}`

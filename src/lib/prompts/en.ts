@@ -20,6 +20,7 @@ export const enPromptProvider: PromptProvider = {
     return `${base}\n\n${getDisciplineCraftGuidance('en', {
       recentDisciplineLog: options?.recentDisciplineLog,
       sequence: options?.sequence,
+      requireExecution: options?.requireExecution,
     })}`
   },
 
@@ -45,6 +46,8 @@ export const enPromptProvider: PromptProvider = {
     storyLength,
     reviewPreferences,
     chapterPlanText,
+    activeDirections,
+    disciplineSpec,
     hasExplicitInstruction,
     defaultGenrePreference,
   }) {
@@ -58,6 +61,8 @@ export const enPromptProvider: PromptProvider = {
         reviewPreferences,
         existingProse: continuation,
         originalChapterGoal: instruction,
+        activeDirections,
+        disciplineSpec,
         variantInstruction,
         sequence,
         lengthRange,
@@ -67,12 +72,22 @@ export const enPromptProvider: PromptProvider = {
 
     const lengthNote = storyLength === 'short'
       ? 'This is a short story; get straight to the point and keep world-building concise.'
-      : 'This is a long novel; develop the setting, atmosphere, and character setup carefully.'
+      : sequence > 1
+        ? `This is Chapter ${sequence} of an ongoing serial; dive straight into the chapter’s core conflict, interaction, and state changes without re-explaining already established world-building.`
+        : 'This is a long novel; develop the setting, atmosphere, and character setup carefully.'
 
     const outlineParts = [
       hasMeaningfulText(longTermOutline, ['None', '无', '無']) ? longTermOutline.trim() : 'None',
       chapterPlanText?.trim() ? chapterPlanText.trim() : '',
     ].filter(Boolean).join('\n\n')
+
+    const finalChecklist = buildFinalChecklist('en', {
+      chapterGoal: instruction,
+      activeDirections,
+      variantInstruction,
+      isContinuation: false,
+      disciplineSpec,
+    })
 
     const sections = [
       `[Author's Instructions for This Chapter]\n${instruction?.trim() || 'Advance the story naturally from the outline and recent context.'}\nThe author's current instructions govern what happens next.`,
@@ -84,11 +99,13 @@ export const enPromptProvider: PromptProvider = {
       defaultGenrePreference?.trim() && !hasExplicitInstruction
         ? `[Default Genre Reference (Overridable by author premise, tags, preferences, or chapter directions)]\n${defaultGenrePreference.trim()}`
         : '',
+      activeDirections?.trim() || '',
       `[Length & Output Constraints]\n${[
         variantInstruction,
         lengthNote,
         `Write only Chapter ${sequence}. Target length: ${lengthRange}. Pace the prose smoothly so the output concludes with a complete paragraph and a natural stopping point — never cut off mid-dialogue or mid-action.`,
       ].filter(Boolean).join('\n')}`,
+      finalChecklist,
     ].filter(Boolean)
 
     return sections.join('\n\n')
@@ -110,6 +127,7 @@ export const enPromptProvider: PromptProvider = {
     sequence,
     lengthRange,
     continuationTask,
+    disciplineSpec,
   }) {
     const latest = continuationInstruction?.trim()
     const goal = originalChapterGoal?.trim()
@@ -148,6 +166,7 @@ export const enPromptProvider: PromptProvider = {
       activeDirections,
       variantInstruction,
       isContinuation: true,
+      disciplineSpec,
     })
 
     const sections = [
@@ -184,6 +203,7 @@ export const enPromptProvider: PromptProvider = {
     negatesPunishment,
     hasChapterOverride,
     chapterPlanText,
+    disciplineSpec,
   }) {
     let stageInstruction = ''
     const isShort = storyLength === 'short'
@@ -259,6 +279,7 @@ Pacing note: ${longChapterGuidance}
       chapterGoal: instruction,
       activeDirections,
       isContinuation: Boolean(context?.trim() || partialBlock?.trim()),
+      disciplineSpec,
     })
 
     const sections = [
