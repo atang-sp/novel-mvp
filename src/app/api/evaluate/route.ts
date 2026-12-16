@@ -919,7 +919,9 @@ ${JSON.stringify(scopedReviewPlan.promptScopes)}
       const reviewed = validateCriticChapter(parsedReview, rawText, chapterPlan, reviewSources, reviewingSavedText || coreReview)
       if (spEnabled) {
         const modelSpFindings = validateSpEvaluationFindings((parsedReview as { spEvaluation?: unknown })?.spEvaluation, rawText)
-        const deterministicSpFindings = inspectSpChapterQuality(rawText, serialState, parsed.data.sequence ?? 1)
+        const deterministicSpFindings = inspectSpChapterQuality(rawText, serialState, parsed.data.sequence ?? 1, {
+          expectExecution: chapterPlan?.disciplineBeat === 'scene',
+        })
         const combined: SpEvalFinding[] = []
         const seenSp = new Set<string>()
         for (const item of [...deterministicSpFindings, ...modelSpFindings]) {

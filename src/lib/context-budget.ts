@@ -1,3 +1,5 @@
+export const GENERATION_CONTEXT_CHAR_BUDGET = 18000
+
 export type ContextSection = {
   label: string
   content: string
@@ -43,9 +45,18 @@ export function enforceContextBudget(
       target.chars = 0
       dropped.push(target.label)
     } else {
-      target.content = target.content.slice(0, target.chars - excess)
-      total -= excess
-      target.chars = target.content.length
+      const keep = target.chars - excess
+      let trimmed = target.content.slice(0, keep)
+      if (keep > 200) {
+        const minSearch = Math.max(0, keep - 120)
+        const newlineIdx = target.content.lastIndexOf('\n', keep - 2)
+        if (newlineIdx >= minSearch) {
+          trimmed = `${target.content.slice(0, newlineIdx)}\n…`
+        }
+      }
+      total -= target.chars - trimmed.length
+      target.content = trimmed
+      target.chars = trimmed.length
     }
   }
 

@@ -12,6 +12,7 @@ export {
   pendingPunishmentEntry,
   relationshipEntry,
   disciplineBeat,
+  disciplineSpecSchema,
   bookArcSchema,
   volumePlanSchema,
 } from './serial-continuity-schema'
@@ -29,6 +30,7 @@ export type {
   PendingPunishmentEntry,
   RelationshipEntry,
   DisciplineBeat,
+  DisciplineSpec,
   BookArc,
   VolumePlan,
 } from './serial-continuity-schema'
@@ -453,6 +455,7 @@ export function formatChapterPlanForWriting(
     overriddenByLatest?: boolean
     continuationPlan?: SerialState['chapterPlans'][number]
     locale?: string
+    negatesPunishment?: boolean
   },
 ): string {
   const plan = options?.continuationPlan ?? state.chapterPlans.find(item => item.chapter === chapter)
@@ -488,11 +491,23 @@ export function formatChapterPlanForWriting(
   const beatsLabel = locale === 'zh-TW' ? '關鍵節拍：' : locale === 'en' ? 'Key beats:' : locale === 'ja' ? '主要ビート：' : '关键节拍：'
   const payoffLabel = locale === 'zh-TW' ? '計劃回收點：' : locale === 'en' ? 'Planned payoffs:' : locale === 'ja' ? '回収予定：' : '计划回收点：'
 
+  const spec = 'disciplineSpec' in plan ? plan.disciplineSpec : undefined
+  const specBlock = spec && !options?.overriddenByLatest && !options?.negatesPunishment
+    ? locale === 'zh-TW'
+      ? `[本章懲戒執行規格（明確落地，不可概括略過或降級）]\n- 誘因：${spec.trigger}\n- 刑具：${spec.implement}\n- 暴露與姿勢：${spec.exposureAndPosition}\n- 落刑節奏：${spec.intensityArc}\n- 訓話切入：${spec.lectureAngle}\n- 懲後留痕：${spec.aftermathState}`
+      : locale === 'en'
+        ? `[Chapter Discipline Execution Spec (Concrete Execution Required — Do Not Summarize or Downgrade)]\n- Trigger: ${spec.trigger}\n- Implement: ${spec.implement}\n- Exposure & Posture: ${spec.exposureAndPosition}\n- Intensity Arc: ${spec.intensityArc}\n- Lecture Angle: ${spec.lectureAngle}\n- Aftermath State: ${spec.aftermathState}`
+        : locale === 'ja'
+          ? `【本章の処罰実行スペック（省略・緩和禁止・具体的に描写すること）】\n- 契機：${spec.trigger}\n- 道具：${spec.implement}\n- 露出と体勢：${spec.exposureAndPosition}\n- 打撃の緩急：${spec.intensityArc}\n- 説諭の切り口：${spec.lectureAngle}\n- 事後の痕跡・変化：${spec.aftermathState}`
+          : `[本章惩戒执行规格（明确落地，不可概括略过或降级）]\n- 诱因：${spec.trigger}\n- 刑具：${spec.implement}\n- 暴露与姿势：${spec.exposureAndPosition}\n- 落刑节奏：${spec.intensityArc}\n- 训话切入：${spec.lectureAngle}\n- 惩后留痕：${spec.aftermathState}`
+    : ''
+
   return [
     heading,
     `${goalLabel}${plan.objective}`,
     `${beatsLabel}\n${plan.beats.map((beat, index) => `${index + 1}. ${beat}`).join('\n')}`,
     plan.requiredPayoffs.length ? `${payoffLabel}\n${plan.requiredPayoffs.map(payoff => `- ${payoff}`).join('\n')}` : '',
+    specBlock,
   ].filter(Boolean).join('\n')
 }
 

@@ -1,10 +1,13 @@
 import { z } from 'zod'
+import { disciplineBeat, disciplineSpecSchema } from './serial-continuity-schema'
 
 export const continuationPlanSchema = z.object({
   chapter: z.number().int().positive(),
   objective: z.string().min(1).max(300),
   beats: z.array(z.string().min(1).max(200)).min(1).max(50),
   requiredPayoffs: z.array(z.string().min(1).max(200)).max(50),
+  disciplineBeat: disciplineBeat.optional(),
+  disciplineSpec: disciplineSpecSchema.optional(),
 })
 
 export const writingReferenceSchema = z.object({

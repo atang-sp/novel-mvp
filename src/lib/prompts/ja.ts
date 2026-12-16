@@ -20,6 +20,7 @@ export const jaPromptProvider: PromptProvider = {
     return `${base}\n\n${getDisciplineCraftGuidance('ja', {
       recentDisciplineLog: options?.recentDisciplineLog,
       sequence: options?.sequence,
+      requireExecution: options?.requireExecution,
     })}`
   },
 
@@ -45,6 +46,8 @@ export const jaPromptProvider: PromptProvider = {
     storyLength,
     reviewPreferences,
     chapterPlanText,
+    activeDirections,
+    disciplineSpec,
     hasExplicitInstruction,
     defaultGenrePreference,
   }) {
@@ -58,6 +61,8 @@ export const jaPromptProvider: PromptProvider = {
         reviewPreferences,
         existingProse: continuation,
         originalChapterGoal: instruction,
+        activeDirections,
+        disciplineSpec,
         variantInstruction,
         sequence,
         lengthRange,
@@ -67,12 +72,22 @@ export const jaPromptProvider: PromptProvider = {
 
     const lengthNote = storyLength === 'short'
       ? 'これは短編小説です。世界観や背景設定の描写は簡潔にし、すぐに本題に入ってください。'
-      : 'これは長編小説です。世界観の緻密な伏線と背景設定に重点を置いてください。'
+      : sequence > 1
+        ? `これは長編連載の第${sequence}章です。すでに説明済みの世界観や背景を繰り返さず、本章の核心となる葛藤・やり取り・状態変化を直接進めてください。`
+        : 'これは長編小説です。世界観の緻密な伏線と背景設定に重点を置いてください。'
 
     const outlineParts = [
       hasMeaningfulText(longTermOutline, ['なし', '无', '無', 'None']) ? longTermOutline.trim() : 'なし',
       chapterPlanText?.trim() ? chapterPlanText.trim() : '',
     ].filter(Boolean).join('\n\n')
+
+    const finalChecklist = buildFinalChecklist('ja', {
+      chapterGoal: instruction,
+      activeDirections,
+      variantInstruction,
+      isContinuation: false,
+      disciplineSpec,
+    })
 
     const sections = [
       `[著者のこの章への要望]\n${instruction?.trim() || 'アウトラインと直近の展開に沿って自然に章を進めてください。'}\n著者の今回の要望に沿って今後の展開を決めてください。`,
@@ -84,11 +99,13 @@ export const jaPromptProvider: PromptProvider = {
       defaultGenrePreference?.trim() && !hasExplicitInstruction
         ? `[デフォルトジャンル参考（作者の設定・タグ・作品方針・本章の指示によって明確に上書き可能）]\n${defaultGenrePreference.trim()}`
         : '',
+      activeDirections?.trim() || '',
       `[文字数と出力制約]\n${[
         variantInstruction,
         lengthNote,
         `第 ${sequence} 章のみを作成してください。文字数の目安：${lengthRange}。ペース配分を整え、会話や動作の途中で途切れず、完結した段落と自然な区切りで終えてください。`,
       ].filter(Boolean).join('\n')}`,
+      finalChecklist,
     ].filter(Boolean)
 
     return sections.join('\n\n')
@@ -110,6 +127,7 @@ export const jaPromptProvider: PromptProvider = {
     sequence,
     lengthRange,
     continuationTask,
+    disciplineSpec,
   }) {
     const latest = continuationInstruction?.trim()
     const goal = originalChapterGoal?.trim()
@@ -148,6 +166,7 @@ export const jaPromptProvider: PromptProvider = {
       activeDirections,
       variantInstruction,
       isContinuation: true,
+      disciplineSpec,
     })
 
     const sections = [
@@ -184,6 +203,7 @@ export const jaPromptProvider: PromptProvider = {
     negatesPunishment,
     hasChapterOverride,
     chapterPlanText,
+    disciplineSpec,
   }) {
     let stageInstruction = ''
     const isShort = storyLength === 'short'
@@ -259,6 +279,7 @@ export const jaPromptProvider: PromptProvider = {
       chapterGoal: instruction,
       activeDirections,
       isContinuation: Boolean(context?.trim() || partialBlock?.trim()),
+      disciplineSpec,
     })
 
     const sections = [

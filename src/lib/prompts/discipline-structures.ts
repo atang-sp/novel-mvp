@@ -17,6 +17,7 @@ export type DisciplineStructureId =
 
 export interface DisciplineStructureDef {
   id: DisciplineStructureId
+  completesExecution: boolean
   labels: Record<Locale, string>
   outlines: Record<Locale, string>
 }
@@ -24,6 +25,7 @@ export interface DisciplineStructureDef {
 export const DISCIPLINE_STRUCTURES: readonly DisciplineStructureDef[] = [
   {
     id: 'cold-burst',
+    completesExecution: true,
     labels: {
       zh: '冷处理后爆发',
       'zh-TW': '冷處理後爆發',
@@ -39,6 +41,7 @@ export const DISCIPLINE_STRUCTURES: readonly DisciplineStructureDef[] = [
   },
   {
     id: 'interrupted',
+    completesExecution: false,
     labels: {
       zh: '被意外闯入打断',
       'zh-TW': '被意外闖入打斷',
@@ -54,6 +57,7 @@ export const DISCIPLINE_STRUCTURES: readonly DisciplineStructureDef[] = [
   },
   {
     id: 'punish-then-question',
+    completesExecution: true,
     labels: {
       zh: '先罚后审',
       'zh-TW': '先罰後審',
@@ -69,6 +73,7 @@ export const DISCIPLINE_STRUCTURES: readonly DisciplineStructureDef[] = [
   },
   {
     id: 'deferred-settlement',
+    completesExecution: true,
     labels: {
       zh: '延迟执行/记账清算',
       'zh-TW': '延遲執行／記帳清算',
@@ -84,6 +89,7 @@ export const DISCIPLINE_STRUCTURES: readonly DisciplineStructureDef[] = [
   },
   {
     id: 'misjudgment-reversal',
+    completesExecution: true,
     labels: {
       zh: '错罚与反转',
       'zh-TW': '錯罰與反轉',
@@ -99,6 +105,7 @@ export const DISCIPLINE_STRUCTURES: readonly DisciplineStructureDef[] = [
   },
   {
     id: 'self-requested',
+    completesExecution: true,
     labels: {
       zh: '自请受罚',
       'zh-TW': '自請受罰',
@@ -114,6 +121,7 @@ export const DISCIPLINE_STRUCTURES: readonly DisciplineStructureDef[] = [
   },
   {
     id: 'lecture-only',
+    completesExecution: false,
     labels: {
       zh: '只训不打',
       'zh-TW': '只訓不打',
@@ -129,6 +137,7 @@ export const DISCIPLINE_STRUCTURES: readonly DisciplineStructureDef[] = [
   },
   {
     id: 'public-execution',
+    completesExecution: true,
     labels: {
       zh: '当众执行',
       'zh-TW': '當眾執行',
@@ -148,17 +157,21 @@ export function selectNextDisciplineStructure(
   recentLog: Pick<DisciplineLogEntry, 'structure' | 'chapter'>[] = [],
   sequence = 1,
   previousSuggestedId?: string,
+  options?: { requireExecution?: boolean },
 ): DisciplineStructureDef {
+  const pool = options?.requireExecution
+    ? DISCIPLINE_STRUCTURES.filter(s => s.completesExecution)
+    : [...DISCIPLINE_STRUCTURES]
   const sorted = [...recentLog].sort((a, b) => a.chapter - b.chapter)
   const lastUsed = [...sorted].reverse().find(entry => entry.structure)?.structure
   const recentWindow = new Set(sorted.slice(-5).map(entry => entry.structure).filter(Boolean))
 
-  let candidates = DISCIPLINE_STRUCTURES.filter(s => !recentWindow.has(s.id) && s.id !== lastUsed)
+  let candidates = pool.filter(s => !recentWindow.has(s.id) && s.id !== lastUsed)
   if (candidates.length === 0) {
-    candidates = DISCIPLINE_STRUCTURES.filter(s => s.id !== lastUsed)
+    candidates = pool.filter(s => s.id !== lastUsed)
   }
   if (candidates.length === 0) {
-    candidates = [...DISCIPLINE_STRUCTURES]
+    candidates = [...pool]
   }
   if (previousSuggestedId && candidates.length > 1) {
     candidates = candidates.filter(s => s.id !== previousSuggestedId)
@@ -172,11 +185,12 @@ export function formatRecentDisciplineSummary(
   sequence: number,
   localeInput?: string,
   maxChars = 900,
+  options?: { requireExecution?: boolean },
 ): string {
   if (!recentLog || recentLog.length === 0) return ''
   const locale = toLocale(localeInput)
   const sorted = [...recentLog].sort((a, b) => a.chapter - b.chapter).slice(-5)
-  const nextStructure = selectNextDisciplineStructure(sorted, sequence)
+  const nextStructure = selectNextDisciplineStructure(sorted, sequence, undefined, options)
 
   const usedImplements = [...new Set(sorted.map(d => d.implement).filter(Boolean))] as string[]
   const usedPositions = [...new Set(sorted.map(d => d.position).filter(Boolean))] as string[]

@@ -1,5 +1,5 @@
 import type { Locale, PromptVariant } from './types'
-import type { DisciplineLogEntry } from '../serial-continuity-schema'
+import type { DisciplineLogEntry, DisciplineSpec } from '../serial-continuity-schema'
 import { selectNextDisciplineStructure } from './discipline-structures'
 
 export function normalizePromptLocale(locale?: string): Locale {
@@ -83,24 +83,48 @@ export function getDisciplineCraftGuidance(
   options?: {
     recentDisciplineLog?: Pick<DisciplineLogEntry, 'structure' | 'chapter'>[]
     sequence?: number
+    requireExecution?: boolean
   },
 ): string {
   const locale = normalizePromptLocale(localeInput)
-  const suggested = selectNextDisciplineStructure(options?.recentDisciplineLog, options?.sequence ?? 1)
+  const requireExecution = Boolean(options?.requireExecution)
+  const suggested = selectNextDisciplineStructure(options?.recentDisciplineLog, options?.sequence ?? 1, undefined, {
+    requireExecution,
+  })
   if (locale === 'zh-TW') {
+    if (requireExecution) {
+      return `[SP／訓誡題材專項技法指引（本章須完整落實懲戒執行）]
+- 本章建議懲戒結構（禁止連續沿用上一次結構，作者指令始終優先）：【${suggested.labels['zh-TW']}】——${suggested.outlines['zh-TW']} 嚴禁退回「犯錯→叫進房間→質問→挨打」的單調流水線循環，也不可在未獲指令時虎頭蛇尾半途叫停或只訓不打。
+- 寫實執行硬標準：本章必須明確寫出完整落刑過程——直白白話交代脫褲／光屁股就位、具體刑具與落肉觸感（破空聲、落肉聲響、皮肉紅腫灼熱變化）、受罰者的生理與羞恥反應（顫抖、緊繃、憋淚或哭腔）以及緊扣當下情境的個性化訓話；嚴禁以「一陣教訓很快過去」概括略過、嚴禁降級為隔衣或打手心、嚴禁套用「報數／複述規矩」流水線模板。`
+    }
     return `[SP／訓誡題材專項技法指引（僅在符合當前劇情或作者意圖時啟用）]
 - 本章建議懲戒結構（僅作建議，禁止連續沿用上一次結構，作者指令始終優先）：【${suggested.labels['zh-TW']}】——${suggested.outlines['zh-TW']} 嚴禁退回「犯錯→叫進房間→質問→挨打」的單調流水線循環。
 - 寫實深度與反敷衍原則：當劇情或作者明確要求寫出懲戒過程時，必須寫實寫透脫褲／光屁股就位、具象刑具觸感、生理反應與結合當下情境的個性化訓話，絕不用「一陣教訓很快過去」概括略過，也嚴禁套用「報數／複述規矩」流水線模板。若作者設定、標籤、偏好或本章指令要求日常相處、休戰、對話談心、懸念調查或非懲罰過渡，一律無條件遵從作者，絕不硬塞體罰。`
   }
   if (locale === 'en') {
+    if (requireExecution) {
+      return `[Discipline / Spanking Craft Guidance (Full Execution Required in This Chapter)]
+- Suggested Structure for This Chapter (never repeat the immediately preceding structure; author intent always takes precedence): [${suggested.labels.en}] — ${suggested.outlines.en} Never fall back on the repetitive "mistake → called into room → interrogation → spanking" loop, and do not stall, interrupt, or water down the punishment unless explicitly directed.
+- Concrete Execution Standard: Explicitly depict the complete physical discipline scene in plain vernacular—pulling down pants, bare-bottom positioning, concrete implement strikes and skin/heat progression, involuntary physiological and shame reactions, and situational lecturing tied to this chapter's events. Never summarize away ("the punishment was soon over"), silently downgrade to over-clothes/hand-spanking, or use mechanical counting/reciting-rules checklists.`
+    }
     return `[Discipline / Spanking Craft Guidance (Active when aligned with story or author intent)]
 - Suggested Structure for This Chapter (advisory only; never repeat the immediately preceding structure; author intent always takes precedence): [${suggested.labels.en}] — ${suggested.outlines.en} Never fall back on the repetitive "mistake → called into room → interrogation → spanking" loop.
 - Tactile Depth & Anti-Formula Rule: When discipline is called for, depict the full exposure, concrete implement sensation, involuntary physiological reactions, and situational lecturing without summarizing it away ("the punishment was soon over") or using mechanical counting checklists. Whenever the premise, tags, preferences, or active chapter directions ask for daily scenes, truce, dialogue, mystery, or non-punishment pacing, follow the author unconditionally and never force physical punishment.`
   }
   if (locale === 'ja') {
+    if (requireExecution) {
+      return `[SP／規律・お仕置き題材 専門技法ガイド（本章は処罰の完全実行を必須とする）]
+- 本章の推奨構成（直前の構成の連続使用は禁止。作者の指示を常に最優先）：【${suggested.labels.ja}】——${suggested.outlines.ja} 「過失→呼び出し→問い詰め→処罰」の単調なループや、指示のない中途半端な中断・説教のみへの逃避は厳禁です。
+- 写実的実行の必須基準：ズボンを脱いで素肌のお尻を晒す就位、具体的な道具と打撃の感触・皮膚の紅潮や熱感、震えや涙声などの生理反応と羞恥、そして本章の状況に即した個別の説諭を省略せず直截な口語で描き切ってください。「ほどなくして罰は終わった」という要約、服の上から・手叩きへの勝手な緩和、機械的な回数カウントや規律復唱テンプレートは厳禁とします。`
+    }
     return `[SP／規律・お仕置き題材 専門技法ガイド（展開や作者の意図に合う場合に適用）]
 - 本章の推奨構成（参考提案であり、直前の構成の連続使用は禁止。作者の指示を常に最優先）：【${suggested.labels.ja}】——${suggested.outlines.ja} 「過失→呼び出し→問い詰め→処罰」の単調なループに陥らないこと。
 - 写実性と手抜き禁止原則：お仕置きの描写が求められた際は、脱衣・露出の羞恥、具体的な道具の感触、生理反応、状況に即した個別の説諭を丁寧に描き、「ほどなくして罰は終わった」などと要約して逃げず、機械的な回数カウントも厳禁とします。作者の設定・タグ・方針・本章の指示が日常・休戦・対話・サスペンス・非処罰展開を求めている場合は、無条件に作者に従い体罰を無理やり入れないでください。`
+  }
+  if (requireExecution) {
+    return `[SP / 训诫题材专项技法指引（本章须完整落实惩戒执行）]
+- 本章建议惩戒结构（禁止连续沿用上一次结构，作者指令始终优先）：【${suggested.labels.zh}】——${suggested.outlines.zh} 严禁退回“犯错→叫进房间→质问→挨打”的单调循环，也不得在未获指令时虎头蛇尾半途叫停或只训不打。
+- 写实执行硬标准：本章必须明确写出完整落刑过程——用直白白话交代脱裤子/光着屁股就位、具体刑具与落肉触感（破空声、落肉声响、皮肉红肿灼热变化）、受罚者的生理与羞耻反应（颤抖、紧绷痉挛、喘息哭腔）以及结合当下情境的个性化训话；严禁用“一阵教训很快过去”概括略过、严禁降级为隔衣或打手心、严禁套用“报数/复述规矩”流水线模板。`
   }
   return `[SP / 训诫题材专项技法指引（仅在符合当前剧情或作者意图时启用）]
 - 本章建议惩戒结构（仅作建议，禁止连续沿用上一次结构，作者指令始终优先）：【${suggested.labels.zh}】——${suggested.outlines.zh} 严禁退回“犯错→叫进房间→质问→挨打”的单调循环。
@@ -352,6 +376,7 @@ export function buildFinalChecklist(
     activeDirections?: string
     variantInstruction?: string
     isContinuation?: boolean
+    disciplineSpec?: DisciplineSpec
   },
 ): string {
   const locale = normalizePromptLocale(localeInput)
@@ -363,17 +388,19 @@ export function buildFinalChecklist(
     latest || goal,
     ...activeLines,
   ])
+  const spec = params.disciplineSpec
 
-  const hasSpecificChecks = Boolean(target || activeLines.length || hardItems.length || params.variantInstruction?.trim())
+  const hasSpecificChecks = Boolean(target || activeLines.length || hardItems.length || params.variantInstruction?.trim() || spec)
   if (!hasSpecificChecks && !params.isContinuation) return ''
 
   if (locale === 'zh-TW') {
     const lines = [
       target
-        ? `- 本次推進目標：${latest ? target : `繼續完成本章目標（不重複已寫部分）：${target}`}`
+        ? `- 本次推進目標：${latest ? target : params.isContinuation ? `繼續完成本章目標（不重複已寫部分）：${target}` : `嚴格落實本章核心要求：${target}`}`
         : '- 本次推進目標：從當前斷點末尾自然承接，推進情節並保持物理、衣物、姿態與人物心理連貫。',
       activeLines.length ? `- 仍生效的章內約束：${activeLines.join('；')}` : '',
       hardItems.length ? `- 關鍵限制與否定排除項：${hardItems.join('；')}` : '',
+      spec ? `- 懲罰執行錨點：須明確寫出「${spec.implement}｜${spec.exposureAndPosition}｜${spec.intensityArc}」，訓話緊扣「${spec.lectureAngle}」，懲後落實「${spec.aftermathState}」；嚴禁委婉詞、概括略過或機械報數。` : '',
       params.variantInstruction?.trim() ? `- 本次側重方向：${params.variantInstruction.trim()}` : '',
       params.isContinuation
         ? '- 銜接與收束要求：緊貼上文最後一句接續，絕不重複已有段落或輸出章節標題，以完整段落收束。'
@@ -385,10 +412,11 @@ export function buildFinalChecklist(
   if (locale === 'en') {
     const lines = [
       target
-        ? `- Immediate Objective: ${latest ? target : `Continue fulfilling the chapter goal without repeating completed prose: ${target}`}`
+        ? `- Immediate Objective: ${latest ? target : params.isContinuation ? `Continue fulfilling the chapter goal without repeating completed prose: ${target}` : `Fulfill this chapter's core direction: ${target}`}`
         : '- Immediate Objective: Continue naturally from the breakpoint while preserving physical, clothing, spatial, and psychological continuity.',
       activeLines.length ? `- Active Chapter Constraints: ${activeLines.join('; ')}` : '',
       hardItems.length ? `- Key Limits & Negative Exclusions: ${hardItems.join('; ')}` : '',
+      spec ? `- Discipline Execution Anchor: Explicitly depict "${spec.implement} | ${spec.exposureAndPosition} | ${spec.intensityArc}", tie lecturing to "${spec.lectureAngle}", and establish aftermath "${spec.aftermathState}"; forbid euphemisms, summarizing away, or mechanical counting.` : '',
       params.variantInstruction?.trim() ? `- Requested Emphasis: ${params.variantInstruction.trim()}` : '',
       params.isContinuation
         ? '- Continuity & Closing Check: Connect seamlessly from the final sentence above, never repeat prior text or output chapter headings, and end on a complete paragraph.'
@@ -400,10 +428,11 @@ export function buildFinalChecklist(
   if (locale === 'ja') {
     const lines = [
       target
-        ? `- 今回の執筆目標：${latest ? target : `既出部分を繰り返さず本章の目標を継続達成：${target}`}`
+        ? `- 今回の執筆目標：${latest ? target : params.isContinuation ? `既出部分を繰り返さず本章の目標を継続達成：${target}` : `本章の核心指示を確実に実行する：${target}`}`
         : '- 今回の執筆目標：直前の末尾から自然に繋ぎ、物理・衣服・姿勢・心理の連続性を保って展開を進める。',
       activeLines.length ? `- 有効な章全体の制約：${activeLines.join('；')}` : '',
       hardItems.length ? `- 重要制限と否定・除外事項：${hardItems.join('；')}` : '',
+      spec ? `- 処罰実行アンカー：「${spec.implement}｜${spec.exposureAndPosition}｜${spec.intensityArc}」を明確に描き切り、説諭は「${spec.lectureAngle}」に即し、事後は「${spec.aftermathState}」まで着地させること。婉曲表現・要約省略・機械的カウントは厳禁。` : '',
       params.variantInstruction?.trim() ? `- 今回の重点：${params.variantInstruction.trim()}` : '',
       params.isContinuation
         ? '- 接続と収束の確認：直前の最終文から違和感なく接続し、既出本文の反復や章番号の出力を禁じ、完結した段落で終えること。'
@@ -414,10 +443,11 @@ export function buildFinalChecklist(
 
   const lines = [
     target
-      ? `- 本次推进目标：${latest ? target : `继续完成本章推进目标（不重复已写完部分）：${target}`}`
+      ? `- 本次推进目标：${latest ? target : params.isContinuation ? `继续完成本章推进目标（不重复已写完部分）：${target}` : `严格落实本章核心要求：${target}`}`
       : '- 本次推进目标：从当前断点末尾自然承接，推进情节并保持物理、衣物、姿态与人物心理连贯。',
     activeLines.length ? `- 仍生效的章内约束：${activeLines.join('；')}` : '',
     hardItems.length ? `- 关键限制与否定排除项：${hardItems.join('；')}` : '',
+    spec ? `- 惩罚执行锚点：须明确写出「${spec.implement}｜${spec.exposureAndPosition}｜${spec.intensityArc}」，训话紧扣「${spec.lectureAngle}」，惩后落实「${spec.aftermathState}」；严禁委婉词、概括略过或机械报数。` : '',
     params.variantInstruction?.trim() ? `- 本次侧重方向：${params.variantInstruction.trim()}` : '',
     params.isContinuation
       ? '- 衔接与收束要求：紧贴上文最后一句接续，绝不重复已有段落或输出章节标题，以完整段落收束。'

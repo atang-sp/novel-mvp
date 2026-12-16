@@ -191,9 +191,9 @@ export const SP_EVAL_RUBRIC_ADDON = `
 [SP / 训诫题材专项质检维度（仅在当前作品启用 SP 标签或已有惩罚账本时生效）]
 请额外返回 spEvaluation: [{ dimension, quote, issue, suggestion, severity }]（无问题返回 []）。dimension 只能取：
 1. shameAndPressure（羞耻与压迫感）：受罚时的心理难堪、屈辱与上位者压迫气场是否写透；
-2. perfunctoryProcess（过程是否被概括带过）：是否出现“一阵教训很快过去”式略写或“褪去衣物/裸露的皮肤/臀瓣”等生硬委婉词；
-3. lectureFit（训话是否贴合本章情境）：训话是否紧扣当下事件与角色心理，而非套用“犯错-报数-复述规矩”模板；
-4. crossChapterRepetition（跨章重复度）：结构、刑具、姿势、台词是否与近期已发生的惩罚雷同；
+2. perfunctoryProcess（过程是否被概括带过）：是否出现“一阵教训很快过去”式略写或“褪去衣物/裸露的皮肤/臀瓣”等生硬委婉词，或在计划了正面惩戒的章节缺少具体动作与生理反应；
+3. lectureFit（训话是否贴合本章情境）：训话是否紧扣当下事件与角色心理，而非套用“犯错-报数-复述规矩”模板（含“从一数到十”“报数”等机械计数）；
+4. crossChapterRepetition（跨章与章内重复度）：结构、刑具、姿势、台词是否与近期已发生的惩罚雷同，或章内存在车轱辘式的心理/情绪句段重复注水；
 5. ledgerConsistency（账本一致性）：未痊愈伤势、累犯家规升级、未结清欠账是否在动作与后果中得到前后一致的体现（例如重伤未愈却若无其事坐下）。
 每条 finding 必须附本章正文逐字 quote（severity 为 "major" 或 "minor"），无法在正文逐字找到的条目将被丢弃。`
 
@@ -201,11 +201,37 @@ const PERFUNCTORY_SUMMARY_PATTERN = /(?:一阵教训很快过去|惩罚很快(?:
 const CASUAL_SITTING_PATTERN = /(?:若无其事地坐下|安稳地坐(?:回|在)|毫无不适地坐下|径直坐回椅子上毫无异样|毫无异样地坐下)/gu
 const SP_IMPLEMENT_PATTERN = /(木尺|戒尺|藤条|皮带|板子|竹板|教鞭)/gu
 const SP_LOCATION_PATTERN = /(书房|祠堂|卧室|办公室|客厅|会议室|偏厅|更衣室)/gu
+const COUNTING_RULE_PATTERN = /(?:从一数到[五六七八九十百两\d]+|数错(?:一个|了)?[，,]?重来|每打一下报(?:一个)?数|边挨打边报数|[“「]报数[。！!]?[”」])/gu
+const QUOTED_COUNT_PATTERN = /[“「](一|二|三|四|五|六|七|八|九|十)[。！!]?[”」]/gu
+const CN_NUM_VALUE: Record<string, number> = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10 }
+const EXECUTION_ANCHOR_PATTERN = /(?:脱(?:了|下)?裤子|光(?:着)?屁股|扒(?:了|下)?裤子|戒尺|藤条|木尺|皮带|板子|竹板|教鞭|抽(?:在|打|落)|拍(?:打|在)|挨打)/u
+const BODILY_REACTION_PATTERN = /(?:发抖|颤抖|抽泣|呜咽|哭腔|冷汗|红肿|发烫|火辣|刺痛|绷紧|咬(?:紧|住)(?:下唇|嘴唇|牙)|眼泪|红了眼|羞耻|难堪)/u
+
+function charBigrams(value: string): Set<string> {
+  const chars = [...value]
+  const set = new Set<string>()
+  for (let i = 0; i < chars.length - 1; i++) {
+    set.add(chars[i] + chars[i + 1])
+  }
+  return set
+}
+
+function bigramJaccard(a: string, b: string): number {
+  const sa = charBigrams(a)
+  const sb = charBigrams(b)
+  if (sa.size === 0 || sb.size === 0) return 0
+  let intersection = 0
+  for (const item of sa) {
+    if (sb.has(item)) intersection++
+  }
+  return intersection / (sa.size + sb.size - intersection)
+}
 
 export function inspectSpChapterQuality(
   content: string,
-  state?: Pick<SerialState, 'disciplineLog' | 'injuries' | 'houseRules' | 'pendingPunishments'> | null,
+  state?: Pick<SerialState, 'disciplineLog' | 'injuries' | 'houseRules' | 'pendingPunishments' | 'chapterPlans'> | null,
   chapter = 1,
+  options?: { expectExecution?: boolean },
 ): SpEvalFinding[] {
   const findings: SpEvalFinding[] = []
   const seen = new Set<string>()
@@ -277,6 +303,98 @@ export function inspectSpChapterQuality(
         suggestion: '建议更换地点、刑具或惩戒切入结构，避免连载场景同质化。',
         severity: 'minor',
       })
+    }
+  }
+
+  let hasExplicitCounting = false
+  for (const match of content.matchAll(COUNTING_RULE_PATTERN)) {
+    hasExplicitCounting = true
+    push({
+      dimension: 'lectureFit',
+      quote: match[0],
+      issue: `出现了机械报数指令或模板化套路「${match[0]}」。`,
+      suggestion: '去掉“报数/数错重来”流程，改用紧扣当下事件与人物关系的个性化对话及心理压迫推动。',
+      severity: 'major',
+    })
+  }
+  if (!hasExplicitCounting) {
+    let lastCountVal = 0
+    let ascendingCount = 0
+    let firstCountQuote = ''
+    for (const match of content.matchAll(QUOTED_COUNT_PATTERN)) {
+      const val = CN_NUM_VALUE[match[1]]
+      if (!val) continue
+      if (val > lastCountVal) {
+        if (!firstCountQuote) firstCountQuote = match[0]
+        lastCountVal = val
+        ascendingCount++
+      }
+    }
+    if (ascendingCount >= 3 && firstCountQuote) {
+      push({
+        dimension: 'lectureFit',
+        quote: firstCountQuote,
+        issue: '惩戒过程退回“逐一报数”流水线模板，缺乏真实交互张力。',
+        suggestion: '取消机械报数，改为每一阶段伴随追问、动作反应与情绪变化。',
+        severity: 'major',
+      })
+    }
+  }
+
+  const sentences: { raw: string; norm: string; origIdx: number }[] = []
+  let origIdx = 0
+  for (const match of content.matchAll(/[^。！？!?\n]+[。！？!?]?/gu)) {
+    const raw = match[0].trim()
+    const norm = raw.replace(/[\s\p{P}\p{S}]/gu, '')
+    if ([...norm].length >= 14) {
+      sentences.push({ raw, norm, origIdx })
+    }
+    origIdx++
+  }
+  let intraRepeatCount = 0
+  for (let j = 0; j < sentences.length && intraRepeatCount < 2; j++) {
+    const cur = sentences[j]
+    for (let i = 0; i < j; i++) {
+      const prev = sentences[i]
+      if (cur.origIdx - prev.origIdx < 2) continue
+      const curLen = [...cur.norm].length
+      const prevLen = [...prev.norm].length
+      const isExact = cur.norm === prev.norm && curLen >= 14
+      const isNearDup = curLen >= 18 && prevLen >= 18 && bigramJaccard(prev.norm, cur.norm) >= 0.72
+      if (isExact || isNearDup) {
+        push({
+          dimension: 'crossChapterRepetition',
+          quote: cur.raw.slice(0, 200),
+          issue: '章内存在与前文高度重复的句子或情绪描写，有注水拖沓感。',
+          suggestion: '删去重复复述，改为新的行动、对话交锋或人物状态推进。',
+          severity: 'minor',
+        })
+        intraRepeatCount++
+        break
+      }
+    }
+  }
+
+  const plannedScene = state?.chapterPlans?.find(p => p.chapter === chapter)?.disciplineBeat === 'scene'
+  if ((options?.expectExecution === true || plannedScene) && content.length >= 200) {
+    const hasAnchor = EXECUTION_ANCHOR_PATTERN.test(content)
+    const hasReaction = BODILY_REACTION_PATTERN.test(content)
+    if (!hasAnchor || !hasReaction) {
+      const lastPara = content.split(/\n+/).map(p => p.trim()).filter(Boolean).at(-1) || content.trim()
+      const anchorSentence = (lastPara.match(/[^。！？!?]+[。！？!?]?/u)?.[0] ?? lastPara).trim().slice(0, 120)
+      if (anchorSentence) {
+        const missingParts = [
+          !hasAnchor ? '具体的脱衣/刑具/落刑动作' : '',
+          !hasReaction ? '受罚者的生理与羞耻反应' : '',
+        ].filter(Boolean).join('与')
+        push({
+          dimension: 'perfunctoryProcess',
+          quote: anchorSentence,
+          issue: `本章计划包含正面惩戒执行（scene），但正文缺少${missingParts}，惩戒落地不够明确。`,
+          suggestion: '补全直白的脱裤就位、刑具触感与生理羞耻反应描写，避免雷声大雨点小。',
+          severity: 'major',
+        })
+      }
     }
   }
 
