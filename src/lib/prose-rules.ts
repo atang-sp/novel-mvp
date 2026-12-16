@@ -212,6 +212,15 @@ export const PROSE_RULES: ProseRule[] = [
     severity: 'error',
     locales: ['zh', 'zh-TW']
   },
+  {
+    id: 'chapter-header-stray',
+    category: 'content_violation',
+    pattern: /^[ \t]*第?[ \t]*章[ \t]*$/gmu,
+    description: '检查版式：孤立章节字头',
+    replacement: '',
+    severity: 'error',
+    locales: ['zh', 'zh-TW']
+  },
 
   // format_violation
   {
@@ -262,3 +271,27 @@ export const PROSE_RULES: ProseRule[] = [
     locales: ['zh', 'zh-TW']
   }
 ];
+
+const VERNACULAR_DISCIPLINE_REPLACEMENTS: readonly [RegExp, string][] = [
+  [/臀腿交界(?:处)?/gu, '屁股和大腿交界处'],
+  [/左臀(?:部|峰|瓣|肉|尖)?/gu, '左半边屁股'],
+  [/右臀(?:部|峰|瓣|肉|尖)?/gu, '右半边屁股'],
+  [/半边臀(?:部|峰|瓣|肉|尖)?/gu, '半边屁股'],
+  [/(?:双|两|后)臀(?:部|峰|瓣|肉|尖)?/gu, '屁股'],
+  [/臀沟/gu, '屁股缝'],
+  [/臀(?:部|峰|肉|瓣|尖|儿)?/gu, '屁股'],
+  [/褪[去下]衣物/gu, '脱掉衣服'],
+  [/褪[去下](长裤|裤子|外裤|内裤)/gu, '脱下$1'],
+  [/(?:裸露的皮肤|裸露的肌肤|光洁的肌肤|粉嫩的肌肤)/gu, '光着的皮肉'],
+  [/屁股(?:屁股)+/gu, '屁股'],
+];
+
+/** Replace formal buttocks/undress euphemisms with direct plain vernacular for specs and ledgers. */
+export function normalizeVernacularDisciplineText(text: string): string {
+  if (!text) return text;
+  let normalized = text;
+  for (const [pattern, replacement] of VERNACULAR_DISCIPLINE_REPLACEMENTS) {
+    normalized = normalized.replace(pattern, replacement);
+  }
+  return normalized;
+}

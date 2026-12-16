@@ -24,7 +24,7 @@ const sampleSpec = {
   exposureAndPosition: '自己脱了裤子光着屁股趴在书桌沿上',
   intensityArc: '前三记立规慢打，中段针对隐瞒原因加重力度至哭出声，最后两记定格余痛',
   lectureAngle: '拆解她宁可担责也要替副手遮掩的侥幸心理',
-  aftermathState: '后臀留下清晰红肿尺印，当晚只能侧躺或扶桌站立',
+  aftermathState: '屁股上留下清晰红肿尺印，当晚只能侧躺或扶桌站立',
 }
 
 test('P1: ChapterPlanSchema & GeneratedChapterPlanSchema support optional disciplineSpec and preserve backward compatibility', () => {

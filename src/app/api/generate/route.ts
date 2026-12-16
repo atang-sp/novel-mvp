@@ -28,6 +28,7 @@ import { promptSnapshotUnavailable } from '@/lib/generation-prompt'
 import { recordGenerationPrompt } from '@/lib/record-generation-prompt'
 import { sameChapterContinuationTask } from '@/lib/chapter-boundary'
 import { chapterGenerationRun, generationInterruption } from '@/lib/chapter-generation-run'
+import { createLeadingChapterHeaderFilter } from '@/lib/prose-filter'
 import { generationCancelled } from '@/lib/generation-cancellation'
 import { generationDiagnostics, reservationRejection, unassociatedGenerationRejection } from '@/lib/generation-diagnostics'
 import { recordLatencyMetric } from '@/lib/latency-metrics'
@@ -610,6 +611,7 @@ export async function POST(request: Request) {
       let reason = 'stream_incomplete'
       let finishReason: string | undefined
       let totalUsage: unknown
+      const leadingHeaderFilter = createLeadingChapterHeaderFilter(!input.continuation?.trim())
       const failureDetails = () => ({
         finishReason: finishReason ?? null,
         model: provider.modelName,
@@ -621,15 +623,18 @@ export async function POST(request: Request) {
       try {
         for await (const part of result.fullStream) {
           if (part.type === 'text-delta') {
-            const { text, truncated } = await run.acceptProse(part.text)
-            if (text) {
-              firstTextMs ??= Date.now() - startedAt
-              yield { ...part, text }
-            }
-            if (truncated) {
-              reason = chapterLengthLimit
-              modelAbort.abort()
-              throw new GenerationMessage(chapterLengthLimit)
+            const cleaned = leadingHeaderFilter.push(part.text)
+            if (cleaned) {
+              const { text, truncated } = await run.acceptProse(cleaned)
+              if (text) {
+                firstTextMs ??= Date.now() - startedAt
+                yield { ...part, text }
+              }
+              if (truncated) {
+                reason = chapterLengthLimit
+                modelAbort.abort()
+                throw new GenerationMessage(chapterLengthLimit)
+              }
             }
           } else if (part.type === 'error') {
             throw part.error
@@ -639,12 +644,38 @@ export async function POST(request: Request) {
               throw new GenerationMessage(reason === 'timeout' ? 'GENERATION_TIMEOUT' : 'GENERATION_CONNECTION_INTERRUPTED')
             }
             if (part.type === 'finish') {
+              const tail = leadingHeaderFilter.flush()
+              if (tail) {
+                const { text, truncated } = await run.acceptProse(tail)
+                if (text) {
+                  firstTextMs ??= Date.now() - startedAt
+                  yield { type: 'text-delta' as const, text }
+                }
+                if (truncated) {
+                  reason = chapterLengthLimit
+                  modelAbort.abort()
+                  throw new GenerationMessage(chapterLengthLimit)
+                }
+              }
               finishReason = part.finishReason
               totalUsage = part.totalUsage
               reason = `finish:${finishReason}`
               console.info('[ai.generate.finish]', { requestId: input.requestId, provider: provider.provider, finishReason: part.finishReason, characters: run.characters, elapsedMs: Date.now() - startedAt, usage: part.totalUsage })
             }
             yield part
+          }
+        }
+        const tailAfterLoop = leadingHeaderFilter.flush()
+        if (tailAfterLoop) {
+          const { text, truncated } = await run.acceptProse(tailAfterLoop)
+          if (text) {
+            firstTextMs ??= Date.now() - startedAt
+            yield { type: 'text-delta' as const, text }
+          }
+          if (truncated) {
+            reason = chapterLengthLimit
+            modelAbort.abort()
+            throw new GenerationMessage(chapterLengthLimit)
           }
         }
         const finishError = streamFinishErrorCode(run.hasProse, finishReason)

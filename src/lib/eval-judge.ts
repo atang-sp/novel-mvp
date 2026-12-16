@@ -201,9 +201,32 @@ const PERFUNCTORY_SUMMARY_PATTERN = /(?:一阵教训很快过去|惩罚很快(?:
 const CASUAL_SITTING_PATTERN = /(?:若无其事地坐下|安稳地坐(?:回|在)|毫无不适地坐下|径直坐回椅子上毫无异样|毫无异样地坐下)/gu
 const SP_IMPLEMENT_PATTERN = /(木尺|戒尺|藤条|皮带|板子|竹板|教鞭)/gu
 const SP_LOCATION_PATTERN = /(书房|祠堂|卧室|办公室|客厅|会议室|偏厅|更衣室)/gu
-const COUNTING_RULE_PATTERN = /(?:从一数到[五六七八九十百两\d]+|数错(?:一个|了)?[，,]?重来|每打一下报(?:一个)?数|边挨打边报数|[“「]报数[。！!]?[”」])/gu
-const QUOTED_COUNT_PATTERN = /[“「](一|二|三|四|五|六|七|八|九|十)[。！!]?[”」]/gu
-const CN_NUM_VALUE: Record<string, number> = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10 }
+const COUNTING_RULE_PATTERN = /(?:从一数到[五六七八九十百两\d]+|数错(?:一个|了)?[，,]?重来|每打一下报(?:一个)?数|边(?:挨打|打)边(?:报)?数|[“「]报数[。！!]?[”」]|自己数着(?:[，,。！!]|\s*不算)?|不算(?:你)?报数|数着下数)/gu
+const QUOTED_COUNT_PATTERN = /[“「](?:第)?([一二三四五六七八九十百两]+|\d{1,3})(?:下|记)?[。！!…]*[”」]/gu
+const CN_DIGIT_VALUE: Record<string, number> = { 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 }
+
+function parseCountNumber(raw: string): number | null {
+  if (/^\d{1,3}$/.test(raw)) {
+    const val = Number(raw)
+    return val >= 1 && val <= 99 ? val : null
+  }
+  if (raw === '十') return 10
+  if (raw.length === 1) return CN_DIGIT_VALUE[raw] ?? null
+  if (raw.length === 2 && raw[0] === '十') {
+    const ones = CN_DIGIT_VALUE[raw[1]]
+    return ones ? 10 + ones : null
+  }
+  if (raw.length === 2 && raw[1] === '十') {
+    const tens = CN_DIGIT_VALUE[raw[0]]
+    return tens ? tens * 10 : null
+  }
+  if (raw.length === 3 && raw[1] === '十') {
+    const tens = CN_DIGIT_VALUE[raw[0]]
+    const ones = CN_DIGIT_VALUE[raw[2]]
+    return tens && ones ? tens * 10 + ones : null
+  }
+  return null
+}
 const EXECUTION_ANCHOR_PATTERN = /(?:脱(?:了|下)?裤子|光(?:着)?屁股|扒(?:了|下)?裤子|戒尺|藤条|木尺|皮带|板子|竹板|教鞭|抽(?:在|打|落)|拍(?:打|在)|挨打)/u
 const BODILY_REACTION_PATTERN = /(?:发抖|颤抖|抽泣|呜咽|哭腔|冷汗|红肿|发烫|火辣|刺痛|绷紧|咬(?:紧|住)(?:下唇|嘴唇|牙)|眼泪|红了眼|羞耻|难堪)/u
 
@@ -322,7 +345,7 @@ export function inspectSpChapterQuality(
     let ascendingCount = 0
     let firstCountQuote = ''
     for (const match of content.matchAll(QUOTED_COUNT_PATTERN)) {
-      const val = CN_NUM_VALUE[match[1]]
+      const val = parseCountNumber(match[1])
       if (!val) continue
       if (val > lastCountVal) {
         if (!firstCountQuote) firstCountQuote = match[0]
