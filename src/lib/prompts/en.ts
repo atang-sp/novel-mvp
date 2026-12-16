@@ -7,6 +7,9 @@ import {
   getGlobalWritingBaseline,
   getVariantDirective,
 } from './shared'
+import { getLocaleRules } from './rules/index'
+
+const stagePlain = getLocaleRules('en').stagePlain
 
 function hasMeaningfulText(value: string | undefined, emptyMarkers: string[]): value is string {
   const trimmed = value?.trim()
@@ -240,11 +243,11 @@ ${allowImmediateDiscipline ? 'Follow the context and author directions naturally
 [PACING] Wrap up this stage naturally within the word budget with a complete paragraph — never cut off mid-dialogue or mid-action.`
       } else if (redirected) {
         stageInstruction = `[Stage 3: Follow Redirected Direction & Chapter Resolution]
-Follow the author's latest supplemental/redirected directions and active chapter-wide constraints unconditionally; never fall back to a superseded escalation template. If the active direction still involves discipline or disrobing, write directly in plain vernacular ("pulling down pants," "bare bottom," "spanked on the bare bottom") with full physical/psychological realism and individualized dialogue—no euphemisms, no summarizing away, and no formulaic counting/rule-reciting checklists. If redirected toward dialogue, reassurance, or non-punishment closure, conclude strictly as directed.
+Follow the author's latest supplemental/redirected directions and active chapter-wide constraints unconditionally; never fall back to a superseded escalation template. Maintain ${stagePlain}. If redirected toward dialogue, reassurance, or non-punishment closure, conclude strictly as directed.
 [PACING] Wrap up this stage naturally within the word budget with a complete paragraph — never cut off mid-action or mid-dialogue.`
       } else {
         stageInstruction = `[Stage 3: Climax & Resolution]
-Release the built-up tension and bring the chapter's core conflict to resolution. If the story premise and instructions involve discipline or disrobing, write directly in plain vernacular ("pulling down pants," "bare bottom," "spanked on the bare bottom") with full physical/psychological realism and individualized dialogue—no euphemisms ("buttocks," "removing garments"), no summarizing away, and no formulaic counting or rule-reciting checklists. If the author asks for a non-punishment resolution, follow the author unconditionally.
+Release the built-up tension and bring the chapter's core conflict to resolution; ${stagePlain}. If the author asks for a non-punishment resolution, follow the author unconditionally.
 [PACING] Wrap up this stage naturally within the word budget with a complete paragraph — never cut off mid-action or mid-dialogue.`
       }
     } else {
@@ -264,11 +267,11 @@ Pacing note: ${longChapterGuidance}
 [PACING] Wrap up this stage naturally within the word budget with a complete paragraph — never cut off mid-dialogue or mid-action.`
       } else if (redirected) {
         stageInstruction = `[Stage 3: Follow Redirected Direction & Conclude Chapter 1]
-Follow the author's latest continuation/redirect directions and active constraints cleanly to conclude Chapter 1, without reverting to a hardcoded escalation or punishment template if redirected away. When discipline or exposure applies, depict it in plain vernacular ("pulling down pants," "bare bottom") without euphemisms or summarizing away.
+Follow the author's latest continuation/redirect directions and active constraints cleanly to conclude Chapter 1, without reverting to a hardcoded escalation or punishment template if redirected away; ${stagePlain}.
 [PACING] Wrap up this stage naturally within the word budget with a complete paragraph — never cut off mid-dialogue or mid-scene.`
       } else {
         stageInstruction = `[Stage 3: Chapter Resolution & Hook]
-Deliver a meaningful step forward or climax for Chapter 1, establishing key stakes or rules and ending with strong momentum. When discipline or exposure applies, depict it directly in plain vernacular ("pulling down pants," "bare bottom," "spanked on the bare bottom") without euphemisms, summarizing away, or formulaic counting.
+Deliver a meaningful step forward or climax for Chapter 1, establishing key stakes or rules and ending with strong momentum; ${stagePlain}.
 Pacing note: ${longChapterGuidance}
 [PACING] Wrap up this stage naturally within the word budget with a complete paragraph — never cut off mid-dialogue or mid-scene.`
       }

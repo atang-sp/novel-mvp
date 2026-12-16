@@ -13,7 +13,7 @@ import type {
   WorldRule,
 } from './serial-continuity-schema'
 
-/** Replace formal buttocks/undress euphemisms across all 6 disciplineSpec fields. */
+/** Replace formal buttocks/undress euphemisms across all disciplineSpec fields (6 required + optional scene-card extras). */
 export function sanitizeDisciplineSpec(spec: DisciplineSpec): DisciplineSpec {
   return {
     trigger: normalizeVernacularDisciplineText(spec.trigger),
@@ -22,6 +22,9 @@ export function sanitizeDisciplineSpec(spec: DisciplineSpec): DisciplineSpec {
     intensityArc: normalizeVernacularDisciplineText(spec.intensityArc),
     lectureAngle: normalizeVernacularDisciplineText(spec.lectureAngle),
     aftermathState: normalizeVernacularDisciplineText(spec.aftermathState),
+    ...(spec.location ? { location: normalizeVernacularDisciplineText(spec.location) } : {}),
+    ...(spec.tone ? { tone: normalizeVernacularDisciplineText(spec.tone) } : {}),
+    ...(spec.turningPoint ? { turningPoint: normalizeVernacularDisciplineText(spec.turningPoint) } : {}),
   }
 }
 
