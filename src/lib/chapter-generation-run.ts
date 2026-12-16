@@ -117,6 +117,19 @@ export function chapterGenerationRun({
       characters += accepted.length
       return { text, truncated }
     },
+    replaceProse(nextText: string) {
+      signal.throwIfAborted()
+      const accepted = chapterTextWithinLimit(nextText, MAX_CHAPTER_LENGTH - existingLength)
+      if (!accepted.trim()) return
+      hasProse = true
+      whitespace = ''
+      characters = accepted.length
+      if (watcher) {
+        output = accepted
+        checkpointLength = 0
+        queueCheckpoint()
+      }
+    },
     recordStreamSuccess() {
       if (circuitRecorded) return
       circuitRecorded = true

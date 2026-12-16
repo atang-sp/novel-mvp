@@ -54,6 +54,9 @@ export function chapterStreamResponse(
               }
               hasText ||= !!part.text.trim()
               writer.write({ type: 'text-delta', id, delta: part.text })
+            } else if (part.type === 'prose-replace' && part.text) {
+              hasText ||= !!part.text.trim()
+              writer.write({ type: 'data-prose-replace', data: { text: part.text }, transient: true })
             } else if (part.type === 'error') {
               throw part.error || new Error('Provider stream failed')
             } else if (part.type === 'abort') {
