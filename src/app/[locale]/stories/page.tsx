@@ -1,4 +1,4 @@
-import { createClient } from '@/utils/supabase/server'
+import { getRequestUser } from '@/utils/supabase/cached-auth'
 import { Link } from '@/i18n/routing'
 import { ArrowRight, BookOpen, Dices, Plus, Sparkles } from 'lucide-react'
 import StoryCard from './StoryCard'
@@ -13,10 +13,11 @@ function extractPreviewText(content: string | null | undefined, maxLen = 100): s
 }
 
 export default async function StoriesPage() {
-  const t = await getTranslations('StoriesPage')
-  const locale = await getLocale()
-  const supabase = await createClient()
-  const { data: { user } } = await supabase.auth.getUser()
+  const [t, locale, { supabase, user }] = await Promise.all([
+    getTranslations('StoriesPage'),
+    getLocale(),
+    getRequestUser(),
+  ])
   if (!user) redirect('/login')
 
   const { data: stories, error } = await supabase
@@ -54,6 +55,7 @@ export default async function StoriesPage() {
         .select('content, sequence')
         .eq('story_id', latestStoryId)
         .order('sequence', { ascending: false })
+        .limit(1)
       const seg = segs?.[0]
       if (seg) {
         latestContent = seg.content || null

@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState, useCallback } from 'react'
+import { useEffect, useState, useCallback, useRef, memo } from 'react'
 import { Button } from '@/components/ui/button'
 import ReactMarkdown from 'react-markdown'
 import { BookOpen, ChevronLeft, ChevronRight, Download, Share2, Sparkles, Check, MessageCircle, Maximize2 } from 'lucide-react'
@@ -11,6 +11,10 @@ import { fetchChapterBatch, fetchChapterDirectory } from '@/lib/chapter-client'
 import ReadingModeBar from '@/components/ReadingModeBar'
 
 const FORUM_URL = 'https://atang-sp.run.place'
+
+const MemoizedMarkdown = memo(function MemoizedMarkdown({ content }: { content: string }) {
+  return <ReactMarkdown>{content}</ReactMarkdown>
+})
 
 type Segment = {
   id: string
@@ -42,18 +46,18 @@ export default function PublicReaderClient({
   const [selectedId, setSelectedId] = useState<string | null>(initialChapterId ?? segments[0]?.id ?? null)
   const [jumpSequence, setJumpSequence] = useState('')
   const [directoryBusy, setDirectoryBusy] = useState(false)
-  const [loaded, setLoaded] = useState(() => segments.find(item => item.content) ?? null)
   const [chapterLoadError, setChapterLoadError] = useState(false)
   const [isExportOpen, setIsExportOpen] = useState(false)
   const [copiedLink, setCopiedLink] = useState(false)
   const [reportStatus, setReportStatus] = useState('')
   const [readingMode, setReadingMode] = useState(false)
+  const prefetchedChapterIds = useRef(new Set<string>())
 
   const total = chapterCount ?? directory.length
   const lastSequence = latestSequence ?? directory.at(-1)?.sequence ?? 0
   const selectedIndex = directory.findIndex(s => s.id === selectedId)
   const selected = selectedIndex >= 0 ? directory[selectedIndex] : directory[0]
-  const currentSegment = selected ? { ...selected, content: loaded?.id === selected.id ? loaded.content : '' } : undefined
+  const currentSegment = selected
 
   useEffect(() => {
     const root = document.documentElement
@@ -72,16 +76,54 @@ export default function PublicReaderClient({
   }, [readingMode])
 
   useEffect(() => {
-    if (!selected || loaded?.id === selected.id) return
+    if (!selected || selected.content) return
     let active = true
     setChapterLoadError(false)
     fetchChapterBatch(`/api/share/${storyId}/chapters`, selected.sequence - 1, 1)
       .then(chapters => {
         if (!active || chapters[0]?.id !== selected.id) throw new Error('CHAPTERS_UNAVAILABLE')
-        setLoaded({ ...selected, content: chapters[0].content })
+        setDirectory(previous => previous.map(item =>
+          item.id === selected.id ? { ...item, content: chapters[0].content } : item
+        ))
       }).catch(() => { if (active) setChapterLoadError(true) })
     return () => { active = false }
-  }, [selected, loaded, storyId])
+  }, [selected, storyId])
+
+  useEffect(() => {
+    if (!selected?.content) return
+    const candidates = [
+      directory.find(item => item.sequence === selected.sequence + 1),
+      directory.find(item => item.sequence === selected.sequence - 1),
+    ].filter((item): item is Segment =>
+      Boolean(item && !item.content && !prefetchedChapterIds.current.has(item.id))
+    )
+    if (!candidates.length) return
+    let active = true
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        for (const candidate of candidates) {
+          if (!active) return
+          prefetchedChapterIds.current.add(candidate.id)
+          try {
+            const chapters = await fetchChapterBatch(`/api/share/${storyId}/chapters`, candidate.sequence - 1, 1)
+            if (!active) return
+            const chapter = chapters[0]
+            if (chapter?.id === candidate.id && chapter.content) {
+              setDirectory(previous => previous.map(item =>
+                item.id === candidate.id && !item.content ? { ...item, content: chapter.content } : item
+              ))
+            }
+          } catch {
+            // Speculative prefetch failure is silent.
+          }
+        }
+      })()
+    }, 300)
+    return () => {
+      active = false
+      window.clearTimeout(timer)
+    }
+  }, [selected, directory, storyId])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -259,7 +301,7 @@ export default function PublicReaderClient({
             <h2 className="text-xl font-semibold text-stone-800">{t('chapter', { sequence: currentSegment.sequence.toLocaleString(locale) })} {currentSegment.title ? `· ${currentSegment.title}` : ''}</h2>
           </div>
           <div className="prose prose-stone max-w-none prose-p:leading-loose prose-p:indent-8 prose-p:text-lg">
-            {currentSegment.content ? <ReactMarkdown>{currentSegment.content}</ReactMarkdown> : <p role={chapterLoadError ? 'alert' : 'status'}>{chapterLoadError ? t('loadError') : '…'}</p>}
+            {currentSegment.content ? <MemoizedMarkdown content={currentSegment.content} /> : <p role={chapterLoadError ? 'alert' : 'status'}>{chapterLoadError ? t('loadError') : '…'}</p>}
           </div>
         </article>
       )}

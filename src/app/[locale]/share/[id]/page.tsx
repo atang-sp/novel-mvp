@@ -37,21 +37,44 @@ export default async function PublicSharePage({ params, searchParams }: { params
   const admin = getSupabaseAdmin()
   const { data: story } = await admin.from('stories').select('id, title, public_summary, updated_at, settings, last_memory_sequence').eq('id', id).eq('is_public', true).single()
   if (!story) notFound()
-  const [{ data: latest, error: latestError }, { count: chapterCount, error: countError }] = await Promise.all([
+
+  const bodyQuery = requested !== undefined
+    ? admin.from('shared_story_segments').select('id, sequence, title, content').eq('story_id', id).eq('sequence', chapter).maybeSingle()
+    : admin.from('shared_story_segments').select('id, sequence, title, content').eq('story_id', id).order('sequence', { ascending: true }).limit(1).maybeSingle()
+
+  const [
+    { data: latest, error: latestError },
+    { count: chapterCount, error: countError },
+    directoryResult,
+    firstResult,
+  ] = await Promise.all([
     admin.from('shared_story_segments').select('sequence').eq('story_id', id).order('sequence', { ascending: false }).limit(1).maybeSingle(),
     admin.from('shared_story_segments').select('id', { count: 'exact', head: true }).eq('story_id', id),
+    listChapterDirectory(admin, id, { shared: true, after: requested ? Math.max(0, chapter - 100) : 0 }).then(
+      data => ({ data, error: false as const }),
+      () => ({ data: null, error: true as const })
+    ),
+    bodyQuery,
   ])
-  if (latestError || countError || chapterCount === null) return <div role="alert" className="mx-auto max-w-3xl px-4 py-12 text-center text-sm text-stone-600">{t('loadError')}</div>
-  let directory
-  try { directory = await listChapterDirectory(admin, id, { shared: true, after: requested ? Math.max(0, chapter - 100) : 0 }) }
-  catch { return <div role="alert" className="mx-auto max-w-3xl px-4 py-12 text-center text-sm text-stone-600">{t('loadError')}</div> }
+
+  if (latestError || countError || chapterCount === null || directoryResult.error || !directoryResult.data) {
+    return <div role="alert" className="mx-auto max-w-3xl px-4 py-12 text-center text-sm text-stone-600">{t('loadError')}</div>
+  }
+  const directory = directoryResult.data
   const lastChapter = latest?.sequence || 0
   const settings = story.settings as Record<string, unknown> | null
   if (!isReviewedShareReady(settings?.serialState, story.last_memory_sequence, lastChapter, isAdvancedStory(settings))) notFound()
   const selected = requested ? directory.find(item => item.sequence === chapter) : directory[0]
   if (!selected) notFound()
-  const { data: first, error } = await admin.from('shared_story_segments').select('id, sequence, title, content')
-    .eq('story_id', id).eq('id', selected.id).maybeSingle()
+
+  let first = firstResult.data
+  let error = firstResult.error
+  if (!error && first?.id !== selected.id) {
+    const fallback = await admin.from('shared_story_segments').select('id, sequence, title, content')
+      .eq('story_id', id).eq('id', selected.id).maybeSingle()
+    first = fallback.data
+    error = fallback.error
+  }
   if (!error && !first) notFound()
   if (error) return <div role="alert" className="mx-auto max-w-3xl px-4 py-12 text-center text-sm text-stone-600">{t('loadError')}</div>
   const segments = directory.map(segment => ({ ...segment, title: segment.title || undefined, content: segment.id === first?.id ? first.content : '' }))

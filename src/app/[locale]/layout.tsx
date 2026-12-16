@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { Suspense } from "react";
 import { Inter } from "next/font/google";
 import "../globals.css";
 import { cn } from "@/lib/utils";
@@ -42,7 +43,9 @@ export default async function RootLayout({
       <body className="min-h-screen flex flex-col bg-[#faf9f6] text-stone-900 selection:bg-amber-200 selection:text-amber-950">
         <NextIntlClientProvider messages={messages}>
           <GenerationEventSync />
-          <Navbar />
+          <Suspense fallback={<header className="sticky top-0 z-40 h-16 w-full border-b border-stone-200/70 bg-[#faf9f6]/80" />}>
+            <Navbar />
+          </Suspense>
           <main className="flex-1">
             {children}
           </main>

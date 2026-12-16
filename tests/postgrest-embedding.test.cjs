@@ -175,6 +175,7 @@ function createPostgrestCheckingClient(db, rels, userId) {
       const values = []
       const orderings = []
       let selectClause = '*'
+      let limitValue = null
       const param = value => '$' + values.push(value)
 
       const execute = async mode => {
@@ -197,7 +198,8 @@ function createPostgrestCheckingClient(db, rels, userId) {
         const baseRows = await runAsAuthenticated(async tx => {
           const sql = `select ${scalarCols.join(', ')} from public.${table}` +
             (filters.length ? ` where ${filters.join(' and ')}` : '') +
-            (orderings.length ? ` order by ${orderings.join(', ')}` : '')
+            (orderings.length ? ` order by ${orderings.join(', ')}` : '') +
+            (limitValue != null ? ` limit ${limitValue}` : '')
           const { rows } = await tx.query(sql, values)
           for (const row of rows) {
             for (const embed of resolvedEmbeds) {
@@ -236,6 +238,7 @@ function createPostgrestCheckingClient(db, rels, userId) {
         select(fields) { selectClause = fields; return this },
         eq(col, value) { filters.push(`${col} = ${param(value)}`); return this },
         order(col, { ascending = true } = {}) { orderings.push(`${col} ${ascending ? 'asc' : 'desc'}`); return this },
+        limit(n) { limitValue = n; return this },
         single: () => execute('single'),
         maybeSingle: () => execute('maybeSingle'),
         then: (resolve, reject) => execute('many').then(resolve, reject),
