@@ -1,5 +1,7 @@
+import { normalizeVernacularDisciplineText } from './prose-rules'
 import type {
   DisciplineLogEntry,
+  DisciplineSpec,
   Evidence,
   HouseRuleEntry,
   HouseRuleViolation,
@@ -10,6 +12,18 @@ import type {
   SerialState,
   WorldRule,
 } from './serial-continuity-schema'
+
+/** Replace formal buttocks/undress euphemisms across all 6 disciplineSpec fields. */
+export function sanitizeDisciplineSpec(spec: DisciplineSpec): DisciplineSpec {
+  return {
+    trigger: normalizeVernacularDisciplineText(spec.trigger),
+    implement: normalizeVernacularDisciplineText(spec.implement),
+    exposureAndPosition: normalizeVernacularDisciplineText(spec.exposureAndPosition),
+    intensityArc: normalizeVernacularDisciplineText(spec.intensityArc),
+    lectureAngle: normalizeVernacularDisciplineText(spec.lectureAngle),
+    aftermathState: normalizeVernacularDisciplineText(spec.aftermathState),
+  }
+}
 
 export function exactSourceQuote(source: string, quote: string): string | null {
   if (source.includes(quote)) return quote
@@ -275,6 +289,70 @@ export function tryRepairJson(raw: string): unknown | null {
   return null
 }
 
+function coercePositiveInt(value: unknown, fallback: number): number {
+  if (typeof value === 'number' && Number.isInteger(value) && value > 0) return value
+  if (typeof value === 'string') {
+    const trimmed = value.trim()
+    if (/^\d+$/.test(trimmed)) {
+      const parsed = Number(trimmed)
+      if (Number.isInteger(parsed) && parsed > 0) return parsed
+    }
+  }
+  return fallback
+}
+
+function optionalPositiveInt(value: unknown): number | undefined {
+  if (value == null || value === '') return undefined
+  if (typeof value === 'number' && Number.isInteger(value) && value > 0) return value
+  if (typeof value === 'string') {
+    const trimmed = value.trim()
+    if (/^\d+$/.test(trimmed)) {
+      const parsed = Number(trimmed)
+      if (Number.isInteger(parsed) && parsed > 0) return parsed
+    }
+  }
+  return undefined
+}
+
+function coerceOptionalBoolean(value: unknown): boolean | undefined {
+  if (typeof value === 'boolean') return value
+  if (typeof value === 'string') {
+    const lower = value.trim().toLowerCase()
+    if (lower === 'true') return true
+    if (lower === 'false') return false
+  }
+  return undefined
+}
+
+function normalizeDisciplineSeverity(value: unknown): 'light' | 'medium' | 'heavy' | 'severe' {
+  if (typeof value === 'string') {
+    const raw = value.trim().toLowerCase()
+    if (raw === 'light' || raw === 'medium' || raw === 'heavy' || raw === 'severe') return raw
+    if (/^(?:轻|轻度|轻微)$/u.test(raw)) return 'light'
+    if (/^(?:中|中度|中等)$/u.test(raw)) return 'medium'
+    if (/^(?:重|重度)$/u.test(raw)) return 'heavy'
+    if (/^(?:严厉|极重|加重|特重)$/u.test(raw)) return 'severe'
+  }
+  return 'medium'
+}
+
+function stripEmptyOptionalStrings(rec: Record<string, unknown>, fields: readonly string[]): Record<string, unknown> {
+  const next = { ...rec }
+  for (const field of fields) {
+    if (typeof next[field] !== 'string' || next[field].trim() === '') {
+      delete next[field]
+    }
+  }
+  return next
+}
+
+function normalizeTrustScore(value: unknown): number | undefined {
+  if (value == null || value === '') return undefined
+  const num = typeof value === 'number' ? value : typeof value === 'string' ? Number(value.trim()) : Number.NaN
+  if (!Number.isFinite(num)) return undefined
+  return Math.min(10, Math.max(0, num))
+}
+
 export function normalizeSerialDeltaShape(raw: unknown, chapter: number): unknown {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw
   const result = { ...raw } as Record<string, unknown>
@@ -298,51 +376,125 @@ export function normalizeSerialDeltaShape(raw: unknown, chapter: number): unknow
     if (Array.isArray(arr)) result[key] = arr.filter(hasEvidence)
   }
   const resolutionEvidence = (value: unknown) => {
-    if (typeof value !== 'string') return value
-    const quote = value.trim()
-    return quote.length > 0 && quote.length <= 300 ? { chapter, quote } : value
+    if (value === null || value === undefined) return undefined
+    if (typeof value === 'string') {
+      const quote = value.trim()
+      return quote.length > 0 && quote.length <= 300 ? { chapter, quote } : undefined
+    }
+    if (typeof value === 'object' && !Array.isArray(value)) {
+      const ev = value as Record<string, unknown>
+      if (typeof ev.quote === 'string' && ev.quote.trim().length > 0) {
+        return {
+          chapter: coercePositiveInt(ev.chapter, chapter),
+          quote: ev.quote.trim().slice(0, 300),
+        }
+      }
+    }
+    return undefined
   }
   const normalizeResolution = (item: unknown) => {
     if (!item || typeof item !== 'object' || !('resolvedBy' in item)) return item
-    const { resolvedBy, ...rest } = item
+    const { resolvedBy, ...rest } = item as Record<string, unknown>
     return { ...rest, resolvedBy: resolutionEvidence(resolvedBy) }
   }
-  if (Array.isArray(result.promises)) result.promises = result.promises.filter(hasEvidence).map(item =>
-    normalizeResolution(item.resolvedBy === null ? { ...item, resolvedBy: undefined } : item))
-  if (Array.isArray(result.resolvedThreads)) result.resolvedThreads = result.resolvedThreads.map(normalizeResolution)
+  if (Array.isArray(result.promises)) {
+    result.promises = result.promises.filter(hasEvidence).map(item =>
+      normalizeResolution((item as Record<string, unknown>).resolvedBy === null ? { ...(item as Record<string, unknown>), resolvedBy: undefined } : item))
+  }
+  if (Array.isArray(result.resolvedThreads)) {
+    result.resolvedThreads = result.resolvedThreads.flatMap(item => {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) return []
+      const rec = item as Record<string, unknown>
+      const rawKey = typeof rec.key === 'string' && rec.key.trim()
+        ? rec.key.trim()
+        : typeof rec.id === 'string' && rec.id.trim()
+          ? rec.id.trim()
+          : typeof rec.thread === 'string' && rec.thread.trim()
+            ? rec.thread.trim()
+            : ''
+      const resolvedBy = resolutionEvidence(rec.resolvedBy !== undefined ? rec.resolvedBy : rec.evidence)
+      if (!rawKey || !resolvedBy) return []
+      return [{ key: rawKey, resolvedBy }]
+    })
+  }
   if (Array.isArray(result.disciplineLog)) {
     result.disciplineLog = result.disciplineLog.filter(hasEvidence).map(item => {
-      const rec = item as Record<string, unknown>
+      const rec = stripEmptyOptionalStrings(item as Record<string, unknown>, [
+        'implement', 'position', 'location', 'lectureAngle', 'structure', 'aftercare',
+      ])
+      const interrupted = coerceOptionalBoolean(rec.interrupted)
+      if (interrupted === undefined) delete rec.interrupted
+      else rec.interrupted = interrupted
       return {
         ...rec,
-        witnesses: Array.isArray(rec.witnesses) ? rec.witnesses.filter((w): w is string => typeof w === 'string') : [],
+        chapter: coercePositiveInt(rec.chapter, chapter),
+        severity: normalizeDisciplineSeverity(rec.severity),
+        ...(typeof rec.position === 'string' ? { position: normalizeVernacularDisciplineText(rec.position) } : {}),
+        witnesses: Array.isArray(rec.witnesses) ? rec.witnesses.filter((w): w is string => typeof w === 'string' && w.trim().length > 0) : [],
       }
     })
   }
   if (Array.isArray(result.injuries)) {
     result.injuries = result.injuries.filter(hasEvidence).map(item => {
-      const rec = item as Record<string, unknown>
-      if (rec.healedBy === null) return { ...rec, healedBy: undefined }
-      if ('healedBy' in rec) return { ...rec, healedBy: resolutionEvidence(rec.healedBy) }
-      return rec
+      const rec = { ...(item as Record<string, unknown>) }
+      const expectedHealChapter = optionalPositiveInt(rec.expectedHealChapter)
+      if (expectedHealChapter === undefined) delete rec.expectedHealChapter
+      else rec.expectedHealChapter = expectedHealChapter
+      const healedBy = resolutionEvidence(rec.healedBy)
+      if (healedBy === undefined) delete rec.healedBy
+      else rec.healedBy = healedBy
+      return {
+        ...rec,
+        sinceChapter: coercePositiveInt(rec.sinceChapter, chapter),
+        ...(typeof rec.area === 'string' ? { area: normalizeVernacularDisciplineText(rec.area) } : {}),
+      }
     })
   }
   if (Array.isArray(result.houseRules)) {
     result.houseRules = result.houseRules.filter(hasEvidence).map(item => {
-      const rec = item as Record<string, unknown>
+      const rec = stripEmptyOptionalStrings(item as Record<string, unknown>, ['setBy', 'escalation'])
+      const rawViolations = Array.isArray(rec.violations) ? rec.violations : []
+      const normalizedViolations = rawViolations.flatMap(entry => {
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return []
+        const v = entry as Record<string, unknown>
+        if (hasEvidence(v)) {
+          const ev = v.evidence as Record<string, unknown>
+          const vChapter = coercePositiveInt(v.chapter, coercePositiveInt(ev.chapter, chapter))
+          return [{ ...v, chapter: vChapter }]
+        }
+        if (typeof v.quote === 'string' && v.quote.trim().length > 0) {
+          const vChapter = coercePositiveInt(v.chapter, chapter)
+          return [{ chapter: vChapter, evidence: { chapter: vChapter, quote: v.quote.trim().slice(0, 300) } }]
+        }
+        return []
+      })
       return {
         ...rec,
-        violations: Array.isArray(rec.violations) ? rec.violations.filter(hasEvidence) : [],
+        violations: normalizedViolations,
       }
     })
   }
   if (Array.isArray(result.pendingPunishments)) {
-    result.pendingPunishments = result.pendingPunishments.filter(hasEvidence).map(item =>
-      normalizeResolution(item.resolvedBy === null ? { ...item, resolvedBy: undefined } : item))
+    result.pendingPunishments = result.pendingPunishments.filter(hasEvidence).map(item => {
+      const rec = stripEmptyOptionalStrings(item as Record<string, unknown>, ['owedTo', 'amount', 'dueTrigger'])
+      return normalizeResolution(rec.resolvedBy === null ? { ...rec, resolvedBy: undefined } : rec)
+    })
   }
   if (Array.isArray(result.relationships)) {
-    result.relationships = result.relationships.filter(hasLastShift)
+    result.relationships = result.relationships
+      .filter(item => {
+        if (!hasLastShift(item)) return false
+        const pair = (item as Record<string, unknown>).pair
+        return Array.isArray(pair) && pair.length === 2 && pair.every(p => typeof p === 'string' && p.trim().length > 0)
+      })
+      .map(item => {
+        const rec = { ...(item as Record<string, unknown>) }
+        const trust = normalizeTrustScore(rec.trust)
+        if (trust === undefined) delete rec.trust
+        else rec.trust = trust
+        return rec
+      })
   }
-  result.localArcResolvedBy = resolutionEvidence(result.localArcResolvedBy)
+  result.localArcResolvedBy = resolutionEvidence(result.localArcResolvedBy) ?? null
   return result
 }

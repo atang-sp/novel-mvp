@@ -81,3 +81,81 @@ export function deduplicateContinuation(existing: string, generated: string): st
   const echo = continuationEchoPatch(existing + generated, existing.length, existing)
   return echo ? generated.slice(echo.expected.length) : generated
 }
+
+const LEADING_CHAPTER_HEADER_LINE = /^[ \t]*(?:(?:#{1,3}[ \t]*)?第[ \t]*[0-9一二三四五六七八九十百千]+[ \t]*章[^\r\n]*|第?[ \t]*章)[ \t]*$/u
+const MAX_LEADING_HEADER_BUFFER = 40
+
+function couldBecomeLeadingHeaderLine(trimmedLine: string): boolean {
+  if (trimmedLine.length > MAX_LEADING_HEADER_BUFFER) return false
+  return (
+    /^第?[ \t]*章?$/u.test(trimmedLine) ||
+    /^#{1,3}(?:[ \t]*(?:第[^\r\n]*)?)?$/u.test(trimmedLine) ||
+    /^第[ \t]*[0-9一二三四五六七八九十百千]*$/u.test(trimmedLine) ||
+    /^第[ \t]*[0-9一二三四五六七八九十百千]+[ \t]*章[^\r\n]{0,30}$/u.test(trimmedLine)
+  )
+}
+
+/**
+ * Strips a stray leading chapter header (e.g. `章\n\n` or `第1章 标题\n\n`) from streamed prose
+ * while passing normal text through without buffering delay.
+ */
+export function createLeadingChapterHeaderFilter(enabled = true) {
+  let state: 'buffering' | 'strippingBlanks' | 'done' = enabled ? 'buffering' : 'done'
+  let buffer = ''
+
+  return {
+    push(chunk: string): string {
+      if (!chunk) return ''
+      if (state === 'done') return chunk
+      if (state === 'strippingBlanks') {
+        const stripped = chunk.replace(/^[\r\n \t]+/, '')
+        if (!stripped) return ''
+        state = 'done'
+        return stripped
+      }
+
+      buffer += chunk
+      const trimmedLeading = buffer.replace(/^[\r\n \t]+/, '')
+      if (!trimmedLeading) return ''
+
+      const nlMatch = /[\r\n]/.exec(trimmedLeading)
+      if (!nlMatch) {
+        if (couldBecomeLeadingHeaderLine(trimmedLeading)) return ''
+        state = 'done'
+        const out = buffer
+        buffer = ''
+        return out
+      }
+
+      const firstLine = trimmedLeading.slice(0, nlMatch.index)
+      if (!LEADING_CHAPTER_HEADER_LINE.test(firstLine)) {
+        state = 'done'
+        const out = buffer
+        buffer = ''
+        return out
+      }
+
+      const afterHeader = trimmedLeading.slice(nlMatch.index).replace(/^[\r\n \t]+/, '')
+      buffer = ''
+      if (!afterHeader) {
+        state = 'strippingBlanks'
+        return ''
+      }
+      state = 'done'
+      return afterHeader
+    },
+
+    flush(): string {
+      if (state === 'done') return ''
+      if (state === 'strippingBlanks') {
+        state = 'done'
+        buffer = ''
+        return ''
+      }
+      state = 'done'
+      const out = buffer
+      buffer = ''
+      return out
+    },
+  }
+}

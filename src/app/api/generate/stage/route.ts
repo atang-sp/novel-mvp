@@ -27,6 +27,7 @@ import { formatWritingMemory, resolveEstablishedPov, writingMemory, writingOutli
 import { factSelectionSchema } from '@/lib/generation-writing-context'
 import { formatWritingReferences, withoutReferencedFacts, writingContextForSnapshot, writingReferenceCatalog, writingReferencesForRequest } from '@/lib/writing-references'
 import { chapterGenerationRun, generationInterruption } from '@/lib/chapter-generation-run'
+import { createLeadingChapterHeaderFilter } from '@/lib/prose-filter'
 import { generationCancelled } from '@/lib/generation-cancellation'
 import { generationDiagnostics, reservationRejection, unassociatedGenerationRejection } from '@/lib/generation-diagnostics'
 
@@ -498,6 +499,7 @@ export async function POST(request: Request) {
           let finishReason: string | undefined
           let totalUsage: unknown
           let outcome = 'stream_incomplete'
+          const leadingHeaderFilter = createLeadingChapterHeaderFilter(true)
           const failureDetails = () => ({
             finishReason: finishReason ?? null,
             model: provider.modelName,
@@ -509,19 +511,40 @@ export async function POST(request: Request) {
           try {
             for await (const part of result.fullStream) {
               if (part.type === 'text-delta' && part.text) {
-                const { text, truncated } = await run.acceptProse(part.text)
-                if (text) write({ type: 'delta', text })
-                if (truncated) {
-                  modelAbort.abort()
-                  throw new GenerationMessage(chapterLengthLimit)
+                const cleaned = leadingHeaderFilter.push(part.text)
+                if (cleaned) {
+                  const { text, truncated } = await run.acceptProse(cleaned)
+                  if (text) write({ type: 'delta', text })
+                  if (truncated) {
+                    modelAbort.abort()
+                    throw new GenerationMessage(chapterLengthLimit)
+                  }
                 }
               } else if (part.type === 'finish') {
+                const tail = leadingHeaderFilter.flush()
+                if (tail) {
+                  const { text, truncated } = await run.acceptProse(tail)
+                  if (text) write({ type: 'delta', text })
+                  if (truncated) {
+                    modelAbort.abort()
+                    throw new GenerationMessage(chapterLengthLimit)
+                  }
+                }
                 finishReason = part.finishReason
                 totalUsage = part.totalUsage
                 console.info('[ai.stage.finish]', { requestId: input.requestId, stage: input.stage, provider: provider.provider, finishReason: part.finishReason, characters: run.characters, elapsedMs: Date.now() - startedAt, usage: part.totalUsage })
               }
               else if (part.type === 'error') throw part.error
               else if (part.type === 'abort') signal.throwIfAborted()
+            }
+            const tailAfterLoop = leadingHeaderFilter.flush()
+            if (tailAfterLoop) {
+              const { text, truncated } = await run.acceptProse(tailAfterLoop)
+              if (text) write({ type: 'delta', text })
+              if (truncated) {
+                modelAbort.abort()
+                throw new GenerationMessage(chapterLengthLimit)
+              }
             }
             outcome = `finish:${finishReason || 'incomplete'}`
             const finishError = streamFinishErrorCode(run.hasProse, finishReason)

@@ -42,6 +42,7 @@ export {
   parseJsonObject,
   tryRepairJson,
   normalizeSerialDeltaShape,
+  sanitizeDisciplineSpec,
   mergeWorldRules,
   mergeDisciplineLog,
   mergeInjuries,
@@ -58,6 +59,7 @@ import {
   mergePendingPunishments,
   mergeRelationships,
   mergeWorldRules,
+  sanitizeDisciplineSpec,
 } from './serial-continuity-delta'
 
 // Keep model input bounded while retaining the complete state for deterministic checks.
@@ -139,7 +141,7 @@ export function serialExtractionPrompt(previous: SerialState, chapter: number, c
   const context = advanced ? advancedSerialPromptState(previous, chapter) : serialPromptState(previous, chapter)
   return `仅输出 JSON，不要 Markdown。提取本章新增/兑现事实，旧条目由程序保留不重复。忽略路人；value/description≤80字；quote 摘最短完整原句（≤300字）；同事件不跨数组重复。章末最后状态（空间位置、身体姿态、衣物穿脱或暴露状态、物件持有人、动作悬停点、最新伤情与心境）记入 characters.physicalState/mentalState 或 facts。
 字段：characters[≤6]{id,name,aliases:[],role,physicalState?,mentalState?,evidence:{chapter,quote}}；facts[≤8]/timeline[≤6]/unresolved[≤6]{key,value,evidence}；promises[≤6]{id,dueChapter(正整数),description,evidence,resolvedBy?}；resolvedThreads{key,resolvedBy}；worldRules[≤6]{id,rule,source:"chapter",evidence}（id=rule:英文，不重复既有）；disciplineLog[≤3]{id,chapter,reason,by,to,implement?,position?,location?,severity:"light"|"medium"|"heavy"|"severe",witnesses:[],lectureAngle?,structure?,interrupted?,aftercare?,evidence}；injuries[≤4]{id,who,area,severity,sinceChapter,expectedHealChapter?,healedBy?,evidence}；houseRules[≤4]{id,rule,setBy?,violations:[{chapter,evidence}],escalation?,evidence}；pendingPunishments[≤4]{id,who,owedTo?,description,amount?,dueTrigger?,evidence,resolvedBy?}；relationships[≤3]{id,pair:[A,B],stage,trust?,lastShift:{chapter,quote}}${advanced ? '。不预测后续。' : `；localArcResolvedBy:evidence|null${rebuilding ? '。不预测后续。' : '；futurePlans[]{chapter,objective,beats,requiredPayoffs}。'}`}
-规则：evidence.chapter=${chapter}，quote 原样摘自本章。无惩罚/伤情/家规/欠账/关系变化的章节五个账本数组必须为 []，严禁编造。旧伤痊愈/旧账结清/旧承诺兑现保留原 id/evidence 仅加 healedBy/resolvedBy；累犯沿用原家规 id/evidence 并在 violations 追加本章证据。旧 facts/timeline 不改 value；无法定期限放 unresolved；resolvedThreads.key 必须原样来自[既有全书档案].unresolved（空则[]）。worldRules.source="chapter"。
+规则：evidence.chapter=${chapter}，quote 原样摘自本章。凡正文确立、签署或宣读的管教条款、惩戒契约、家规/门规/细则（即使本章尚未违犯，violations 可为 []）均须记入 houseRules；其余无惩罚/伤情/欠账/关系变化的章节对应账本数组必须为 []，严禁编造。resolvedThreads 仅含 {key, resolvedBy:{chapter,quote}}；interrupted 须为布尔值；trust 须为 0-10 数字；injuries.area 与 disciplineLog.position 用直白部位词（如“屁股”“大腿”）。旧伤痊愈/旧账结清/旧承诺兑现保留原 id/evidence 仅加 healedBy/resolvedBy；累犯沿用原家规 id/evidence 并在 violations 追加本章证据。旧 facts/timeline 不改 value；无法定期限放 unresolved；resolvedThreads.key 必须原样来自[既有全书档案].unresolved（空则[]）。worldRules.source="chapter"。
 [既有全书档案]\n${JSON.stringify(context)}\n[第${chapter}章正文]\n${content}`
 }
 
@@ -491,7 +493,8 @@ export function formatChapterPlanForWriting(
   const beatsLabel = locale === 'zh-TW' ? '關鍵節拍：' : locale === 'en' ? 'Key beats:' : locale === 'ja' ? '主要ビート：' : '关键节拍：'
   const payoffLabel = locale === 'zh-TW' ? '計劃回收點：' : locale === 'en' ? 'Planned payoffs:' : locale === 'ja' ? '回収予定：' : '计划回收点：'
 
-  const spec = 'disciplineSpec' in plan ? plan.disciplineSpec : undefined
+  const rawSpec = 'disciplineSpec' in plan ? plan.disciplineSpec : undefined
+  const spec = rawSpec && (locale === 'zh' || locale === 'zh-TW') ? sanitizeDisciplineSpec(rawSpec) : rawSpec
   const specBlock = spec && !options?.overriddenByLatest && !options?.negatesPunishment
     ? locale === 'zh-TW'
       ? `[本章懲戒執行規格（明確落地，不可概括略過或降級）]\n- 誘因：${spec.trigger}\n- 刑具：${spec.implement}\n- 暴露與姿勢：${spec.exposureAndPosition}\n- 落刑節奏：${spec.intensityArc}\n- 訓話切入：${spec.lectureAngle}\n- 懲後留痕：${spec.aftermathState}`

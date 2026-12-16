@@ -8,6 +8,7 @@ import {
   disciplineSpecSchema,
   getCurrentVolume,
   parseJsonObject,
+  sanitizeDisciplineSpec,
   shouldPromptNextVolume,
   suggestNextDisciplineBeat,
   tryRepairJson,
@@ -89,8 +90,13 @@ function parsePlanPayload(rawText: string, sequence: number) {
     throw new SyntaxError('Chapter plan output is not a JSON object')
   }
   const parsed: Record<string, unknown> = { ...(obj as Record<string, unknown>), chapter: sequence }
-  if (parsed.disciplineSpec !== undefined && !disciplineSpecSchema.safeParse(parsed.disciplineSpec).success) {
-    delete parsed.disciplineSpec
+  if (parsed.disciplineSpec !== undefined) {
+    const specResult = disciplineSpecSchema.safeParse(parsed.disciplineSpec)
+    if (!specResult.success) {
+      delete parsed.disciplineSpec
+    } else {
+      parsed.disciplineSpec = sanitizeDisciplineSpec(specResult.data)
+    }
   }
   const plan = GeneratedChapterPlanSchema.parse(parsed)
   return { parsed, plan }
@@ -161,13 +167,13 @@ export async function ensureChapterPlan(input: PlanInput): Promise<PlanResult> {
       !discipline.negatesPunishment &&
       (discipline.hasExplicitPunishmentIntent || suggestedBeat === 'scene')
     const disciplineSpecPrompt = needsDisciplineSpec
-      ? `[惩戒执行规格规划] 若本章包含实际管教或惩罚（且作者未要求“只训不打/打断/暂缓”），请将 disciplineBeat 设为 "scene"，并附加 disciplineSpec 对象（6 个必填字段，避免抽象词）：
+      ? `[惩戒执行规格规划] 若本章包含实际管教或惩罚（且作者未要求“只训不打/打断/暂缓”），请将 disciplineBeat 设为 "scene"，并附加 disciplineSpec 对象（6 个必填字段，全程使用直白白话，严禁出现“臀部/臀峰/臀瓣/臀腿交界/臀沟/褪去衣物/裸露的皮肤”等书面委婉词，避免抽象词）：
 - trigger：本次具体诱因与对质导火索（2-160字，不复用旧章套路）
 - implement：本次选用的具体刑具（1-80字，如作者未指定，尽量避开近期已用刑具）
 - exposureAndPosition：用直白白话明确脱裤/光屁股程度与受罚姿势（2-160字，如“自己脱了裤子光着屁股趴在桌沿”）
-- intensityArc：分阶段落刑节奏与破防点（2-200字，写明起手→加压/挣扎→结束条件，严禁概括略过）
-- lectureAngle：紧扣当下事件的个性化训话切入点（2-160字，严禁报数/复述规矩模板）
-- aftermathState：惩后必须留下的具体伤势、姿势受限或关系变化（2-160字）`
+- intensityArc：分阶段落刑节奏与破防点（2-200字，写明起手→加压/挣扎→结束条件，所列阶段与下数须能在正文中完整执行、绝不中途缩水或略过）
+- lectureAngle：紧扣当下事件的个性化训话切入点（2-160字，严禁任何形式的报数/自己数着/复述规矩/重复为什么挨打）
+- aftermathState：惩后必须留下的具体伤势、姿势受限或关系变化（2-160字，用“屁股/大腿”等白话描述部位）`
       : ''
     const prompt = [
       latestDirection && `[作者本次指令]\n${latestDirection}`,
