@@ -495,14 +495,19 @@ export function formatChapterPlanForWriting(
 
   const rawSpec = 'disciplineSpec' in plan ? plan.disciplineSpec : undefined
   const spec = rawSpec && (locale === 'zh' || locale === 'zh-TW') ? sanitizeDisciplineSpec(rawSpec) : rawSpec
+  const specExtras = (labels: [string, string, string]) => [
+    spec?.location && `\n- ${labels[0]}：${spec.location}`,
+    spec?.tone && `\n- ${labels[1]}：${spec.tone}`,
+    spec?.turningPoint && `\n- ${labels[2]}：${spec.turningPoint}`,
+  ].filter(Boolean).join('')
   const specBlock = spec && !options?.overriddenByLatest && !options?.negatesPunishment
     ? locale === 'zh-TW'
-      ? `[本章懲戒執行規格（明確落地，不可概括略過或降級）]\n- 誘因：${spec.trigger}\n- 刑具：${spec.implement}\n- 暴露與姿勢：${spec.exposureAndPosition}\n- 落刑節奏：${spec.intensityArc}\n- 訓話切入：${spec.lectureAngle}\n- 懲後留痕：${spec.aftermathState}`
+      ? `[本章懲戒執行規格（明確落地，不可概括略過或降級）]\n- 誘因：${spec.trigger}\n- 刑具：${spec.implement}\n- 暴露與姿勢：${spec.exposureAndPosition}\n- 落刑節奏：${spec.intensityArc}\n- 訓話切入：${spec.lectureAngle}\n- 懲後留痕：${spec.aftermathState}${specExtras(['場景地點','施罰者情緒基調','本場轉折'])}`
       : locale === 'en'
-        ? `[Chapter Discipline Execution Spec (Concrete Execution Required — Do Not Summarize or Downgrade)]\n- Trigger: ${spec.trigger}\n- Implement: ${spec.implement}\n- Exposure & Posture: ${spec.exposureAndPosition}\n- Intensity Arc: ${spec.intensityArc}\n- Lecture Angle: ${spec.lectureAngle}\n- Aftermath State: ${spec.aftermathState}`
+        ? `[Chapter Discipline Execution Spec (Concrete Execution Required — Do Not Summarize or Downgrade)]\n- Trigger: ${spec.trigger}\n- Implement: ${spec.implement}\n- Exposure & Posture: ${spec.exposureAndPosition}\n- Intensity Arc: ${spec.intensityArc}\n- Lecture Angle: ${spec.lectureAngle}\n- Aftermath State: ${spec.aftermathState}${specExtras(['Location', 'Punisher Tone', 'Turning Point'])}`
         : locale === 'ja'
-          ? `【本章の処罰実行スペック（省略・緩和禁止・具体的に描写すること）】\n- 契機：${spec.trigger}\n- 道具：${spec.implement}\n- 露出と体勢：${spec.exposureAndPosition}\n- 打撃の緩急：${spec.intensityArc}\n- 説諭の切り口：${spec.lectureAngle}\n- 事後の痕跡・変化：${spec.aftermathState}`
-          : `[本章惩戒执行规格（明确落地，不可概括略过或降级）]\n- 诱因：${spec.trigger}\n- 刑具：${spec.implement}\n- 暴露与姿势：${spec.exposureAndPosition}\n- 落刑节奏：${spec.intensityArc}\n- 训话切入：${spec.lectureAngle}\n- 惩后留痕：${spec.aftermathState}`
+          ? `【本章の処罰実行スペック（省略・緩和禁止・具体的に描写すること）】\n- 契機：${spec.trigger}\n- 道具：${spec.implement}\n- 露出と体勢：${spec.exposureAndPosition}\n- 打撃の緩急：${spec.intensityArc}\n- 説諭の切り口：${spec.lectureAngle}\n- 事後の痕跡・変化：${spec.aftermathState}${specExtras(['場所', '罰する側の感情の基調', 'この場面の転機'])}`
+          : `[本章惩戒执行规格（明确落地，不可概括略过或降级）]\n- 诱因：${spec.trigger}\n- 刑具：${spec.implement}\n- 暴露与姿势：${spec.exposureAndPosition}\n- 落刑节奏：${spec.intensityArc}\n- 训话切入：${spec.lectureAngle}\n- 惩后留痕：${spec.aftermathState}${specExtras(['场景地点', '施罚者情绪基调', '本场转折'])}`
     : ''
 
   return [

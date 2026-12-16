@@ -15,6 +15,13 @@ import {
   type SerialState,
 } from '@/lib/serial-continuity'
 import { analyzeDisciplineContext } from '@/lib/prompts/shared'
+import {
+  collectDisciplineHistory,
+  findSpecCollisions,
+  formatCollisionRepairNote,
+  formatVariationDirective,
+  planDisciplineVariation,
+} from '@/lib/discipline-variation'
 import type { getSupabaseAdmin } from '@/lib/supabase-admin'
 import { formatHandoffSearchText, formatWritingMemory, writingMemory, writingOutline } from '@/lib/memory-context'
 import { activeLorePrompt, type ActivatableLoreCard } from '@/lib/lore-activation'
@@ -175,6 +182,18 @@ export async function ensureChapterPlan(input: PlanInput): Promise<PlanResult> {
 - lectureAngle：紧扣当下事件的个性化训话切入点（2-160字，严禁任何形式的报数/自己数着/复述规矩/重复为什么挨打）
 - aftermathState：惩后必须留下的具体伤势、姿势受限或关系变化（2-160字，用“屁股/大腿”等白话描述部位）`
       : ''
+    // Code, not the model, decides what is off-limits this chapter (implement / posture / place / mood / reason / aftermath).
+    const variationHistory = needsDisciplineSpec ? collectDisciplineHistory(current, input.sequence) : []
+    const variationPlan = needsDisciplineSpec
+      ? planDisciplineVariation({
+        history: variationHistory,
+        sequence: input.sequence,
+        seed: input.storyId,
+        authorFocus: [latestDirection, directions].filter(Boolean).join('\n'),
+        settingText: [input.premise, typeof input.settings.notes === 'string' ? input.settings.notes : '', preferences].filter(Boolean).join('\n'),
+      })
+      : undefined
+    const variationDirective = variationPlan ? formatVariationDirective(variationPlan, variationHistory.length > 0) : ''
     const prompt = [
       latestDirection && `[作者本次指令]\n${latestDirection}`,
       directions && `[作者当前生效指令]\n${directions}`,
@@ -182,6 +201,7 @@ export async function ensureChapterPlan(input: PlanInput): Promise<PlanResult> {
       volumePromptNote,
       beatNote,
       disciplineSpecPrompt,
+      variationDirective,
       input.lengthRange && `本次目标新增篇幅：${input.lengthRange}。作者另有指定时以作者为准。`,
       '依据既定事实和章末交接规划。需要改变时间、地点、人物状态或物品归属时，安排可理解的过渡。安排行将到期或已经到期的承诺。',
       priorPlan && `[待调整的本章计划]\n${JSON.stringify(priorPlan)}`,
@@ -241,6 +261,35 @@ ${JSON.stringify(input.directionSources)}
         const repairPrompt = `${prompt}\n\n[JSON 格式修复要求]\n上一次返回无法解析或校验失败（${errHint}）。请严格仅返回一个合法 JSON 对象：包含字符串 objective、2 至 5 个条目的字符串数组 beats、0 至 6 个条目的字符串数组 requiredPayoffs${scopedPrior ? '，以及 replacedBeats、replacedPayoffs、completed 数组' : ''}。`
         const repaired = await callPlanModel(repairPrompt, 0)
         parsedAndValidated = parsePlanPayload(repaired.text, input.sequence)
+      }
+
+      // Similarity / exclusion gate: if the planned scene repeats a recent one, ask once for only the colliding fields.
+      const plannedSpec = parsedAndValidated.plan.disciplineSpec
+      if (variationPlan && plannedSpec && !discipline.negatesPunishment) {
+        const collisions = findSpecCollisions(plannedSpec, variationPlan, variationHistory)
+        let repaired = false
+        if (collisions.length > 0 && deadline - Date.now() >= MIN_PLAN_REPAIR_BUDGET_MS && !abortSignal.aborted) {
+          try {
+            const retried = await callPlanModel(
+              `${prompt}\n\n[上一次返回]\n${JSON.stringify(parsedAndValidated.parsed)}\n\n${formatCollisionRepairNote(collisions)}`,
+              0,
+            )
+            const candidate = parsePlanPayload(retried.text, input.sequence)
+            const remaining = candidate.plan.disciplineSpec
+              ? findSpecCollisions(candidate.plan.disciplineSpec, variationPlan, variationHistory)
+              : collisions
+            if (candidate.plan.disciplineSpec && remaining.length < collisions.length) {
+              parsedAndValidated = candidate
+              repaired = true
+            }
+          } catch (retryError) {
+            // The first plan is valid; a failed variation retry must never fail the chapter. Client aborts still propagate.
+            if (input.signal?.aborted) throw retryError
+          }
+        }
+        if (collisions.length > 0) {
+          console.info('[ai.chapter-plan.variation]', { storyId: input.storyId, sequence: input.sequence, collisions: collisions.map(item => item.dimension), repaired })
+        }
       }
     } finally {
       release()

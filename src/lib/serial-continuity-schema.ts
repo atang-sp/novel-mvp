@@ -15,6 +15,11 @@ const disciplineSpecSchema = z.object({
   intensityArc: z.string().trim().min(2).max(200),
   lectureAngle: z.string().trim().min(2).max(160),
   aftermathState: z.string().trim().min(2).max(160),
+  // Scene-card extras (all optional so legacy specs keep parsing): where the scene happens,
+  // the punisher's emotional register, and the one unexpected turn that makes this scene unlike the last.
+  location: z.string().trim().min(1).max(80).optional(),
+  tone: z.string().trim().min(1).max(80).optional(),
+  turningPoint: z.string().trim().min(2).max(160).optional(),
 })
 export type DisciplineSpec = z.infer<typeof disciplineSpecSchema>
 

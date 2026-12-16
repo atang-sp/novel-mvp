@@ -6,8 +6,10 @@ import { ShieldAlert } from 'lucide-react'
 import type { DisciplineSpec } from '@/lib/serial-continuity-schema'
 import type { ChapterPlanSummary } from './reader-types'
 
+type RequiredSpecKey = 'trigger' | 'implement' | 'exposureAndPosition' | 'intensityArc' | 'lectureAngle' | 'aftermathState'
+
 const FIELD_DEFS: {
-  key: keyof DisciplineSpec
+  key: RequiredSpecKey
   maxLength: number
   minLength: number
   multiline?: boolean
@@ -55,7 +57,9 @@ export default function DisciplineSpecCard({
 
   const handleSave = async () => {
     if (!draftSpec) return
+    // Spread first so optional scene-card extras (location/tone/turningPoint) survive an edit.
     const trimmed: DisciplineSpec = {
+      ...draftSpec,
       trigger: draftSpec.trigger.trim(),
       implement: draftSpec.implement.trim(),
       exposureAndPosition: draftSpec.exposureAndPosition.trim(),

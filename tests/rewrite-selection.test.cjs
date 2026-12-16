@@ -78,5 +78,5 @@ test('advanced selection rewrite supports all modes, editorial vernacular baseli
   assert.match(calls[1].prompt, /保持直白不改委婉/)
   assert.match(calls[3].prompt, /调整叙述节奏/)
   assert.match(calls[0].system, /成年人虚构.*严格尊重作者创作要求中的题材、文风与边界设定/)
-  assert.match(calls[0].system, /绝不将已有直白描写篡改为/)
+  assert.match(calls[0].system, /原样保留.*书面委婉词/)
 })
