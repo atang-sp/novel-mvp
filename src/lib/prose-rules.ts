@@ -276,21 +276,44 @@ const VERNACULAR_DISCIPLINE_REPLACEMENTS: readonly [RegExp, string][] = [
   [/臀腿交界(?:处)?/gu, '屁股和大腿交界处'],
   [/左臀(?:部|峰|瓣|肉|尖)?/gu, '左半边屁股'],
   [/右臀(?:部|峰|瓣|肉|尖)?/gu, '右半边屁股'],
-  [/半边臀(?:部|峰|瓣|肉|尖)?/gu, '半边屁股'],
+  [/(?:两|双)(?:片|瓣|团|侧|边)臀(?:部|峰|肉|瓣|尖)?/gu, '两边屁股'],
+  [/半(?:边|片|瓣)臀(?:部|峰|肉|瓣|尖)?/gu, '半边屁股'],
   [/(?:双|两|后)臀(?:部|峰|瓣|肉|尖)?/gu, '屁股'],
   [/臀沟/gu, '屁股缝'],
   [/臀(?:部|峰|肉|瓣|尖|儿)?/gu, '屁股'],
   [/褪[去下]衣物/gu, '脱掉衣服'],
   [/褪[去下](长裤|裤子|外裤|内裤)/gu, '脱下$1'],
   [/(?:裸露的皮肤|裸露的肌肤|光洁的肌肤|粉嫩的肌肤)/gu, '光着的皮肉'],
+  [/(?:两边)+屁股/gu, '两边屁股'],
+  [/(?:半边)+屁股/gu, '半边屁股'],
+  [/屁股(?:的)?屁股/gu, '屁股'],
+  [/屁股(?:屁股)+/gu, '屁股'],
+];
+
+const VERNACULAR_DISCIPLINE_REPLACEMENTS_TW: readonly [RegExp, string][] = [
+  [/臀腿交界(?:處|处)?/gu, '屁股和大腿交界處'],
+  [/左臀(?:部|峰|瓣|肉|尖)?/gu, '左半邊屁股'],
+  [/右臀(?:部|峰|瓣|肉|尖)?/gu, '右半邊屁股'],
+  [/(?:兩|两|雙|双)(?:片|瓣|團|团|側|侧|邊|边)臀(?:部|峰|肉|瓣|尖)?/gu, '兩邊屁股'],
+  [/半(?:邊|边|片|瓣)臀(?:部|峰|肉|瓣|尖)?/gu, '半邊屁股'],
+  [/(?:雙|双|兩|两|後|后)臀(?:部|峰|瓣|肉|尖)?/gu, '屁股'],
+  [/臀[溝沟]/gu, '屁股縫'],
+  [/臀(?:部|峰|肉|瓣|尖|兒|儿)?/gu, '屁股'],
+  [/褪[去下]衣物/gu, '脫掉衣服'],
+  [/褪[去下](長褲|长裤|褲子|裤子|外褲|外裤|內褲|内裤)/gu, '脫下$1'],
+  [/(?:裸露的皮膚|裸露的皮肤|裸露的肌膚|裸露的肌肤|光潔的肌膚|光洁的肌肤|粉嫩的肌膚|粉嫩的肌肤)/gu, '光著的皮肉'],
+  [/(?:兩邊|两边)+屁股/gu, '兩邊屁股'],
+  [/(?:半邊|半边)+屁股/gu, '半邊屁股'],
+  [/屁股(?:的)?屁股/gu, '屁股'],
   [/屁股(?:屁股)+/gu, '屁股'],
 ];
 
 /** Replace formal buttocks/undress euphemisms with direct plain vernacular for specs and ledgers. */
-export function normalizeVernacularDisciplineText(text: string): string {
+export function normalizeVernacularDisciplineText(text: string, locale: 'zh' | 'zh-TW' = 'zh'): string {
   if (!text) return text;
+  const rules = locale === 'zh-TW' ? VERNACULAR_DISCIPLINE_REPLACEMENTS_TW : VERNACULAR_DISCIPLINE_REPLACEMENTS;
   let normalized = text;
-  for (const [pattern, replacement] of VERNACULAR_DISCIPLINE_REPLACEMENTS) {
+  for (const [pattern, replacement] of rules) {
     normalized = normalized.replace(pattern, replacement);
   }
   return normalized;

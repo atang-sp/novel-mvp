@@ -34,6 +34,7 @@ import { generationDiagnostics, reservationRejection, unassociatedGenerationReje
 import { recordLatencyMetric } from '@/lib/latency-metrics'
 import { enforceContextBudget, GENERATION_CONTEXT_CHAR_BUDGET } from '@/lib/context-budget'
 import { requestSchema } from '@/lib/generate-request-schema'
+import { polishSpChapterDraft, resolveSpPolishMode, shouldEvaluateSpChapterPolish } from '@/lib/sp-chapter-polish'
 
 const requestIdentity = z.object({ requestId: z.string().uuid(), storyId: z.string().uuid() })
 
@@ -71,6 +72,34 @@ function localizedContinuationPriorityNote(locale: string): string {
     return '同じ章の続きを書く際、著者の最新の続写指示は、矛盾する旧来の章の目的・旧計画・標準の書き方よりも優先されます。明示的な除外事項と既定の事実を遵守してください。'
   }
   return '在同章续写中，作者最新的续写指令高于冲突的旧章初衷、旧计划和默认写法。同时遵守明确排除项与既定事实。'
+}
+
+function mergeGenerationUsage(primary: unknown, secondary: unknown): unknown {
+  if (!secondary || typeof secondary !== 'object') return primary
+  if (!primary || typeof primary !== 'object') return secondary
+  const readNum = (obj: Record<string, unknown>, ...keys: string[]) => {
+    for (const k of keys) {
+      const v = obj[k]
+      if (typeof v === 'number' && Number.isFinite(v) && v >= 0) return v
+    }
+    return undefined
+  }
+  const p = primary as Record<string, unknown>
+  const s = secondary as Record<string, unknown>
+  const pIn = readNum(p, 'inputTokens', 'promptTokens')
+  const sIn = readNum(s, 'inputTokens', 'promptTokens')
+  const pOut = readNum(p, 'outputTokens', 'completionTokens')
+  const sOut = readNum(s, 'outputTokens', 'completionTokens')
+  const pDetails = p.inputTokenDetails && typeof p.inputTokenDetails === 'object' ? p.inputTokenDetails as Record<string, unknown> : undefined
+  const sDetails = s.inputTokenDetails && typeof s.inputTokenDetails === 'object' ? s.inputTokenDetails as Record<string, unknown> : undefined
+  const pCached = (pDetails ? readNum(pDetails, 'cacheReadTokens') : undefined) ?? readNum(p, 'cachedInputTokens')
+  const sCached = (sDetails ? readNum(sDetails, 'cacheReadTokens') : undefined) ?? readNum(s, 'cachedInputTokens')
+  return {
+    ...p,
+    ...(pIn !== undefined || sIn !== undefined ? { inputTokens: (pIn ?? 0) + (sIn ?? 0) } : {}),
+    ...(pOut !== undefined || sOut !== undefined ? { outputTokens: (pOut ?? 0) + (sOut ?? 0) } : {}),
+    ...(pCached !== undefined || sCached !== undefined ? { inputTokenDetails: { ...(pDetails ?? {}), cacheReadTokens: (pCached ?? 0) + (sCached ?? 0) } } : {}),
+  }
 }
 
 export async function POST(request: Request) {
@@ -308,6 +337,7 @@ export async function POST(request: Request) {
     if (!serialState.success) {
       return run.reject('CHAPTER_PLAN_UNAVAILABLE', 503)
     }
+    const resolvedSerialState = serialState.data
     const currentSources = applyRetiredPlanDirections(planSources, ensuredPlan.planChanges?.retiredDirections)
     effectiveOriginalGoal = currentSources.find(source => source.kind === 'chapter')?.text.trim() || ''
     activeDirections = formatWritingDirections(currentSources.filter(source => source.kind !== 'chapter'),
@@ -611,6 +641,8 @@ export async function POST(request: Request) {
       let reason = 'stream_incomplete'
       let finishReason: string | undefined
       let totalUsage: unknown
+      let polishUsage: unknown
+      let draftProse = ''
       const leadingHeaderFilter = createLeadingChapterHeaderFilter(!input.continuation?.trim())
       const failureDetails = () => ({
         finishReason: finishReason ?? null,
@@ -628,6 +660,7 @@ export async function POST(request: Request) {
               const { text, truncated } = await run.acceptProse(cleaned)
               if (text) {
                 firstTextMs ??= Date.now() - startedAt
+                draftProse += text
                 yield { ...part, text }
               }
               if (truncated) {
@@ -649,6 +682,7 @@ export async function POST(request: Request) {
                 const { text, truncated } = await run.acceptProse(tail)
                 if (text) {
                   firstTextMs ??= Date.now() - startedAt
+                  draftProse += text
                   yield { type: 'text-delta' as const, text }
                 }
                 if (truncated) {
@@ -661,6 +695,87 @@ export async function POST(request: Request) {
               totalUsage = part.totalUsage
               reason = `finish:${finishReason}`
               console.info('[ai.generate.finish]', { requestId: input.requestId, provider: provider.provider, finishReason: part.finishReason, characters: run.characters, elapsedMs: Date.now() - startedAt, usage: part.totalUsage })
+              const spPolishMode = resolveSpPolishMode()
+              if (
+                finishReason === 'stop' &&
+                run.hasProse &&
+                draftProse.trim() &&
+                !signal.aborted &&
+                shouldEvaluateSpChapterPolish({
+                  mode: spPolishMode,
+                  sequence: input.sequence,
+                  isAdvanced,
+                  hasContinuation: hasProse,
+                  variant: input.variant,
+                  suppressDisciplineGuidance: discipline.suppressDisciplineGuidance,
+                  negatesPunishment: discipline.negatesPunishment,
+                  locale,
+                  requireExecution,
+                  planBeat,
+                  tagIds,
+                  elementIds,
+                  disciplineLog: resolvedSerialState.disciplineLog,
+                })
+              ) {
+                try {
+                  const remainingBudgetMs = maxDuration * 1000 - (Date.now() - startedAt) - 15_000
+                  const polishResult = await polishSpChapterDraft({
+                    draftText: draftProse,
+                    mode: spPolishMode,
+                    locale: locale === 'zh-TW' ? 'zh-TW' : 'zh',
+                    sequence: input.sequence,
+                    state: resolvedSerialState,
+                    priorEnding,
+                    expectExecution: requireExecution,
+                    disciplineSpec: activeDisciplineSpec,
+                    directions: [latestDirection, activeDirections, effectiveOriginalGoal],
+                    remainingBudgetMs,
+                    signal,
+                    getPolishModel: () => getAiModel({ purpose: 'generate', reasoning: 'off' }),
+                  })
+                  polishUsage = polishResult.usage
+                  if (polishResult.changed) {
+                    draftProse = polishResult.text
+                    run.replaceProse(polishResult.text)
+                    yield { type: 'prose-replace' as const, text: polishResult.text }
+                  }
+                  if (polishResult.triggered) {
+                    console.info('[ai.generate.sp-polish]', {
+                      requestId: input.requestId,
+                      sequence: input.sequence,
+                      mode: polishResult.mode,
+                      strategy: polishResult.strategy,
+                      triggered: polishResult.triggered,
+                      changed: polishResult.changed,
+                      llmCalled: polishResult.llmCalled,
+                      patchesApplied: polishResult.patchesApplied,
+                      polishMs: polishResult.polishMs,
+                      defectsBefore: {
+                        spFindings: polishResult.defectsBefore.spFindingsCount,
+                        euphemisms: polishResult.defectsBefore.euphemismCount,
+                        formalButtocks: polishResult.defectsBefore.formalButtocksCount,
+                        duplicateParagraphs: polishResult.defectsBefore.duplicateParagraphCount,
+                        semantic: polishResult.defectsBefore.semanticDefects.length,
+                      },
+                      defectsAfter: {
+                        spFindings: polishResult.defectsAfter.spFindingsCount,
+                        euphemisms: polishResult.defectsAfter.euphemismCount,
+                        formalButtocks: polishResult.defectsAfter.formalButtocksCount,
+                        duplicateParagraphs: polishResult.defectsAfter.duplicateParagraphCount,
+                        semantic: polishResult.defectsAfter.semanticDefects.length,
+                      },
+                      ...(polishResult.fallbackReason ? { fallbackReason: polishResult.fallbackReason } : {}),
+                      ...(polishResult.usage ? { usage: polishResult.usage } : {}),
+                    })
+                  }
+                } catch (polishError) {
+                  console.warn('[ai.generate.sp-polish.error]', {
+                    requestId: input.requestId,
+                    sequence: input.sequence,
+                    error: polishError instanceof Error ? polishError.message : 'unknown',
+                  })
+                }
+              }
             }
             yield part
           }
@@ -670,6 +785,7 @@ export async function POST(request: Request) {
           const { text, truncated } = await run.acceptProse(tailAfterLoop)
           if (text) {
             firstTextMs ??= Date.now() - startedAt
+            draftProse += text
             yield { type: 'text-delta' as const, text }
           }
           if (truncated) {
@@ -713,7 +829,7 @@ export async function POST(request: Request) {
         }
         const modelEndedAt = Date.now()
         diagnostics.modelEnd(reason)
-        diagnostics.recordUsage(provider.modelName, totalUsage)
+        diagnostics.recordUsage(provider.modelName, mergeGenerationUsage(totalUsage, polishUsage))
         void recordLatencyMetric({
           requestId: input.requestId,
           userId: user!.id,

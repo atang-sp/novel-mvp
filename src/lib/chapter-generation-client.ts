@@ -109,6 +109,17 @@ export async function requestChapter(body: { requestId: string } & Record<string
         text += value.delta
         onText(text)
       }
+      if (
+        value.type === 'data-prose-replace' &&
+        value.data &&
+        typeof value.data === 'object' &&
+        'text' in value.data &&
+        typeof value.data.text === 'string' &&
+        value.data.text.trim()
+      ) {
+        text = value.data.text
+        onText(text)
+      }
     }
   } finally {
     void reader.cancel().catch(() => {})
