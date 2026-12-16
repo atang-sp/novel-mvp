@@ -1,4 +1,4 @@
-import { CRITIC_RUBRIC_VERSION, type EvalResult, type ParagraphComment } from './eval-judge'
+import { CRITIC_RUBRIC_VERSION, type EvalResult, type ParagraphComment, type SpEvalFinding } from './eval-judge'
 import type { RequirementFinding } from './author-requirements'
 
 export type ReviewRepair = { feedback: string; evidence?: string; paragraph?: number; issueCode?: string }
@@ -27,6 +27,16 @@ export function paragraphRefinementFeedback(comment: ParagraphComment): string {
   })
 }
 
+// Send a specific SP finding with its verbatim quote for targeted single-issue refinement.
+export function spFindingRefinementFeedback(finding: SpEvalFinding): string {
+  return JSON.stringify({
+    spDimension: finding.dimension,
+    quote: finding.quote,
+    issue: finding.issue,
+    suggestion: finding.suggestion,
+  })
+}
+
 // Send the complete actionable report, rather than selecting its first finding.
 export function refinementFeedback(review: EvalResult): string {
   return JSON.stringify({
@@ -38,6 +48,7 @@ export function refinementFeedback(review: EvalResult): string {
     literaryScores: review.literaryScores,
     requirementFindings: review.requirementFindings,
     planEvidence: review.planEvidence,
+    ...(review.spEvaluation?.findings?.length ? { spEvaluation: review.spEvaluation.findings } : {}),
   })
 }
 

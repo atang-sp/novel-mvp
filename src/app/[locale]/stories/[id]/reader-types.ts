@@ -9,6 +9,7 @@ import type { ConflictDraftInfo } from '@/lib/draft-conflict'
 import type { CloudDraft, ChapterSplitInput } from './actions'
 import type { partitionChapter } from '@/lib/chapter-boundary'
 import type { WritingReference } from '@/lib/generation-writing-context'
+import type { DisciplineBeat, DisciplineSpec } from '@/lib/serial-continuity-schema'
 
 export interface Segment {
   id: string
@@ -74,7 +75,14 @@ export type CandidateRound = {
   index: number
 }
 
-export type ChapterPlanSummary = { chapter: number; objective: string; beats: string[]; requiredPayoffs: string[] }
+export type ChapterPlanSummary = {
+  chapter: number
+  objective: string
+  beats: string[]
+  requiredPayoffs: string[]
+  disciplineBeat?: DisciplineBeat
+  disciplineSpec?: DisciplineSpec
+}
 export type ChapterCandidate = { source: DraftPatchSource; content: string; beforeScore?: number; score: number; review?: EvalResult; prompt?: string }
 
 export type MemoryUpdate = {
