@@ -2,6 +2,7 @@
 
 import { createClient } from '@/utils/supabase/server'
 import { revalidatePath } from 'next/cache'
+import { after } from 'next/server'
 import { aiModel } from '@/lib/ai-config'
 import { z } from 'zod'
 import { instructionStateSchema, relocateInstructionState, sameInstructionState, type InstructionState } from '@/lib/chapter-instructions'
@@ -36,6 +37,14 @@ async function wakeMemoryWorker() {
   }
 }
 
+function scheduleMemoryWake() {
+  try {
+    after(wakeMemoryWorker)
+  } catch {
+    return wakeMemoryWorker()
+  }
+}
+
 function refreshSavedStory(storyId: string) {
   try {
     revalidatePath(`/stories/${storyId}`)
@@ -63,7 +72,7 @@ export async function queueLegacyContinuityRebuild(storyId: string, locale: stri
     await logAppError({ source: 'legacy_rebuild', route: 'actions/queueLegacyContinuityRebuild', errorCode: 'LEGACY_REBUILD_FAILED', userId: user.id, storyId, error })
     throw new Error(t('legacyRebuildFailed'))
   }
-  await wakeMemoryWorker()
+  await scheduleMemoryWake()
   revalidatePath(`/stories/${storyId}`)
   revalidatePath(`/share/${storyId}`)
 }
@@ -140,7 +149,7 @@ export async function saveSegment(storyId: string, content: string, promptUsed: 
       throw new Error(`CHAPTER_SEQUENCE_CONFLICT:${existing.sequence}`)
     }
     if (!skipRevalidate) refreshSavedStory(storyId)
-    await wakeMemoryWorker()
+    await scheduleMemoryWake()
     const nextDraft = source ? await getCloudDraft(storyId).catch(() => null) as CloudDraft | null : null
     if (source && nextDraft?.id !== source.nextId) throw new Error('SPLIT_REFRESH_REQUIRED')
     return { ...committedChapter(existing), ...(nextDraft && { nextDraft }) }
@@ -260,7 +269,7 @@ export async function saveSegment(storyId: string, content: string, promptUsed: 
   if (updateError) console.error('Failed to update story timestamp', updateError.message)
 
   if (!skipRevalidate) refreshSavedStory(storyId)
-  await wakeMemoryWorker()
+  await scheduleMemoryWake()
   return { ...committedChapter(data as CommittedChapter), ...(nextDraft && { nextDraft }) }
 }
 
@@ -336,7 +345,7 @@ async function saveRefilledSegment(supabase: Awaited<ReturnType<typeof createCli
   refreshSavedStory(storyId)
   try { revalidatePath('/[locale]/share/[id]', 'page') }
   catch (error) { console.error('[chapter.refill.revalidate]', error instanceof Error ? error.message : error) }
-  await wakeMemoryWorker()
+  await scheduleMemoryWake()
   return committedChapter(data as CommittedChapter)
 }
 
@@ -370,7 +379,7 @@ export async function retryMemoryUpdate(storyId: string, sequence: number) {
     await logAppError({ source: 'memory_retry', route: 'actions/retryMemoryUpdate', level: 'warn', errorCode: 'MEMORY_RETRY_UNAVAILABLE', userId: user.id, storyId, error, details: { sequence } })
     throw new Error('记忆任务暂时无法重试，请刷新后查看状态。')
   }
-  await wakeMemoryWorker()
+  await scheduleMemoryWake()
   return { status: 'pending' as const }
 }
 
@@ -411,7 +420,7 @@ export async function forceSkipMemory(storyId: string, sequence: number) {
     await logAppError({ source: 'memory_skip', route: 'actions/forceSkipMemory', errorCode: 'MEMORY_SKIP_FAILED', userId: user.id, storyId, error, details: { sequence } })
     throw new Error('强制跳过失败，请稍后再试。')
   }
-  await wakeMemoryWorker()
+  await scheduleMemoryWake()
   revalidatePath(`/stories/${storyId}`)
   return { status: 'complete' as const }
 }
@@ -513,7 +522,7 @@ export async function replaceSavedSegment(storyId: string, segmentId: string, ex
   refreshSavedStory(storyId)
   try { revalidatePath(`/share/${storyId}`) }
   catch (error) { console.error('[chapter.selection-rewrite.revalidate]', error instanceof Error ? error.message : 'cache refresh failed') }
-  await wakeMemoryWorker()
+  await scheduleMemoryWake()
   const saved = data as { segment_id: string; updated_content: string; segment_sequence: number; review_status?: 'passed' | 'unverified' }
   return { id: saved.segment_id, content: saved.updated_content, sequence: saved.segment_sequence, ...(saved.review_status && { review_status: saved.review_status }) }
 }

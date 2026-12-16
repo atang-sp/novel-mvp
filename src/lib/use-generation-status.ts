@@ -35,10 +35,11 @@ export async function readGenerationOutput(storyId: string, requestId: string, s
   return { content: result.content, complete: result.complete }
 }
 
-export function useGenerationStatus(storyId: string, draftStorageKey: string) {
+export function useGenerationStatus(storyId: string, draftStorageKey: string, initialStatus?: StoryGenerationStatus | null) {
   const storageKey = `novel-generation-attempt:${storyId}`
   const cancellationKey = `${storageKey}:cancellation`
   const recoveryKey = `${draftStorageKey}:generation-recovery`
+  const hasReadyInitialStatus = Boolean(initialStatus && initialStatus.active === null && initialStatus.attempt === null)
   const cancelling = useRef<Cancellation | null>(null)
   const [cancellation, setCancellation] = useState<Cancellation | null>(null)
   const persistCancellation = useCallback((next: Cancellation | null) => {
@@ -52,7 +53,9 @@ export function useGenerationStatus(storyId: string, draftStorageKey: string) {
 
   const pending = useRef<Attempt | null>(null)
   const reading = useRef<{ controller: AbortController; requestId: string } | null>(null)
-  const initial: GenerationStatusView = { phase: 'checking', notice: null }
+  const initial: GenerationStatusView = hasReadyInitialStatus
+    ? { phase: 'ready', notice: null }
+    : { phase: 'checking', notice: null }
   const [view, setView] = useState<GenerationStatusView>(initial)
   const latest = useRef<GenerationStatusView>(initial)
   const polling = useRef<{ check: () => void; pause: () => void } | null>(null)
@@ -185,12 +188,16 @@ export function useGenerationStatus(storyId: string, draftStorageKey: string) {
   const canGenerate = useCallback(() => latest.current.phase === 'ready', [])
 
   useEffect(() => {
+    let hasStoredRecovery = false
     try {
       const savedCancellation = JSON.parse(sessionStorage.getItem(cancellationKey) || 'null') as Cancellation | null
-      if (savedCancellation?.requestId) persistCancellation({
-        ...savedCancellation,
-        phase: savedCancellation.phase === 'sending' ? 'uncertain' : savedCancellation.phase,
-      })
+      if (savedCancellation?.requestId) {
+        hasStoredRecovery = true
+        persistCancellation({
+          ...savedCancellation,
+          phase: savedCancellation.phase === 'sending' ? 'uncertain' : savedCancellation.phase,
+        })
+      }
       let stored = JSON.parse(sessionStorage.getItem(storageKey) || 'null') as Attempt | null
       if (!stored?.requestId) {
         const shared = JSON.parse(localStorage.getItem(recoveryKey) || 'null') as Attempt | null
@@ -199,6 +206,7 @@ export function useGenerationStatus(storyId: string, draftStorageKey: string) {
         } else if (shared) localStorage.removeItem(recoveryKey)
       }
       if (stored?.requestId) {
+        hasStoredRecovery = true
         pending.current = stored
         publish({ phase: 'checking', notice: stored })
       }
@@ -382,7 +390,11 @@ export function useGenerationStatus(storyId: string, draftStorageKey: string) {
     window.addEventListener('pageshow', refreshVisibility)
     window.addEventListener('pagehide', leave)
     document.addEventListener('visibilitychange', refreshVisibility)
-    refresh()
+    if (hasStoredRecovery || !hasReadyInitialStatus) {
+      refresh()
+    } else {
+      flushGenerationEvents()
+    }
     return () => {
       pause()
       leave()
@@ -393,7 +405,7 @@ export function useGenerationStatus(storyId: string, draftStorageKey: string) {
       window.removeEventListener('pagehide', leave)
       document.removeEventListener('visibilitychange', refreshVisibility)
     }
-  }, [cancellationKey, persist, persistCancellation, publish, recoveryFor, recoveryKey, storageKey, storyId])
+  }, [cancellationKey, hasReadyInitialStatus, persist, persistCancellation, publish, recoveryFor, recoveryKey, storageKey, storyId])
 
   const controls = useMemo(() => ({ begin, proseWritten, checkpoint, forgetDraft, recoveryFor, provideOutput, isReading, finish, fail, cancel, check, canGenerate }),
     [begin, proseWritten, checkpoint, forgetDraft, recoveryFor, provideOutput, isReading, finish, fail, cancel, check, canGenerate])

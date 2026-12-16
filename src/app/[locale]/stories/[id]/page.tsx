@@ -1,7 +1,7 @@
 import { parseRefillQuery } from '@/lib/refill-target'
 import { readRefillTarget, refillDraftQuery } from '@/lib/refill-context'
 import { continuationPlanSchema } from '@/lib/generation-writing-context'
-import { createClient } from '@/utils/supabase/server'
+import { getRequestSupabase } from '@/utils/supabase/cached-auth'
 import { notFound } from 'next/navigation'
 import ReaderClient from './ReaderClient'
 import { Link } from '@/i18n/routing'
@@ -11,6 +11,9 @@ import { queueLegacyContinuityRebuild } from './actions'
 import { getTranslations } from 'next-intl/server'
 import { listChapterDirectory } from '@/lib/chapter-pages'
 import { authorOutline } from '@/lib/memory-context'
+import type { StoryGenerationStatus } from '@/lib/generation-status'
+
+const bodyColumns = 'id, sequence, title, content, review_status, visibility_version'
 
 export default async function StoryReaderPage({
   params,
@@ -20,55 +23,112 @@ export default async function StoryReaderPage({
   searchParams: Promise<{ init?: string; chapter?: string; view?: string; refill?: string; visibilityVersion?: string }>
 }) {
   const [{ id, locale }, query] = await Promise.all([params, searchParams])
-  const t = await getTranslations({ locale, namespace: 'StoryReaderPage' })
-  const supabase = await createClient()
-
-  // Fetch story
-  const { data: story, error: storyError } = await supabase
-    .from('stories')
-    .select('id, title, premise, settings, is_public, long_term_outline, last_memory_sequence, last_allocated_sequence, memory_rebuild_from, chapter_visibility_revision, review_preferences_version, review_context_version')
-    .eq('id', id)
-    .single()
-
-  if (storyError || !story) {
-    notFound()
-  }
 
   const refillParams = new URLSearchParams()
   if (query.refill !== undefined) refillParams.set('refill', query.refill)
   if (query.visibilityVersion !== undefined) refillParams.set('visibilityVersion', query.visibilityVersion)
   const scope = parseRefillQuery(refillParams)
   if (!scope.success) notFound()
-  const refillRow = scope.data ? await readRefillTarget(supabase, id, scope.data) : null
+
+  const requestedChapter = Number(query.chapter)
+  const explicitChapter = !scope.data && query.chapter !== undefined
+  if (explicitChapter && (!Number.isSafeInteger(requestedChapter) || requestedChapter < 1)) notFound()
+  const readFromStart = !scope.data && !explicitChapter && query.view === 'start'
+
+  const [t, supabase] = await Promise.all([
+    getTranslations({ locale, namespace: 'StoryReaderPage' }),
+    getRequestSupabase(),
+  ])
+
+  const directoryOptions = readFromStart
+    ? { after: 0 }
+    : explicitChapter
+    ? { after: Math.max(0, requestedChapter - 100) }
+    : { latest: true }
+
+  const bodyPromise = scope.data
+    ? Promise.resolve({ data: null, error: null })
+    : readFromStart
+    ? supabase.from('story_segments').select(bodyColumns).eq('story_id', id).order('sequence', { ascending: true }).limit(1).maybeSingle()
+    : explicitChapter
+    ? supabase.from('story_segments').select(bodyColumns).eq('story_id', id).eq('sequence', requestedChapter).maybeSingle()
+    : supabase.from('story_segments').select(bodyColumns).eq('story_id', id).order('sequence', { ascending: false }).limit(1).maybeSingle()
+
+  const genStatusPromise = typeof (supabase as { rpc?: unknown }).rpc === 'function'
+    ? Promise.resolve(supabase.rpc('story_generation_status', { p_story_id: id, p_request_id: null })).catch(() => ({ data: null, error: null }))
+    : Promise.resolve({ data: null, error: null })
+
+  const [
+    { data: story, error: storyError },
+    { data: latest, error: latestError },
+    { count: chapterCount, error: countError },
+    directoryResult,
+    bodyResult,
+    refillRow,
+    { data: nonRefillDraft },
+    genStatusResult,
+  ] = await Promise.all([
+    supabase
+      .from('stories')
+      .select('id, title, premise, settings, is_public, long_term_outline, last_memory_sequence, last_allocated_sequence, memory_rebuild_from, chapter_visibility_revision, review_preferences_version, review_context_version')
+      .eq('id', id)
+      .single(),
+    supabase.from('story_segments').select('sequence').eq('story_id', id).order('sequence', { ascending: false }).limit(1).maybeSingle(),
+    supabase.from('story_segments').select('id', { count: 'exact', head: true }).eq('story_id', id),
+    listChapterDirectory(supabase, id, directoryOptions).then(
+      data => ({ data, error: false as const }),
+      () => ({ data: null, error: true as const })
+    ),
+    bodyPromise,
+    scope.data ? readRefillTarget(supabase, id, scope.data) : Promise.resolve(null),
+    !scope.data
+      ? supabase
+          .from('story_drafts')
+          .select('id, sequence, prompt, content, revision, device_id, updated_at, prompt_request_ids, instruction_state')
+          .eq('story_id', id)
+          .maybeSingle()
+      : Promise.resolve({ data: null }),
+    genStatusPromise,
+  ])
+
+  if (storyError || !story) {
+    notFound()
+  }
+
   if (refillRow?.error) return <div role="alert" className="p-8 text-red-500">{t('loadSegmentsFailed')}</div>
   if (scope.data && !refillRow?.data) notFound()
   const refill = scope.data && refillRow?.data ? { ...scope.data, ...refillRow.data } : undefined
 
-  const [{ data: latest, error: latestError }, { count: chapterCount, error: countError }] = await Promise.all([
-    supabase.from('story_segments').select('sequence').eq('story_id', id).order('sequence', { ascending: false }).limit(1).maybeSingle(),
-    supabase.from('story_segments').select('id', { count: 'exact', head: true }).eq('story_id', id),
-  ])
   if (latestError || countError || chapterCount === null) return <div className="p-8 text-red-500">{t('loadSegmentsFailed')}</div>
   const latestSequence = latest?.sequence || 0
-  const requestedChapter = Number(query.chapter)
-  const explicitChapter = !refill && query.chapter !== undefined
-  if (explicitChapter && (!Number.isSafeInteger(requestedChapter) || requestedChapter < 1 || requestedChapter > latestSequence)) notFound()
-  const readFromStart = !refill && !explicitChapter && query.view === 'start'
+  if (explicitChapter && requestedChapter > latestSequence) notFound()
+  if (directoryResult.error || !directoryResult.data) return <div className="p-8 text-red-500">{t('loadSegmentsFailed')}</div>
+  const directory = directoryResult.data
   const target = explicitChapter ? requestedChapter : latestSequence
-  // Fetch one bounded directory window around the requested chapter.
-  let directory
-  try { directory = await listChapterDirectory(supabase, id, readFromStart ? { after: 0 } : target === latestSequence
-    ? { before: latestSequence + 1 } : { after: Math.max(0, target - 100) }) }
-  catch {
-    return <div className="p-8 text-red-500">{t('loadSegmentsFailed')}</div>
-  }
   const selected = readFromStart ? directory[0] : !refill ? directory.find(segment => segment.sequence === target) : undefined
   if (explicitChapter && !selected) notFound()
-  const { data: body, error: bodyError } = selected
-    ? await supabase.from('story_segments').select('id, sequence, title, content, review_status, visibility_version').eq('story_id', id).eq('id', selected.id).single()
-    : { data: null, error: null }
+
+  let body = bodyResult.data
+  let bodyError = bodyResult.error
+  if (!bodyError && selected && body?.id !== selected.id) {
+    const fallback = await supabase
+      .from('story_segments')
+      .select(bodyColumns)
+      .eq('story_id', id)
+      .eq('id', selected.id)
+      .single()
+    body = fallback.data
+    bodyError = fallback.error
+  }
   if (bodyError) return <div className="p-8 text-red-500">{t('loadSegmentsFailed')}</div>
-  const segments = directory.map(segment => ({ ...segment, title: segment.title || undefined, content: segment.id === body?.id ? body.content : '', review_status: segment.id === body?.id ? body.review_status : undefined, visibility_version: segment.id === body?.id ? body.visibility_version : undefined }))
+
+  const segments = directory.map(segment => ({
+    ...segment,
+    title: segment.title || undefined,
+    content: segment.id === body?.id ? body.content : '',
+    review_status: segment.id === body?.id ? body.review_status : undefined,
+    visibility_version: segment.id === body?.id ? body.visibility_version : undefined,
+  }))
   const settings = story.settings as Record<string, unknown> | null
   const advanced = isAdvancedStory(settings)
   const serialParsed = SerialStateSchema.safeParse(settings?.serialState)
@@ -79,21 +139,24 @@ export default async function StoryReaderPage({
     ? serialParsed.data.chapterPlans.find(plan => plan.chapter === lastAllocated + 1) ?? null
     : null
   const memoryPending = rebuilding || (hasSerialState && latestSequence > Number(story.last_memory_sequence || 0))
-  const { data: failedMemory } = memoryPending
-    ? await supabase.from('memory_jobs').select('sequence').eq('story_id', id).eq('status', 'failed').order('sequence').limit(1).maybeSingle()
-    : { data: null }
 
-  // Fetch cloud draft
-  const refillDraft = refill ? await refillDraftQuery(supabase, id, refill).maybeSingle() : null
+  const [{ data: failedMemory }, refillDraft] = await Promise.all([
+    memoryPending
+      ? supabase.from('memory_jobs').select('sequence').eq('story_id', id).eq('status', 'failed').order('sequence').limit(1).maybeSingle()
+      : Promise.resolve({ data: null }),
+    refill ? refillDraftQuery(supabase, id, refill).maybeSingle() : Promise.resolve(null),
+  ])
   if (refillDraft?.error) return <div role="alert" className="p-8 text-red-500">{t('loadSegmentsFailed')}</div>
-  const { data: cloudDraft } = refill ? (refillDraft ?? { data: null }) : await supabase
-    .from('story_drafts')
-    .select('id, sequence, prompt, content, revision, device_id, updated_at, prompt_request_ids, instruction_state')
-    .eq('story_id', id)
-    .single()
+  const cloudDraft = refill ? (refillDraft?.data ?? null) : nonRefillDraft
 
   const refillPlan = refillDraft?.data?.plan_context_version === story.review_context_version
     ? continuationPlanSchema.safeParse(refillDraft?.data?.plan).data ?? null : null
+
+  const rawGenStatus = !genStatusResult?.error ? (genStatusResult?.data as StoryGenerationStatus | null) : null
+  const initialGenerationStatus =
+    rawGenStatus && rawGenStatus.active !== undefined && rawGenStatus.attempt !== undefined
+      ? rawGenStatus
+      : null
 
   return (
     <div className="max-w-6xl mx-auto px-3 sm:px-4 pt-4 relative">
@@ -133,6 +196,7 @@ export default async function StoryReaderPage({
         initMultiStage={!refill && (query.init === 'multi' || query.init === 'true')}
         initialIsPublic={!!story.is_public}
         initialMemoryUpdate={memoryPending ? { sequence: latestSequence, rebuilding, status: failedMemory ? 'failed' : 'pending', failedSequence: failedMemory?.sequence } : null}
+        initialGenerationStatus={initialGenerationStatus}
       />
     </div>
   )

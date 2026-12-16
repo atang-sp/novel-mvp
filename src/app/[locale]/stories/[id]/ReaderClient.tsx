@@ -2,7 +2,7 @@
 
 import { refillQuery, type RefillTarget } from '@/lib/refill-target'
 
-import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
+import { useState, useEffect, useRef, useCallback, useMemo, memo, lazy, Suspense } from 'react'
 import { Button } from '@/components/ui/button'
 import { AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogTitle } from '@/components/ui/alert-dialog'
 import { Textarea } from '@/components/ui/textarea'
@@ -15,19 +15,12 @@ import { chapterLengths, generationTarget, type ChapterLength } from '@/lib/chap
 import { ChapterGenerationError, generationTransportError, readWithIdleTimeout, requestChapter, requireGenerationResponse } from '@/lib/chapter-generation-client'
 import { readApiError, reportClientError } from '@/lib/client-error-report'
 import { useGenerationStatus } from '@/lib/use-generation-status'
+import type { StoryGenerationStatus } from '@/lib/generation-status'
 import { matchesGenerationDraft, recoverGenerationDraft, snapshotGenerationDraft } from '@/lib/generation-draft-recovery'
 import GenerationNotice from './GenerationNotice'
 import { MAX_CHAPTER_LENGTH, chapterLengthLimit, chapterTextWithinLimit } from '@/lib/chapter-limits'
-import StoryExportModal from '@/components/StoryExportModal'
-import StoryShareModal from '@/components/StoryShareModal'
-import GachaPanel from './GachaPanel'
-import LorebookPanel from './LorebookPanel'
 import DisciplineSpecCard from './DisciplineSpecCard'
 import type { DisciplineSpec } from '@/lib/serial-continuity-schema'
-import DraftConflictDialog from './DraftConflictDialog'
-import DraftConflictHistory from './DraftConflictHistory'
-import CriticPanel from './CriticPanel'
-import StorySettingsPanel from './StorySettingsPanel'
 import InlineReviewCard from './InlineReviewCard'
 import InlineDiff from '@/components/InlineDiff'
 import ParagraphRevisionPanel from './ParagraphRevisionPanel'
@@ -43,7 +36,6 @@ import { batchIssues, locateRepair, repairOnce, mergeRepairs, type RepairRow } f
 import { requestRevision } from '@/lib/request-revision'
 import RequirementChecklistDialog from './RequirementChecklistDialog'
 import InstructionScopeDialog from './InstructionScopeDialog'
-import StoryRevisionPanel from './StoryRevisionPanel'
 import type { RequirementChecklist, RequirementConfirmation, RequirementFinding } from '@/lib/author-requirements'
 import { reviewReportText } from '@/lib/review-report'
 import { CRITIC_RUBRIC_VERSION, hasSaveReceipt, reviewParagraphs, type EvalResult, type EvaluationPurpose, type ParagraphComment } from '@/lib/eval-judge'
@@ -64,10 +56,24 @@ import { useLocale, useTranslations } from 'next-intl'
 import { fetchChapterBatch, fetchChapterDirectory } from '@/lib/chapter-client'
 import { selectPrimaryStudioAction } from '@/lib/reader-studio'
 import ReadingModeBar from '@/components/ReadingModeBar'
-import FeedbackDialog from './FeedbackDialog'
 import type { Segment, Draft, SplitPreview, GachaReservation, GachaRun, RewriteMode, EditSelection, RewritePreview, ParkedRevision, DraftPatchUndo, ParagraphTarget, ParagraphCandidate, ChapterPlanSummary, ChapterCandidate, MemoryUpdate, PendingConflict, PendingChapterReview, DraftCandidate, CandidateRound } from './reader-types'
 import { flavorPresets, getFlavorLabel } from '@/lib/flavor-presets'
 import { revisionCandidate, draftInstructionContext, incompleteReview, requestChapterReview, conflictLocalInfo } from './reader-utils'
+
+const StoryExportModal = lazy(() => import('@/components/StoryExportModal'))
+const StoryShareModal = lazy(() => import('@/components/StoryShareModal'))
+const GachaPanel = lazy(() => import('./GachaPanel'))
+const LorebookPanel = lazy(() => import('./LorebookPanel'))
+const DraftConflictDialog = lazy(() => import('./DraftConflictDialog'))
+const DraftConflictHistory = lazy(() => import('./DraftConflictHistory'))
+const CriticPanel = lazy(() => import('./CriticPanel'))
+const StorySettingsPanel = lazy(() => import('./StorySettingsPanel'))
+const StoryRevisionPanel = lazy(() => import('./StoryRevisionPanel'))
+const FeedbackDialog = lazy(() => import('./FeedbackDialog'))
+
+const MemoizedMarkdown = memo(function MemoizedMarkdown({ content }: { content: string }) {
+  return <ReactMarkdown>{content}</ReactMarkdown>
+})
 
 function waitAbortable(ms: number, signal: AbortSignal): Promise<void> {
   if (signal.aborted) return Promise.reject(signal.reason ?? new DOMException('Aborted', 'AbortError'))
@@ -84,7 +90,7 @@ function waitAbortable(ms: number, signal: AbortSignal): Promise<void> {
   })
 }
 
-export default function ReaderClient({ storyId, title, initialSegments, initialChapterCount, initialLatestSequence, initialAllocatedSequence, memoryRevision = 0, reviewContextVersion = 0, initialCloudDraft, premise, initialOutline = '', initialChapterPlan = null, initialReviewPreferencesVersion = 0, advanced = false, initQuickStart, initAutoStart, initMultiStage, initialChapter, preferInitialChapter = false, initialIsPublic = false, initialMemoryUpdate = null, refill }: {
+export default function ReaderClient({ storyId, title, initialSegments, initialChapterCount, initialLatestSequence, initialAllocatedSequence, memoryRevision = 0, reviewContextVersion = 0, initialCloudDraft, premise, initialOutline = '', initialChapterPlan = null, initialReviewPreferencesVersion = 0, advanced = false, initQuickStart, initAutoStart, initMultiStage, initialChapter, preferInitialChapter = false, initialIsPublic = false, initialMemoryUpdate = null, initialGenerationStatus = null, refill }: {
   storyId: string
   refill?: RefillTarget & { sequence: number; active: boolean }
   title: string
@@ -107,6 +113,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   preferInitialChapter?: boolean
   initialIsPublic?: boolean
   initialMemoryUpdate?: (MemoryUpdate & { status: 'pending' | 'failed' }) | null
+  initialGenerationStatus?: StoryGenerationStatus | null
 }) {
   const locale = useLocale()
   const t = useTranslations('Reader')
@@ -362,7 +369,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const refillStorage = refill ? `:${refill.sequence}:${refill.segmentId}:${refill.visibilityVersion}` : ''
   const storageKey = `novel-draft:${storyId}${refillStorage}`
   const checkpoints = useMemo(() => createDraftCheckpoint(storageKey), [storageKey])
-  const [generationStatus, generation] = useGenerationStatus(storyId, storageKey)
+  const [generationStatus, generation] = useGenerationStatus(storyId, storageKey, initialGenerationStatus)
   const [generationRecovery, setGenerationRecovery] = useState<{ requestId: string; result: 'restored' | 'review' } | null>(null)
   const settledRecovery = useRef<string | null>(null)
   const { phase: generationPhase, notice: generationNotice, active: activeGeneration, cancellation: generationCancellation } = generationStatus
@@ -2283,6 +2290,44 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       })
     return () => { active = false }
   }, [selectedChapter, storyId, chapterRetryNonce])
+  const prefetchedChapterIds = useRef(new Set<string>())
+  useEffect(() => {
+    if (!selectedChapter?.content || isGenerating || refill) return
+    const candidates = [
+      segments.find(segment => segment.sequence === selectedChapter.sequence + 1),
+      segments.find(segment => segment.sequence === selectedChapter.sequence - 1),
+    ].filter((segment): segment is Segment =>
+      Boolean(segment && !segment.content && !prefetchedChapterIds.current.has(segment.id))
+    )
+    if (!candidates.length) return
+    let active = true
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        for (const candidate of candidates) {
+          if (!active) return
+          prefetchedChapterIds.current.add(candidate.id)
+          try {
+            const chapters = await fetchChapterBatch(`/api/stories/${storyId}/chapters`, candidate.sequence - 1, 1)
+            if (!active) return
+            const loaded = chapters[0]
+            if (loaded?.id === candidate.id && loaded.content) {
+              setSegments(previous => previous.map(segment =>
+                segment.id === candidate.id && !segment.content
+                  ? { ...segment, ...loaded, title: loaded.title || undefined }
+                  : segment
+              ))
+            }
+          } catch {
+            // Speculative prefetch failure is silent.
+          }
+        }
+      })()
+    }, 300)
+    return () => {
+      active = false
+      window.clearTimeout(timer)
+    }
+  }, [selectedChapter, segments, isGenerating, refill, storyId])
   const isLatestChapter = !selectedChapter || selectedChapter.sequence === latestSequence
   const visibleText = selectedChapter?.content || draftText
   const currentEvalResult = evaluatedContent === (selectedChapter ? visibleText.trim() : visibleText) && evaluatedSourceId === (selectedChapter?.id || draft?.id || null) ? evalResult : null
@@ -3834,7 +3879,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
               }}
               rows={18} maxLength={MAX_CHAPTER_LENGTH} className="min-h-96 w-full bg-white text-base leading-relaxed text-stone-900"
             /></> : proseParagraphs.length === 0 ? (
-              <ReactMarkdown>{visibleText}</ReactMarkdown>
+              <MemoizedMarkdown content={visibleText} />
             ) : (
               proseParagraphs.map((paragraph, index) => {
                 const pNum = index + 1
@@ -3871,7 +3916,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
                           : ''
                       }`}
                     >
-                      <ReactMarkdown>{paragraph}</ReactMarkdown>
+                      <MemoizedMarkdown content={paragraph} />
                     </div>
 
                     {heading && draft && <aside className="not-prose mt-2 space-y-2 rounded-lg border border-amber-300 p-3 text-sm" aria-label={t('chapterBoundaryNotice')}>
@@ -4817,7 +4862,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         </div>}
       </section>}
     </div>
-    {!readingMode && !isImmersive && <CriticPanel
+    {!readingMode && !isImmersive && isCriticOpen && <Suspense fallback={null}><CriticPanel
       evalReport={currentEvalResult}
       isEvaluating={isEvaluating}
       onCancelReview={isEvaluating && completionRequest.current ? () => completionRequest.current?.abort() : undefined}
@@ -4914,7 +4959,7 @@ ${quote}` : quote
           if (textarea && start >= 0) { textarea.focus(); textarea.setSelectionRange(start, start + quote.length) }
         }
       }}
-    />}
+    /></Suspense>}
     </div>
 
       <dialog ref={skipMemoryDialog} onClose={() => setSkipMemoryOpen(false)} aria-labelledby="skip-memory-title" aria-describedby="skip-memory-description"
@@ -4927,7 +4972,7 @@ ${quote}` : quote
         </div>
       </dialog>
 
-      <StoryExportModal
+      {isExportOpen && <Suspense fallback={null}><StoryExportModal
         isOpen={isExportOpen}
         onClose={() => setIsExportOpen(false)}
         title={title}
@@ -4936,31 +4981,31 @@ ${quote}` : quote
         expectedCount={chapterCount}
         chaptersEndpoint={`/api/stories/${storyId}/chapters`}
         currentChapter={selectedChapter}
-      />
+      /></Suspense>}
 
-      {isShareOpen && <StoryShareModal
+      {isShareOpen && <Suspense fallback={null}><StoryShareModal
         isOpen={isShareOpen}
         onClose={() => setIsShareOpen(false)}
         storyId={storyId}
         isPublic={isPublic}
         onStatusChange={setIsPublic}
         storyTitle={title}
-      />}
+      /></Suspense>}
 
-      {isLorebookOpen && <LorebookPanel storyId={storyId} onClose={() => setIsLorebookOpen(false)} />}
-      {isSettingsOpen && <StorySettingsPanel storyId={storyId} initialPremise={livePremise} initialOutline={liveOutline}
+      {isLorebookOpen && <Suspense fallback={null}><LorebookPanel storyId={storyId} onClose={() => setIsLorebookOpen(false)} /></Suspense>}
+      {isSettingsOpen && <Suspense fallback={null}><StorySettingsPanel storyId={storyId} initialPremise={livePremise} initialOutline={liveOutline}
         onReviewPreferencesVersion={updateReviewPreferencesVersion}
         onStoryUpdated={({ premise: nextPremise, outline: nextOutline }) => {
           setLivePremise(nextPremise)
           setLiveOutline(nextOutline)
           invalidateDraftReview()
         }}
-        onClose={() => setIsSettingsOpen(false)} onLorebook={() => { setIsSettingsOpen(false); setIsLorebookOpen(true) }} />}
+        onClose={() => setIsSettingsOpen(false)} onLorebook={() => { setIsSettingsOpen(false); setIsLorebookOpen(true) }} /></Suspense>}
 
-      <StoryRevisionPanel storyId={storyId} open={isStoryRevisionOpen} onOpenChange={setIsStoryRevisionOpen} onAdopted={updateAfterStoryRevision} />
+      {isStoryRevisionOpen && <Suspense fallback={null}><StoryRevisionPanel storyId={storyId} open={isStoryRevisionOpen} onOpenChange={setIsStoryRevisionOpen} onAdopted={updateAfterStoryRevision} /></Suspense>}
 
       {gachaMode && gachaReservation && (
-        <GachaPanel
+        <Suspense fallback={null}><GachaPanel
           storyId={storyId}
           length={lengthTier}
           sequence={allocatedSequence + 1}
@@ -4970,17 +5015,17 @@ ${quote}` : quote
           isDefaultInstruction={gachaReservation.isDefaultInstruction}
           onSelect={acceptGachaResult}
           onCancel={() => closeGacha(gachaReservation.batchId)}
-        />
+        /></Suspense>
       )}
 
-      {isFeedbackOpen && <FeedbackDialog storyId={storyId} onClose={() => setIsFeedbackOpen(false)} />}
+      {isFeedbackOpen && <Suspense fallback={null}><FeedbackDialog storyId={storyId} onClose={() => setIsFeedbackOpen(false)} /></Suspense>}
 
     {/* Draft version conflict dialog — shown instead of window.confirm */}
-    {conflictHistoryOpen && <DraftConflictHistory storyId={storyId} refill={refill}
+    {conflictHistoryOpen && <Suspense fallback={null}><DraftConflictHistory storyId={storyId} refill={refill}
       canRestore={sequence => sequence === targetChapterSequence && !refillClosed && !draft?.localDirty && !draft?.syncChoiceRequired && !busy}
-      onRestore={restoreConflictVersion} onClose={() => setConflictHistoryOpen(false)} />}
+      onRestore={restoreConflictVersion} onClose={() => setConflictHistoryOpen(false)} /></Suspense>}
     {conflictDialog && !conflictDismissed && !isGenerating && (
-      <DraftConflictDialog
+      <Suspense fallback={null}><DraftConflictDialog
         local={!conflictDialog.restoreFromArchive && draft?.id === conflictDialog.pendingLocal.id
           ? conflictLocalInfo(draft) : conflictDialog.local}
         server={conflictDialog.server}
@@ -4993,7 +5038,7 @@ ${quote}` : quote
         saveError={conflictSaveError}
         fromArchive={conflictDialog.restoreFromArchive}
         isSaving={conflictSaving}
-      />
+      /></Suspense>
     )}
 
     {/* Chapter sequence conflict dialog — shown instead of window.confirm */}

@@ -1,4 +1,5 @@
-import { createClient } from '@/utils/supabase/server'
+import { Suspense } from 'react'
+import { getRequestSupabase, getRequestUser } from '@/utils/supabase/cached-auth'
 import { Link } from '@/i18n/routing'
 import { BookOpen, Feather, LogOut, Plus, Shield, Sparkles, User } from 'lucide-react'
 import { isAdminUser } from '@/lib/admin-auth'
@@ -7,20 +8,22 @@ import { getTranslations } from 'next-intl/server'
 import LanguageSwitcher from './LanguageSwitcher'
 import RefreshPageButton from './RefreshPageButton'
 
-export default async function Navbar() {
-  const supabase = await createClient()
-  const { data: { user } } = await supabase.auth.getUser()
-  const t = await getTranslations('Navbar')
+async function NavbarBalance({ userId }: { userId: string }) {
+  const supabase = await getRequestSupabase()
+  const { data: balance } = await supabase
+    .from('user_balances')
+    .select('credits')
+    .eq('user_id', userId)
+    .single()
 
-  let credits: number | null = null
-  if (user) {
-    const { data: balance } = await supabase
-      .from('user_balances')
-      .select('credits')
-      .eq('user_id', user.id)
-      .single()
-    credits = balance?.credits ?? 0
-  }
+  return <BalanceBadge initialCredits={balance?.credits ?? 0} />
+}
+
+export default async function Navbar() {
+  const [{ user }, t] = await Promise.all([
+    getRequestUser(),
+    getTranslations('Navbar'),
+  ])
 
   return (
     <header className="sticky top-0 z-40 w-full border-b border-stone-200/70 bg-[#faf9f6]/80 backdrop-blur-md transition-all">
@@ -57,7 +60,9 @@ export default async function Navbar() {
               </Link>
 
               {/* 额度胶囊 */}
-              <BalanceBadge initialCredits={credits ?? 0} />
+              <Suspense fallback={<span className="inline-block h-6 w-20 rounded-full border border-amber-200/60 bg-amber-50/80" aria-hidden="true" />}>
+                <NavbarBalance userId={user.id} />
+              </Suspense>
 
               {/* 新建小说快捷入口 */}
               <Link
