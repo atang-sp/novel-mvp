@@ -741,8 +741,12 @@
       "exposureAndPosition": "露出と体勢",
       "intensityArc": "打撃の緩急と折れる点",
       "lectureAngle": "説諭の切り口",
-      "aftermathState": "事後の痕跡・状態変化"
+      "aftermathState": "事後の痕跡・状態変化",
+      "location": "場所・舞台",
+      "tone": "施罰者の感情トーン",
+      "turningPoint": "この場の転機・意外性"
     },
+    "disciplineSpecOptionalHint": "任意・空欄可",
     "editDisciplineSpec": "スペックを編集",
     "saveDisciplineSpec": "スペックを保存",
     "clearDisciplineSpec": "本章の処罰を解除",

@@ -6,13 +6,23 @@ import { ShieldAlert } from 'lucide-react'
 import type { DisciplineSpec } from '@/lib/serial-continuity-schema'
 import type { ChapterPlanSummary } from './reader-types'
 
-type RequiredSpecKey = 'trigger' | 'implement' | 'exposureAndPosition' | 'intensityArc' | 'lectureAngle' | 'aftermathState'
+type SpecFieldKey =
+  | 'trigger'
+  | 'implement'
+  | 'exposureAndPosition'
+  | 'intensityArc'
+  | 'lectureAngle'
+  | 'aftermathState'
+  | 'location'
+  | 'tone'
+  | 'turningPoint'
 
 const FIELD_DEFS: {
-  key: RequiredSpecKey
+  key: SpecFieldKey
   maxLength: number
   minLength: number
   multiline?: boolean
+  optional?: boolean
 }[] = [
   { key: 'implement', maxLength: 80, minLength: 1 },
   { key: 'trigger', maxLength: 160, minLength: 2 },
@@ -20,6 +30,9 @@ const FIELD_DEFS: {
   { key: 'intensityArc', maxLength: 200, minLength: 2, multiline: true },
   { key: 'lectureAngle', maxLength: 160, minLength: 2 },
   { key: 'aftermathState', maxLength: 160, minLength: 2 },
+  { key: 'location', maxLength: 80, minLength: 1, optional: true },
+  { key: 'tone', maxLength: 80, minLength: 1, optional: true },
+  { key: 'turningPoint', maxLength: 160, minLength: 2, optional: true },
 ]
 
 export default function DisciplineSpecCard({
@@ -57,9 +70,7 @@ export default function DisciplineSpecCard({
 
   const handleSave = async () => {
     if (!draftSpec) return
-    // Spread first so optional scene-card extras (location/tone/turningPoint) survive an edit.
     const trimmed: DisciplineSpec = {
-      ...draftSpec,
       trigger: draftSpec.trigger.trim(),
       implement: draftSpec.implement.trim(),
       exposureAndPosition: draftSpec.exposureAndPosition.trim(),
@@ -67,7 +78,19 @@ export default function DisciplineSpecCard({
       lectureAngle: draftSpec.lectureAngle.trim(),
       aftermathState: draftSpec.aftermathState.trim(),
     }
-    const invalid = FIELD_DEFS.some(def => trimmed[def.key].length < def.minLength || trimmed[def.key].length > def.maxLength)
+    const location = (draftSpec.location ?? '').trim()
+    const tone = (draftSpec.tone ?? '').trim()
+    const turningPoint = (draftSpec.turningPoint ?? '').trim()
+    if (location) trimmed.location = location
+    if (tone) trimmed.tone = tone
+    if (turningPoint) trimmed.turningPoint = turningPoint
+
+    const invalid = FIELD_DEFS.some(def => {
+      const value = trimmed[def.key]
+      if (def.optional && (value === undefined || value === '')) return false
+      const str = value ?? ''
+      return str.length < def.minLength || str.length > def.maxLength
+    })
     if (invalid) {
       setValidationError(t('disciplineSpecValidationError'))
       return
@@ -140,7 +163,7 @@ export default function DisciplineSpecCard({
 
       {spec && !editing && (
         <dl className="grid grid-cols-1 gap-1 opacity-90">
-          {FIELD_DEFS.map(def => (
+          {FIELD_DEFS.filter(def => !def.optional || Boolean(spec[def.key]?.trim())).map(def => (
             <div key={def.key} className="leading-relaxed">
               <dt className="inline font-medium">{t(`disciplineSpecFields.${def.key}`)}：</dt>
               <dd className="inline break-words">{spec[def.key]}</dd>
@@ -153,12 +176,19 @@ export default function DisciplineSpecCard({
         <div className="space-y-2 pt-1">
           {FIELD_DEFS.map(def => (
             <label key={def.key} className="block space-y-1">
-              <span className="font-medium block">{t(`disciplineSpecFields.${def.key}`)}</span>
+              <span className="font-medium block">
+                {t(`disciplineSpecFields.${def.key}`)}
+                {def.optional && (
+                  <span className="ml-1.5 text-[10px] font-normal opacity-70">
+                    ({t('disciplineSpecOptionalHint')})
+                  </span>
+                )}
+              </span>
               {def.multiline ? (
                 <textarea
                   rows={2}
                   maxLength={def.maxLength}
-                  value={draftSpec[def.key]}
+                  value={draftSpec[def.key] ?? ''}
                   disabled={disabled}
                   onChange={e => setDraftSpec(prev => prev ? { ...prev, [def.key]: e.target.value } : prev)}
                   className={`w-full rounded border px-2 py-1 text-xs ${
@@ -169,7 +199,7 @@ export default function DisciplineSpecCard({
                 <input
                   type="text"
                   maxLength={def.maxLength}
-                  value={draftSpec[def.key]}
+                  value={draftSpec[def.key] ?? ''}
                   disabled={disabled}
                   onChange={e => setDraftSpec(prev => prev ? { ...prev, [def.key]: e.target.value } : prev)}
                   className={`w-full rounded border px-2 py-1 text-xs ${

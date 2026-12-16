@@ -718,6 +718,22 @@ export async function POST(request: Request) {
                 })
               ) {
                 try {
+                  let recentChaptersForPolish: { chapter: number; content: string }[] = []
+                  try {
+                    const { data: recentRows } = await supabase
+                      .from('story_segments')
+                      .select('sequence, content')
+                      .eq('story_id', storyId)
+                      .lt('sequence', input.sequence)
+                      .order('sequence', { ascending: false })
+                      .limit(5)
+                    recentChaptersForPolish = (recentRows ?? [])
+                      .filter((r): r is { sequence: number; content: string } => typeof r.sequence === 'number' && typeof r.content === 'string' && r.content.trim().length > 0)
+                      .map(r => ({ chapter: r.sequence, content: r.content }))
+                      .reverse()
+                  } catch {
+                    recentChaptersForPolish = []
+                  }
                   const remainingBudgetMs = maxDuration * 1000 - (Date.now() - startedAt) - 15_000
                   const polishResult = await polishSpChapterDraft({
                     draftText: draftProse,
@@ -726,6 +742,7 @@ export async function POST(request: Request) {
                     sequence: input.sequence,
                     state: resolvedSerialState,
                     priorEnding,
+                    recentChapters: recentChaptersForPolish,
                     expectExecution: requireExecution,
                     disciplineSpec: activeDisciplineSpec,
                     directions: [latestDirection, activeDirections, effectiveOriginalGoal],

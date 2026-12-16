@@ -1,4 +1,5 @@
 import type { RequirementChecklist, RequirementConflict, RequirementFinding } from './author-requirements'
+import { detectCrossChapterProseOverlap, detectDisciplineCliches, type RecentChapterProse } from './prose-dedup'
 import { normalizeProseNewlines, proseMarkdownParagraphs } from './prose-paragraphs'
 import { PROSE_RULES } from './prose-rules'
 import type { DisciplineLogEntry, SerialState } from './serial-continuity-schema'
@@ -254,7 +255,7 @@ export function inspectSpChapterQuality(
   content: string,
   state?: Pick<SerialState, 'disciplineLog' | 'injuries' | 'houseRules' | 'pendingPunishments' | 'chapterPlans'> | null,
   chapter = 1,
-  options?: { expectExecution?: boolean },
+  options?: { expectExecution?: boolean; recentChapters?: readonly RecentChapterProse[]; locale?: 'zh' | 'zh-TW' },
 ): SpEvalFinding[] {
   const findings: SpEvalFinding[] = []
   const seen = new Set<string>()
@@ -416,6 +417,54 @@ export function inspectSpChapterQuality(
           issue: `本章计划包含正面惩戒执行（scene），但正文缺少${missingParts}，惩戒落地不够明确。`,
           suggestion: '补全直白的脱裤就位、刑具触感与生理羞耻反应描写，避免雷声大雨点小。',
           severity: 'major',
+        })
+      }
+    }
+  }
+
+  if (options?.recentChapters?.length) {
+    const overlap = detectCrossChapterProseOverlap(content, options.recentChapters)
+    const coveredSentenceParas = new Set<number>()
+    for (const item of overlap.overlappingSentences.slice(0, 3)) {
+      coveredSentenceParas.add(item.paragraph)
+      push({
+        dimension: 'crossChapterRepetition',
+        quote: item.quote.slice(0, 200),
+        issue: `与第${item.priorChapter}章正文句式高度重合（相似度${Math.round(item.similarity * 100)}%），存在跨章复用痕迹。`,
+        suggestion: '改用本章专属的动作细节、对话交锋或情绪推进重写该句，避免复述前章句式。',
+        severity: 'major',
+      })
+    }
+    for (const item of overlap.overlappingParagraphs.slice(0, 2)) {
+      if (coveredSentenceParas.has(item.paragraph)) continue
+      push({
+        dimension: 'crossChapterRepetition',
+        quote: item.quote.slice(0, 200),
+        issue: `该段与第${item.priorChapter}章正文存在明显 n-gram 重合（重合率${Math.round(item.overlapRatio * 100)}%）。`,
+        suggestion: '重构该段描写角度与动词选择，替换与前章雷同的表达。',
+        severity: 'major',
+      })
+    }
+  }
+
+  const clicheReport = detectDisciplineCliches(content, options?.locale ?? 'zh')
+  if (clicheReport.exceeded) {
+    for (const match of clicheReport.matches.slice(0, 4)) {
+      if (match.tier === 'hard') {
+        push({
+          dimension: 'lectureFit',
+          quote: match.quote,
+          issue: `命中高频训诫模板套话「${match.quote}」（${match.label}）。`,
+          suggestion: match.suggestion,
+          severity: 'major',
+        })
+      } else {
+        push({
+          dimension: 'crossChapterRepetition',
+          quote: match.quote,
+          issue: `高频套话过密，命中「${match.quote}」（${match.label}）。`,
+          suggestion: match.suggestion,
+          severity: 'minor',
         })
       }
     }

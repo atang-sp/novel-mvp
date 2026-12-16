@@ -741,8 +741,12 @@
       "exposureAndPosition": "脫褲與受罰姿勢",
       "intensityArc": "落刑節奏與破防點",
       "lectureAngle": "訓話切入點",
-      "aftermathState": "懲後留痕與狀態"
+      "aftermathState": "懲後留痕與狀態",
+      "location": "場景地點",
+      "tone": "施罰者情緒基調",
+      "turningPoint": "本場轉折/意外"
     },
+    "disciplineSpecOptionalHint": "可選，可留空",
     "editDisciplineSpec": "編輯規格",
     "saveDisciplineSpec": "儲存規格",
     "clearDisciplineSpec": "取消本章懲戒",

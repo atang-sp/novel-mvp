@@ -741,8 +741,12 @@
       "exposureAndPosition": "Exposure & Posture",
       "intensityArc": "Intensity & Breaking Point",
       "lectureAngle": "Lecture Angle",
-      "aftermathState": "Aftermath State"
+      "aftermathState": "Aftermath State",
+      "location": "Location",
+      "tone": "Punisher Tone",
+      "turningPoint": "Scene Turning Point"
     },
+    "disciplineSpecOptionalHint": "Optional",
     "editDisciplineSpec": "Edit spec",
     "saveDisciplineSpec": "Save spec",
     "clearDisciplineSpec": "Clear punishment spec",
