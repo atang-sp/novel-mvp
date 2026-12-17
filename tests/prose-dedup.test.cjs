@@ -6,7 +6,9 @@ const loadTS = require('./load-ts.cjs')
 const {
   detectCrossChapterProseOverlap,
   detectDisciplineCliches,
+  detectExemplarCopy,
 } = loadTS('src/lib/prose-dedup.ts')
+const { DISCIPLINE_EXEMPLARS } = loadTS('src/lib/prompts/discipline-exemplars.ts')
 const { inspectSpChapterQuality } = loadTS('src/lib/eval-judge.ts')
 const {
   inspectSpPolishDefects,
@@ -209,4 +211,63 @@ test('Scene card optional fields (location, tone, turningPoint) have i18n parity
     disciplineSpec: { ...legacyPlan.disciplineSpec, turningPoint: '' },
   })
   assert.equal(badResult.success, false)
+})
+
+test('detectExemplarCopy catches >= 12 char verbatim copy from DISCIPLINE_EXEMPLARS.zh and triggers polish rewrite', async () => {
+  const sampleExemplar = DISCIPLINE_EXEMPLARS.zh.find(e => e.id === 'zh-calm')
+  assert.ok(sampleExemplar)
+
+  const originalDraft = [
+    '林晚把出库台账摊在书桌中央，沈知秋慢条斯理地翻过每一张签名页，屋里只剩翻纸声。',
+    '确认完漏报的笔数后，她勒令林晚脱了裤子光着屁股趴在书桌沿上，戒尺第一下先轻敲在手背试探，随后才陡然加重。',
+  ].join('\n\n')
+  const cleanReport = detectExemplarCopy(originalDraft, 'zh')
+  assert.equal(cleanReport.exceeded, false)
+
+  const copiedSentence = '我不吼你，也不赶时间，我们慢慢来。'
+  const copiedDraft = [
+    '沈知秋站在书桌前盯着林晚的眼底，缓缓放下手里的红蓝铅笔。',
+    `“裤子脱了，趴过来。${copiedSentence}”林晚听得浑身发冷，只能照做光着屁股趴上桌沿，戒尺落肉时疼得她冷汗直冒、浑身发抖。`,
+  ].join('\n\n')
+  const copyReport = detectExemplarCopy(copiedDraft, 'zh')
+  assert.equal(copyReport.exceeded, true)
+  assert.ok(copyReport.maxLcsChars >= 12)
+  assert.equal(copyReport.matches[0].exemplarId, 'zh-calm')
+
+  const findings = inspectSpChapterQuality(copiedDraft, null, 2, {
+    expectExecution: true,
+    locale: 'zh',
+  })
+  assert.ok(findings.some(f => f.dimension === 'crossChapterRepetition' && f.issue.includes('范文锚点')))
+
+  let llmCalls = 0
+  const polished = await polishSpChapterDraft({
+    draftText: copiedDraft,
+    mode: 'hybrid',
+    locale: 'zh',
+    sequence: 2,
+    expectExecution: true,
+    getPolishModel: async () => ({ model: {}, provider: 'mock', modelName: 'mock' }),
+    generateTextFn: async () => {
+      llmCalls++
+      return {
+        finishReason: 'stop',
+        usage: { inputTokens: 80, outputTokens: 60 },
+        text: JSON.stringify({
+          patches: [
+            {
+              paragraph: 2,
+              old: `“裤子脱了，趴过来。${copiedSentence}”`,
+              replacement: '“自己把裤子解了，扶住书桌边站好。账本上这三页什么时候对清楚，今天这顿什么时候停。”',
+            },
+          ],
+        }),
+      }
+    },
+  })
+  assert.equal(llmCalls, 1)
+  assert.equal(polished.changed, true)
+  assert.equal(polished.strategy, 'hybrid_patch')
+  assert.ok(polished.defectsAfter.defectScore < polished.defectsBefore.defectScore)
+  assert.doesNotMatch(polished.text, /我不吼你，也不赶时间/)
 })

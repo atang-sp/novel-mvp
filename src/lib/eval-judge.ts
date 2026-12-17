@@ -1,5 +1,10 @@
 import type { RequirementChecklist, RequirementConflict, RequirementFinding } from './author-requirements'
-import { detectCrossChapterProseOverlap, detectDisciplineCliches, type RecentChapterProse } from './prose-dedup'
+import {
+  detectCrossChapterProseOverlap,
+  detectDisciplineCliches,
+  detectExemplarCopy,
+  type RecentChapterProse,
+} from './prose-dedup'
 import { normalizeProseNewlines, proseMarkdownParagraphs } from './prose-paragraphs'
 import { PROSE_RULES } from './prose-rules'
 import type { DisciplineLogEntry, SerialState } from './serial-continuity-schema'
@@ -467,6 +472,19 @@ export function inspectSpChapterQuality(
           severity: 'minor',
         })
       }
+    }
+  }
+
+  const exemplarCopy = detectExemplarCopy(content, options?.locale ?? 'zh')
+  if (exemplarCopy.exceeded) {
+    for (const item of exemplarCopy.matches.slice(0, 2)) {
+      push({
+        dimension: 'crossChapterRepetition',
+        quote: item.quote.slice(0, 200),
+        issue: `与范文锚点存在连续${item.lcsChars}字重合，疑似直接套用范文原句或台词。`,
+        suggestion: '保留本章人物、场景与情绪基调，完全用自己的语言重写该句，严禁复用范文原句、比喻或台词。',
+        severity: 'major',
+      })
     }
   }
 

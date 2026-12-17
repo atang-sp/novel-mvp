@@ -5,7 +5,6 @@ import { generateText } from 'ai'
 import { createGoogleGenerativeAI } from '@ai-sdk/google'
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible'
 import { aiBaseURL, aiModel } from '../src/lib/ai-config'
-import { planDisciplineVariation, collectDisciplineHistory, formatVariationDirective } from '../src/lib/discipline-variation'
 import { inspectSpChapterQuality } from '../src/lib/eval-judge'
 import { getPromptProvider } from '../src/lib/prompts'
 import { DISCIPLINE_EXEMPLARS } from '../src/lib/prompts/discipline-exemplars'
@@ -27,6 +26,7 @@ interface DirectiveCheck {
   label: string
   mustIncludeAny?: readonly string[]
   mustExcludeAll?: readonly string[]
+  maxCountingViolations?: number
 }
 
 interface ScenarioChapter {
@@ -110,7 +110,7 @@ const SCENARIO_CHAPTERS: readonly ScenarioChapter[] = [
       { label: '正向-书房场景', mustIncludeAny: ['书房'] },
       { label: '正向-直白光屁股', mustIncludeAny: ['光着屁股', '光屁股', '脱了裤子', '脱下裤子'] },
       { label: '正向-转折钥匙', mustIncludeAny: ['钥匙'] },
-      { label: '负向-禁用机械报数', mustExcludeAll: ['从一数到', '数错重来', '报数'] },
+      { label: '负向-禁用机械报数', mustExcludeAll: ['从一数到', '数错重来', '每打一下报'], maxCountingViolations: 0 },
     ],
   },
   {
@@ -231,18 +231,19 @@ function evaluateChapterMetrics(
     locale: 'zh',
   })
 
+  const euphemismCount = spFindings.filter(f => f.dimension === 'perfunctoryProcess' && f.issue.startsWith('使用了委婉书面语')).length
+  const countingViolations = spFindings.filter(f => f.dimension === 'lectureFit' && (f.issue.includes('报数') || f.issue.includes('模板'))).length
+  const perfunctoryCount = spFindings.filter(f => f.dimension === 'perfunctoryProcess' && !f.issue.startsWith('使用了委婉书面语')).length
+
   const failedDirectiveLabels: string[] = []
   let passedDirectives = 0
   for (const check of checks) {
     const okInclude = !check.mustIncludeAny || check.mustIncludeAny.some(tok => prose.includes(tok))
     const okExclude = !check.mustExcludeAll || check.mustExcludeAll.every(tok => !prose.includes(tok))
-    if (okInclude && okExclude) passedDirectives++
+    const okCounting = check.maxCountingViolations === undefined || countingViolations <= check.maxCountingViolations
+    if (okInclude && okExclude && okCounting) passedDirectives++
     else failedDirectiveLabels.push(check.label)
   }
-
-  const euphemismCount = spFindings.filter(f => f.dimension === 'perfunctoryProcess' && f.issue.startsWith('使用了委婉书面语')).length
-  const countingViolations = spFindings.filter(f => f.dimension === 'lectureFit' && (f.issue.includes('报数') || f.issue.includes('模板'))).length
-  const perfunctoryCount = spFindings.filter(f => f.dimension === 'perfunctoryProcess' && !f.issue.startsWith('使用了委婉书面语')).length
 
   return {
     chapter,
@@ -377,13 +378,14 @@ async function main() {
 
   const isDryRun = args.includes('--dry-run')
   const isLive = args.includes('--live')
+  const isBaseline = args.includes('--baseline')
   if (!isDryRun && !isLive) {
-    console.log('Usage:\n  npx tsx scripts/eval-discipline-live.ts --dry-run\n  npx tsx scripts/eval-discipline-live.ts --live --chapters 3 --label after\n  npx tsx scripts/eval-discipline-live.ts --compare <before.json> <after.json>')
+    console.log('Usage:\n  npx tsx scripts/eval-discipline-live.ts --dry-run\n  npx tsx scripts/eval-discipline-live.ts --live [--baseline] --chapters 3 --label after\n  npx tsx scripts/eval-discipline-live.ts --compare <before.json> <after.json>')
     process.exit(1)
   }
 
   const requestedChapters = Math.min(SCENARIO_CHAPTERS.length, Math.max(1, Number(getArg('--chapters') ?? 3)))
-  const label = getArg('--label') ?? (isDryRun ? 'dry-run' : 'live')
+  const label = getArg('--label') ?? (isDryRun ? 'dry-run' : isBaseline ? 'baseline' : 'live')
   const outPath = path.resolve(
     getArg('--output') ?? `.test-artifacts/discipline-eval-${label}-${Date.now()}.json`,
   )
@@ -421,18 +423,10 @@ async function main() {
     let polishInfo = { triggered: false, changed: false, polishMs: 0 }
 
     if (isLive && liveModelInfo) {
-      const history = collectDisciplineHistory(state, scenario.chapter)
-      const variation = planDisciplineVariation({
-        history,
-        sequence: scenario.chapter,
-        seed: `eval-${label}`,
-        authorFocus: scenario.instruction,
-      })
-      const variationBlock = formatVariationDirective(variation, history.length > 0)
-      const chapterPlanText = formatChapterPlanForWriting(state, scenario.chapter, { locale: 'zh' })
+      const chapterPlanText = isBaseline ? undefined : formatChapterPlanForWriting(state, scenario.chapter, { locale: 'zh' })
       const prompt = prompts.buildGenerationPrompt({
         premise,
-        longTermOutline: variationBlock,
+        longTermOutline: '',
         loreText: '',
         priorText: priorChapters.at(-1)?.content ?? '',
         instruction: scenario.instruction,
@@ -442,13 +436,13 @@ async function main() {
         storyLength: 'long',
         chapterPlanText,
         activeDirections: scenario.instruction,
-        disciplineSpec: scenario.spec,
+        disciplineSpec: isBaseline ? undefined : scenario.spec,
         hasExplicitInstruction: true,
       })
       const system = prompts.getSystemPrompt({
         sequence: scenario.chapter,
         requireExecution: true,
-        recentDisciplineLog: state.disciplineLog,
+        recentDisciplineLog: isBaseline ? [] : state.disciplineLog,
       })
       const gen = await generateText({
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -461,24 +455,26 @@ async function main() {
       })
       prose = gen.text.trim()
 
-      const polishRes = await polishSpChapterDraft({
-        draftText: prose,
-        mode: 'hybrid',
-        locale: 'zh',
-        sequence: scenario.chapter,
-        state,
-        priorEnding: priorChapters.at(-1)?.content.slice(-300) ?? '',
-        recentChapters: priorChapters,
-        expectExecution: true,
-        disciplineSpec: scenario.spec,
-        directions: [scenario.instruction],
-        getPolishModel: async () => liveModelInfo!,
-      })
-      if (polishRes.changed) prose = polishRes.text
-      polishInfo = {
-        triggered: polishRes.triggered,
-        changed: polishRes.changed,
-        polishMs: polishRes.polishMs,
+      if (!isBaseline) {
+        const polishRes = await polishSpChapterDraft({
+          draftText: prose,
+          mode: 'hybrid',
+          locale: 'zh',
+          sequence: scenario.chapter,
+          state,
+          priorEnding: priorChapters.at(-1)?.content.slice(-300) ?? '',
+          recentChapters: priorChapters,
+          expectExecution: true,
+          disciplineSpec: scenario.spec,
+          directions: [scenario.instruction],
+          getPolishModel: async () => liveModelInfo!,
+        })
+        if (polishRes.changed) prose = polishRes.text
+        polishInfo = {
+          triggered: polishRes.triggered,
+          changed: polishRes.changed,
+          polishMs: polishRes.polishMs,
+        }
       }
     }
 
