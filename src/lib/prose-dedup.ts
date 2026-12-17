@@ -1,3 +1,4 @@
+import { DISCIPLINE_EXEMPLARS } from './prompts/discipline-exemplars'
 import { normalizeProseNewlines, proseParagraphSpans } from './prose-paragraphs'
 
 export interface RecentChapterProse {
@@ -400,5 +401,133 @@ export function detectDisciplineCliches(
     hardCount,
     softCount,
     exceeded: hardCount >= 1 || matches.length >= 2,
+  }
+}
+
+export interface ExemplarCopyMatch {
+  exemplarId: string
+  quote: string
+  copiedSpan: string
+  lcsChars: number
+  overlapRatio: number
+  paragraph: number
+}
+
+export interface ExemplarCopyReport {
+  matches: ExemplarCopyMatch[]
+  maxLcsChars: number
+  maxOverlapRatio: number
+  exceeded: boolean
+}
+
+const DEFAULT_EXEMPLAR_LCS_THRESHOLD = 12
+const DEFAULT_EXEMPLAR_OVERLAP_THRESHOLD = 0.15
+
+function longestCommonSubstring(a: string, b: string): { length: number; substring: string } {
+  if (!a || !b) return { length: 0, substring: '' }
+  const ca = [...a]
+  const cb = [...b]
+  if (ca.length === 0 || cb.length === 0) return { length: 0, substring: '' }
+  let prev = new Uint16Array(cb.length + 1)
+  let curr = new Uint16Array(cb.length + 1)
+  let bestLen = 0
+  let bestEndA = 0
+  for (let i = 1; i <= ca.length; i++) {
+    curr.fill(0)
+    for (let j = 1; j <= cb.length; j++) {
+      if (ca[i - 1] === cb[j - 1]) {
+        const val = prev[j - 1] + 1
+        curr[j] = val
+        if (val > bestLen) {
+          bestLen = val
+          bestEndA = i
+        }
+      }
+    }
+    const tmp = prev
+    prev = curr
+    curr = tmp
+  }
+  return {
+    length: bestLen,
+    substring: bestLen > 0 ? ca.slice(bestEndA - bestLen, bestEndA).join('') : '',
+  }
+}
+
+export function detectExemplarCopy(
+  draftText: string,
+  locale: 'zh' | 'zh-TW' = 'zh',
+  options?: { lcsThreshold?: number; overlapThreshold?: number },
+): ExemplarCopyReport {
+  const pool = DISCIPLINE_EXEMPLARS[locale]
+  if (!draftText.trim() || !pool || pool.length === 0) {
+    return { matches: [], maxLcsChars: 0, maxOverlapRatio: 0, exceeded: false }
+  }
+
+  const lcsThreshold = options?.lcsThreshold ?? DEFAULT_EXEMPLAR_LCS_THRESHOLD
+  const overlapThreshold = options?.overlapThreshold ?? DEFAULT_EXEMPLAR_OVERLAP_THRESHOLD
+
+  const draftNorm = normalizeProseForNgram(draftText)
+  const draftFiveGrams = extractCharNgrams(draftNorm, 5)
+  const spans = proseParagraphSpans(draftText)
+
+  const parsedSentences: { paragraph: number; raw: string; norm: string; fiveGrams: Set<string> }[] = []
+  for (let i = 0; i < spans.length; i++) {
+    const paraRaw = normalizeProseNewlines(draftText.slice(spans[i].start, spans[i].end)).trim()
+    if (!paraRaw) continue
+    for (const s of extractSentences(paraRaw, 6)) {
+      parsedSentences.push({
+        paragraph: i + 1,
+        raw: s.raw,
+        norm: s.norm,
+        fiveGrams: s.fiveGrams,
+      })
+    }
+  }
+
+  let maxLcsChars = 0
+  let maxOverlapRatio = 0
+  const matches: ExemplarCopyMatch[] = []
+
+  for (const ex of pool) {
+    const exNorm = normalizeProseForNgram(ex.text)
+    const exFiveGrams = extractCharNgrams(exNorm, 5)
+    const lcs = longestCommonSubstring(draftNorm, exNorm)
+    const { ratio: overlapRatio } = ngramContainment(exFiveGrams, draftFiveGrams)
+
+    if (lcs.length > maxLcsChars) maxLcsChars = lcs.length
+    if (overlapRatio > maxOverlapRatio) maxOverlapRatio = overlapRatio
+
+    if (lcs.length >= lcsThreshold || overlapRatio >= overlapThreshold) {
+      let located = lcs.substring
+        ? parsedSentences.find(s => s.norm.includes(lcs.substring))
+        : undefined
+      if (!located && parsedSentences.length > 0) {
+        let bestScore = -1
+        for (const s of parsedSentences) {
+          const { shared } = ngramContainment(s.fiveGrams, exFiveGrams)
+          if (shared > bestScore) {
+            bestScore = shared
+            located = s
+          }
+        }
+      }
+      const fallbackRaw = normalizeProseNewlines(draftText).trim().slice(0, 120)
+      matches.push({
+        exemplarId: ex.id,
+        quote: (located?.raw ?? fallbackRaw).slice(0, 200),
+        copiedSpan: lcs.substring,
+        lcsChars: lcs.length,
+        overlapRatio,
+        paragraph: located?.paragraph ?? 1,
+      })
+    }
+  }
+
+  return {
+    matches,
+    maxLcsChars,
+    maxOverlapRatio,
+    exceeded: matches.length > 0,
   }
 }

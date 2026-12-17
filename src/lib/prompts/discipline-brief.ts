@@ -24,7 +24,7 @@ export function punishmentBriefLines(spec: DisciplineSpec | undefined, locale: L
     lines.push('- 篇幅分配：落刑与训话是本章主体，约占全章四成以上，铺垫点到为止，不要把篇幅耗在寒暄和重复渲染气氛上。')
     const exemplar = selectDisciplineExemplar('zh', spec)
     if (exemplar) {
-      lines.push(`- 范文锚点（只学节奏、质地与训话方式；严禁复用其中的句子、比喻和细节；人物、性别、称谓、人称一律以本作为准）：\n${exemplar.text}`)
+      lines.push(`- 范文锚点（只学节奏、留白与训话压迫感；严禁照搬或微调其中任何一句台词、动作句或比喻；人物、性别、称谓、人称一律以本作为准）：\n${exemplar.text}`)
     }
     return lines
   }

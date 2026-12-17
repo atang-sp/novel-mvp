@@ -89,10 +89,25 @@
 
 - **多维度硬排除**（`src/lib/discipline-variation.ts`）：对 刑具 / 姿势 / 地点 / 施罚者情绪基调 / 诱因类型 / 惩后留痕 六个维度，从惩罚台账（缺失时回落到更早章节计划里的 `disciplineSpec`）取近 3–4 次已用选项，算出本章禁用列表；前四个维度另给一个按故事 ID 与章号确定性抽取的“优先选用”目标（不同作品轮换顺序不同）。关键词覆盖简体/繁体/英文/日文，ASCII 词按词边界匹配。
 - **作者指令优先**：作者本章指令点名了某维度的选项时，只在被点名的选项内轮换；只点名一个则不视为冲突。刑具维度额外读取故事设定/备注/偏好。没有任何惩罚历史时不下发目标，只要求补充场景卡字段。
-- **场景卡**：`disciplineSpec` 新增三个可选字段 `location`、`tone`、`turningPoint`（旧数据无需迁移，DB 的 plan RPC 原样存储整个对象）。章节规划提示词里附带上述硬约束；规划返回后由 `findSpecCollisions` 检查禁用项与字符二元组相似度（≥0.5，对比最近 4 次的诱因/训话切入点/落刑节奏），有冲突时**仅重试一次**并附明确冲突项；重试没有更好或失败则保留首次结果，不影响章节规划成功。
+- **场景卡**：`disciplineSpec` 新增三个可选字段 `location`、`tone`、`turningPoint`（旧数据无需迁移，DB 的 plan RPC 原样存储整个对象）；阅读器 `src/app/[locale]/stories/[id]/DisciplineSpecCard.tsx` 与 `messages/{zh,zh-TW,en,ja}.json` 已同步露出并支持编辑这三个可选字段（留空自动省略，保持向后兼容）。章节规划提示词里附带上述硬约束；规划返回后由 `findSpecCollisions` 检查禁用项与字符二元组相似度（≥0.5，对比最近 4 次的诱因/训话切入点/落刑节奏），有冲突时**仅重试一次**并附明确冲突项；重试没有更好或失败则保留首次结果，不影响章节规划成功。
 - **惩罚段简报与范文锚点**（`src/lib/prompts/discipline-brief.ts`、`discipline-exemplars.ts`）：写作提示词末尾的“动笔前复核”追加 本场设定（基调/地点/转折必须真实发生）、篇幅分配（落刑与训话约占四成以上）和一段与本章施罚者基调匹配的范文。各语言规则独立撰写；目前只有 `zh` 有范文，其他语言不下发范文（不做机器翻译）。**范文是起步样本，建议替换为你自己最满意的段落**，保持每条 200–350 字、一条一种基调。
 - **分语言单一规则源与正向写法**（`src/lib/prompts/rules/{types,zh,zh-TW,en,ja,index}.ts`）：按 `zh` / `zh-TW` / `en` / `ja` 四语言各自独立维护规则库（不共享混写、不做逐句机翻）。核心底座收敛为 5 条以内，并把惩罚段描写从“严禁委婉/报数”负面清单改写为正向具体目标（`①` 就位难堪、`②` 落肉声响与肤色变化、`③` 生理反应、`④` 施罚者停顿转折与只对当场成立的话、`⑤` 惩后余痛与关系变化）；`shared.ts` 的底座、技法指引、润色编辑规则、阶段 3 提示词及末尾“动笔前复核”的头尾规则回呼均统一引用同一规则源。
 - **未做**：把惩罚段拆成独立的第二次模型调用。该调用会改变每章扣费次数与前端流程，需要产品决策后再做。
+
+---
+
+## 6.6 正文层跨章去重与高频套话黑名单（`web-v1.7.99`）
+
+- **跨近 5 章正文重合检测**（`src/lib/prose-dedup.ts` · `detectCrossChapterProseOverlap`）：不依赖外部向量库，基于去标点归一化后的字符 5-gram（章节级 `≥0.22`、段落级 `≥0.28` 且共享 `≥10` 个 5-gram）及句级 2-gram Jaccard（`≥0.65`）/ 5-gram 包含率（`≥0.55`），仅扫描当前章之前的近 5 章正文。
+- **高频训诫套话黑名单**（`detectDisciplineCliches`）：覆盖 `zh` / `zh-TW` 双语，区分机械模板套话（`tier: 'hard'`，1 处即超阈值）与高频情绪/气氛陈词（`tier: 'soft'`，2 处及以上超阈值）。
+- **范文防抄袭检测**（`detectExemplarCopy`）：比对 `DISCIPLINE_EXEMPLARS` 范文锚点，当连续公共子串（LCS）`≥12` 字或 5-gram 包含率 `≥0.15` 时判为疑似复写并接入局部润色重写。
+- **润色链路闭环**：接入 `eval-judge.ts`（`inspectSpChapterQuality`）、`sp-chapter-polish.ts`（`inspectSpPolishDefects` / `polishSpChapterDraft`）与 `src/app/api/generate/route.ts`（命中 `shouldEvaluateSpChapterPolish` 时自动查询近 5 章正文传入局部润色重写）。
+
+---
+
+## 6.7 可复跑实盘评测脚本
+
+- `scripts/eval-discipline-live.ts` 支持 `--dry-run`（离线冒烟）、`--live [--baseline]`（实盘 3 章生成与润色对比）及 `--compare <before.json> <after.json>`，围绕**跨章重复率、范文防抄袭（5-gram 与 LCS）、指令遵循、训诫味道**四项指标输出结构化对照报告。
 
 ---
 
