@@ -105,9 +105,12 @@
 
 ---
 
-## 6.7 可复跑实盘评测脚本
+## 6.7 三层训诫小说评测基准（`Benchmark v2`）
 
-- `scripts/eval-discipline-live.ts` 支持 `--dry-run`（离线冒烟）、`--live [--baseline]`（实盘 3 章生成与润色对比）及 `--compare <before.json> <after.json>`，围绕**跨章重复率、范文防抄袭（5-gram 与 LCS）、指令遵循、训诫味道**四项指标输出结构化对照报告。
+- `scripts/eval-discipline-live.ts`（配合 `scripts/benchmark/discipline-scenarios.ts`、`discipline-metrics.ts`、`discipline-judge.ts`）已升级为三层评测基准，并支持 `npm run bench:discipline:dry` / `bench:discipline:live` / `bench:discipline:ab`：
+  1. **L1 确定性护栏**：保留跨章 5-gram 去重、范文防抄袭（5-gram + LCS）、高频套话、委婉词、机械报数与伤势一致性的基础上，补入**篇幅区间合规率**（区分 `underflow` / `in_target` / `in_tolerance` / `overflow`）、**非执行章防误动刑检测**、**羞耻/触感/生理密度（每千净字）**、**开篇/结尾结构重合度**、**基于实际生成正文的观测台账推进**及**多轮均值±标准差**。
+  2. **L2 独立裁判与双盲 Pairwise A/B**：`--judge` 支持按 5 项锚定维度评分与语义指令核查，并对裁判引用做正文逐字校验；`--compare-ab <A.json> <B.json>` 对齐章节做位置互换双盲对比（自动标出 `positionBias` 位置偏置冲突）并生成人工盲测审阅包 `blind-review-packet.md`。
+  3. **L3 多场景套件与全量落盘**：涵盖 3 组差异化关系题材 × 5 章（含 `scene` 执行章、`tension` 带伤推进章、`aftermath` 善后章与中断暂记余数兑现），所有章节正文、汇总报告（`report.json` / `summary.md`）均以 UTF-8 落盘留档；`--compare` 同时向后兼容 v1 与 v2 报告格式。
 
 ---
 
