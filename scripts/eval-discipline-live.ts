@@ -110,7 +110,7 @@ interface LegacyReportV1 {
   }
 }
 
-async function resolveEvalModel() {
+export async function resolveEvalModel() {
   if ((process.env.ACTIVE_AI_PROVIDER || 'opencode') === 'google') {
     const apiKey = process.env.GOOGLE_AI_API_KEY?.trim()
     if (!apiKey) throw new Error('GOOGLE_AI_API_KEY is not configured')

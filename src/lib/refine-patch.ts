@@ -1,9 +1,18 @@
 import { findUniqueSelectedSpan, replaceSourceSpan, type SourceSpan } from '@/lib/selection-rewrite'
+import { MAX_CHAPTER_LENGTH } from '@/lib/chapter-limits'
 import { proseParagraphSpans } from '@/lib/prose-paragraphs'
 
 export type RefinePatch = { old: string; replacement: string; start?: number; end?: number }
 export type DraftPatch = SourceSpan & { ruleId: string; expected: string; replacement: string }
 export type DraftPatchSource = { id: string; version: number; content: string }
+
+export function polishPreview(source: DraftPatchSource | null, candidate?: { original: string; replacement: string }) {
+  if (!source || !candidate || source.content !== candidate.original || !source.content.trim() ||
+    !candidate.replacement.trim() || candidate.replacement === source.content || candidate.replacement.length > MAX_CHAPTER_LENGTH) return null
+  return { source, patch: {
+    ruleId: 'adopt-polish', start: 0, end: source.content.length, expected: source.content, replacement: candidate.replacement,
+  } }
+}
 
 export function applyDraftPatches(current: DraftPatchSource, source: DraftPatchSource, patches: readonly DraftPatch[]): string {
   if (current.id !== source.id || current.version !== source.version || current.content !== source.content) throw new Error('STALE_DRAFT_PATCH')

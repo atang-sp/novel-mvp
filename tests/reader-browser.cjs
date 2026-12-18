@@ -570,6 +570,65 @@ async function checkWithdrawal(browser, fixtureUrl, errors) {
     };
     const page = await browser.newPage({ viewport: { width: 1100, height: 900 } });
     const errors = []; page.on('pageerror', error => errors.push(error.stack || error.message));
+    if (process.argv.includes('--polish-only')) {
+      const raw = fs.readFileSync(path.join(root, '.test-artifacts/discipline-bench/sp-live.json'));
+      assert.equal(require('node:crypto').createHash('sha256').update(raw).digest('hex'),
+        'ac7198feaac0a09d3eec2c720326108fa3da5ba03c9cf0d808e05402f1267f4a');
+      const rows = JSON.parse(raw);
+      const key = 'novel-draft:00000000-0000-4000-8000-000000000001';
+      for (const row of rows) {
+        const changed = !!row.result?.changed;
+        const actions = changed ? ['keep', 'adopt'] : ['none'];
+        if (changed && !rows.slice(0, rows.indexOf(row)).some(r => r.result?.changed)) actions.push('edit', 'pending');
+        for (const action of actions) {
+          const reader = await browser.newPage({ viewport: { width: action === 'adopt' ? 390 : 1100, height: 900 } });
+          reader.setDefaultTimeout(6000);
+          reader.on('pageerror', error => errors.push(error.message));
+          await reader.route('**/api/generate', async route => {
+            async function* source() {
+              yield { type: 'text-delta', text: row.draftText };
+              if (changed) yield { type: 'polish-candidate', text: row.result.text };
+              yield { type: 'finish', finishReason: 'stop' };
+            }
+            const response = chapterStreamResponse(source());
+            await route.fulfill({ status: 200, headers: Object.fromEntries(response.headers), body: await response.text() });
+          });
+          await reader.goto('http://127.0.0.1:' + server.address().port);
+          await reader.getByRole('button', { name: '创作第 3 章' }).click();
+          const edit = reader.getByRole('button', { name: '直接编辑草稿' });
+          const editor = reader.getByRole('textbox', { name: '编辑未提交章节草稿' });
+          const preview = reader.getByText('查看润色建议（当前保留初稿）');
+          const stored = text => reader.waitForFunction(({key, text}) =>
+            JSON.parse(localStorage.getItem(key) || 'null')?.content === text, {key, text});
+          await edit.click();
+          assert.equal(await editor.inputValue(), row.draftText);
+          await stored(row.draftText);
+          assert.equal(await preview.count(), Number(changed));
+          let expected = row.draftText;
+          if (changed) {
+            await preview.click();
+            if (action === 'edit') {
+              expected += '手工更新。';
+              await editor.fill(expected);
+            } else if (action !== 'pending') {
+              if (action === 'adopt') expected = row.result.text;
+              await reader.getByRole('button', { name: action === 'adopt' ? '采用润色稿' : '保留初稿', exact: true }).click();
+            }
+            if (action !== 'pending') await preview.waitFor({state: 'detached'});
+            assert.equal(await editor.inputValue(), expected);
+            await stored(expected);
+          }
+          await reader.reload();
+          await edit.click();
+          assert.equal(await editor.inputValue(), expected);
+          assert.equal(await preview.count(), 0);
+          await reader.close();
+          console.log('PASS', row.id, action);
+        }
+      }
+      assert.deepEqual(errors, []);
+      return;
+    }
     if (process.argv.includes('--story-revision-only')) {
       await checkStoryRevisionTimeout(browser, `http://127.0.0.1:${server.address().port}`);
       console.log('PASS: whole-story revision timeout, chapter retry, and guarded candidate adoption.');

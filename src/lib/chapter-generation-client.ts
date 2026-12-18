@@ -92,6 +92,7 @@ export async function requestChapter(body: { requestId: string } & Record<string
   })
   const reader = stream.getReader()
   let text = ''
+  let candidate: { original: string; replacement: string } | undefined
   try {
     for (;;) {
       const { done, value } = await readWithIdleTimeout(() => reader.read(), CLIENT_STREAM_IDLE_MS, () => idleAbort.abort(), signal)
@@ -102,23 +103,23 @@ export async function requestChapter(body: { requestId: string } & Record<string
       if (done) throw generationTransportError(body.requestId, 'stream_eof', undefined, 200)
       if (value.type === 'error') throw new ChapterGenerationError(value.errorText, 200, true, body.requestId)
       if (value.type === 'finish') {
-        if (value.finishReason === 'stop' && text.trim()) return
+        if (value.finishReason === 'stop' && text.trim()) return candidate
         throw new ChapterGenerationError(text.trim() ? 'GENERATION_INCOMPLETE' : 'GENERATION_NO_PROSE', 200, false, body.requestId)
       }
       if (value.type === 'text-delta') {
+        candidate = undefined
         text += value.delta
         onText(text)
       }
       if (
-        value.type === 'data-prose-replace' &&
+        value.type === 'data-polish-candidate' &&
         value.data &&
         typeof value.data === 'object' &&
         'text' in value.data &&
         typeof value.data.text === 'string' &&
         value.data.text.trim()
       ) {
-        text = value.data.text
-        onText(text)
+        candidate = { original: text, replacement: value.data.text }
       }
     }
   } finally {

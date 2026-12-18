@@ -752,9 +752,8 @@ export async function POST(request: Request) {
                   })
                   polishUsage = polishResult.usage
                   if (polishResult.changed) {
-                    draftProse = polishResult.text
-                    run.replaceProse(polishResult.text)
-                    yield { type: 'prose-replace' as const, text: polishResult.text }
+                    // Settlement and recovery must keep the streamed draft until the author opts in.
+                    yield { type: 'polish-candidate' as const, text: polishResult.text }
                   }
                   if (polishResult.triggered) {
                     console.info('[ai.generate.sp-polish]', {
