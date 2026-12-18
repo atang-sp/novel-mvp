@@ -45,7 +45,7 @@ import { continuationEchoPatch, filterProse, type ProseLocale, type ProseMatch }
 import { normalizeProseNewlines, proseMarkdownParagraphs, proseParagraphSpans } from '@/lib/prose-paragraphs'
 import { paragraphRefinementFeedback, type ReviewRepair } from '@/lib/refine-review'
 import { findUniqueSelectedSpan, replaceSourceSpan } from '@/lib/selection-rewrite'
-import { applyDraftPatches, refineParagraphSpan, resolveRefinePatch, type DraftPatch, type DraftPatchSource, type RefinePatch } from '@/lib/refine-patch'
+import { applyDraftPatches, polishPreview, refineParagraphSpan, resolveRefinePatch, type DraftPatch, type DraftPatchSource, type RefinePatch } from '@/lib/refine-patch'
 import { paragraphReplacement, type ParagraphAssessment, type ParagraphReview } from '@/lib/paragraph-review'
 import { newCriticHistory, paragraphVersionsFor, parseCriticHistory, recordChapterReview, recordParagraphVersion, type CriticHistory } from '@/lib/critic-history'
 import { createDraftCheckpoint, applyCloudSave, canFastForwardDraft, cloudAsDraft, sameDraftContent, samePromptRequests } from '@/lib/draft-sync'
@@ -282,6 +282,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     catch { /* Keep the version available for the current session. */ }
     setCriticHistories(current => ({ ...current, [id]: next }))
   }, [criticHistoryKey, readCriticHistory])
+  const [polish, setPolish] = useState<ReturnType<typeof polishPreview>>(null)
   const [patchPreview, setPatchPreview] = useState<{ source: DraftPatchSource; patch: DraftPatch } | null>(null)
   const [patchUndo, setPatchUndo] = useState<DraftPatchUndo | null>(null)
   const [patchError, setPatchError] = useState('')
@@ -595,6 +596,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       !samePromptRequests(before?.prompt_request_ids, next?.prompt_request_ids) ||
       !sameInstructionState(before?.instruction_state, next?.instruction_state)) {
       draftVersion.current++
+      setPolish(null)
       suggestionRequest.current?.abort()
       setPlotSuggestions([])
       if (before) {
@@ -1720,7 +1722,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     checkpointLocal()
     notifyCredits('reserved')
     try {
-      await requestChapter({
+      const candidate = await requestChapter({
         requestId, storyId, draftId: requestDraft.id, previousRequestId, instruction: prompt, refill,
         isDefaultInstruction: !supplementalInstruction && !effectiveGoal,
         supplementalInstruction: supplementalInstruction || undefined,
@@ -1760,6 +1762,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         }
         const result = liveDraft.current
         if (result && result.content.startsWith(requestDraft.content) && result.content.length > requestDraft.content.length) {
+          setPolish(polishPreview(getDraftSource(), candidate))
           const choice: DraftCandidate = {
             content: result.content.slice(requestDraft.content.length), prompt: result.prompt,
             instruction: requestedInstruction, prompt_request_ids: result.prompt_request_ids, instruction_state: result.instruction_state,
@@ -4012,6 +4015,29 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
             </div>
           )}
         </article>
+      )}
+
+      {!readingMode && !selectedChapter && polish && draft?.id === polish.source.id &&
+        draftText === polish.source.content && draftVersion.current === polish.source.version && (
+        <details className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-stone-900">
+          <summary className="cursor-pointer text-sm font-medium">{t('polishPreview')}</summary>
+          <div className="mt-3 space-y-3">
+            <ChapterRevisionDiff before={polish.source.content} after={polish.patch.replacement} />
+            <div className="flex flex-wrap gap-2">
+              <Button type="button" size="sm" variant="outline" onClick={() => setPolish(null)}>{t('keepDraft')}</Button>
+              <Button type="button" size="sm" disabled={busy || generationBlocked || isEvaluating || isRefining || rewriteBusy || !!conflictDialog || !!rewritePreview}
+                onClick={() => {
+                  if (reviewAndSaveInFlight.current) return
+                  try {
+                    commitDraftPatch(polish.source, polish.patch)
+                    setNotice(tCritic('comparisonApplied'))
+                  } catch {
+                    setNotice(t('sourceChanged'))
+                  }
+                }}>{t('adoptPolish')}</Button>
+            </div>
+          </div>
+        </details>
       )}
 
       {!readingMode && (isImmersive || !showRevisionForm) && rewriteFeedback}

@@ -144,7 +144,7 @@ export interface BlindReviewPairInput {
 
 const DEFAULT_OPENCODE_JUDGE_MODEL = 'glm-5.4' as const
 
-export function resolveJudgeModel(options?: { provider?: string; model?: string }): ResolvedJudgeModel {
+export function resolveJudgeModel(options?: { provider?: string; model?: string; disableThinking?: boolean }): ResolvedJudgeModel {
   const reqProvider = (options?.provider || process.env.EVAL_JUDGE_PROVIDER || '').trim().toLowerCase()
   const reqModel = (options?.model || process.env.EVAL_JUDGE_MODEL || '').trim()
 
@@ -180,7 +180,7 @@ export function resolveJudgeModel(options?: { provider?: string; model?: string 
       headers: { 'User-Agent': 'novel-mvp-eval-judge/2.0', 'x-opencode-session': 'discipline-judge' },
       includeUsage: true,
       transformRequestBody: body =>
-        typeof body.model === 'string' && body.model.startsWith('deepseek-')
+        options?.disableThinking || (typeof body.model === 'string' && body.model.startsWith('deepseek-'))
           ? { ...body, thinking: { type: 'disabled' } }
           : body,
     })

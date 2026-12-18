@@ -215,37 +215,39 @@ test('P2-C: conditional LLM patch fixes semantic defects only on target paragrap
   assert.match(expandedResult.text, /光着两边屁股/)
 })
 
-test('P2-C: stream protocol emits text-delta first, then data-prose-replace, and updates client + run settlement', async () => {
+test('P2-C: stream protocol emits text-delta first, then data-polish-candidate, without changing editor text or recovery output', async () => {
   async function* source() {
     yield { type: 'text-delta', text: '第一段。\n\n' }
     yield { type: 'text-delta', text: '第二段光着臀肉挨打。' }
-    yield { type: 'prose-replace', text: '第一段。\n\n第二段光着屁股挨打。' }
+    yield { type: 'polish-candidate', text: '第一段。\n\n第二段光着屁股挨打。' }
     yield { type: 'finish', finishReason: 'stop' }
   }
   const response = chapterStreamResponse(source())
   const raw = await response.text()
   const events = raw.split('\n').filter(line => line.startsWith('data: {')).map(line => JSON.parse(line.slice(6)))
   const firstDeltaIdx = events.findIndex(e => e.type === 'text-delta')
-  const replaceIdx = events.findIndex(e => e.type === 'data-prose-replace')
+  const candidateIdx = events.findIndex(e => e.type === 'data-polish-candidate')
   const finishIdx = events.findIndex(e => e.type === 'finish')
   assert.ok(firstDeltaIdx >= 0)
-  assert.ok(replaceIdx > firstDeltaIdx)
-  assert.ok(finishIdx > replaceIdx)
-  assert.equal(events[replaceIdx].data.text, '第一段。\n\n第二段光着屁股挨打。')
+  assert.ok(candidateIdx > firstDeltaIdx)
+  assert.ok(finishIdx > candidateIdx)
+  assert.equal(events[candidateIdx].data.text, '第一段。\n\n第二段光着屁股挨打。')
 
-  // Verify requestChapter processes data-prose-replace via fetch mock
+  // Verify requestChapter processes data-polish-candidate via fetch mock
   const originalFetch = global.fetch
   global.fetch = async () => chapterStreamResponse(source())
   try {
     const snapshots = []
     const controller = new AbortController()
-    await requestChapter({ requestId: reqId }, controller.signal, text => snapshots.push(text))
-    assert.equal(snapshots.at(-1), '第一段。\n\n第二段光着屁股挨打。')
+    const candidate = await requestChapter({ requestId: reqId }, controller.signal, text => snapshots.push(text))
+    assert.equal(snapshots.length, 2)
+    assert.equal(snapshots.at(-1), '第一段。\n\n第二段光着臀肉挨打。')
+    assert.deepEqual(candidate, { original: snapshots.at(-1), replacement: events[candidateIdx].data.text })
   } finally {
     global.fetch = originalFetch
   }
 
-  // Verify chapterGenerationRun.replaceProse updates settled output & character count
+  // Recovery data must remain the draft.
   let settledOutput = ''
   const admin = {
     rpc: (name, args) => {
@@ -280,13 +282,12 @@ test('P2-C: stream protocol emits text-delta first, then data-prose-replace, and
     existingLength: 0,
   })
   await run.acceptProse('旧正文光着臀肉')
-  run.replaceProse('新正文光着屁股')
-  assert.equal(run.characters, '新正文光着屁股'.length)
+  assert.equal(run.characters, '旧正文光着臀肉'.length)
   await run.settle('finish:stop')
-  assert.equal(settledOutput, '新正文光着屁股')
+  assert.equal(settledOutput, '旧正文光着臀肉')
 })
 
-test('P2-C: /api/generate streams Ch4 draft immediately then emits data-prose-replace removing euphemisms and duplicates', async () => {
+test('P2-C: /api/generate streams Ch4 draft immediately then emits data-polish-candidate removing euphemisms and duplicates', async () => {
   const prevEnv = process.env.SP_TWO_STAGE_POLISH
   process.env.SP_TWO_STAGE_POLISH = 'hybrid'
   try {
@@ -426,10 +427,14 @@ test('P2-C: /api/generate streams Ch4 draft immediately then emits data-prose-re
     const raw = await res.text()
     const events = raw.split('\n').filter(line => line.startsWith('data: {')).map(line => JSON.parse(line.slice(6)))
     assert.ok(events.some(e => e.type === 'text-delta'))
-    const replaceEvent = events.find(e => e.type === 'data-prose-replace')
-    assert.ok(replaceEvent, 'must emit data-prose-replace event')
-    const finalText = replaceEvent.data.text
-    assert.equal(settledOutputs.at(-1), finalText)
+    const candidateEvent = events.find(e => e.type === 'data-polish-candidate')
+    assert.ok(candidateEvent, 'must emit data-polish-candidate event')
+    const finalText = candidateEvent.data.text
+    const streamed = events.filter(e => e.type === 'text-delta').map(e => e.delta).join('')
+    assert.equal(streamed, [p1, dup, dup, p3, p4].join('\n\n'))
+    assert.equal(settledOutputs.at(-1), streamed)
+    assert.notEqual(finalText, streamed)
+    assert.ok(!events.some(e => e.type === 'data-prose-replace'))
     assert.equal(inspectSpChapterQuality(finalText, state, 4, { expectExecution: true }).length, 0)
     assert.equal(
       filterProse(finalText, 'zh').matches.filter(m => m.patch.ruleId === 'formal-buttocks' || m.patch.ruleId === 'duplicate-paragraph').length,
@@ -440,5 +445,40 @@ test('P2-C: /api/generate streams Ch4 draft immediately then emits data-prose-re
   } finally {
     if (prevEnv === undefined) delete process.env.SP_TWO_STAGE_POLISH
     else process.env.SP_TWO_STAGE_POLISH = prevEnv
+  }
+})
+
+test('polish preview requires the exact completed draft and guards even equal-length edits', () => {
+  const { polishPreview, applyDraftPatches } = loadTS('src/lib/refine-patch.ts')
+  const source = { id: draftId, version: 2, content: '旧稿' }
+  const candidate = { original: source.content, replacement: '新稿' }
+  for (const bad of [undefined, { ...candidate, original: '前稿' }, ...['旧稿', ' ', '字'.repeat(50001)].map(replacement => ({ ...candidate, replacement }))]) {
+    assert.equal(polishPreview(source, bad), null)
+  }
+  const preview = polishPreview(source, candidate)
+  const apply = current => applyDraftPatches(current, preview.source, [preview.patch])
+  assert.equal(apply(source), '新稿')
+  for (const stale of [{ version: 3 }, { content: '手改' }, { id: 'other' }]) {
+    assert.throws(() => apply({ ...source, ...stale }), /STALE_DRAFT_PATCH/)
+  }
+})
+
+test('a candidate cannot rescue an empty or interrupted stream or survive later prose', async () => {
+  const originalFetch = global.fetch
+  try {
+    for (const mode of ['empty', 'interrupted', 'tail']) {
+      async function* source() {
+        if (mode !== 'empty') yield { type: 'text-delta', text: '初稿' }
+        yield { type: 'polish-candidate', text: '润色' }
+        if (mode === 'tail') yield { type: 'text-delta', text: '结尾' }
+        yield { type: 'finish', finishReason: mode === 'interrupted' ? 'length' : 'stop' }
+      }
+      global.fetch = async () => chapterStreamResponse(source())
+      const request = requestChapter({ requestId: reqId }, new AbortController().signal, text => assert.ok(!text.includes('润色')))
+      if (mode === 'tail') assert.equal(await request, undefined)
+      else await assert.rejects(request, mode === 'empty' ? /GENERATION_NO_PROSE/ : /GENERATION_OUTPUT_LIMIT/)
+    }
+  } finally {
+    global.fetch = originalFetch
   }
 })
