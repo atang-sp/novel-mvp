@@ -12,6 +12,7 @@ import { getTranslations } from 'next-intl/server'
 import { listChapterDirectory } from '@/lib/chapter-pages'
 import { authorOutline } from '@/lib/memory-context'
 import type { StoryGenerationStatus } from '@/lib/generation-status'
+import { gachaEnabled } from '@/lib/feature-flags'
 
 const bodyColumns = 'id, sequence, title, content, review_status, visibility_version'
 
@@ -197,6 +198,7 @@ export default async function StoryReaderPage({
         initialIsPublic={!!story.is_public}
         initialMemoryUpdate={memoryPending ? { sequence: latestSequence, rebuilding, status: failedMemory ? 'failed' : 'pending', failedSequence: failedMemory?.sequence } : null}
         initialGenerationStatus={initialGenerationStatus}
+        gachaEnabled={gachaEnabled()}
       />
     </div>
   )

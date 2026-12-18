@@ -5,6 +5,7 @@ import { checkAiAccess } from '@/lib/ai-access'
 import { getSupabaseAdmin } from '@/lib/supabase-admin'
 import { apiJsonError, resolveRequestId, withRequestId } from '@/lib/api-error'
 import { logAppError } from '@/lib/app-error-log'
+import { gachaEnabled } from '@/lib/feature-flags'
 
 const schema = z.object({
   onDemand: z.boolean().optional(),
@@ -14,6 +15,7 @@ const schema = z.object({
 
 export async function POST(request: Request) {
   const requestId = resolveRequestId(request)
+  if (!gachaEnabled()) return apiJsonError('GACHA_DISABLED', 403, requestId)
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return apiJsonError('UNAUTHORIZED', 401, requestId)
