@@ -19,6 +19,7 @@ export type AppErrorLogRow = {
   upstream_status: number | null
   message: string | null
   details: Record<string, unknown> | null
+  resolution?: 'memoryRecovered' | 'generationFinished' | 'generationPartial' | 'generationRefunded' | 'generationPending' | 'generationFailed'
 }
 
 export type AppErrorLogFilters = {
@@ -72,6 +73,7 @@ export async function readRecentAppErrors(user: { id: string } | null, filters: 
     .order('created_at', { ascending: false })
     .limit(Math.min(Math.max(filters.limit ?? 30, 1), 100))
 
+  if (!filters.errorCode?.trim() && !filters.requestId?.trim()) query = query.neq('error_code', 'GENERATION_CANCELLED')
   if (filters.requestId?.trim()) query = query.eq('request_id', filters.requestId.trim())
   if (filters.errorCode?.trim()) query = query.eq('error_code', filters.errorCode.trim())
   if (filters.source?.trim()) query = query.eq('source', filters.source.trim())
@@ -81,9 +83,37 @@ export async function readRecentAppErrors(user: { id: string } | null, filters: 
 
   const { data, error } = await query
   return {
-    rows: (data ?? []) as AppErrorLogRow[],
+    rows: await resolveIncidents(admin, (data ?? []) as AppErrorLogRow[]),
     unavailable: Boolean(error),
   }
+}
+
+async function resolveIncidents(admin: ReturnType<typeof getSupabaseAdmin>, rows: AppErrorLogRow[]) {
+  const memoryId = (row: AppErrorLogRow) => row.source === 'memory_worker' && typeof row.details?.jobId === 'string'
+    ? row.details.jobId : ''
+  const ids = (values: string[]) => [...new Set(values.filter(value => uuidSchema.safeParse(value).success))]
+  const jobs = ids(rows.map(memoryId))
+  const requests = ids(rows.map(row => row.request_id ?? ''))
+  const [memory, ledger] = await Promise.all([
+    jobs.length ? admin.from('memory_jobs').select('id,status,story_id').in('id', jobs) : null,
+    requests.length ? admin.from('generation_requests').select('id,status,error_code,story_id').in('id', requests) : null,
+  ])
+  for (const row of rows) {
+    if (memoryId(row)) {
+      const job = memory?.data?.find(item => item.id === memoryId(row) && item.story_id === row.story_id)
+      if (job?.status === 'succeeded') row.resolution = 'memoryRecovered'
+      else if (job && ['queued', 'running', 'retry'].includes(job.status)) row.resolution = 'generationPending'
+      else if (job) row.resolution = 'generationFailed'
+      continue
+    }
+    const entry = ledger?.data?.find(item => item.id === row.request_id && item.story_id === row.story_id)
+    if (!entry) continue
+    if (entry.status === 'succeeded') row.resolution = entry.error_code === 'finish:stop' ? 'generationFinished' : 'generationPartial'
+    else if (entry.status === 'refunded') row.resolution = 'generationRefunded'
+    else if (entry.status === 'failed') row.resolution = 'generationFailed'
+    else row.resolution = 'generationPending'
+  }
+  return rows
 }
 
 export type AppAlertRow = {

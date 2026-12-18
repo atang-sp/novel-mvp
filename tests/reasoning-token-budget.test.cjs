@@ -73,7 +73,7 @@ function createGenerateFixture({ parts, input = {} }) {
   const route = loadTS('src/app/api/generate/route.ts', {
     '@/utils/supabase/server': { createClient: async () => client },
     '@/lib/supabase-admin': { getSupabaseAdmin: () => admin },
-    '@/lib/ai-provider': { getAiModel: async () => ({ model: {}, provider: 'opencode', modelName: 'deepseek-v4.1-flash' }) },
+    '@/lib/ai-provider': { getAiModel: async opts => ({ model: opts, provider: 'opencode', modelName: 'deepseek-v4.1-flash' }) },
     '@/lib/chapter-planning': {
       checkChapterPlanLimit: async () => ({ ok: true, status: 200 }),
       ensureChapterPlan: async () => ({ ok: true, state }),
@@ -94,7 +94,7 @@ function createGenerateFixture({ parts, input = {} }) {
         streamCalls.push(call)
         return {
           fullStream: (async function* () {
-            for (const part of parts) yield part
+            for (const part of (typeof parts === "function" ? parts(streamCalls.length) : parts)) yield part
           })(),
         }
       },
@@ -176,7 +176,7 @@ function createStageFixture({ parts, input = {} }) {
   const route = loadTS('src/app/api/generate/stage/route.ts', {
     '@/utils/supabase/server': { createClient: async () => client },
     '@/lib/supabase-admin': { getSupabaseAdmin: () => admin },
-    '@/lib/ai-provider': { getAiModel: async () => ({ model: {}, provider: 'opencode', modelName: 'deepseek-v4.1-flash' }) },
+    '@/lib/ai-provider': { getAiModel: async opts => ({ model: opts, provider: 'opencode', modelName: 'deepseek-v4.1-flash' }) },
     '@/lib/chapter-planning': {
       checkChapterPlanLimit: async () => ({ ok: true, status: 200 }),
       ensureChapterPlan: async () => ({ ok: true, state }),
@@ -194,7 +194,7 @@ function createStageFixture({ parts, input = {} }) {
         streamCalls.push(call)
         return {
           fullStream: (async function* () {
-            for (const part of parts) yield part
+            for (const part of (typeof parts === "function" ? parts(streamCalls.length) : parts)) yield part
           })(),
         }
       },
@@ -276,16 +276,17 @@ test('/api/generate expands maxOutputTokens for reasoning continuations and logs
   assert.equal(streamErr.error_code, 'GENERATION_NO_PROSE')
   assert.equal(streamErr.details.finishReason, 'length')
   assert.equal(streamErr.details.model, 'deepseek-v4.1-flash')
-  assert.equal(streamErr.details.reasoning, 'low')
+  assert.equal(streamErr.details.reasoning, 'off')
+  assert.deepEqual(streamErr.details.firstAttempt.usage, usage)
   assert.equal(streamErr.details.maxOutputTokens, chapterLengths.initial.tokens + LOW_REASONING_TOKEN_RESERVE)
   assert.deepEqual(streamErr.details.usage, usage)
   const usageCall = continuation.rpcCalls.find(c => c.name === 'record_generation_usage')
   assert.ok(usageCall)
   assert.equal(usageCall.args.p_request_id, requestId)
   assert.equal(usageCall.args.p_model, 'deepseek-v4.1-flash')
-  assert.equal(usageCall.args.p_prompt_tokens, 1200)
-  assert.equal(usageCall.args.p_completion_tokens, 2048)
-  assert.equal(usageCall.args.p_cached_tokens, 700)
+  assert.equal(usageCall.args.p_prompt_tokens, 2400)
+  assert.equal(usageCall.args.p_completion_tokens, 4096)
+  assert.equal(usageCall.args.p_cached_tokens, 1400)
 })
 
 test('/api/generate reports GENERATION_CONTENT_FILTERED when content-filter ends stream before prose', async () => {
@@ -330,14 +331,15 @@ test('/api/generate/stage expands maxOutputTokens for reasoning continuations an
   assert.equal(streamErr.http_status, 200)
   assert.equal(streamErr.error_code, 'GENERATION_NO_PROSE')
   assert.equal(streamErr.details.finishReason, 'length')
-  assert.equal(streamErr.details.reasoning, 'low')
+  assert.equal(streamErr.details.reasoning, 'off')
+  assert.deepEqual(streamErr.details.firstAttempt.usage, usage)
   assert.equal(streamErr.details.stage, 2)
   assert.deepEqual(streamErr.details.usage, usage)
   const usageCall = staged.rpcCalls.find(c => c.name === 'record_generation_usage')
   assert.ok(usageCall)
   assert.equal(usageCall.args.p_model, 'deepseek-v4.1-flash')
-  assert.equal(usageCall.args.p_prompt_tokens, 900)
-  assert.equal(usageCall.args.p_completion_tokens, 512)
+  assert.equal(usageCall.args.p_prompt_tokens, 1800)
+  assert.equal(usageCall.args.p_completion_tokens, 1024)
   assert.equal(usageCall.args.p_cached_tokens, null)
 })
 
@@ -393,4 +395,63 @@ test('long drafts leave room for a natural stop and staged openings share one ta
   assert.equal(generationTarget('回到2020年', 20000, 'ja').range,'4000–5000 文字')
   assert.equal(stageLengthTarget('initial',3,0,'写900字').range,'300')
   assert.equal(stageLengthTarget('initial',2,400,'写900字').range,'250')
+})
+
+test('empty length finish retries once without thinking inside one reservation', async () => {
+  const fixture = createGenerateFixture({
+    input: { continuation: '开头。', supplementalInstruction: '改成对白推进' },
+    parts: n => n === 1 ? [{ type: 'finish', finishReason: 'length', totalUsage: { outputTokens: 16384 } }]
+      : [{ type: 'text-delta', text: '他开口了。' }, { type: 'finish', finishReason: 'stop', totalUsage: { outputTokens: 8 } }],
+  })
+  const body = await (await fixture.route.POST(fixture.request)).text()
+  assert.match(body, /他开口了/)
+  assert.doesNotMatch(body, /GENERATION_NO_PROSE/)
+  const [initial, retry] = fixture.streamCalls
+  assert.equal(retry.model.reasoning, 'off')
+  assert.equal(retry.maxRetries, 0)
+  assert.equal(initial.prompt, retry.prompt)
+  assert.equal(initial.system, retry.system)
+  for (const name of ['reserve_cancellable_generation', 'settle_cancellable_generation', 'confirm_generation_prose']) {
+    assert.equal(fixture.rpcCalls.filter(c => c.name === name).length, 1)
+  }
+  assert.equal(fixture.rpcCalls.find(c => c.name === 'record_generation_usage').args.p_completion_tokens, 16392)
+  assert.equal(fixture.metrics[0].retried, true)
+})
+
+test('no fallback after prose, cancellation, short deadline, disabled thinking or filtered output', async () => {
+  for (const scenario of ['partial', 'cancelled', 'late', 'off', 'filtered']) {
+    const provider = { provider: 'opencode', modelName: 'fixture', model: {} }
+    const { reasoningFallback } = loadTS('src/lib/reasoning-fallback.ts', {
+      '@/lib/ai-provider': { getAiModel: async () => provider },
+    })
+    let calls = 0
+    const result = reasoningFallback({
+      provider, reasoning: scenario === 'off' ? 'off' : 'low', requestId,
+      deadlineAt: Date.now() + (scenario === 'late' ? 5000 : 200000),
+      beforeModel: async () => { if (scenario === 'cancelled') throw Error('cancelled') },
+      open: async function* () {
+        calls++
+        if (scenario === 'partial') yield { type: 'text-delta', text: '已生成' }
+        yield { type: 'finish', finishReason: scenario === 'filtered' ? 'content-filter' : 'length' }
+      },
+    })
+    if (scenario === 'cancelled') await assert.rejects(Array.fromAsync(result.fullStream), /cancelled/)
+    else assert.equal((await Array.fromAsync(result.fullStream)).at(-1).finishReason, scenario === 'filtered' ? 'content-filter' : 'length')
+    assert.equal(calls, 1)
+    assert.equal(result.retried, false)
+  }
+})
+
+test('staged generation suppresses the first empty finish and delivers the retry once', async () => {
+  const fixture = createStageFixture({
+    input: { stage: 2, context: '前一段。', partial: '半途。', supplementalInstruction: '改成对白。' },
+    parts: n => n === 1 ? [{ type: 'finish', finishReason: 'length', totalUsage: { outputTokens: 8192 } }]
+      : [{ type: 'text-delta', text: '下一段。' }, { type: 'finish', finishReason: 'stop', totalUsage: { outputTokens: 6 } }],
+  })
+  const body = await (await fixture.route.POST(fixture.request)).text()
+  const events = body.trim().split('\n').map(line => JSON.parse(line))
+  assert.deepEqual(events, [{ type: 'delta', text: '下一段。' }, { type: 'finish' }])
+  assert.equal(fixture.streamCalls.length, 2)
+  assert.equal(fixture.streamCalls[1].model.reasoning, 'off')
+  assert.equal(fixture.rpcCalls.filter(c => c.name === 'settle_cancellable_generation').length, 1)
 })

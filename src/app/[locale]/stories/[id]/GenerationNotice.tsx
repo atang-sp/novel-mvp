@@ -88,7 +88,8 @@ export default function GenerationNotice({ storyId, status, retryStatus, hasPros
   const isCancelling = active?.cancelRequested || cancellation?.phase === 'requested' || cancellation?.phase === 'sending'
   const uncertain = cancellation?.phase === 'uncertain'
   const message = isCancelling ? 'cancelling'
-    : uncertain ? 'cancelUncertain' : phase === 'active' ? 'active' : phase === 'checking' ? 'checking'
+    : uncertain ? 'cancelUncertain' : phase === 'active' && code === 'GENERATION_CONNECTION_INTERRUPTED' && active?.status === 'running' && active.id === requestId
+      ? 'disconnectedActive' : phase === 'active' ? 'active' : phase === 'checking' ? 'checking'
     : phase === 'unavailable' ? 'unavailable' : messages[code] ?? 'failed'
   const signIn = loginExpired || code === 'UNAUTHORIZED' || cancellation?.error === 'UNAUTHORIZED'
   const invite = code === 'INVITE_REQUIRED' || code === 'ACCOUNT_NOT_INITIALIZED'

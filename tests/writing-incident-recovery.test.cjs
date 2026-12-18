@@ -189,6 +189,9 @@ test('chapter transport distinguishes dropped headers, dropped body, and EOF wit
     assert.equal(error.code, 'GENERATION_CONNECTION_INTERRUPTED')
     assert.equal(error.requestId, requestId)
     assert.equal(error.transport?.phase, phase)
+    assert.ok(error.transport.timing.clientElapsedMs >= 0)
+    if (phase === 'stream_read') assert.ok(Number.isFinite(error.transport.timing.lastHeartbeatAgoMs))
+    else assert.equal(error.transport.timing.lastHeartbeatAgoMs, null)
     assert.equal(error.status, status)
     return true
   }
@@ -200,7 +203,7 @@ test('chapter transport distinguishes dropped headers, dropped body, and EOF wit
     pull(controller) {
       if (pulled) return new Promise(resolve => setImmediate(() => { controller.error(failure); resolve() }))
       pulled = true
-      controller.enqueue(new TextEncoder().encode(delta))
+      controller.enqueue(new TextEncoder().encode('data: {"type":"data-keepalive","data":null,"transient":true}\n\n' + delta))
     },
   }), { headers: { 'Content-Type': 'text/event-stream' } }))
   await assert.rejects(requestChapter({ requestId }, signal, text => received.push(text)), check('stream_read', 200))
@@ -308,4 +311,30 @@ test('draft inspiration uses the unsaved ending and never writes to a chapter ca
   assert.deepEqual((await response.json()).suggestions, ['先看看邮戳'])
   assert.deepEqual(fixture.settlements, [])
   assert.equal((await fixture.run(requestId, { draftTail, segmentId })).status, 400)
+})
+
+test('admin incident list correlates final ledger and memory outcomes without changing the original error', async () => {
+  const jobId = '00000000-0000-4000-8000-000000000099'
+  const rows = [
+    { source: 'memory_worker', story_id: storyId, details: { jobId } },
+    { source: 'client:chapter_generation', story_id: storyId, request_id: requestId, error_code: 'GENERATION_CONNECTION_INTERRUPTED' },
+    { source: 'client:chapter_generation', story_id: 'other', request_id: requestId },
+  ]
+  let excluded
+  const admin = { from: table => ({
+    select() { return this }, order() { return this }, limit() { return this },
+    neq(key, value) { excluded = [key, value]; return this },
+    data: rows,
+    in: async (_, ids) => ({ data: table === 'memory_jobs'
+      ? [{ id: ids[0], story_id: storyId, status: 'succeeded' }]
+      : [{ id: ids[0], story_id: storyId, status: 'succeeded', error_code: 'finish:stop' }] }),
+  }) }
+  const { readRecentAppErrors } = loadTS('src/lib/read-generation-diagnostics.ts', {
+    '@/lib/admin-auth': { isAdminUser: () => true },
+    '@/lib/supabase-admin': { getSupabaseAdmin: () => admin },
+  })
+  const result = await readRecentAppErrors({ id: 'admin' })
+  assert.deepEqual(excluded, ['error_code', 'GENERATION_CANCELLED'])
+  assert.deepEqual(result.rows.map(row => row.resolution), ['memoryRecovered', 'generationFinished', undefined])
+  assert.equal(result.rows[1].error_code, 'GENERATION_CONNECTION_INTERRUPTED')
 })

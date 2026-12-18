@@ -3,6 +3,7 @@ import { GenerationMessage, streamFinishErrorCode } from '@/lib/chapter-stream'
 import { applyRetiredPlanDirections, planAtBreakpoint } from '@/lib/scoped-chapter-plan'
 import { resolveChapterInstructions } from '@/lib/resolve-chapter-instructions'
 import { activeBreakpointDirections, finishContinuation, formatWritingDirections, instructionStateSchema, requestsChapterPlanChange } from '@/lib/chapter-instructions'
+import { reasoningFallback } from '@/lib/reasoning-fallback'
 import { streamText } from 'ai'
 import { z } from 'zod'
 import { createClient } from '@/utils/supabase/server'
@@ -488,13 +489,16 @@ export async function POST(request: Request) {
         if (keepalive && typeof keepalive === 'object' && 'unref' in keepalive) keepalive.unref()
         try {
           const modelAbort = new AbortController()
-          const result = streamText({
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            model: provider.model as any, system, prompt,
-            temperature: DEFAULT_GENERATION_TEMPERATURE, maxOutputTokens,
-            maxRetries: 1,
-            abortSignal: AbortSignal.any([signal, modelAbort.signal]),
-            onError: () => { /* The stream loop handles provider errors. */ },
+          const result = reasoningFallback({
+            provider, reasoning, requestId: input.requestId, beforeModel: run.beforeModel,
+            deadlineAt: startedAt + (maxDuration - 15) * 1000,
+            open: (model, maxRetries) => streamText({
+              model, system, prompt,
+              temperature: DEFAULT_GENERATION_TEMPERATURE, maxOutputTokens,
+              maxRetries,
+              abortSignal: AbortSignal.any([signal, modelAbort.signal]),
+              onError: () => { /* The stream loop handles provider errors. */ },
+            }).fullStream,
           })
           let finishReason: string | undefined
           let totalUsage: unknown
@@ -507,6 +511,7 @@ export async function POST(request: Request) {
             maxOutputTokens,
             stage: input.stage,
             ...(totalUsage ? { usage: totalUsage } : {}),
+            ...result.details,
           })
           try {
             for await (const part of result.fullStream) {
@@ -573,7 +578,7 @@ export async function POST(request: Request) {
               run.recordStreamFailure(new Error(outcome))
             }
             diagnostics.modelEnd(outcome)
-            diagnostics.recordUsage(provider.modelName, totalUsage)
+            diagnostics.recordUsage(provider.modelName, result.usage(totalUsage))
             if (await run.settle(outcome)) throw new GenerationMessage(generationCancelled)
           }
           write({ type: 'finish' })

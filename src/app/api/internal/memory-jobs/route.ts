@@ -92,6 +92,7 @@ async function processOneJob(admin: ReturnType<typeof getSupabaseAdmin>, job: an
   const jobStart = Date.now()
   const extractionDeadline = invocationStart + EXTRACTION_DEADLINE_MS
   let phase = 'source'
+  const extractionCalls: Record<string, unknown>[] = []
   console.info('[memory.job.started]', { jobId: job.id, sequence: job.sequence, attempt: job.attempts, offsetMs: jobStart - invocationStart })
 
   try {
@@ -134,7 +135,8 @@ async function processOneJob(admin: ReturnType<typeof getSupabaseAdmin>, job: an
       if (remainingMs <= 0) throw new Error('Memory extraction ran out of time')
       const compact = retryTruncation || job.last_error === truncatedExtraction
       const repairPrompt = repairError ? `\n[JSON 格式校验失败，请重新提取一次]\n${repairError.message.slice(0, 2000)}\n每个新增或更新条目必须包含规定的 evidence 对象，quote 必须来自本章正文；未变化的旧条目不要重复输出。` : ''
-      const callPrompt = prompt + (compact ? compactExtraction : '') + repairPrompt
+      const maxOutputTokens = compact || job.attempts > 1 || segment.content.length >= 4000 ? 5000 : 3000
+      const callPrompt = prompt + '\n同一变化只记一次。各类条目优先保留影响后文的变化，每类尽量不超过 6 条。不得遗漏关键事实和必填证据。' + (compact ? compactExtraction : '') + repairPrompt
       const extraction = await throttledGenerateText({
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         model: provider.model as any,
@@ -142,9 +144,11 @@ async function processOneJob(admin: ReturnType<typeof getSupabaseAdmin>, job: an
         prompt: callPrompt,
         headers: { 'x-opencode-session': `novel-mvp-memory-${job.story_id}` },
         abortSignal: AbortSignal.timeout(remainingMs),
-        maxOutputTokens: compact || job.attempts > 1 ? 5000 : 3000,
+        maxOutputTokens,
         maxRetries: 1,
       }, remainingMs)
+      extractionCalls.push({ maxOutputTokens, compact, repair: !!repairError, finishReason: extraction.finishReason,
+        outputChars: extraction.text.length, inputTokens: extraction.usage?.inputTokens, outputTokens: extraction.usage?.outputTokens })
       lastRawText = extraction.text
       console.info('[ai.memory.finish]', { jobId: job.id, provider: provider.provider, model: provider.modelName, repair: !!repairError, compact, elapsedMs: Date.now() - extractionStartedAt, durationMs: Date.now() - callStartedAt, promptChars: callPrompt.length, outputChars: extraction.text.length, finishReason: extraction.finishReason, usage: extraction.usage })
       if (extraction.finishReason === 'length') throw new Error(truncatedExtraction)
@@ -262,6 +266,7 @@ async function processOneJob(admin: ReturnType<typeof getSupabaseAdmin>, job: an
       details: {
         jobId: job.id,
         attempt: job.attempts,
+        extractionCalls,
         phase,
         totalMs: Date.now() - jobStart,
         retryDelaySeconds: terminal ? null : delaySeconds,

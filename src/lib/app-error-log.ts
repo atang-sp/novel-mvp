@@ -33,6 +33,11 @@ function safeUuid(value: string | null | undefined): string | null {
  * beyond a short timeout.
  */
 export async function logAppError(input: AppErrorInput): Promise<void> {
+  // The error table accepts only warn/error. Keep expected cancellations in request diagnostics.
+  if (input.errorCode === 'GENERATION_CANCELLED' && (!input.httpStatus || input.httpStatus < 500)) {
+    console.info('[generation.cancelled]', { requestId: input.requestId, source: input.source })
+    return
+  }
   const level = input.level ?? 'error'
   const info = extractErrorInfo(input.error)
   const message = input.message || info.message ? redactLogText(input.message || info.message || '', 500) : undefined

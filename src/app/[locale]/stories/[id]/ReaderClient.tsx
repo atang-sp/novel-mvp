@@ -12,7 +12,7 @@ import ReactMarkdown from 'react-markdown'
 import { AlertTriangle, BookOpen, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Loader2, Square, RotateCcw, Check, Copy, Share2, Download, Dices, Sparkles, MessageSquare, MessageSquareQuote, Ellipsis, Flame, FoldVertical, UnfoldVertical, Save, Wand2, Maximize2 } from 'lucide-react'
 import ProgressStatus from '@/components/ProgressStatus'
 import { chapterLengths, generationTarget, type ChapterLength } from '@/lib/chapter-lengths'
-import { ChapterGenerationError, generationTransportError, readWithIdleTimeout, requestChapter, requireGenerationResponse } from '@/lib/chapter-generation-client'
+import { ChapterGenerationError, generationTransportError, transportTiming, readWithIdleTimeout, requestChapter, requireGenerationResponse } from '@/lib/chapter-generation-client'
 import { readApiError, reportClientError } from '@/lib/client-error-report'
 import { useGenerationStatus } from '@/lib/use-generation-status'
 import type { StoryGenerationStatus } from '@/lib/generation-status'
@@ -1787,10 +1787,10 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
           storyId,
           httpStatus: failure?.status,
           message: cause instanceof Error ? cause.message : undefined,
-          details: { transportPhase: failure?.transport?.phase ?? null, hasProse: Boolean(liveDraft.current?.prompt_request_ids.includes(requestId)) },
+          details: { ...failure?.transport?.timing, transportPhase: failure?.transport?.phase ?? null, hasProse: Boolean(liveDraft.current?.prompt_request_ids.includes(requestId)) },
         })
       }
-      generation.fail(requestId, failure?.code ?? 'GENERATION_CONNECTION_INTERRUPTED', !failure?.status,
+      generation.fail(requestId, failure?.code ?? 'GENERATION_CONNECTION_INTERRUPTED', Boolean(failure?.transport) || !failure?.status,
         failure?.receivedError ? 'browser_error' : failure?.transport || !failure?.status || failure.status === 200 ? 'browser_disconnected' : undefined)
     } finally {
       // An interrupted alternate is rolled back below. Its direction hasn't been used.
@@ -1880,6 +1880,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     let offset = marker?.offset ?? 0
     if (offset > workingDraft.content.length) { setNotice(t('invalidStageDraft')); generating.current = false; setIsGenerating(false); return }
     let currentRequestId: string | undefined
+    let stageTiming = transportTiming()
     let stageController: AbortController | undefined
     notifyCredits('reserved')
     try {
@@ -1902,6 +1903,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
           }
         }
         const requestId = crypto.randomUUID()
+        stageTiming = transportTiming()
         currentRequestId = requestId
         const base = snapshotGenerationDraft(workingDraft)
         const throughEnd = stageSupplement || nextWritingReferences.length
@@ -1939,7 +1941,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
           let event: { type: 'delta' | 'finish' | 'error' | 'ping'; text?: string; code?: string; message?: string }
           try { event = JSON.parse(line) }
           catch (error) { throw generationTransportError(requestId, atEnd ? 'stream_eof' : 'stream_read', error, response.status) }
-          if (event.type === 'ping') return
+          if (event.type === 'ping') { stageTiming.ping(); return }
           if (event.type === 'delta' && event.text) {
             let requests = workingDraft.prompt_request_ids
             stageOutput += event.text
@@ -2038,11 +2040,11 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
           storyId,
           httpStatus: failure?.status,
           message: transportCause instanceof Error ? transportCause.message : undefined,
-          details: { transportPhase: failure?.transport?.phase ?? null, hasProse: Boolean(currentRequestId && workingDraft.prompt_request_ids.includes(currentRequestId)) },
+          details: { ...stageTiming.snapshot(), transportPhase: failure?.transport?.phase ?? null, hasProse: Boolean(currentRequestId && workingDraft.prompt_request_ids.includes(currentRequestId)) },
         })
       }
       if (currentRequestId) {
-        generation.fail(currentRequestId, failure?.code ?? 'GENERATION_CONNECTION_INTERRUPTED', !failure?.status,
+        generation.fail(currentRequestId, failure?.code ?? 'GENERATION_CONNECTION_INTERRUPTED', Boolean(failure?.transport) || !failure?.status,
           failure?.receivedError ? 'browser_error' : failure?.transport || !failure?.status || failure.status === 200 ? 'browser_disconnected' : undefined)
       } else if (!paused.current) {
         setNotice(cause instanceof Error ? cause.message : t('generationInterrupted'))

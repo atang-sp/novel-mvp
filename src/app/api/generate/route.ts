@@ -4,6 +4,7 @@ import { classifyAiProviderError } from '@/lib/app-error-log'
 import { applyRetiredPlanDirections, planAtBreakpoint } from '@/lib/scoped-chapter-plan'
 import { activeBreakpointDirections, finishContinuation, formatWritingDirections, requestsChapterPlanChange } from '@/lib/chapter-instructions'
 import { resolveChapterInstructions } from '@/lib/resolve-chapter-instructions'
+import { reasoningFallback, mergeGenerationUsage } from '@/lib/reasoning-fallback'
 import { streamText } from 'ai'
 import { z } from 'zod'
 import { createClient } from '@/utils/supabase/server'
@@ -72,34 +73,6 @@ function localizedContinuationPriorityNote(locale: string): string {
     return '同じ章の続きを書く際、著者の最新の続写指示は、矛盾する旧来の章の目的・旧計画・標準の書き方よりも優先されます。明示的な除外事項と既定の事実を遵守してください。'
   }
   return '在同章续写中，作者最新的续写指令高于冲突的旧章初衷、旧计划和默认写法。同时遵守明确排除项与既定事实。'
-}
-
-function mergeGenerationUsage(primary: unknown, secondary: unknown): unknown {
-  if (!secondary || typeof secondary !== 'object') return primary
-  if (!primary || typeof primary !== 'object') return secondary
-  const readNum = (obj: Record<string, unknown>, ...keys: string[]) => {
-    for (const k of keys) {
-      const v = obj[k]
-      if (typeof v === 'number' && Number.isFinite(v) && v >= 0) return v
-    }
-    return undefined
-  }
-  const p = primary as Record<string, unknown>
-  const s = secondary as Record<string, unknown>
-  const pIn = readNum(p, 'inputTokens', 'promptTokens')
-  const sIn = readNum(s, 'inputTokens', 'promptTokens')
-  const pOut = readNum(p, 'outputTokens', 'completionTokens')
-  const sOut = readNum(s, 'outputTokens', 'completionTokens')
-  const pDetails = p.inputTokenDetails && typeof p.inputTokenDetails === 'object' ? p.inputTokenDetails as Record<string, unknown> : undefined
-  const sDetails = s.inputTokenDetails && typeof s.inputTokenDetails === 'object' ? s.inputTokenDetails as Record<string, unknown> : undefined
-  const pCached = (pDetails ? readNum(pDetails, 'cacheReadTokens') : undefined) ?? readNum(p, 'cachedInputTokens')
-  const sCached = (sDetails ? readNum(sDetails, 'cacheReadTokens') : undefined) ?? readNum(s, 'cachedInputTokens')
-  return {
-    ...p,
-    ...(pIn !== undefined || sIn !== undefined ? { inputTokens: (pIn ?? 0) + (sIn ?? 0) } : {}),
-    ...(pOut !== undefined || sOut !== undefined ? { outputTokens: (pOut ?? 0) + (sOut ?? 0) } : {}),
-    ...(pCached !== undefined || sCached !== undefined ? { inputTokenDetails: { ...(pDetails ?? {}), cacheReadTokens: (pCached ?? 0) + (sCached ?? 0) } } : {}),
-  }
 }
 
 export async function POST(request: Request) {
@@ -628,13 +601,17 @@ export async function POST(request: Request) {
     const modelAbort = new AbortController()
     const priorAttempts = provider.attempts
     const modelStartedAt = Date.now()
-    const result = streamText({
-      model: provider.model, system, prompt,
-      temperature: input.temperature ?? DEFAULT_GENERATION_TEMPERATURE, headers: { 'x-opencode-session': `novel-mvp-story-${story.id}` },
-      abortSignal: AbortSignal.any([signal, modelAbort.signal]),
-      maxOutputTokens,
-      maxRetries: 1,
-      onError: () => { /* Stream errors are handled and logged while consuming the result. */ },
+    const result = reasoningFallback({
+      provider, reasoning, requestId: input.requestId, beforeModel: run.beforeModel,
+      deadlineAt: startedAt + (maxDuration - 15) * 1000,
+      open: (model, maxRetries) => streamText({
+        model, system, prompt,
+        temperature: input.temperature ?? DEFAULT_GENERATION_TEMPERATURE, headers: { 'x-opencode-session': `novel-mvp-story-${story.id}` },
+        abortSignal: AbortSignal.any([signal, modelAbort.signal]),
+        maxOutputTokens,
+        maxRetries,
+        onError: () => { /* Stream errors are handled and logged while consuming the result. */ },
+      }).fullStream,
     })
     async function* settledStream() {
       let firstTextMs: number | undefined
@@ -651,6 +628,7 @@ export async function POST(request: Request) {
         maxOutputTokens,
         sequence: input.sequence,
         ...(totalUsage ? { usage: totalUsage } : {}),
+        ...result.details,
       })
       try {
         for await (const part of result.fullStream) {
@@ -845,7 +823,7 @@ export async function POST(request: Request) {
         }
         const modelEndedAt = Date.now()
         diagnostics.modelEnd(reason)
-        diagnostics.recordUsage(provider.modelName, mergeGenerationUsage(totalUsage, polishUsage))
+        diagnostics.recordUsage(provider.modelName, mergeGenerationUsage(result.usage(totalUsage), polishUsage))
         void recordLatencyMetric({
           requestId: input.requestId,
           userId: user!.id,
@@ -855,7 +833,7 @@ export async function POST(request: Request) {
           firstTextMs,
           contextMs: modelStartedAt - startedAt,
           characters: run.characters,
-          retried: provider.attempts - priorAttempts > 1,
+          retried: result.retried || provider.attempts - priorAttempts > 1,
           modelMs: modelEndedAt - modelStartedAt,
           resultCode: reason === 'finish:stop' && !run.hasProse ? 'no_prose' : reason,
           httpStatus: reason.startsWith('finish') ? 200 : 500,

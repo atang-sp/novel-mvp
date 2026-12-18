@@ -3,6 +3,25 @@ import { DefaultChatTransport } from 'ai'
 const CLIENT_STREAM_IDLE_MS = 60_000
 type TransportPhase = 'response_headers' | 'stream_read' | 'stream_eof' | 'stream_idle'
 
+export function transportTiming() {
+  const start = performance.now()
+  let heartbeat: number | undefined
+  return {
+    ping() { heartbeat = performance.now() },
+    snapshot() {
+      const now = performance.now()
+      return {
+        clientElapsedMs: Math.round(now - start),
+        lastHeartbeatAgoMs: heartbeat === undefined ? null : Math.round(now - heartbeat),
+        online: typeof navigator === 'undefined' ? null : navigator.onLine ?? null,
+        visibility: typeof document === 'undefined' ? null : document.visibilityState,
+      }
+    },
+  }
+}
+
+type TransportTiming = ReturnType<typeof transportTiming>
+
 export class ChapterGenerationError extends Error {
   constructor(
     public readonly code: string,
@@ -10,16 +29,16 @@ export class ChapterGenerationError extends Error {
     public readonly receivedError = false,
     public readonly requestId?: string,
     public readonly retryable?: boolean,
-    public readonly transport?: { phase: TransportPhase; cause?: unknown },
+    public readonly transport?: { phase: TransportPhase; cause?: unknown; timing?: ReturnType<TransportTiming['snapshot']> },
   ) {
     super(code)
   }
 }
 
-export function generationTransportError(requestId: string, phase: TransportPhase, cause?: unknown, status?: number) {
+export function generationTransportError(requestId: string, phase: TransportPhase, cause?: unknown, status?: number, timing?: TransportTiming) {
   const idle = phase === 'stream_idle'
   return new ChapterGenerationError(idle ? 'GENERATION_TIMEOUT' : 'GENERATION_CONNECTION_INTERRUPTED',
-    status, false, requestId, undefined, { phase, cause })
+    status, false, requestId, undefined, { phase, cause, timing: timing?.snapshot() })
 }
 
 export async function requireGenerationResponse(response: Response) {
@@ -81,6 +100,7 @@ const transport = new DefaultChatTransport({
 })
 
 export async function requestChapter(body: { requestId: string } & Record<string, unknown>, signal: AbortSignal, onText: (text: string) => void) {
+  const timing = transportTiming()
   const idleAbort = new AbortController()
   const combinedSignal = AbortSignal.any([signal, idleAbort.signal])
   const stream = await transport.sendMessages({
@@ -88,7 +108,7 @@ export async function requestChapter(body: { requestId: string } & Record<string
     headers: { 'X-Generation-Request-Id': body.requestId, 'X-Request-Id': body.requestId },
   }).catch((error: unknown) => {
     if (signal.aborted || error instanceof ChapterGenerationError) throw error
-    throw generationTransportError(body.requestId, 'response_headers', error)
+    throw generationTransportError(body.requestId, 'response_headers', error, undefined, timing)
   })
   const reader = stream.getReader()
   let text = ''
@@ -98,9 +118,10 @@ export async function requestChapter(body: { requestId: string } & Record<string
       const { done, value } = await readWithIdleTimeout(() => reader.read(), CLIENT_STREAM_IDLE_MS, () => idleAbort.abort(), signal)
         .catch((error: unknown) => {
           if (signal.aborted) throw error
-          throw generationTransportError(body.requestId, idleAbort.signal.aborted ? 'stream_idle' : 'stream_read', error, 200)
+          throw generationTransportError(body.requestId, idleAbort.signal.aborted ? 'stream_idle' : 'stream_read', error, 200, timing)
         })
-      if (done) throw generationTransportError(body.requestId, 'stream_eof', undefined, 200)
+      if (done) throw generationTransportError(body.requestId, 'stream_eof', undefined, 200, timing)
+      if (value.type === 'data-keepalive') timing.ping()
       if (value.type === 'error') throw new ChapterGenerationError(value.errorText, 200, true, body.requestId)
       if (value.type === 'finish') {
         if (value.finishReason === 'stop' && text.trim()) return candidate
