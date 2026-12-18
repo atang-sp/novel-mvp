@@ -17,7 +17,7 @@ export function streamFinishErrorCode(hasProse: boolean, finishReason?: string):
 // Forward text immediately; never turn an empty, truncated or failed stream into success.
 export function chapterStreamResponse(
   parts: AsyncIterable<StreamPart>,
-  options: { requestId?: string; keepaliveMs?: number } = {},
+  options: { requestId?: string; keepaliveMs?: number; onFirstWrite?: () => void } = {},
 ) {
   const keepaliveMs = options.keepaliveMs ?? (Number(process.env.CHAPTER_STREAM_KEEPALIVE_MS) || 15_000)
   return createUIMessageStreamResponse({
@@ -52,8 +52,10 @@ export function chapterStreamResponse(
                 writer.write({ type: 'text-start', id })
                 started = true
               }
-              hasText ||= !!part.text.trim()
+              const first: boolean = !hasText && !!part.text.trim()
+              hasText ||= first
               writer.write({ type: 'text-delta', id, delta: part.text })
+              if (first) options.onFirstWrite?.()
             } else if (part.type === 'polish-candidate' && part.text) {
               writer.write({ type: 'data-polish-candidate', data: { text: part.text }, transient: true })
             } else if (part.type === 'error') {

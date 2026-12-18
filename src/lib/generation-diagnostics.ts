@@ -32,13 +32,13 @@ async function recordGenerationUsage(scope: DiagnosticsScope, model: string, usa
     const { data, error } = await (typeof query.abortSignal === 'function' ? query.abortSignal(AbortSignal.timeout(1500)) : query)
     if (error) throw error
     if (data === false) {
-      console.warn('[generation.usage.unassociated]', { ...scope, model })
+      console.warn('[generation.usage.unassociated]', { requestId: scope.requestId, model })
       return 'unassociated'
     }
-    console.info('[generation.usage]', { ...scope, model, ...totals })
+    console.info('[generation.usage]', { requestId: scope.requestId, model, ...totals })
     return 'recorded'
   } catch (error) {
-    console.error('[generation.usage.write_failed]', { ...scope, model,
+    console.error('[generation.usage.write_failed]', { requestId: scope.requestId, model,
       dbCode: (error as { code?: string } | undefined)?.code })
     return 'unavailable'
   }
@@ -64,10 +64,10 @@ export async function recordGenerationDiagnostic(scope: DiagnosticsScope, event:
     const { data, error } = await (typeof query.abortSignal === 'function' ? query.abortSignal(AbortSignal.timeout(1500)) : query)
     if (error) throw error
     if (data === false) return 'unassociated'
-    console.info('[generation.diagnostic]', { ...scope, event, observedAt, ...metadata })
+    console.info('[generation.diagnostic]', { requestId: scope.requestId, event, observedAt, ...metadata })
     return 'recorded'
   } catch (error) {
-    console.error('[generation.diagnostic.write_failed]', { ...scope, event, observedAt, ...metadata,
+    console.error('[generation.diagnostic.write_failed]', { requestId: scope.requestId, event, observedAt, ...metadata,
       dbCode: (error as { code?: string } | undefined)?.code })
     return 'unavailable'
   }
@@ -116,7 +116,7 @@ export function reservationRejection(message: string): [string, number] {
   return ['GENERATION_STATUS_UNAVAILABLE', 503]
 }
 
-export function generationDiagnostics(scope: DiagnosticsScope, mode: string, startedAt: number) {
+export function generationDiagnostics(scope: DiagnosticsScope, mode: string, startedAt: number, timing?: import('./generation-timing').GenerationTiming) {
   const pending: Promise<unknown>[] = []
   const staged = mode.startsWith('stage')
   const route = staged ? '/api/generate/stage' : '/api/generate'
@@ -126,7 +126,9 @@ export function generationDiagnostics(scope: DiagnosticsScope, mode: string, sta
   record('server_received', { outcome: mode }, startedAt)
   const flush = async () => { await Promise.all(pending) }
   return {
-    firstProse: () => record('first_prose', { elapsedMs: Math.max(0, Date.now() - startedAt) }),
+    timing,
+    report: (outcome: string) => timing?.report(scope.requestId, mode, outcome),
+    firstProse: (ms?: number) => record('first_prose', { elapsedMs: ms ?? Math.max(0, Date.now() - startedAt) }),
     cancelObserved: (requestedAt: string, observedAt: number) =>
       record('cancel_observed', { elapsedMs: Math.max(0, observedAt - Date.parse(requestedAt)) }, observedAt),
     settleCancellable: async (admin: SupabaseClient, reason: string, output?: string): Promise<string | undefined> => {
@@ -241,6 +243,7 @@ export function generationDiagnostics(scope: DiagnosticsScope, mode: string, sta
         error: cause,
         details: { mode, ...(details ?? {}) },
       }))
+      timing?.report(scope.requestId, mode, code)
       await flush()
       return generationRejection(scope.requestId, code, status, Object.keys(publicExtra).length ? publicExtra : undefined)
     },

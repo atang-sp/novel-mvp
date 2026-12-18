@@ -17,6 +17,8 @@ import { readApiError, reportClientError } from '@/lib/client-error-report'
 import { useGenerationStatus } from '@/lib/use-generation-status'
 import type { StoryGenerationStatus } from '@/lib/generation-status'
 import { matchesGenerationDraft, recoverGenerationDraft, snapshotGenerationDraft } from '@/lib/generation-draft-recovery'
+import { markBrowserGeneration, startBrowserGeneration } from '@/lib/browser-generation-timing'
+import GenerationHistory from './GenerationHistory'
 import GenerationNotice from './GenerationNotice'
 import { MAX_CHAPTER_LENGTH, chapterLengthLimit, chapterTextWithinLimit } from '@/lib/chapter-limits'
 import DisciplineSpecCard from './DisciplineSpecCard'
@@ -452,6 +454,9 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   const draftText = draft?.content || ''
   const draftSequence = draft?.sequence
   const chapterHeadings = useMemo(() => draftSequence ? nextChapterHeadings(draftText, draftSequence) : [], [draftText, draftSequence])
+  useEffect(() => {
+    if (!selectedId && draft?.content.trim()) markBrowserGeneration(draft.prompt_request_ids.at(-1), 'render')
+  }, [draft, selectedId])
   const draftStage = draft ? stageProgress(draft.prompt, draft.instruction_state) : undefined
   const targetChapterSequence = activeWritingSequence ?? draft?.sequence ?? (allocatedSequence + 1)
   const planEndpoint = `/api/stories/${storyId}/chapter-plan?${refill ? refillQuery(refill) : `sequence=${targetChapterSequence}`}`
@@ -1647,6 +1652,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   }
 
   const handleGenerate = useCallback(async (resume = false, customInstruction?: string, overrideGoal = false, retryRound?: CandidateRound) => {
+    const clicked = performance.now()
     if (refillClosed || !generation.canGenerate() || generating.current || pendingConflict.current || refinementController.current || reviewAndSaveInFlight.current || isSaving || saveError || chapterHeadings.length || memoryUpdate?.status === 'pending' || memoryUpdate?.status === 'failed' || (draft && !resume)) return
     const original = liveDraft.current
     if (retryRound && (!original || original.content !== draft?.content || original.id !== retryRound.base.id)) return
@@ -1718,12 +1724,14 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     const base = snapshotGenerationDraft(requestDraft)
     const throughEnd = supplementalInstruction || nextWritingReferences.length
       ? Boolean(supplementalInstruction) && (overrideGoal || (continueThroughEnd ?? requestsChapterRemainder(supplementalInstruction))) : undefined
+    startBrowserGeneration(requestId, clicked)
     generation.begin(requestId, controller, { base, expected: base, startedAt: Date.now(), instructionState: nextInstructionState, throughEnd })
     checkpointLocal()
     notifyCredits('reserved')
     try {
       const candidate = await requestChapter({
         requestId, storyId, draftId: requestDraft.id, previousRequestId, instruction: prompt, refill,
+        recovery: { revision: requestDraft.cloudRevision, throughEnd, baseState: base.instruction_state },
         isDefaultInstruction: !supplementalInstruction && !effectiveGoal,
         supplementalInstruction: supplementalInstruction || undefined,
         referenceIds: nextWritingReferences.map(item => item.id),
@@ -1832,6 +1840,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
 
   const handleMultiStage = useCallback(async (resume?: Draft, overrideGoal = false) => {
     if (!generation.canGenerate() || generating.current || pendingConflict.current || reviewAndSaveInFlight.current || isSaving || saveError || chapterHeadings.length) return
+    const clicked = performance.now()
     const marker = resume && stageProgress(resume.prompt, resume.instruction_state)
     if (resume && !marker) return
     if (allocatedSequence > 0 || (memoryUpdate && memoryUpdate.status !== 'complete')) return
@@ -1903,6 +1912,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
           }
         }
         const requestId = crypto.randomUUID()
+        startBrowserGeneration(requestId, stage === startStage ? clicked : performance.now())
         stageTiming = transportTiming()
         currentRequestId = requestId
         const base = snapshotGenerationDraft(workingDraft)
@@ -1919,6 +1929,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
           method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Generation-Request-Id': requestId, 'X-Request-Id': requestId }, signal: controller.signal,
           body: JSON.stringify({ requestId, storyId, draftId: workingDraft.id, stage,
             previousRequestId: workingDraft.prompt_request_ids[0],
+            recovery: { revision: workingDraft.cloudRevision, throughEnd, next: nextStage, baseState: base.instruction_state },
             referenceIds: nextWritingReferences.map(item => item.id),
             instruction: workingDraft.prompt, length: lengthTier,
             ...(overrideGoal && stage === startStage ? { refreshPlan: true } : {}),
@@ -1928,6 +1939,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
           if (controller.signal.aborted) throw error
           throw generationTransportError(requestId, 'response_headers', error)
         })
+        markBrowserGeneration(requestId, 'headers')
         await requireGenerationResponse(response)
         notifyCredits('reserved')
         const reader = response.body?.getReader()
@@ -1947,6 +1959,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
             stageOutput += event.text
             if (requests.at(-1) !== requestId) {
               if (!stageOutput.trim()) return
+              markBrowserGeneration(requestId, 'prose')
               requests = [...requests, requestId]
             }
             const accepted = chapterTextWithinLimit(stageOutput, MAX_CHAPTER_LENGTH - preStreamLength)
@@ -3580,6 +3593,30 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         </div>
       </div>}
 
+      {!readingMode && <GenerationHistory storyId={storyId} refill={refill} openChapter={openChapter}
+        disabled={!draftReady || busy || editingDraft || cloudSaving || isEvaluating || isRefining || rewriteBusy || refillClosed ||
+          !!(conflictDialog || seqConflict || currentRound || paragraphCandidate || chapterCandidate || draft?.localDirty || draft?.syncChoiceRequired ||
+          draft?.cleanupPending || rewritePreview || draft?.sequence && draft.sequence !== (refill?.sequence ?? allocatedSequence + 1))}
+        device={cloud => {
+          const current = liveDraft.current
+          if (!generation.canGenerate() || generating.current || pendingConflict.current || refinementController.current ||
+            reviewAndSaveInFlight.current || committingDraft.current || discardingDraft.current || cloudSyncInFlight.current ||
+            current?.localDirty || (current ? !cloud || current.cloudRevision !== cloud.revision ||
+              !sameDraftContent(current, cloud) : !!cloud)) return null
+          const stored = localStorage.getItem(storageKey)
+          let storedDraft: unknown = null
+          if (stored) {
+            try { storedDraft = JSON.parse(stored) } catch { return null }
+          }
+          if (sessionStorage.getItem(storageKey + ':tab') || (stored && (!current || !storedDraft || typeof storedDraft !== 'object' || (storedDraft as { cloudRevision?: unknown }).cloudRevision !== current.cloudRevision || !matchesGenerationDraft(storedDraft as Draft, current)))) return null
+          return deviceId.current || crypto.randomUUID()
+        }}
+        install={cloud => {
+          invalidateDraftReview()
+          installDraft(cloudAsDraft(cloud))
+          setSelectedId(null)
+          checkpointLocal()
+        }} />}
       {!readingMode && refill && <section className="flex flex-wrap items-center gap-2 rounded-xl border bg-white p-3" aria-label={t('refillChapter', { chapter: refill.sequence })}>
         <h2 className="w-full text-base font-semibold sm:w-auto sm:mr-auto">{t('refillChapter', { chapter: refill.sequence })}</h2>
         <Button variant="outline" size="sm" disabled={!draftReady || busy || isEvaluating || isRefining}

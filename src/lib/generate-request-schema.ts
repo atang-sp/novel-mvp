@@ -8,6 +8,10 @@ import { refillSchema } from '@/lib/refill-target'
 export const requestSchema = z.object({
   requestId: z.string().uuid(), storyId: z.string().uuid(),
   ...generationPromptReference,
+  recovery: z.object({
+    revision: z.number().int().nonnegative(), throughEnd: z.boolean().optional(),
+    next: z.union([z.literal(2), z.literal(3)]).optional(), baseState: instructionStateSchema.nullish(),
+  }).optional(),
   refill: refillSchema.optional(),
   instruction: z.string().trim().max(4000),
   isDefaultInstruction: z.boolean().default(false),

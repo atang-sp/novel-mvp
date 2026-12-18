@@ -1,3 +1,4 @@
+import { markBrowserGeneration } from './browser-generation-timing'
 import { DefaultChatTransport } from 'ai'
 
 const CLIENT_STREAM_IDLE_MS = 60_000
@@ -94,6 +95,7 @@ const transport = new DefaultChatTransport({
   prepareSendMessagesRequest: ({ body }) => ({ body: body ?? {} }),
   fetch: async (input, init) => {
     const response = await fetch(input, init)
+    markBrowserGeneration(new Headers(init?.headers).get('X-Generation-Request-Id') ?? undefined, 'headers')
     await requireGenerationResponse(response)
     return response
   },
@@ -112,6 +114,7 @@ export async function requestChapter(body: { requestId: string } & Record<string
   })
   const reader = stream.getReader()
   let text = ''
+  let received = false
   let candidate: { original: string; replacement: string } | undefined
   try {
     for (;;) {
@@ -129,6 +132,10 @@ export async function requestChapter(body: { requestId: string } & Record<string
       }
       if (value.type === 'text-delta') {
         candidate = undefined
+        if (!received && value.delta.trim()) {
+          received = true
+          markBrowserGeneration(body.requestId, 'prose')
+        }
         text += value.delta
         onText(text)
       }

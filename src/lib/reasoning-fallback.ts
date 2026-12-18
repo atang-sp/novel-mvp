@@ -5,6 +5,7 @@ type Part = { type: string; text?: string; finishReason?: string; totalUsage?: u
 
 // Keep both attempts inside the caller's existing stream, deadline, slot and settlement.
 export function reasoningFallback<T extends Part>(options: {
+  timing?: import('./generation-timing').GenerationTiming
   provider: Provider
   reasoning: 'low' | 'off'
   requestId: string
@@ -12,7 +13,25 @@ export function reasoningFallback<T extends Part>(options: {
   beforeModel: () => Promise<void>
   open: (model: Provider['model'], retries: number) => AsyncIterable<T>
 }) {
-  const initial = options.open(options.provider.model, 1)
+  function observed(provider: Provider, reasoning: string, retries: number) {
+    const timer = options.timing?.round(reasoning)
+    const source = options.open(provider.model, retries)
+    return (async function* () {
+      let outcome = 'interrupted'
+      try {
+        for await (const part of source) {
+          if (part.type === 'text-delta' && part.text?.trim()) timer?.delta()
+          if (part.type === 'finish') {
+            outcome = part.finishReason ?? 'unknown'
+            timer?.end(outcome)
+          }
+          if (part.type === 'error' || part.type === 'abort') outcome = part.type
+          yield part
+        }
+      } finally { timer?.end(outcome) }
+    })()
+  }
+  const initial = observed(options.provider, options.reasoning, 1)
   let retried = false
   let firstUsage: unknown
   const enoughTime = () => options.deadlineAt - Date.now() >= 90_000
@@ -24,12 +43,12 @@ export function reasoningFallback<T extends Part>(options: {
           options.provider.provider === 'opencode' && options.reasoning === 'low' && enoughTime()) {
         firstUsage = part.totalUsage
         await options.beforeModel()
-        const fallback = await getAiModel({ purpose: 'generate', reasoning: 'off' })
+        const fallback = await getAiModel({ purpose: 'generate', reasoning: 'off' }, options.timing?.http('fallback'))
         await options.beforeModel()
         if (fallback.provider === options.provider.provider && fallback.modelName === options.provider.modelName && enoughTime()) {
           retried = true
           console.info('[generation.reasoning-fallback]', { requestId: options.requestId, firstUsage })
-          yield* options.open(fallback.model, 0)
+          yield* observed(fallback, 'off', 0)
           return
         }
         firstUsage = undefined

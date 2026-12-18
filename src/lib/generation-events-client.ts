@@ -1,3 +1,4 @@
+import { markBrowserGeneration } from './browser-generation-timing'
 import type { BrowserGenerationEvent } from './generation-status'
 
 type Report = { storyId: string; requestId: string; event: BrowserGenerationEvent; observedAt: string }
@@ -50,7 +51,7 @@ export function flushGenerationEvents() {
 
 export function reportGenerationEvent(storyId: string, requestId: string, event: BrowserGenerationEvent) {
   const key = `${prefix}${storyId}:${requestId}:${event}`
-  const report = { storyId, requestId, event, observedAt: new Date().toISOString() }
+  const report = { storyId, requestId, event, timing: markBrowserGeneration(requestId, 'end'), observedAt: new Date().toISOString() }
   unsaved.set(key, report)
   try {
     if (!localStorage.getItem(key)) localStorage.setItem(key, JSON.stringify(report))
