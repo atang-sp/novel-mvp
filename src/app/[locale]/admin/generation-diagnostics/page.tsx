@@ -47,7 +47,9 @@ function ErrorLogTable({
               <td className="whitespace-nowrap px-3 py-2" title={row.created_at}>{timestamp(row.created_at)}</td>
               <td className="px-3 py-2 font-mono">{row.level}</td>
               <td className="whitespace-nowrap px-3 py-2 font-mono">{row.source}<div className="text-[11px] text-stone-500">{row.route}</div></td>
-              <td className="px-3 py-2 font-mono">{row.error_code}</td>
+              <td className="px-3 py-2 font-mono">{row.error_code}
+                {row.resolution && <div className="mt-1 font-sans font-medium">{t(row.resolution)}</div>}
+              </td>
               <td className="px-3 py-2">{row.http_status ?? '—'}{row.upstream_status ? ` / ${row.upstream_status}` : ''}</td>
               <td className="px-3 py-2 font-mono">{row.provider ?? '—'}</td>
               <td className="px-3 py-2 font-mono text-[11px]">
@@ -103,6 +105,10 @@ export default async function GenerationDiagnosticsPage({ searchParams }: {
     readRecentAlerts(user, 20),
     readWritingLatency(user),
   ])
+  const interruptions = new Map((recentErrors?.rows ?? [])
+    .filter(row => row.request_id && row.error_code === 'GENERATION_CONNECTION_INTERRUPTED' && row.source.startsWith('client:'))
+    .map(row => [row.request_id, row.resolution]))
+  const outcomes = [...interruptions.values()]
   const date = new Intl.DateTimeFormat(locale, { dateStyle: 'short', timeStyle: 'medium', timeZone: 'UTC' })
   const timestamp = (value: string | null) => value ? date.format(new Date(value)) : '—'
 
@@ -290,7 +296,15 @@ export default async function GenerationDiagnosticsPage({ searchParams }: {
           {recentErrors?.unavailable ? (
             <p role="alert" className="text-sm text-amber-800">{t('errorLogsUnavailable')}</p>
           ) : recentErrors?.rows.length ? (
-            <ErrorLogTable rows={recentErrors.rows} timestamp={timestamp} t={t} linkRequestIds />
+            <>
+              {outcomes.length > 0 && <p className="text-sm text-stone-600">{t('interruptionSummary', {
+                count: outcomes.length,
+                completed: outcomes.filter(value => value === 'generationFinished').length,
+                refunded: outcomes.filter(value => value === 'generationRefunded').length,
+                failed: outcomes.filter(value => value === 'generationFailed').length,
+              })}</p>}
+              <ErrorLogTable rows={recentErrors.rows} timestamp={timestamp} t={t} linkRequestIds />
+            </>
           ) : (
             <p className="text-sm text-stone-600">{t('noErrorLogs')}</p>
           )}

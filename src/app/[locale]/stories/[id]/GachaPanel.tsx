@@ -99,7 +99,7 @@ function GachaOption({ storyId, isDefaultInstruction, length, sequence, requestP
               requestId,
               storyId,
               httpStatus: failure?.status,
-              details: { variant: variant.type, transportPhase: failure?.transport?.phase ?? null },
+              details: { ...failure?.transport?.timing, variant: variant.type, transportPhase: failure?.transport?.phase ?? null },
             })
           }
         }

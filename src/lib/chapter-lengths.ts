@@ -11,7 +11,7 @@ export type ChapterLength = keyof typeof chapterLengths
 // OpenAI-compatible reasoning models share maxOutputTokens across thinking and visible text.
 export const LOW_REASONING_TOKEN_RESERVE = 4096
 
-/** Reserves thinking headroom so low-effort reasoning cannot exhaust prose output tokens. */
+/** Thinking and prose share this ceiling. Extra headroom does not guarantee visible text. */
 export function outputTokenBudget(proseTokens: number, reasoning: 'off' | 'low' = 'off'): number {
   return reasoning === 'low' ? proseTokens + LOW_REASONING_TOKEN_RESERVE : proseTokens
 }

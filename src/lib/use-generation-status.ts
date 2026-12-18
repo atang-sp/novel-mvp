@@ -345,7 +345,7 @@ export function useGenerationStatus(storyId: string, draftStorageKey: string, in
           ...(pending.current?.requestId === notice.requestId ? pending.current : undefined),
           requestId: notice.requestId, code: notice.code, hasProse: notice.hasProse, confirmMissing: false, settled: true,
         } : awaitingSettlement ? attempt : null)
-        publish({ phase: 'ready', notice })
+        publish({ phase: awaitingSettlement ? 'checking' : 'ready', notice })
         if (cancelling.current?.phase === 'requested') timer = window.setTimeout(() => void query(), 1000)
         else if (awaitingSettlement) timer = window.setTimeout(() => void query(), 10_000)
         else if (notice?.canRecoverOutput && notice.requestId && notice.recoveredOutput === undefined && retriedOutput !== notice.requestId) {

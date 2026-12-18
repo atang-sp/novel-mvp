@@ -40,7 +40,7 @@ function workerFixture(delta, { finishReason = 'stop', attempts = 1, onExtract, 
         abortSignal() { return this },
         select(columns) { trace.columns = columns; return this }, eq(key, value) { filters[key] = value; return this },
         neq(key, value) { trace.exclude = [key, value]; return this }, or(value) { trace.or = value; return this },
-        is(key, value) { filters[key] = value; return this }, lt() { return this }, order() { return this }, limit(value) { trace.limit = value; return this },
+        is(key, value) { filters[key] = value; return this }, lt() { return this }, in() { return this }, order() { return this }, limit(value) { trace.limit = value; return this },
         single: async () => ({ data: table === 'stories' ? story : table === 'story_segments' ? segment : null, error: null }),
         then(resolve, reject) {
           const data = table === 'generation_requests' ? [] : table === 'lore_cards' ? lore : table === 'story_segments' ? [{ sequence: 1, content: '原始数据已经封存。' }] : null
@@ -65,7 +65,7 @@ function workerFixture(delta, { finishReason = 'stop', attempts = 1, onExtract, 
     ...(earlierParagraph && { '@/lib/paragraph-summary': { hasEarlierParagraph: async () => true } }),
     '@/lib/ai-provider': { getAiModel: async () => ({ model: {} }) },
   })
-  return { POST, state, story, lore, queries, get prompt() { return prompt }, get commit() { return commit }, get retry() { return retry }, get extractionCalls() { return extractionCalls }, get claimCalls() { return claimCalls }, get retryFilters() { return retryFilters }, wakes }
+  return { POST, state, story, segment, lore, queries, get prompt() { return prompt }, get commit() { return commit }, get retry() { return retry }, get extractionCalls() { return extractionCalls }, get claimCalls() { return claimCalls }, get retryFilters() { return retryFilters }, wakes }
 }
 
 async function runWorker(fixture) {
@@ -333,6 +333,14 @@ test('worker keeps long book history in the snapshot without rewriting its fact 
   const saved = fixture.commit.p_lore_cards[0].entity_state
   assert.equal(saved.facts.length, 3001)
   assert.equal(saved.unresolved.length, 3000)
+})
+
+test('long chapters get the larger extraction budget on their first attempt', async () => {
+  const limits = []
+  const fixture = workerFixture({}, { onExtract: limit => limits.push(limit) })
+  fixture.segment.content += Array.from({ length: 450 }, (_, i) => '第' + i + '份凭证尚未核实。').join('')
+  assert.equal((await runWorker(fixture)).status, 200)
+  assert.deepEqual(limits, [5000])
 })
 
 test('a durable retry can use more output tokens than the first attempt', async () => {

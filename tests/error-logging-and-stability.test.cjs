@@ -298,3 +298,14 @@ test('memory GET reports failureCategory/errorSummary when last_error exists and
   assert.equal(logged.length, 1)
   assert.equal(logged[0].error_code, 'INSUFFICIENT_CREDITS')
 })
+
+test('expected preflight cancellation is informational and does not feed error alerts', async t => {
+  const info = t.mock.method(console, 'info', () => {})
+  let writes = 0
+  const { logAppError } = loadTS('src/lib/app-error-log.ts', {
+    '@/lib/supabase-admin': { getSupabaseAdmin: () => ({ from: () => ({ insert() { writes++ } }) }) },
+  })
+  await logAppError({ requestId, source: 'generate_preflight', route: '/api/generate', httpStatus: 409, errorCode: 'GENERATION_CANCELLED' })
+  assert.equal(writes, 0)
+  assert.equal(info.mock.calls[0].arguments[1].requestId, requestId)
+})

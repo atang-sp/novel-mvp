@@ -49,6 +49,10 @@ export function reportClientError(input: {
   details?: Record<string, string | number | boolean | null>
 }) {
   if (typeof window === 'undefined') return
+  if (input.errorCode === 'GENERATION_CANCELLED' && (!input.httpStatus || input.httpStatus < 500)) {
+    console.info('[client.generation.cancelled]', { requestId: input.requestId })
+    return
+  }
   const dedupeKey = `${input.source}:${input.errorCode}:${input.requestId ?? ''}`
   const now = Date.now()
   const last = recentlyReported.get(dedupeKey)

@@ -56,7 +56,8 @@ export async function POST(request: Request) {
     requestId: reportedId,
     source: `client:${payload.source}`.slice(0, 64),
     route: payload.route || 'browser',
-    level: 'error',
+    level: payload.errorCode === 'GENERATION_CONNECTION_INTERRUPTED' && payload.details?.transportPhase
+      ? 'warn' : 'error',
     errorCode: payload.errorCode,
     httpStatus: payload.httpStatus ?? null,
     userId,
