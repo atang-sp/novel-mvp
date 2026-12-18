@@ -14,11 +14,19 @@ const purposeConfigKeys: Record<AiModelPurpose, string> = {
   summarize: 'AI_MODEL_SUMMARIZE',
 }
 
-export async function getAiModel(options: { modelName?: string; reasoning?: 'off' | 'low'; purpose?: AiModelPurpose } = {}): Promise<{ model: LanguageModel; provider: string; modelName: string; readonly attempts: number }> {
+export async function getAiModel(options: { modelName?: string; reasoning?: 'off' | 'low'; purpose?: AiModelPurpose } = {},
+  onHttp?: (ms: number, status: number) => void): Promise<{ model: LanguageModel; provider: string; modelName: string; readonly attempts: number }> {
   let attempts = 0
   const countedFetch: typeof fetch = (input, init) => {
     attempts++
-    return fetch(input, init)
+    const started = performance.now()
+    return fetch(input, init).then(response => {
+      onHttp?.(Math.round(performance.now() - started), response.status)
+      return response
+    }, error => {
+      onHttp?.(Math.round(performance.now() - started), 0)
+      throw error
+    })
   }
   const [configuredProvider, purposeModel] = await Promise.all([
     getSystemConfig('ACTIVE_AI_PROVIDER'),

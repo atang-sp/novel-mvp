@@ -58,6 +58,7 @@ type PlanInput = {
   lengthRange?: string
   loreCards?: (ActivatableLoreCard & { category: string; content: string; entity_state: unknown })[]
   signal?: AbortSignal
+  timing?: import('./generation-timing').GenerationTiming
   beforeModel?: () => Promise<void>
 }
 
@@ -146,7 +147,7 @@ export async function ensureChapterPlan(input: PlanInput): Promise<PlanResult> {
   let providerName: string | undefined
   let lastRawText = ''
   try {
-    const ai = await getAiModel({ purpose: 'judge' })
+    const ai = await getAiModel({ purpose: 'judge' }, input.timing?.http('plan'))
     providerName = ai.provider
     const prose = input.existingProse
     const locale = typeof input.settings.language === 'string' ? input.settings.language : 'zh'
@@ -225,7 +226,8 @@ ${JSON.stringify(input.directionSources)}
       ? AbortSignal.any([input.signal, timeoutController.signal])
       : timeoutController.signal
     const waitBudget = Math.max(500, Math.min(10_000, deadline - Date.now() - 8_000))
-    const release = await acquireAiSlot(waitBudget, abortSignal)
+    const slot = acquireAiSlot(waitBudget, abortSignal)
+    const release = await (input.timing?.measure('planQueueMs', slot) ?? slot)
     let parsedAndValidated: ReturnType<typeof parsePlanPayload>
     try {
       const structuredOutput = typeof Output?.json === 'function' ? { output: Output.json() } : {}

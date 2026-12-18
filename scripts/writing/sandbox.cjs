@@ -134,6 +134,8 @@ function createHarness(transport) {
     generate: load('src/app/api/generate/route.ts', mocks).POST,
     stage: load('src/app/api/generate/stage/route.ts', mocks).POST,
     ...Object.fromEntries([
+      ['history', 'generation-history', 'GET'],
+      ['restore', 'generation-history', 'POST'],
       ['generationStatus', 'generation-status', 'GET'],
       ['generationEvent', 'generation-events', 'POST'],
     ].flatMap(([key, endpoint, method]) => {
@@ -160,9 +162,9 @@ function createHarness(transport) {
   const run = async (route, sandbox, input, options = {}) => {
     const url = options.url ?? `http://localhost/api/${route}`
     const method = route === 'writeDraft' ? 'PUT' : route === 'clearChapterPlan' ? 'DELETE' :
-      ['chapterPrompts', 'chapters', 'draft', 'chapterPlan', 'memoryStatus', 'generationStatus', 'withdrawn', 'sharedChapters'].includes(route) ? 'GET' : 'POST'
+      ['chapterPrompts', 'chapters', 'draft', 'chapterPlan', 'memoryStatus', 'history', 'generationStatus', 'withdrawn', 'sharedChapters'].includes(route) ? 'GET' : 'POST'
     return scoped.run({ ...options, route, sandbox, requestId: input?.requestId }, () => routes[route](new Request(url, {
-      method, headers: options.headers, ...(input !== undefined && method !== 'GET' && { body: JSON.stringify(input) }), signal: options.signal,
+      method, headers: options.headers ?? (route === 'restore' ? { 'Content-Type':'application/json' } : undefined), ...(input !== undefined && method !== 'GET' && { body: JSON.stringify(input) }), signal: options.signal,
     }), { params: Promise.resolve({ id: storyId, segmentId: options.segmentId ?? sandbox.segments?.at(-1)?.id }) }))
   }
   run.action = (name, sandbox, args, options = {}) => scoped.run({ ...options, sandbox }, () => actions[name](...args))

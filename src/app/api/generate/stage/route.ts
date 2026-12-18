@@ -1,3 +1,4 @@
+import { generationTiming } from '@/lib/generation-timing'
 import { classifyAiProviderError } from '@/lib/app-error-log'
 import { GenerationMessage, streamFinishErrorCode } from '@/lib/chapter-stream'
 import { applyRetiredPlanDirections, planAtBreakpoint } from '@/lib/scoped-chapter-plan'
@@ -42,6 +43,10 @@ const schema = z.object({
   requestId: z.string().uuid(),
   storyId: z.string().uuid(),
   ...generationPromptReference,
+  recovery: z.object({
+    revision: z.number().int().nonnegative(), throughEnd: z.boolean().optional(),
+    next: z.union([z.literal(2), z.literal(3)]).optional(), baseState: instructionStateSchema.nullish(),
+  }).optional(),
   instruction: z.string().trim().max(4000).optional(),
   supplementalInstruction: z.string().trim().max(4000).optional(),
   length: z.enum(['initial', 'serial', 'standard', 'short']).optional(),
@@ -71,45 +76,53 @@ function localizedStageContinuationPriorityNote(locale: string): string {
 }
 
 export async function POST(request: Request) {
+  const timing = generationTiming()
   const startedAt = Date.now()
   const deadline = AbortSignal.timeout((maxDuration - 15) * 1000)
   const baseSignal = AbortSignal.any([deadline, request.signal])
   const supabase = await createClient()
   const { data: { user }, error: authError } = await supabase.auth.getUser()
+  timing.mark('auth')
   if (authError || !user) {
     const requestId = z.string().uuid().safeParse(request.headers.get('X-Generation-Request-Id')).data
     const accessStage = !authError || authError.name === 'AuthSessionMissingError' ? 'session_missing' : 'session_check'
     return unassociatedGenerationRejection(requestId, 'UNAUTHORIZED', 401, { route: '/api/generate/stage', accessStage })
   }
-  const access = await checkAiAccess(user.id, 'generate')
+  const raw = await request.json().catch(() => null)
+  const identity = requestIdentity.safeParse(raw)
+  const requestId = z.string().uuid().safeParse(raw?.requestId).data
+  // Authenticated, owner-filtered read. No reservation or model work until both gates pass.
+  timing.mark('accessStart')
+  const [access, owned] = await Promise.all([
+    timing.measure('accessMs', checkAiAccess(user.id, 'generate')),
+    identity.success ? timing.measure('storyMs', supabase.from('stories')
+      .select('id, premise, settings, last_memory_sequence, last_allocated_sequence, review_preferences, long_term_outline, chapter_visibility_revision, memory_rebuild_from').eq('id', identity.data.storyId).eq('user_id', user.id).single()) : null,
+  ])
   if (!access.ok) {
     const accessRequestId = z.string().uuid().safeParse(request.headers.get('X-Generation-Request-Id')).data
     return unassociatedGenerationRejection(accessRequestId, access.error, access.status, { route: '/api/generate/stage', userId: user.id, accessStage: access.stage })
   }
-  const raw = await request.json().catch(() => null)
-  const identity = requestIdentity.safeParse(raw)
-  const requestId = z.string().uuid().safeParse(raw?.requestId).data
-  if (!identity.success) return unassociatedGenerationRejection(requestId, 'INVALID_REQUEST', 400)
+  if (!identity.success || !owned) return unassociatedGenerationRejection(requestId, 'INVALID_REQUEST', 400)
   const parsed = schema.safeParse(raw)
   const { storyId } = identity.data
-  const { data: story, error: storyError } = await supabase.from('stories')
-    .select('id, premise, settings, last_memory_sequence, last_allocated_sequence, review_preferences, long_term_outline, chapter_visibility_revision, memory_rebuild_from').eq('id', storyId).eq('user_id', user.id).single()
+  const { data: story, error: storyError } = owned
+  timing.mark('contextStart')
   if (storyError && storyError.code !== 'PGRST116') return unassociatedGenerationRejection(requestId, 'CONTINUITY_CONTEXT_UNAVAILABLE', 503)
   if (!story) return unassociatedGenerationRejection(requestId, 'STORY_NOT_FOUND', 404)
-  const diagnostics = generationDiagnostics({ ...identity.data, userId: user.id }, parsed.success ? `stage:${parsed.data.stage}` : 'stage', startedAt)
+  const diagnostics = generationDiagnostics({ ...identity.data, userId: user.id }, parsed.success ? `stage:${parsed.data.stage}` : 'stage', startedAt, timing)
   const { reject } = diagnostics
   if (!parsed.success) return reject('INVALID_REQUEST', 400)
   const input = parsed.data
   const existingLength = input.context.length + input.partial.length
   if (existingLength >= MAX_CHAPTER_LENGTH) return reject(chapterLengthLimit, 409)
   if ([...(story.premise || '')].length > 40000) return reject('PREMISE_TOO_LONG', 409)
-  const { data: existing, error: segmentError } = await supabase.from('story_segments')
-    .select('id').eq('story_id', input.storyId).eq('sequence', 1).maybeSingle()
+  const [{ data: existing, error: segmentError }, { data: loreCards, error: loreError }] = await Promise.all([
+    supabase.from('story_segments').select('id').eq('story_id', input.storyId).eq('sequence', 1).maybeSingle(),
+    supabase.from('lore_cards').select('id, name, aliases, category, content, entity_state, pinned, archived').eq('story_id', input.storyId),
+  ])
   if (segmentError) return reject('CONTINUITY_CONTEXT_UNAVAILABLE', 503)
   if (story.memory_rebuild_from != null) return reject('CONTINUITY_CONTEXT_PENDING', 409)
   if (existing || story.last_allocated_sequence > 0) return reject('CHAPTER_ALREADY_SAVED', 409)
-  const { data: loreCards, error: loreError } = await supabase.from('lore_cards')
-    .select('id, name, aliases, category, content, entity_state, pinned, archived').eq('story_id', input.storyId)
   if (loreError) return reject('CONTINUITY_CONTEXT_UNAVAILABLE', 503)
 
   const settings = (story.settings || {}) as Record<string, unknown>
@@ -131,7 +144,7 @@ export async function POST(request: Request) {
   let provider
   let admin
   try {
-    provider = await getAiModel({ purpose: 'generate', ...(reasoning === 'low' ? { reasoning } : {}) })
+    provider = await getAiModel({ purpose: 'generate', ...(reasoning === 'low' ? { reasoning } : {}) }, timing.http('write'))
     admin = getSupabaseAdmin()
   }
   catch (error) {
@@ -140,6 +153,7 @@ export async function POST(request: Request) {
     return reject(failure.code, failure.status, { retryable: failure.retryable, cause: error, upstreamStatus: failure.upstreamStatus })
   }
 
+  timing.mark('reserveStart')
   const reservation = await admin.rpc('reserve_cancellable_generation', {
     p_request_id: input.requestId, p_story_id: input.storyId, p_user_id: user.id, p_max_duration: maxDuration,
   })
@@ -148,6 +162,7 @@ export async function POST(request: Request) {
   if (reservation.data === 'cancelled') return reject(generationCancelled, 409)
   if (reservation.data === 'running') return reject('REQUEST_ALREADY_RUNNING', 409, { status: reservation.data })
   if (reservation.data !== 'claimed') return reject('REQUEST_ALREADY_PROCESSED', 409, { status: reservation.data })
+  timing.mark('reserved')
   const run = chapterGenerationRun({ ...input, admin, baseSignal, diagnostics, cancellable: true, existingLength })
   const { signal } = run
 
@@ -216,6 +231,8 @@ export async function POST(request: Request) {
     }
     const { references } = selectedContext
     const referencePrompt = formatWritingReferences(references)
+    timing.mark('planStart')
+    timing.mark(authorInstruction !== undefined ? 'authorPlan' : missingPlan || refreshPlan ? 'generatePlan' : 'reusePlan')
     let ensuredPlan: Awaited<ReturnType<typeof ensureChapterPlan>>
     try {
       if (authorInstruction === undefined && (missingPlan || refreshPlan)) {
@@ -234,9 +251,10 @@ export async function POST(request: Request) {
             refresh: refreshPlan, scopedRefresh, continuationPlan: inheritedPlan?.plan, referencePrompt, references,
             inheritedPlanChanges: inheritedPlan?.planChanges, directionSources: planSources,
             premise: background, outline: story.long_term_outline, settings,
-            lengthRange: stageLength ? `${stageLength.range} 字` : undefined, loreCards: loreCards || [], signal, beforeModel: run.beforeModel,
+            lengthRange: stageLength ? `${stageLength.range} 字` : undefined, loreCards: loreCards || [], signal, beforeModel: run.beforeModel, timing,
           })
     } catch { ensuredPlan = { ok: false, error: 'CHAPTER_PLAN_UNAVAILABLE' } }
+    timing.mark('planEnd')
     if (!ensuredPlan.ok) {
       const code = request.signal.aborted ? 'GENERATION_CONNECTION_INTERRUPTED' : deadline.aborted ? 'GENERATION_TIMEOUT' : ensuredPlan.error
       const status = code === 'CONTINUITY_CONTEXT_PENDING' ? 409
@@ -445,7 +463,9 @@ export async function POST(request: Request) {
 
     const encoder = new TextEncoder()
     try {
+      timing.mark('queueStart')
       run.setSlot(await acquireAiSlot(undefined, signal))
+      timing.mark('queueEnd')
     } catch (error) {
       if (signal.aborted) return run.reject(...generationInterruption(error, request, deadline))
       if (error instanceof AiThrottleTimeoutError) {
@@ -456,8 +476,10 @@ export async function POST(request: Request) {
     }
 
     const snapshotInstruction = chapterGoal?.text || authorInstruction || instruction
+    timing.mark('snapshotStart')
     const recorded = await recordGenerationPrompt(admin, {
       ...input,
+      baseContent: input.context + input.partial, basePrompt: input.instruction,
       sequence: 1,
       mode: input.partial || input.supplementalInstruction ? 'stage_continuation' : 'stage',
       model: provider.modelName,
@@ -472,16 +494,21 @@ export async function POST(request: Request) {
           ? { ...writingContextForSnapshot(selectedContext), continuationPlan: ensuredPlan.continuationPlan, planChanges: ensuredPlan.planChanges } : undefined,
       system, prompt,
     })
+    timing.mark('snapshotEnd')
     if (!recorded) return run.reject(promptSnapshotUnavailable, 503, { retryable: true })
     const maxOutputTokens = outputTokenBudget(stageLength ? stageLength.tokens : 8192, reasoning)
     await run.beforeModel()
+    timing.mark('modelStart')
 
     return new Response(new ReadableStream({
       async start(controller) {
         let streamOpen = true
         const write = (event: { type: 'delta'; text: string } | { type: 'finish' } | { type: 'ping' } | { type: 'error'; code: string; message: string }) => {
           if (!streamOpen) return
-          try { controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`)) }
+          try {
+            controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`))
+            if (event.type === 'delta') timing.mark('write')
+          }
           catch { streamOpen = false /* The reader disconnected; settlement still runs below. */ }
         }
         const keepaliveMs = Number(process.env.STAGE_STREAM_KEEPALIVE_MS) || 15_000
@@ -490,7 +517,7 @@ export async function POST(request: Request) {
         try {
           const modelAbort = new AbortController()
           const result = reasoningFallback({
-            provider, reasoning, requestId: input.requestId, beforeModel: run.beforeModel,
+            provider, reasoning, requestId: input.requestId, beforeModel: run.beforeModel, timing,
             deadlineAt: startedAt + (maxDuration - 15) * 1000,
             open: (model, maxRetries) => streamText({
               model, system, prompt,

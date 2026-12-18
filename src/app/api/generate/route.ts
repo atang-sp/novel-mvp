@@ -1,3 +1,4 @@
+import { generationTiming } from '@/lib/generation-timing'
 import { createHash } from 'node:crypto'
 import { readRefillContext, refillHandoffPrompt, refillLore, storeRefillPlan } from '@/lib/refill-context'
 import { classifyAiProviderError } from '@/lib/app-error-log'
@@ -76,12 +77,14 @@ function localizedContinuationPriorityNote(locale: string): string {
 }
 
 export async function POST(request: Request) {
+  const timing = generationTiming()
   const startedAt = Date.now()
   // Count planning and queue time against the same deadline and leave time to settle credits.
   const deadline = AbortSignal.timeout((maxDuration - 15) * 1000)
   const baseSignal = AbortSignal.any([request.signal, deadline])
   const supabase = await createClient()
   const { data: { user }, error: authError } = await supabase.auth.getUser()
+  timing.mark('auth')
   if (authError || !user) {
     const requestId = z.string().uuid().safeParse(request.headers.get('X-Generation-Request-Id')).data
     const accessStage = !authError || authError.name === 'AuthSessionMissingError' ? 'session_missing' : 'session_check'
@@ -89,23 +92,29 @@ export async function POST(request: Request) {
   }
   const rateCheck = await getSupabaseAdmin().rpc('check_rate_limit', { p_scope: 'generate:minute', p_subject_hash: user.id, p_window_seconds: 60, p_limit: 20 })
   if (rateCheck.data === false) return unassociatedGenerationRejection(undefined, 'RATE_LIMITED', 429)
-  const access = await checkAiAccess(user.id, 'generate')
+  const raw = await request.json().catch(() => null)
+  const identity = requestIdentity.safeParse(raw)
+  const requestId = z.string().uuid().safeParse(raw?.requestId).data
+  // Authenticated, owner-filtered read. No reservation or model work until both gates pass.
+  timing.mark('accessStart')
+  const [access, owned] = await Promise.all([
+    timing.measure('accessMs', checkAiAccess(user.id, 'generate')),
+    identity.success ? timing.measure('storyMs', supabase.from('stories')
+      .select('id, premise, long_term_outline, settings, last_memory_sequence, last_allocated_sequence, review_preferences, chapter_visibility_revision, memory_rebuild_from, review_context_version')
+      .eq('id', identity.data.storyId).eq('user_id', user.id).single()) : null,
+  ])
   if (!access.ok) {
     const accessRequestId = z.string().uuid().safeParse(request.headers.get('X-Generation-Request-Id')).data
     return unassociatedGenerationRejection(accessRequestId, access.error, access.status, { userId: user.id, accessStage: access.stage })
   }
-  const raw = await request.json().catch(() => null)
-  const identity = requestIdentity.safeParse(raw)
-  const requestId = z.string().uuid().safeParse(raw?.requestId).data
-  if (!identity.success) return unassociatedGenerationRejection(requestId, 'INVALID_REQUEST', 400)
+  if (!identity.success || !owned) return unassociatedGenerationRejection(requestId, 'INVALID_REQUEST', 400)
   const parsed = requestSchema.safeParse(raw)
   const { storyId } = identity.data
-  const { data: story, error: storyError } = await supabase.from('stories')
-    .select('id, premise, long_term_outline, settings, last_memory_sequence, last_allocated_sequence, review_preferences, chapter_visibility_revision, memory_rebuild_from, review_context_version')
-    .eq('id', storyId).eq('user_id', user.id).single()
+  const { data: story, error: storyError } = owned
+  timing.mark('contextStart')
   if (storyError && storyError.code !== 'PGRST116') return unassociatedGenerationRejection(requestId, 'CONTINUITY_CONTEXT_UNAVAILABLE', 503)
   if (!story) return unassociatedGenerationRejection(requestId, 'STORY_NOT_FOUND', 404)
-  const diagnostics = generationDiagnostics({ ...identity.data, userId: user.id }, parsed.success && parsed.data.variant ? 'candidate' : parsed.success && (parsed.data.continuation?.trim() || parsed.data.previousRequestId) ? 'continuation' : 'chapter', startedAt)
+  const diagnostics = generationDiagnostics({ ...identity.data, userId: user.id }, parsed.success && parsed.data.variant ? 'candidate' : parsed.success && (parsed.data.continuation?.trim() || parsed.data.previousRequestId) ? 'continuation' : 'chapter', startedAt, timing)
   const { reject } = diagnostics
   if (!parsed.success) return reject('INVALID_REQUEST', 400)
   const input = parsed.data
@@ -148,7 +157,7 @@ export async function POST(request: Request) {
   const [{ data: latestSegment, error: segmentsError }, { data: allLoreCards, error: loreError }, modelConfig] = await Promise.all([
     latestChapter.eq('story_id', storyId).order('sequence', { ascending: false }).limit(1),
     supabase.from('lore_cards').select('id, name, aliases, category, content, entity_state, pinned, archived').eq('story_id', storyId),
-    getAiModel({ purpose: 'generate', ...(reasoning === 'low' ? { reasoning } : {}) })
+    getAiModel({ purpose: 'generate', ...(reasoning === 'low' ? { reasoning } : {}) }, timing.http('write'))
       .then(provider => ({ provider }), (error: unknown) => ({ error })),
   ])
   if (segmentsError || loreError) return reject('CONTINUITY_CONTEXT_UNAVAILABLE', 503)
@@ -183,6 +192,7 @@ export async function POST(request: Request) {
     return reject('CONTINUITY_CONTEXT_PENDING', 409)
   }
 
+  timing.mark('reserveStart')
   if (input.reservationId) {
     const reservation = await supabase.rpc('consume_reserved_generation', {
       p_request_id: input.requestId, p_batch_id: input.reservationId, p_story_id: input.storyId, p_kind: input.variant!,
@@ -208,6 +218,7 @@ export async function POST(request: Request) {
     if (reservation.data === 'running') return reject('REQUEST_ALREADY_RUNNING', 409, { status: reservation.data })
     if (reservation.data !== 'claimed') return reject('REQUEST_ALREADY_PROCESSED', 409, { status: reservation.data })
   }
+  timing.mark('reserved')
   const run = chapterGenerationRun({ ...input, admin, baseSignal, diagnostics, cancellable: !input.reservationId, existingLength })
   const { signal } = run
 
@@ -277,6 +288,8 @@ export async function POST(request: Request) {
     }
     const { references } = selectedContext
     const referencePrompt = formatWritingReferences(references)
+    timing.mark('planStart')
+    timing.mark(authorInstruction !== undefined ? 'authorPlan' : missingPlan || refreshPlan ? 'generatePlan' : 'reusePlan')
     let ensuredPlan: Awaited<ReturnType<typeof ensureChapterPlan>>
     try {
       if (authorInstruction === undefined && (missingPlan || refreshPlan)) {
@@ -297,9 +310,10 @@ export async function POST(request: Request) {
             premise: background, outline: outlineSource, settings, priorEnding, refillGuidance,
             saveRefillPlan: refill && context ? plan => storeRefillPlan(admin, storyId, refill, input.draftId!,
               context.draft?.plan_version ?? null, story.review_context_version, plan) : undefined,
-            lengthRange, loreCards: loreCards || [], signal, beforeModel: run.beforeModel,
+            lengthRange, loreCards: loreCards || [], signal, beforeModel: run.beforeModel, timing,
           })
     } catch { ensuredPlan = { ok: false, error: 'CHAPTER_PLAN_UNAVAILABLE' } }
+    timing.mark('planEnd')
     if (!ensuredPlan.ok) {
       const code = request.signal.aborted ? 'GENERATION_CONNECTION_INTERRUPTED' : deadline.aborted ? 'GENERATION_TIMEOUT' : ensuredPlan.error
       const status = code === 'CONTINUITY_CONTEXT_PENDING' ? 409
@@ -571,7 +585,9 @@ export async function POST(request: Request) {
     const interrupted = () => run.cancelled ? generationCancelled : request.signal.aborted ? 'aborted' : 'timeout'
 
     try {
+      timing.mark('queueStart')
       run.setSlot(await acquireAiSlot(undefined, signal))
+      timing.mark('queueEnd')
     } catch (error) {
       if (signal.aborted) return run.reject(...generationInterruption(error, request, deadline))
       if (error instanceof AiThrottleTimeoutError) {
@@ -582,8 +598,10 @@ export async function POST(request: Request) {
     }
 
     const continuing = Boolean(input.continuation?.trim() || input.previousRequestId)
+    timing.mark('snapshotStart')
     const recorded = await recordGenerationPrompt(admin, {
       ...input,
+      baseContent: input.continuation, basePrompt: input.legacyInstruction,
       mode: input.variant ? 'candidate' : continuing ? 'continuation' : 'chapter',
       model: provider.modelName,
       instruction: continuing ? input.legacyInstruction ?? input.instruction : input.instruction,
@@ -595,14 +613,16 @@ export async function POST(request: Request) {
         ? { ...writingContextForSnapshot(selectedContext), continuationPlan: ensuredPlan.continuationPlan, planChanges: ensuredPlan.planChanges } : undefined,
       system, prompt,
     })
+    timing.mark('snapshotEnd')
     if (!recorded) return run.reject(promptSnapshotUnavailable, 503, { retryable: true })
     const maxOutputTokens = outputTokenBudget(target.tokens, reasoning)
     await run.beforeModel()
+    timing.mark('modelStart')
     const modelAbort = new AbortController()
     const priorAttempts = provider.attempts
     const modelStartedAt = Date.now()
     const result = reasoningFallback({
-      provider, reasoning, requestId: input.requestId, beforeModel: run.beforeModel,
+      provider, reasoning, requestId: input.requestId, beforeModel: run.beforeModel, timing,
       deadlineAt: startedAt + (maxDuration - 15) * 1000,
       open: (model, maxRetries) => streamText({
         model, system, prompt,
@@ -841,7 +861,7 @@ export async function POST(request: Request) {
         if (await run.settle(reason)) throw new GenerationMessage(generationCancelled)
       }
     }
-    return chapterStreamResponse(settledStream(), { requestId: input.requestId })
+    return chapterStreamResponse(settledStream(), { requestId: input.requestId, onFirstWrite: () => timing.mark('write') })
   } catch (error) {
     console.error('[ai.generate.setup]', error instanceof Error ? error.message : 'unknown')
     if (request.signal.aborted || deadline.aborted || error instanceof GenerationMessage) {

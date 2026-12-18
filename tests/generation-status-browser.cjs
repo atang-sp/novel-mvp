@@ -22,7 +22,7 @@ const attemptKey = `novel-generation-attempt:${storyId}`
 const draftButton = /^(重试本章|接着写本章|继续写第 \d+ 章|继续当前阶段)$/
 const plan = { chapter: 1, objective: '核对登记后交接', beats: ['检查回执'], requiredPayoffs: [] }
 
-async function exercise(browser, bundle, css, mode, beforeProse, { continuous = false, forceTermination = false, authorEdit = false, reopen = false, background } = {}) {
+async function exercise(browser, bundle, css, mode, beforeProse, { history = false, continuous = false, forceTermination = false, authorEdit = false, reopen = false, background } = {}) {
   const local = await createWritingDb()
   const { readGenerationDiagnostics } = require('./load-ts.cjs')('src/lib/read-generation-diagnostics.ts', {
     '@/lib/supabase-admin': { getSupabaseAdmin: () => local.admin },
@@ -42,11 +42,12 @@ async function exercise(browser, bundle, css, mode, beforeProse, { continuous = 
   const firstEmptyStatus = Promise.withResolvers()
   const firstResponseDrained = Promise.withResolvers()
   const checkedAfterBackground = Promise.withResolvers()
-  const delayReservation = mode === 'continuation' && beforeProse
+  const delayReservation = !history && mode === 'continuation' && beforeProse
   const attemptChecks = []
   const captures = []
   const submissions = []
   const reports = []
+  const timings = new Map()
   let reviews = 0
   let statusFails = false
   let failReports = false
@@ -94,6 +95,14 @@ async function exercise(browser, bundle, css, mode, beforeProse, { continuous = 
       const input = raw ? JSON.parse(raw) : null
       if (url.pathname.endsWith('/generation-status') && statusFails) return json({ error: 'GENERATION_STATUS_UNAVAILABLE' }, 503)
       if (url.pathname.endsWith('/generation-events') && failReports) return json({ error: 'DIAGNOSTICS_UNAVAILABLE' }, 503)
+      if (history && (url.pathname.endsWith('/generation-history') || url.pathname.endsWith('/draft'))) {
+        const route = url.pathname.endsWith('/draft') ? (input ? 'writeDraft':'draft') : input ? 'restore':'history'
+        const response = await run(route,sandbox,input,{url:url.href,headers:req.headers})
+        const body=await response.json()
+        cloudDraft=await run.action('getCloudDraft',sandbox,[storyId])
+        if (response.status>=500) console.warn('history fixture',route,response.status,body.error)
+        return json(body,response.status)
+      }
       const route = url.pathname === '/api/generate' ? 'generate' : url.pathname === '/api/generate/stage' ? 'stage'
         : url.pathname.endsWith('/generation-status') ? 'generationStatus' : url.pathname.endsWith('/generation-events') ? 'generationEvent' : null
       if (route) {
@@ -108,7 +117,10 @@ async function exercise(browser, bundle, css, mode, beforeProse, { continuous = 
           if (delayReservation && !submissions.length && !status.active && !status.attempt) firstEmptyStatus.resolve()
           if (background && url.searchParams.get('requestId') === submissions[0]) checkedAfterBackground.resolve(status)
         }
-        if (route === 'generationEvent') reports.push(input.event)
+        if (route === 'generationEvent') {
+          reports.push(input.event)
+          if(input.timing) timings.set(input.requestId,input.timing)
+        }
         if (generation && response.status === 409) rejected.resolve(await response.clone().json())
         if (first && !beforeProse) cutPartial = () => res.destroy()
         if (!res.destroyed) res.writeHead(response.status, Object.fromEntries(response.headers))
@@ -140,7 +152,7 @@ async function exercise(browser, bundle, css, mode, beforeProse, { continuous = 
       if (url.pathname.startsWith('/api/')) return json({})
       const props = { storyId, title: '生成状态验收', premise: sandbox.story.premise,
         initialSegments: sandbox.segments, initialChapterCount: sandbox.segments.length,
-        initialLatestSequence: staged ? 0 : 1, initialCloudDraft: cloudDraft, advanced: !staged }
+        initialLatestSequence: sandbox.segments.length, initialCloudDraft: cloudDraft, advanced: !staged }
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
       res.end(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><link rel="stylesheet" href="/styles.css"><div id="root"></div><script id="reader-state" type="application/json">${JSON.stringify(props)}</script><script src="/bundle.js"></script>`)
     } catch (error) {
@@ -194,7 +206,7 @@ async function exercise(browser, bundle, css, mode, beforeProse, { continuous = 
         if (!delayReservation) await route.abort('internetdisconnected')
       }, { times: 1 })
     }
-    const compete = mode === 'next' && beforeProse
+    const compete = !history && mode === 'next' && beforeProse
     let second
     if (compete) {
       other = await browser.newContext({ viewport: { width: 390, height: 844 } })
@@ -206,6 +218,86 @@ async function exercise(browser, bundle, css, mode, beforeProse, { continuous = 
     }
     await initial.click()
     await providerStarted.promise
+    if (history) {
+      if (!beforeProse) {
+        await page.locator('article').getByText(partial, { exact: false }).waitFor()
+        await page.locator('[data-draft-checkpoint]').getByText(/云端已同步$/).waitFor({timeout:8000})
+      }
+      if (beforeProse && mode === 'continuation') {
+        const response = await run('writeDraft',sandbox,{id:draftId,sequence:2,prompt:'',content:history==='edit'?authorRevision:original,deviceId:'a',cloudRevision:cloudDraft?.revision??0,prompt_request_ids:[]})
+        assert.equal(response.status,200)
+        cloudDraft=await run.action('getCloudDraft',sandbox,[storyId])
+      }
+      await page.close()
+      proceeds.resolve()
+      await detachedRequest
+      await firstResponseDrained.promise
+      const id = submissions[0]
+      const read = await run('generationStatus', sandbox, undefined, { url: origin + '/generation-status?includeOutput=1&requestId=' + id })
+      assert.deepEqual(await read.json(), { content: partial + unseen, complete: true })
+      const device = await browser.newContext({ viewport: { width: staged ? 1280 : 390, height: 844 } })
+      try {
+        const fresh = await device.newPage()
+        fresh.setDefaultTimeout(6000)
+        await device.grantPermissions(['clipboard-read','clipboard-write'])
+        await fresh.goto(origin)
+        assert.equal(await fresh.evaluate(key => sessionStorage.getItem(key), attemptKey), null)
+        await fresh.getByRole('button', { name: '最近生成正文' }).click({timeout:3000})
+        const dialog = fresh.getByRole('dialog')
+        await dialog.getByRole('button', {name:'预览正文'}).click()
+        assert.equal(await dialog.locator('textarea').first().inputValue(),partial+unseen)
+        const box=await dialog.boundingBox()
+        assert.ok(box.x>=0 && box.x+box.width<=fresh.viewportSize().width+1)
+        await dialog.getByRole('button',{name:'复制正文'}).click()
+        await dialog.getByText('已复制',{exact:true}).waitFor()
+        assert.equal(await fresh.evaluate(()=>navigator.clipboard.readText()),partial+unseen)
+        const confirm=dialog.getByRole('button',{name:history==='edit'?'保留手改并确认追加':'确认恢复到草稿'})
+        await confirm.waitFor()
+        if(history==='race'||history==='expiry'){
+          if(history==='race')await local.db.query("update story_drafts set content=$1,revision=revision+1 where story_id=$2",[authorRevision,storyId])
+          else await local.db.query("update generation_outputs set updated_at=now()-interval '7 days' where request_id=$1",[id])
+          await confirm.click()
+          await dialog.getByText(/请先完成当前操作/).waitFor()
+          assert.equal(cloudDraft?.content,history==='race'?authorRevision:undefined)
+          console.log('PASS: history',history)
+          return
+        }
+        await confirm.click()
+        await fresh.locator('article').getByText(unseen,{exact:false}).waitFor({timeout:5000})
+        await fresh.reload()
+        await fresh.locator('article').getByText(unseen,{exact:false}).waitFor()
+        if(history==='edit')assert.equal(cloudDraft.content,authorRevision+partial+unseen)
+        await fresh.waitForFunction(({key,text})=>JSON.parse(localStorage.getItem(key))?.content===text,{key:draftKey,text:cloudDraft.content})
+        assert.equal((await local.db.query('select count(*)::int n from story_segments')).rows[0].n,staged?0:1)
+        assert.equal(cloudDraft.content.split(partial).length,2)
+        assert.deepEqual(cloudDraft.prompt_request_ids,[id])
+        if(staged) assert.equal(cloudDraft.instruction_state.stage.number,3)
+        assert.equal(submissions.length,1)
+        assert.equal(reviews,0)
+        assert.equal((await readDiagnostics(id)).credits,-1)
+        await fresh.getByRole('button', {name:'最近生成正文'}).click()
+        await dialog.getByRole('button', {name:'预览正文'}).click()
+        await dialog.getByText(/无法安全合并/).waitFor()
+        assert.equal(await dialog.getByRole('button',{name:'确认恢复到草稿'}).count(),0)
+        if(mode==='next'){
+          // Seed a saved chapter separately. Recovery itself never commits.
+          const saved={id:cloudDraft.id,sequence:2,content:cloudDraft.content,story_id:storyId}
+          await local.db.query("insert into story_segments(id,story_id,sequence,content,model,prompt_used,prompt_request_ids) values($1,$2,2,$3,'fixture','',array[$4::uuid])",[saved.id,storyId,saved.content,id])
+          await local.db.query('delete from story_drafts where story_id=$1',[storyId])
+          sandbox.segments.push(saved)
+          cloudDraft=null
+          const reader=await device.newPage()
+          await reader.goto(origin)
+          await reader.locator('#chapter-select').selectOption(sandbox.segments[0].id)
+          await reader.getByRole('button',{name:'最近生成正文'}).click()
+          await reader.getByRole('button',{name:'查看已保存章节 2'}).click()
+          assert.equal(await reader.locator('#chapter-select').inputValue(),saved.id)
+          await reader.locator('article').getByText(unseen,{exact:false}).waitFor()
+        }
+        console.log('PASS: history',mode,beforeProse,history)
+      } finally { await device.close() }
+      return
+    }
     if (background) {
       const article = page.locator('article')
       await article.getByText(partial, { exact: false }).waitFor()
@@ -398,6 +490,11 @@ async function exercise(browser, bundle, css, mode, beforeProse, { continuous = 
     assert.equal(diagnostic.unavailable, false)
     assert.equal(diagnostic.ledger.status, 'succeeded')
     assert.equal(diagnostic.credits, -1)
+    const timing=timings.get(firstId)
+    if (!beforeProse && !statusFails && !failReports && timing) {
+      assert.ok(timing.headers<=timing.prose && timing.prose<=timing.render && timing.render<=timing.end,JSON.stringify(timing))
+      console.log('Browser offsets',mode,timing)
+    }
     const events = diagnostic.events
     for (const name of ['server_received', 'first_prose', 'model_end', 'settlement', 'browser_disconnected']) {
       assert.ok(events.some(row => row.event === name), JSON.stringify({ mode, beforeProse, name, events, reports }))
@@ -468,6 +565,11 @@ async function exercise(browser, bundle, css, mode, beforeProse, { continuous = 
     return ctx
   }
   try {
+    if (!backgroundOnly && !checkpointOnly) {
+      for(const mode of ['next','continuation','stage']) await exercise(browser,bundle,css,mode,mode==='next',{history:true})
+      for(const history of ['original','edit','race','expiry']) await exercise(browser,bundle,css,history==='expiry'?'next':'continuation',true,{history})
+      if(process.env.HISTORY_ONLY) return
+    }
     if (backgroundOnly || !checkpointOnly) {
       await exercise(browser, bundle, css, 'continuation', false, { background: 'stalled' })
       await exercise(browser, bundle, css, 'continuation', false, { background: 'delayed' })

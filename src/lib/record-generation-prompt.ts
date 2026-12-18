@@ -5,6 +5,12 @@ import type { GenerationWritingContext } from '@/lib/generation-writing-context'
 import { logAppError } from '@/lib/app-error-log'
 
 export async function recordGenerationPrompt(admin: ReturnType<typeof getSupabaseAdmin>, snapshot: {
+  recovery?: { revision: number; throughEnd?: boolean; next?: 2 | 3; baseState?: unknown }
+  baseContent?: string
+  basePrompt?: string
+  instructionState?: unknown
+  promptRequestIds?: string[]
+  refill?: unknown
   requestId: string
   storyId: string
   draftId?: string
@@ -30,6 +36,11 @@ export async function recordGenerationPrompt(admin: ReturnType<typeof getSupabas
   try {
     const { error } = await admin.rpc('record_generation_prompt_snapshot', {
       p_snapshot: {
+        recovery: snapshot.recovery && snapshot.draftId && !snapshot.variant ? {
+          ...snapshot.recovery, hash: createHash('sha256').update(snapshot.baseContent ?? '').digest('hex'),
+          ids: snapshot.promptRequestIds ?? [], state: snapshot.instructionState ?? {},
+          prompt: snapshot.basePrompt ?? '', refill: snapshot.refill,
+        } : null,
         request_id: snapshot.requestId,
         story_id: snapshot.storyId,
         draft_id: snapshot.draftId ?? snapshot.requestId,

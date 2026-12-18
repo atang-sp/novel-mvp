@@ -57,6 +57,7 @@ export function chapterGenerationRun({
   }
 
   const settle = (reason: string) => settlement ??= (async () => {
+    diagnostics.timing?.mark('settleStart')
     settling = true
     clearTimeout(checkpointTimer)
     releaseSlot?.()
@@ -73,6 +74,8 @@ export function chapterGenerationRun({
       }
       return Boolean(watcher?.cancelled)
     } finally {
+      diagnostics.timing?.mark('settled')
+      diagnostics.report?.(reason)
       watcher?.close()
       await diagnostics.flush()
     }
@@ -94,6 +97,7 @@ export function chapterGenerationRun({
       const truncated = accepted.length < delta.length
       let text = accepted
       if (!hasProse && accepted.trim()) {
+        diagnostics.timing?.mark('filtered')
         text = whitespace + accepted
         if (watcher) {
           await watcher.confirmProse(databaseProse(text))
@@ -104,7 +108,7 @@ export function chapterGenerationRun({
             .catch(() => console.error('[credits.output-marker.failed]', { requestId }))
         }
         hasProse = true
-        diagnostics.firstProse()
+        diagnostics.firstProse(diagnostics.timing?.mark('confirmed'))
         whitespace = ''
       } else if (!hasProse) {
         whitespace += accepted

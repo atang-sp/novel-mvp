@@ -4,10 +4,12 @@ import { createClient } from '@/utils/supabase/server'
 import { browserGenerationEvents } from '@/lib/generation-status'
 import { recordGenerationDiagnostic } from '@/lib/generation-diagnostics'
 
+const offset = z.number().int().min(0).max(86400000).optional()
 const report = z.object({
   requestId: z.string().uuid(),
   event: z.enum(browserGenerationEvents),
   observedAt: z.iso.datetime(),
+  timing: z.object({ headers: offset, prose: offset, render: offset, end: offset }).strict().optional(),
 }).strict()
 
 export async function POST(request: Request, { params }: { params: Promise<{ id: string }> }) {
@@ -32,5 +34,6 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
   const result = await recordGenerationDiagnostic({ requestId, storyId: id, userId: user.id }, event, new Date(Math.min(observed, now)).toISOString())
   if (result === 'unassociated') return error('REQUEST_NOT_ASSOCIATED', 409)
   if (result === 'unavailable') return error('DIAGNOSTICS_UNAVAILABLE', 503)
+  if (parsed.data.timing) console.info('[generation.browser.timing]', { requestId, event, ...parsed.data.timing })
   return new Response(null, { status: 204 })
 }
