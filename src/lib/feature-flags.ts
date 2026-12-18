@@ -5,3 +5,9 @@ export function emailSignupEnabled(): boolean {
   // local builds keep email signup so authentication and browser tests work.
   return process.env.VERCEL_ENV !== 'production'
 }
+
+export function gachaEnabled(): boolean {
+  if (process.env.GACHA_ENABLED === 'true') return true
+  if (process.env.GACHA_ENABLED === 'false') return false
+  return process.env.VERCEL_ENV !== 'production'
+}

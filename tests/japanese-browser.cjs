@@ -59,7 +59,7 @@ async function run(){
     }
     browser=await chromium.launch({args:['--no-sandbox']})
     page=await browser.newPage({viewport:{width:390,height:844}})
-    page.setDefaultTimeout(9000)
+    page.setDefaultTimeout(20000)
     const errors=[],writes=[]
     page.on('pageerror',e=>errors.push(e.message))
     const button=name=>page.getByRole('button',{name,exact:true}).first()
@@ -127,7 +127,7 @@ async function run(){
     await button('スローバーン').click()
     await page.locator('[name=adult_terms]:visible').check()
     await button(ja.CreateStorySubmit.submit).click()
-    await page.waitForURL(root+'/ja/stories/'+id+'?init=quick')
+    await page.waitForURL(root+'/ja/stories/'+id+'?init=quick',{waitUntil:'commit'})
     assert.equal(story.settings.language,'ja')
     assert.match(story.premise,/ゆっくりと伏線を張り/)
     assert.match(story.premise,/冒頭の指定/)

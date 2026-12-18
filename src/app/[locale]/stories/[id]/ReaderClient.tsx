@@ -92,7 +92,7 @@ function waitAbortable(ms: number, signal: AbortSignal): Promise<void> {
   })
 }
 
-export default function ReaderClient({ storyId, title, initialSegments, initialChapterCount, initialLatestSequence, initialAllocatedSequence, memoryRevision = 0, reviewContextVersion = 0, initialCloudDraft, premise, initialOutline = '', initialChapterPlan = null, initialReviewPreferencesVersion = 0, advanced = false, initQuickStart, initAutoStart, initMultiStage, initialChapter, preferInitialChapter = false, initialIsPublic = false, initialMemoryUpdate = null, initialGenerationStatus = null, refill }: {
+export default function ReaderClient({ storyId, title, initialSegments, initialChapterCount, initialLatestSequence, initialAllocatedSequence, memoryRevision = 0, reviewContextVersion = 0, initialCloudDraft, premise, initialOutline = '', initialChapterPlan = null, initialReviewPreferencesVersion = 0, advanced = false, initQuickStart, initAutoStart, initMultiStage, initialChapter, preferInitialChapter = false, initialIsPublic = false, initialMemoryUpdate = null, initialGenerationStatus = null, refill, gachaEnabled = true }: {
   storyId: string
   refill?: RefillTarget & { sequence: number; active: boolean }
   title: string
@@ -116,6 +116,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
   initialIsPublic?: boolean
   initialMemoryUpdate?: (MemoryUpdate & { status: 'pending' | 'failed' }) | null
   initialGenerationStatus?: StoryGenerationStatus | null
+  gachaEnabled?: boolean
 }) {
   const locale = useLocale()
   const t = useTranslations('Reader')
@@ -4368,7 +4369,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
                       {t('directSave')}
                     </DropdownMenuItem>
                   </>}
-                  {!refill && !draft && !saveError && (
+                  {gachaEnabled && !refill && !draft && !saveError && (
                     <DropdownMenuItem onClick={handleGachaMode} disabled={generationBlocked || isSaving || gachaStarting || !draftReady}>
                       {t('gachaCost')}
                     </DropdownMenuItem>
@@ -4836,10 +4837,12 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
                               {enhancingInstruction ? t('enhancing') : t('enhanceInstruction')}
                             </Button>
                           )}
-                          <Button onClick={handleGachaMode} variant="outline" size="sm" disabled={generationBlocked || isSaving || gachaStarting || !draftReady} className="h-8 border-amber-200 bg-amber-50/50 px-2 text-xs text-amber-700 hover:bg-amber-100/50">
-                            <Dices aria-hidden="true" className="mr-1 h-3 w-3" />
-                            {t('gachaCost')}
-                          </Button>
+                          {gachaEnabled && (
+                            <Button onClick={handleGachaMode} variant="outline" size="sm" disabled={generationBlocked || isSaving || gachaStarting || !draftReady} className="h-8 border-amber-200 bg-amber-50/50 px-2 text-xs text-amber-700 hover:bg-amber-100/50">
+                              <Dices aria-hidden="true" className="mr-1 h-3 w-3" />
+                              {t('gachaCost')}
+                            </Button>
+                          )}
                         </>
                       )}
                     </div>
