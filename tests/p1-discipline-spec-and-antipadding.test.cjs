@@ -247,7 +247,7 @@ test('P1: /api/generate enables low reasoning for sequence >= 3 and Ch 2 explici
     return { route, aiCalls, streamCalls }
   }
 
-  // Case A: sequence 3 ordinary short instruction -> reasoning: 'low'
+  // Case A: sequence 3 ordinary short instruction -> reasoning off (fast path)
   const ch3 = makeHarness(3, '继续推进调查', {
     chapter: 3,
     objective: '按计划推进',
@@ -260,11 +260,11 @@ test('P1: /api/generate enables low reasoning for sequence >= 3 and Ch 2 explici
   }))
   assert.equal(res3.status, 200)
   await res3.text()
-  assert.deepEqual(ch3.aiCalls[0], { purpose: 'generate', reasoning: 'low' })
+  assert.deepEqual(ch3.aiCalls[0], { purpose: 'generate' })
   assert.doesNotMatch(ch3.streamCalls[0].system, /慢场景可以留在原地/)
   assert.match(ch3.streamCalls[0].system, /按新增约3200字/)
 
-  // Case B: sequence 2 explicit punishment instruction + disciplineSpec
+  // Case B: sequence 2 explicit punishment instruction + disciplineSpec -> reasoning off (fast path)
   const ch2 = makeHarness(2, '今夜用戒尺责罚', {
     chapter: 2,
     objective: '正式执行家法',
@@ -279,10 +279,27 @@ test('P1: /api/generate enables low reasoning for sequence >= 3 and Ch 2 explici
   }))
   assert.equal(res2.status, 200)
   await res2.text()
-  assert.deepEqual(ch2.aiCalls[0], { purpose: 'generate', reasoning: 'low' })
+  assert.deepEqual(ch2.aiCalls[0], { purpose: 'generate' })
   assert.match(ch2.streamCalls[0].prompt, /\[本章惩戒执行规格/)
   assert.match(ch2.streamCalls[0].prompt, /惩罚执行锚点：/)
   assert.match(ch2.streamCalls[0].system, /按新增约3200字/)
+
+  // Case C: explicit negation/redirection -> reasoning: 'low'
+  const chRedirect = makeHarness(2, '今夜不要落刑，改写去码头核对账本', {
+    chapter: 2,
+    objective: '正式执行家法',
+    beats: ['摊开证据对质', '按规格执行惩戒'],
+    requiredPayoffs: [],
+    disciplineBeat: 'scene',
+    disciplineSpec: sampleSpec,
+  })
+  const resRedirect = await chRedirect.route.POST(new Request('http://localhost/api/generate', {
+    method: 'POST',
+    body: JSON.stringify({ requestId: req1, storyId, draftId, instruction: '今夜不要落刑，改写去码头核对账本', length: 'initial', sequence: 2 }),
+  }))
+  assert.equal(resRedirect.status, 200)
+  await resRedirect.text()
+  assert.deepEqual(chRedirect.aiCalls[0], { purpose: 'generate', reasoning: 'low' })
 })
 
 test('P1: inspectSpChapterQuality detects mechanical counting, intra-chapter duplicate padding, and missing execution when planned', () => {

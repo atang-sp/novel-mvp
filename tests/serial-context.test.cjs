@@ -17,7 +17,7 @@ for (const id of ['through-3', 'recall-5', 'new-chapter', 'time-shift', 'plan-re
     const row = await capture(sample, 'final', false, true)
     assert.equal(row.status, 'ok')
     assert.deepEqual(row.calls.map(call => call.step),
-      sample.ordinary ? ['plan', 'write'] : ['write'])
+      sample.ordinary && id !== 'new-chapter' ? ['plan', 'write'] : ['write'])
     if (id === 'recall-5') assert.equal(row.snapshot.history_incomplete, true)
     const expectedRange = generationTarget(sample.instruction, sample.prefix?.length ?? 0, 'zh', 'short').range
     for (const call of row.calls) {

@@ -68,7 +68,14 @@ test('ordinary chapter generation injects pinned lore with only pronouns in the 
     },
     '@/lib/prompts': { getPromptProvider: () => ({ formatLoreCard: name => name,
       getVariantInstruction: () => '', getSystemPrompt: () => '', buildGenerationPrompt: ({ loreText, priorText }) => `${loreText}\n${priorText}` }) },
-    '@/lib/chapter-stream': { chapterStreamResponse: () => new Response('ok') },
+    '@/lib/chapter-stream': {
+      GenerationMessage: class extends Error {},
+      streamFinishErrorCode: () => null,
+      chapterStreamResponse: async parts => {
+        for await (const part of parts) { void part }
+        return new Response('ok')
+      },
+    },
     ai: { streamText: input => { prompts.push(input.prompt); return { fullStream: (async function* () {})() } } },
   })
   const response = await route.POST(new Request('http://localhost/api/generate', { method: 'POST',
@@ -76,6 +83,7 @@ test('ordinary chapter generation injects pinned lore with only pronouns in the 
       instruction: '她冷冷地看着我。', length: 'short', sequence: 2 }),
   }))
   assert.equal(response.status, 200)
+  await response.text()
   assert.equal(prompts.length, 1)
   assert.match(prompts[0], /全局常驻角色：沈见微/)
   assert.match(prompts[0], /即使只出现代词/)

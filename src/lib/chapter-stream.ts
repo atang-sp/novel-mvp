@@ -3,7 +3,7 @@ import { classifyAiProviderError } from '@/lib/error-classify'
 
 export class GenerationMessage extends Error {}
 
-type StreamPart = { type: string; text?: string; finishReason?: string; error?: unknown }
+type StreamPart = { type: string; text?: string; finishReason?: string; error?: unknown; stage?: 'planning' | 'writing' | 'polishing' }
 
 /** Maps a completed model stream to a public error code when prose is missing or incomplete. */
 export function streamFinishErrorCode(hasProse: boolean, finishReason?: string): string | null {
@@ -19,7 +19,7 @@ export function chapterStreamResponse(
   parts: AsyncIterable<StreamPart>,
   options: { requestId?: string; keepaliveMs?: number; onFirstWrite?: () => void } = {},
 ) {
-  const keepaliveMs = options.keepaliveMs ?? (Number(process.env.CHAPTER_STREAM_KEEPALIVE_MS) || 15_000)
+  const keepaliveMs = options.keepaliveMs ?? (Number(process.env.CHAPTER_STREAM_KEEPALIVE_MS) || 8_000)
   return createUIMessageStreamResponse({
     headers: {
       'Cache-Control': 'no-cache, no-transform',
@@ -56,6 +56,8 @@ export function chapterStreamResponse(
               hasText ||= first
               writer.write({ type: 'text-delta', id, delta: part.text })
               if (first) options.onFirstWrite?.()
+            } else if (part.type === 'stage' && part.stage) {
+              writer.write({ type: 'data-stage', data: { stage: part.stage }, transient: true })
             } else if (part.type === 'polish-candidate' && part.text) {
               writer.write({ type: 'data-polish-candidate', data: { text: part.text }, transient: true })
             } else if (part.type === 'error') {

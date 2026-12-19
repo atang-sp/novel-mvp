@@ -12,7 +12,7 @@ import ReactMarkdown from 'react-markdown'
 import { AlertTriangle, BookOpen, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Loader2, Square, RotateCcw, Check, Copy, Share2, Download, Dices, Sparkles, MessageSquare, MessageSquareQuote, Ellipsis, Flame, FoldVertical, UnfoldVertical, Save, Wand2, Maximize2 } from 'lucide-react'
 import ProgressStatus from '@/components/ProgressStatus'
 import { chapterLengths, generationTarget, type ChapterLength } from '@/lib/chapter-lengths'
-import { ChapterGenerationError, generationTransportError, transportTiming, readWithIdleTimeout, requestChapter, requireGenerationResponse } from '@/lib/chapter-generation-client'
+import { ChapterGenerationError, type GenerationStage, generationTransportError, transportTiming, readWithIdleTimeout, requestChapter, requireGenerationResponse } from '@/lib/chapter-generation-client'
 import { readApiError, reportClientError } from '@/lib/client-error-report'
 import { useGenerationStatus } from '@/lib/use-generation-status'
 import type { StoryGenerationStatus } from '@/lib/generation-status'
@@ -177,6 +177,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     window.requestAnimationFrame(() => document.getElementById('draft-editor')?.focus())
   }
   const [isGenerating, setIsGenerating] = useState(false)
+  const [generationStage, setGenerationStage] = useState<GenerationStage | null>(null)
   const [currentStage, setCurrentStage] = useState<1 | 2 | 3 | null>(null)
   const [editSelection, setEditSelection] = useState<EditSelection | null>(null)
   const [rewritePreview, setRewritePreview] = useState<RewritePreview | null>(null)
@@ -1672,6 +1673,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     generating.current = true
     paused.current = false
     setIsGenerating(true)
+    setGenerationStage(null)
     setMemoryUpdate(null)
     setNotice('')
     setSelectedId(null)
@@ -1756,7 +1758,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
           controller.abort()
           throw new ChapterGenerationError(chapterLengthLimit, 200)
         }
-      })
+      }, stage => setGenerationStage(stage))
       let rawDraft = liveDraft.current
       if (rawDraft?.prompt_request_ids.includes(requestId) && generation.finish(requestId)) {
         if (rawDraft.instruction_state?.unfinishedContinuation) {
@@ -1815,6 +1817,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       }
       generating.current = false
       setIsGenerating(false)
+      setGenerationStage(null)
     }
   }, [advanced, chapterHeadings, continueThroughEnd, commitDraftPatch, draft, generation, getDraftSource, installDraft, instruction, isSaving, lengthTier, memoryUpdate?.status, nextWritingReferences, saveError, allocatedSequence, storyId, t, activeWritingSequence, checkpointLocal, refill, refillClosed, syncCloudDraft])
 
@@ -1854,6 +1857,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     generating.current = true
     paused.current = false
     setIsGenerating(true)
+    setGenerationStage(null)
     setNotice('')
     setSelectedId(null)
     const initialInput = instruction.trim()
@@ -2743,7 +2747,26 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     setSuggestionStatus(t('draftPatchUndone'))
   }
   const stageLabel = currentStage ? t(currentStage === 1 ? 'stageDaily' : currentStage === 2 ? 'stagePsychological' : 'stageResolution') : ''
-  const statusLabel = isSaving ? t('savingCurrent') : currentStage ? `${stageLabel} (${currentStage}/3)` : draftText ? t('statusStreaming') : t('statusWaiting')
+  const statusLabel = isSaving
+    ? t('savingCurrent')
+    : currentStage
+      ? `${stageLabel} (${currentStage}/3)`
+      : generationStage === 'planning'
+        ? t('statusPlanning')
+        : generationStage === 'polishing'
+          ? t('statusPolishing')
+          : generationStage === 'writing' && !draftText
+            ? t('statusWriting')
+            : draftText ? t('statusStreaming') : t('statusWaiting')
+  const statusHint = isSaving
+    ? t('savingCurrent')
+    : generationStage === 'planning'
+      ? t('planningHint')
+      : generationStage === 'polishing'
+        ? t('polishingHint')
+        : generationStage === 'writing' && !draftText
+          ? t('writingHint')
+          : draftText ? t('streamingHint') : t('connectingHint')
 
   useEffect(() => {
     setEditSelection(null)
@@ -3674,7 +3697,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       </div>}
       {!readingMode && isSplitting && <p role="status" className="text-sm">{t('reviewingSplit')}</p>}
       {!readingMode && busy && !isSplitting && <ProgressStatus compact label={statusLabel} activeText={!!draftText && !isSaving}
-        hint={isSaving ? t('savingCurrent') : draftText ? t('streamingHint') : t('connectingHint')} />}
+        hint={statusHint} />}
       {(selectedChapter?.review_status === 'skipped' || selectedChapter?.review_status === 'unverified') &&
         <p role="status" className="py-2 text-sm text-amber-700 dark:text-amber-300">{t('savedWithoutReview')}</p>}
       {requirementChecklist && <RequirementChecklistDialog key={requirementChecklist.checklist.version} {...requirementChecklist} onFinish={supplement => {

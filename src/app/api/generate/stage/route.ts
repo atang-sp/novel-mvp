@@ -3,7 +3,7 @@ import { classifyAiProviderError } from '@/lib/app-error-log'
 import { GenerationMessage, streamFinishErrorCode } from '@/lib/chapter-stream'
 import { applyRetiredPlanDirections, planAtBreakpoint } from '@/lib/scoped-chapter-plan'
 import { resolveChapterInstructions } from '@/lib/resolve-chapter-instructions'
-import { activeBreakpointDirections, finishContinuation, formatWritingDirections, instructionStateSchema, requestsChapterPlanChange } from '@/lib/chapter-instructions'
+import { activeBreakpointDirections, finishContinuation, formatWritingDirections, instructionStateSchema, needsCarefulReasoning, requestsChapterPlanChange } from '@/lib/chapter-instructions'
 import { reasoningFallback } from '@/lib/reasoning-fallback'
 import { streamText } from 'ai'
 import { z } from 'zod'
@@ -139,7 +139,11 @@ export async function POST(request: Request) {
 
   const continuingDirection = input.supplementalInstruction || effectiveInstructionState?.unfinishedContinuation ||
     effectiveInstructionState?.continuationThroughEnd?.length
-  const reasoning: 'off' | 'low' = continuingDirection ? 'low' : 'off'
+  const reasoning: 'off' | 'low' = needsCarefulReasoning({
+    refreshPlan: input.refreshPlan,
+    planRefreshPending: input.instructionState?.planRefreshPending,
+    activeDirection: continuingDirection ? input.supplementalInstruction : '',
+  }) ? 'low' : 'off'
 
   let provider
   let admin
@@ -217,8 +221,7 @@ export async function POST(request: Request) {
     const redirect = Boolean(input.refreshPlan || requestsChapterPlanChange(input.supplementalInstruction || '') ||
       effectiveInstructionState?.planRefreshPending)
     const scopedRefresh = hasExistingProse && redirect && Boolean(input.supplementalInstruction)
-    const refreshPlan = Boolean(redirect || (!inheritedPlan && isPresetChapterPlan(existingPlan)) ||
-      (chapterGoal && input.stage === 1 && !input.previousRequestId && !hasExistingProse))
+    const refreshPlan = Boolean(redirect || (!inheritedPlan && isPresetChapterPlan(existingPlan)))
     const missingPlan = !existingPlan && !inheritedPlan
     let selectedContext: Awaited<ReturnType<typeof writingReferencesForRequest>>
     try {

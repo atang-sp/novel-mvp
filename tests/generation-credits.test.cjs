@@ -198,7 +198,9 @@ test('advanced chapter continuation carries both the author brief and the curren
     settings: { creationMode: 'advanced', background: '旧版设定', language: 'zh' },
     input: { instruction: chapterDirections, continuation: prose },
   })
-  assert.equal((await item.route.POST(item.request)).status, 200)
+  const res = await item.route.POST(item.request)
+  assert.equal(res.status, 200)
+  await res.text()
   const { system, prompt } = item.calls.find(call => call.name === 'providerInput').args
   assert.match(system, /以作者的全部设定、文风、人称、格式与篇幅要求为最高准则/)
   assert.doesNotMatch(system, /Follow the author's directions|keep depictions of harm non-instructional/)
@@ -218,7 +220,9 @@ test('advanced generation can rely entirely on the author brief with an empty ch
   const normal = fixture({ input })
   assert.equal((await normal.route.POST(normal.request)).status, 400)
   const advanced = fixture({ input, premise: '写一段没有事件发生的晨景。', settings: { creationMode: 'advanced' } })
-  assert.equal((await advanced.route.POST(advanced.request)).status, 200)
+  const res = await advanced.route.POST(advanced.request)
+  assert.equal(res.status, 200)
+  await res.text()
   const { prompt } = advanced.calls.find(call => call.name === 'providerInput').args
   assert.match(prompt, /写一段没有事件发生的晨景/)
   assert.doesNotMatch(prompt, /作者本章要求/)
@@ -265,7 +269,10 @@ test('a competing chapter request returns a traceable 409 before claiming or sta
 
 test('plan failure after claim settles zero output and leaves provider untouched', async () => {
   const failed = fixture({ planOk: false, settlement: 'refund_pending' })
-  assert.equal((await failed.route.POST(failed.request)).status, 503)
+  const res = await failed.route.POST(failed.request)
+  assert.equal(res.status, 200)
+  const raw = await res.text()
+  assert.match(raw, /CHAPTER_PLAN_UNAVAILABLE/)
   assert.equal(failed.calls.includes('streamText'), false)
   const claim = failed.calls.findIndex(item => item.name === 'reserve_cancellable_generation')
   const plan = failed.calls.indexOf('ensureChapterPlan')
@@ -310,7 +317,9 @@ test('records the exact provider input before streaming for defaults, custom pro
     ['candidate', { variant: 'plot', reservationId: randomUUID() }],
   ]) {
     const item = fixture({ input: { draftId, ...input } })
-    assert.equal((await item.route.POST(item.request)).status, 200)
+    const res = await item.route.POST(item.request)
+    assert.equal(res.status, 200)
+    await res.text()
     const writeIndex = item.calls.findIndex(call => call.name === 'record_generation_prompt_snapshot')
     assert.ok(writeIndex >= 0 && writeIndex < item.calls.indexOf('streamText'))
     const { p_snapshot: snapshot, p_previous_request_id: prior } = item.calls[writeIndex].args
@@ -343,8 +352,10 @@ test('snapshot write failure refunds the request before streaming, including ind
   for (const input of [{}, { variant: 'action', reservationId: require('node:crypto').randomUUID() }]) {
     const item = fixture({ snapshotError: { code: '42P01', message: 'contents must stay private' }, input })
     const response = await item.route.POST(item.request)
-    assert.equal(response.status, 503)
-    assert.deepEqual(await response.json(), { error: 'PROMPT_SNAPSHOT_UNAVAILABLE', requestId, retryable: true })
+    assert.equal(response.status, 200)
+    assert.equal(response.headers.get('X-Request-Id'), requestId)
+    const body = await response.text()
+    assert.match(body, /PROMPT_SNAPSHOT_UNAVAILABLE/)
     assert.equal(item.calls.includes('streamText'), false)
     const { args } = item.calls.find(call => call.name === (input.variant ? 'settle_generation' : 'settle_cancellable_generation'))
     if (input.variant) assert.equal(args.p_had_output, false)

@@ -19,6 +19,19 @@ export const instructionStateSchema = z.object({
 })
 
 export type InstructionState = z.infer<typeof instructionStateSchema>
+const HARD_CONSTRAINT_REASONING_PATTERN =
+  /不要|不得|禁止|排除|只写|转向|改写|改道|改成|暂不|跳过|取消|免去|不写|改为|换个|不要再|except|never|must not|skip|cancel|instead of/i
+
+export function needsCarefulReasoning(options: {
+  refreshPlan?: boolean
+  planRefreshPending?: boolean
+  activeDirection?: string
+}): boolean {
+  if (options.refreshPlan || options.planRefreshPending) return true
+  const text = options.activeDirection?.trim()
+  return Boolean(text && HARD_CONSTRAINT_REASONING_PATTERN.test(text))
+}
+
 export function requestsChapterRemainder(text: string): boolean {
   return /(?:直到|直至|持续到|持續到|一直到)(?:本|这|這|首)?章(?:结束|結束|末|尾)|(?:本|这|這|首)章(?:余下|餘下|剩余|剩餘|后续|後續|接下来|接下來)|(?:剩余|剩餘|后续|後續)(?:几个|幾個)?(?:阶段|階段)(?:都|一律|全部)?|(?:through|until|to|for) (?:the )?(?:rest|remainder|end) of (?:this|the) (?:chapter|stages?)|(?:remaining|rest of the) (?:chapter|stages?)|(?:この章の(?:終わり|残り|最後まで)|章末まで|残りのステージ)/i.test(text)
 }
