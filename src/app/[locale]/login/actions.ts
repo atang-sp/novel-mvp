@@ -74,6 +74,11 @@ export async function login(formData: FormData) {
   })
 
   if (error) {
+    const msg = error.message?.toLowerCase() || ''
+    const isExpectedAuthFailure =
+      error.code === 'invalid_credentials' ||
+      msg.includes('invalid login credentials') ||
+      msg.includes('email not confirmed')
     await logAppError({
       source: 'auth_login',
       route: 'actions/login',
@@ -81,9 +86,13 @@ export async function login(formData: FormData) {
       errorCode: error.code || 'AUTH_LOGIN_FAILED',
       httpStatus: error.status ?? 400,
       error,
+      includeStack: !isExpectedAuthFailure,
+      details: {
+        ipHash: ip.slice(0, 12),
+        emailHash: emailKey.slice(0, 12),
+      },
     })
     let friendlyMessage = t('loginFailed')
-    const msg = error.message?.toLowerCase() || ''
     if (msg.includes('invalid login credentials')) {
       friendlyMessage = t('invalidCredentials')
     } else if (msg.includes('email not confirmed')) {
@@ -145,6 +154,11 @@ export async function signup(formData: FormData) {
   })
 
   if (error) {
+    const msg = error.message?.toLowerCase() || ''
+    const isExpectedSignupFailure =
+      error.code === 'user_already_exists' ||
+      msg.includes('user already registered') ||
+      msg.includes('already exists')
     await logAppError({
       source: 'auth_signup',
       route: 'actions/signup',
@@ -152,9 +166,13 @@ export async function signup(formData: FormData) {
       errorCode: error.code || 'AUTH_SIGNUP_FAILED',
       httpStatus: error.status ?? 400,
       error,
+      includeStack: !isExpectedSignupFailure,
+      details: {
+        ipHash: ip.slice(0, 12),
+        emailHash: emailKey.slice(0, 12),
+      },
     })
     let friendlyMessage = t('signupFailed')
-    const msg = error.message?.toLowerCase() || ''
     if (msg.includes('user already registered') || msg.includes('already exists')) {
       friendlyMessage = t('alreadyRegistered')
     } else if (msg.includes('password should be at least')) {

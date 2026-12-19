@@ -282,8 +282,10 @@
     "invitePlaceholder": "例：NOVEL-2026-BETA",
     "inviteHelp": "現在は招待制です。お持ちの招待コードを入力してください。",
     "login": "マイ小説工房にログイン",
+    "loggingIn": "ログイン中...",
     "forumLogin": "窈歌フォーラムアカウントでログイン",
     "signup": "アカウントを作成",
+    "signingUp": "アカウント作成中...",
     "firstVisit": "初めての方ですか？",
     "registerInvite": "アカウント作成",
     "hasAccount": "すでにアカウントをお持ちですか？",
@@ -292,6 +294,7 @@
     "inviteLater": "招待コードはここでは入力しません。執筆を始めるときに有効化します。",
     "forgotPassword": "パスワードをお忘れですか？",
     "resendVerification": "確認メールが届かない場合は再送",
+    "resending": "再送中...",
     "signupClosed": "初めての方は窈歌ホームからログインしてください。"
   },
   "TrialReader": {

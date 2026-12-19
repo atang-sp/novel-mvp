@@ -309,3 +309,122 @@ test('expected preflight cancellation is informational and does not feed error a
   assert.equal(writes, 0)
   assert.equal(info.mock.calls[0].arguments[1].requestId, requestId)
 })
+
+test('logAppError omits details.stack when includeStack is false while retaining metadata', async () => {
+  const inserted = []
+  const { logAppError } = loadTS('src/lib/app-error-log.ts', {
+    '@/lib/supabase-admin': {
+      getSupabaseAdmin: () => ({
+        from: () => ({
+          insert(row) {
+            inserted.push(row)
+            return { abortSignal: async () => ({ error: null }) }
+          },
+        }),
+      }),
+    },
+  })
+
+  const err = Object.assign(new Error('Invalid login credentials'), { code: 'invalid_credentials', status: 400 })
+  err.name = 'AuthApiError'
+
+  await logAppError({
+    source: 'auth_login',
+    route: 'actions/login',
+    level: 'warn',
+    errorCode: 'invalid_credentials',
+    httpStatus: 400,
+    error: err,
+    includeStack: false,
+    details: { ipHash: 'a1b2c3d4e5f6', emailHash: '0123456789ab' },
+  })
+
+  assert.equal(inserted.length, 1)
+  assert.equal(inserted[0].message, 'Invalid login credentials')
+  assert.equal(inserted[0].details.errorName, 'AuthApiError')
+  assert.equal(inserted[0].details.dbCode, 'invalid_credentials')
+  assert.equal(inserted[0].details.ipHash, 'a1b2c3d4e5f6')
+  assert.equal(inserted[0].details.emailHash, '0123456789ab')
+  assert.equal('stack' in inserted[0].details, false)
+
+  await logAppError({
+    source: 'auth_login',
+    route: 'actions/login',
+    level: 'warn',
+    errorCode: 'unexpected_error',
+    httpStatus: 500,
+    error: new Error('Unexpected auth failure'),
+  })
+
+  assert.equal(inserted.length, 2)
+  assert.equal(typeof inserted[1].details.stack, 'string')
+  assert.ok(inserted[1].details.stack.length > 0)
+})
+
+test('login action omits stack and adds correlation hashes on expected auth failures only', async () => {
+  const logged = []
+  const redirects = []
+  const secretEmail = 'sensitive-user@example.com'
+  const ipDigest = 'abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890'
+  let authError = null
+
+  const { login } = loadTS('src/app/[locale]/login/actions.ts', {
+    'next/cache': { revalidatePath: () => {} },
+    'next/navigation': {
+      redirect(url) {
+        redirects.push(url)
+        throw new Error(`NEXT_REDIRECT:${url}`)
+      },
+    },
+    '@/utils/supabase/server': {
+      createClient: async () => ({
+        auth: {
+          signInWithPassword: async () => ({ error: authError }),
+        },
+      }),
+    },
+    '@/lib/supabase-admin': {
+      getSupabaseAdmin: () => ({
+        rpc: async () => ({ data: true, error: null }),
+      }),
+    },
+    '@/lib/request-security': { safeInternalPath: p => p || '/stories' },
+    '@/lib/feature-flags': { emailSignupEnabled: () => true },
+    '@/lib/request-origin': {
+      clientAddressHash: async () => ipDigest,
+      requestOrigin: async () => 'https://example.com',
+    },
+    'next-intl/server': {
+      getTranslations: async () => key => key,
+    },
+    '@/lib/app-error-log': {
+      logAppError: async entry => { logged.push(entry) },
+    },
+  })
+
+  const makeFormData = () => {
+    const fd = new FormData()
+    fd.set('locale', 'zh')
+    fd.set('email', secretEmail)
+    fd.set('password', 'wrong-pass')
+    fd.set('next', '/stories')
+    return fd
+  }
+
+  authError = Object.assign(new Error('Invalid login credentials'), { code: 'invalid_credentials', status: 400 })
+  await assert.rejects(() => login(makeFormData()), /NEXT_REDIRECT:/)
+  assert.equal(logged.length, 1)
+  assert.equal(logged[0].source, 'auth_login')
+  assert.equal(logged[0].includeStack, false)
+  assert.match(logged[0].details.ipHash, /^[0-9a-f]{12}$/)
+  assert.match(logged[0].details.emailHash, /^[0-9a-f]{12}$/)
+  assert.equal(logged[0].details.ipHash, ipDigest.slice(0, 12))
+  assert.ok(!JSON.stringify(logged[0]).includes(secretEmail))
+
+  authError = Object.assign(new Error('Database connection failed'), { code: 'unexpected_failure', status: 500 })
+  await assert.rejects(() => login(makeFormData()), /NEXT_REDIRECT:/)
+  assert.equal(logged.length, 2)
+  assert.equal(logged[1].includeStack, true)
+  assert.match(logged[1].details.ipHash, /^[0-9a-f]{12}$/)
+  assert.match(logged[1].details.emailHash, /^[0-9a-f]{12}$/)
+})
