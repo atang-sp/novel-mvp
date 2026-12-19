@@ -12,11 +12,12 @@ import ReactMarkdown from 'react-markdown'
 import { AlertTriangle, BookOpen, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Loader2, Square, RotateCcw, Check, Copy, Share2, Download, Dices, Sparkles, MessageSquare, MessageSquareQuote, Ellipsis, Flame, FoldVertical, UnfoldVertical, Save, Wand2, Maximize2 } from 'lucide-react'
 import ProgressStatus from '@/components/ProgressStatus'
 import { chapterLengths, generationTarget, type ChapterLength } from '@/lib/chapter-lengths'
-import { ChapterGenerationError, type GenerationStage, generationTransportError, transportTiming, readWithIdleTimeout, requestChapter, requireGenerationResponse } from '@/lib/chapter-generation-client'
+import { CLIENT_STREAM_IDLE_MS, ChapterGenerationError, type GenerationStage, generationTransportError, shouldTakeOverAfterDisconnect, transportTiming, readWithIdleTimeout, requestChapter, requireGenerationResponse } from '@/lib/chapter-generation-client'
+import { useSmoothedStream } from '@/lib/use-smoothed-stream'
 import { readApiError, reportClientError } from '@/lib/client-error-report'
 import { useGenerationStatus } from '@/lib/use-generation-status'
 import type { StoryGenerationStatus } from '@/lib/generation-status'
-import { matchesGenerationDraft, recoverGenerationDraft, snapshotGenerationDraft } from '@/lib/generation-draft-recovery'
+import { applyRecoveredGenerationOutput, matchesGenerationDraft, snapshotGenerationDraft } from '@/lib/generation-draft-recovery'
 import { markBrowserGeneration, startBrowserGeneration } from '@/lib/browser-generation-timing'
 import GenerationHistory from './GenerationHistory'
 import GenerationNotice from './GenerationNotice'
@@ -858,32 +859,40 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         ? previous : { requestId, result })
     }
     const current = liveDraft.current
-    if (!current || refillClosed || current.syncChoiceRequired || current.cleanupPending || pendingConflict.current || editingDraft ||
-      !matchesGenerationDraft(current, recovery.expected)) {
+    if (!current || refillClosed || current.syncChoiceRequired || current.cleanupPending || pendingConflict.current || editingDraft) {
       showOutcome('review')
       return
     }
-    const next = recoverGenerationDraft(recovery, requestId, output, !waiting)
-    if (!next) { showOutcome('review'); return }
-    if (!matchesGenerationDraft(current, next)) {
-      try {
-        const stored = localStorage.getItem(storageKey)
-        // The same browser may have another tab editing this draft.
-        if (!stored || !matchesGenerationDraft(JSON.parse(stored), recovery.expected)) {
-          showOutcome('review')
-          return
-        }
-      } catch { showOutcome('review'); return }
+    let storedDraft = null
+    try {
+      const rawStored = localStorage.getItem(storageKey)
+      // The same browser may have another tab editing this draft.
+      storedDraft = rawStored ? JSON.parse(rawStored) : null
+    } catch { showOutcome('review'); return }
+    const merge = applyRecoveredGenerationOutput({
+      currentDraft: current,
+      storedDraft,
+      recovery,
+      requestId,
+      output,
+      settled: !waiting,
+    })
+    if (merge.status === 'review') { showOutcome('review'); return }
+    if (merge.status === 'merged') {
       invalidateDraftReview()
-      installDraft({ ...current, ...next, localDirty: true })
-      generation.proseWritten(requestId, next)
+      installDraft({ ...current, ...merge.draft, localDirty: true })
+      generation.proseWritten(requestId, merge.draft)
       checkpointLocal()
       // Treat a concurrent revision as a conflict, even if it is a prefix of the recovered draft.
       void syncCloudDraft(false)
+      const pendingInstruction = continuationTextByRequestId[requestId]
+      if (pendingInstruction) {
+        setInstruction(value => value.trim() === pendingInstruction.trim() ? '' : value)
+      }
     }
     if (!waiting) settledRecovery.current = requestId
     showOutcome('restored')
-  }, [activeGeneration, checkpointLocal, cloudSaving, draft, draftReady, editingDraft, generation, generationCancellation, generationNotice, generationPhase, installDraft,
+  }, [activeGeneration, checkpointLocal, cloudSaving, continuationTextByRequestId, draft, draftReady, editingDraft, generation, generationCancellation, generationNotice, generationPhase, installDraft,
     invalidateDraftReview, isGenerating, isRefining, isSaving, refillClosed, storageKey, syncCloudDraft])
 
   const switchWritingTarget = async (target?: RefillTarget) => {
@@ -1801,8 +1810,16 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
           details: { ...failure?.transport?.timing, transportPhase: failure?.transport?.phase ?? null, hasProse: Boolean(liveDraft.current?.prompt_request_ids.includes(requestId)) },
         })
       }
-      generation.fail(requestId, failure?.code ?? 'GENERATION_CONNECTION_INTERRUPTED', Boolean(failure?.transport) || !failure?.status,
-        failure?.receivedError ? 'browser_error' : failure?.transport || !failure?.status || failure.status === 200 ? 'browser_disconnected' : undefined)
+      checkpointLocal()
+      if (paused.current) {
+        generation.fail(requestId, failure?.code === 'GENERATION_CANCELLED' ? 'GENERATION_CANCELLED' : 'GENERATION_STOPPED', false,
+          failure?.receivedError ? 'browser_error' : 'browser_stopped')
+      } else if (shouldTakeOverAfterDisconnect(failure)) {
+        generation.reconnect(requestId, failure!.code, true)
+      } else {
+        generation.fail(requestId, failure?.code ?? 'GENERATION_CONNECTION_INTERRUPTED', Boolean(failure?.transport) || !failure?.status,
+          failure?.receivedError ? 'browser_error' : failure?.transport || !failure?.status || failure.status === 200 ? 'browser_disconnected' : undefined)
+      }
     } finally {
       // An interrupted alternate is rolled back below. Its direction hasn't been used.
       if ((!retryRound || replaced) && liveDraft.current?.prompt_request_ids.includes(requestId)) {
@@ -1901,6 +1918,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       for (; stage <= 3; stage = (stage + 1) as 1 | 2 | 3) {
         if (paused.current) throw new Error(t('stopped'))
         setCurrentStage(stage)
+        setGenerationStage(null)
         const controller = new AbortController()
         stageController = controller
         const stagePartial = workingDraft.content.slice(offset)
@@ -1955,10 +1973,17 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         let stageOutput = ''
         const consumeLine = (line: string, atEnd = false) => {
           if (!generation.isReading(requestId) || !line.trim()) return
-          let event: { type: 'delta' | 'finish' | 'error' | 'ping'; text?: string; code?: string; message?: string }
+          let event: { type: 'delta' | 'stage' | 'finish' | 'error' | 'ping'; stage?: string; text?: string; code?: string; message?: string }
           try { event = JSON.parse(line) }
           catch (error) { throw generationTransportError(requestId, atEnd ? 'stream_eof' : 'stream_read', error, response.status) }
           if (event.type === 'ping') { stageTiming.ping(); return }
+          if (event.type === 'stage') {
+            stageTiming.ping()
+            if (event.stage === 'planning' || event.stage === 'writing' || event.stage === 'polishing') {
+              setGenerationStage(event.stage)
+            }
+            return
+          }
           if (event.type === 'delta' && event.text) {
             let requests = workingDraft.prompt_request_ids
             stageOutput += event.text
@@ -1989,7 +2014,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
           while (!finished) {
             const { done, value } = await readWithIdleTimeout(
               () => reader.read(),
-              60_000,
+              CLIENT_STREAM_IDLE_MS,
               () => { idle = true; controller.abort() },
               controller.signal,
             ).catch((error: unknown) => {
@@ -2062,8 +2087,16 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
         })
       }
       if (currentRequestId) {
-        generation.fail(currentRequestId, failure?.code ?? 'GENERATION_CONNECTION_INTERRUPTED', Boolean(failure?.transport) || !failure?.status,
-          failure?.receivedError ? 'browser_error' : failure?.transport || !failure?.status || failure.status === 200 ? 'browser_disconnected' : undefined)
+        checkpointLocal()
+        if (paused.current) {
+          generation.fail(currentRequestId, failure?.code === 'GENERATION_CANCELLED' ? 'GENERATION_CANCELLED' : 'GENERATION_STOPPED', false,
+            failure?.receivedError ? 'browser_error' : 'browser_stopped')
+        } else if (shouldTakeOverAfterDisconnect(failure)) {
+          generation.reconnect(currentRequestId, failure!.code, true)
+        } else {
+          generation.fail(currentRequestId, failure?.code ?? 'GENERATION_CONNECTION_INTERRUPTED', Boolean(failure?.transport) || !failure?.status,
+            failure?.receivedError ? 'browser_error' : failure?.transport || !failure?.status || failure.status === 200 ? 'browser_disconnected' : undefined)
+        }
       } else if (!paused.current) {
         setNotice(cause instanceof Error ? cause.message : t('generationInterrupted'))
       }
@@ -2075,6 +2108,7 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       }
       notifyCredits('settled')
       setCurrentStage(null)
+      setGenerationStage(null)
       generating.current = false
       setIsGenerating(false)
     }
@@ -2681,6 +2715,12 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
 
   const proseParagraphs = useMemo(() => proseMarkdownParagraphs(visibleText), [visibleText])
   const paragraphSpans = useMemo(() => proseParagraphSpans(visibleText), [visibleText])
+  const smoothingActive = isGenerating && !selectedChapter && !editingDraft
+  const renderedVisibleText = useSmoothedStream(visibleText, smoothingActive)
+  const renderedParagraphs = useMemo(
+    () => renderedVisibleText === visibleText ? proseParagraphs : proseMarkdownParagraphs(renderedVisibleText),
+    [proseParagraphs, renderedVisibleText, visibleText],
+  )
   const memoryReady = !refillClosed && (!memoryUpdate || memoryUpdate.status === 'complete')
   const hasDraftProse = !!draftText.trim()
   const writingContinuation = hasDraftProse && !draftStage
@@ -2747,10 +2787,15 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
     setSuggestionStatus(t('draftPatchUndone'))
   }
   const stageLabel = currentStage ? t(currentStage === 1 ? 'stageDaily' : currentStage === 2 ? 'stagePsychological' : 'stageResolution') : ''
+  const isReconnectingTakeover = !isGenerating && !cancellingGeneration &&
+    (generationPhase === 'checking' || generationPhase === 'active') &&
+    Boolean(generationNotice?.reconnecting)
   const statusLabel = isSaving
     ? t('savingCurrent')
     : currentStage
-      ? `${stageLabel} (${currentStage}/3)`
+      ? generationStage === 'planning'
+        ? `${stageLabel} (${currentStage}/3) · ${t('statusPlanning')}`
+        : `${stageLabel} (${currentStage}/3)`
       : generationStage === 'planning'
         ? t('statusPlanning')
         : generationStage === 'polishing'
@@ -3698,6 +3743,8 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
       {!readingMode && isSplitting && <p role="status" className="text-sm">{t('reviewingSplit')}</p>}
       {!readingMode && busy && !isSplitting && <ProgressStatus compact label={statusLabel} activeText={!!draftText && !isSaving}
         hint={statusHint} />}
+      {!readingMode && !busy && !isSplitting && isReconnectingTakeover && <ProgressStatus compact label={tGeneration('reconnecting')} activeText={!!draftText}
+        hint={t('streamingHint')} />}
       {(selectedChapter?.review_status === 'skipped' || selectedChapter?.review_status === 'unverified') &&
         <p role="status" className="py-2 text-sm text-amber-700 dark:text-amber-300">{t('savedWithoutReview')}</p>}
       {requirementChecklist && <RequirementChecklistDialog key={requirementChecklist.checklist.version} {...requirementChecklist} onFinish={supplement => {
@@ -3944,10 +3991,10 @@ export default function ReaderClient({ storyId, title, initialSegments, initialC
                 setNotice(t('draftEdited'))
               }}
               rows={18} maxLength={MAX_CHAPTER_LENGTH} className="min-h-96 w-full bg-white text-base leading-relaxed text-stone-900"
-            /></> : proseParagraphs.length === 0 ? (
-              <MemoizedMarkdown content={visibleText} />
+            /></> : renderedParagraphs.length === 0 ? (
+              <MemoizedMarkdown content={renderedVisibleText} />
             ) : (
-              proseParagraphs.map((paragraph, index) => {
+              renderedParagraphs.map((paragraph, index) => {
                 const pNum = index + 1
                 const pComments = commentsByParagraph.get(pNum) || []
                 const pRules = ruleSuggestions.get(pNum)

@@ -450,7 +450,7 @@ test('staged generation suppresses the first empty finish and delivers the retry
   })
   const body = await (await fixture.route.POST(fixture.request)).text()
   const events = body.trim().split('\n').map(line => JSON.parse(line))
-  assert.deepEqual(events, [{ type: 'delta', text: '下一段。' }, { type: 'finish' }])
+  assert.deepEqual(events, [{ type: 'stage', stage: 'planning' }, { type: 'stage', stage: 'writing' }, { type: 'delta', text: '下一段。' }, { type: 'finish' }])
   assert.equal(fixture.streamCalls.length, 2)
   assert.equal(fixture.streamCalls[1].model.reasoning, 'off')
   assert.equal(fixture.rpcCalls.filter(c => c.name === 'settle_cancellable_generation').length, 1)

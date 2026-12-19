@@ -7,8 +7,8 @@ import type { BrowserGenerationEvent, GenerationCancellation, StoryGenerationSta
 import { snapshotGenerationDraft, type DraftRecovery, type GenerationOutput } from './generation-draft-recovery'
 
 type Phase = 'checking' | 'active' | 'unavailable' | 'ready'
-type Attempt = { requestId: string; hasProse: boolean; code: string; confirmMissing: boolean; settled?: boolean; recovery?: DraftRecovery; target?: string; fromShared?: boolean }
-type Notice = { requestId?: string; hasProse: boolean; code: string; refunded?: boolean; uncharged?: boolean; canRecoverOutput?: boolean; recoveredOutput?: GenerationOutput | null }
+type Attempt = { requestId: string; hasProse: boolean; code: string; confirmMissing: boolean; settled?: boolean; reconnecting?: boolean; recovery?: DraftRecovery; target?: string; fromShared?: boolean }
+type Notice = { requestId?: string; hasProse: boolean; code: string; refunded?: boolean; uncharged?: boolean; reconnecting?: boolean; canRecoverOutput?: boolean; recoveredOutput?: GenerationOutput | null }
 type Cancellation = { requestId: string; phase: 'sending' | 'requested' | 'uncertain'; error?: string }
 export type GenerationStatusView = {
   phase: Phase
@@ -21,7 +21,136 @@ export type GenerationStatusView = {
 const interrupted = 'GENERATION_CONNECTION_INTERRUPTED'
 const checkInterval = 3000
 const waitBeforeSlowPolling = 120_000
+export const TAKEOVER_POLL_TIMEOUT_MS = 245_000
 const outputRetentionMs = 7 * 24 * 60 * 60 * 1000
+
+export type GenerationPollOutcome =
+  | {
+      kind: 'active'
+      view: GenerationStatusView
+      shouldReadOutput: boolean
+      nextDelayMs: number
+    }
+  | {
+      kind: 'timeout'
+      view: GenerationStatusView
+    }
+  | {
+      kind: 'awaiting_settlement'
+      view: GenerationStatusView
+      shouldReadOutput: boolean
+      nextDelayMs: number
+    }
+  | {
+      kind: 'settled'
+      notice: Notice | null
+      awaitingOutput: boolean
+    }
+
+export function resolveGenerationPollOutcome(params: {
+  status: StoryGenerationStatus
+  attempt: Attempt | null
+  priorNotice: Notice | null
+  cancellationAtQuery: Cancellation | null
+  elapsedWaitMs: number
+  hasRecoveryFor: (requestId: string, active: boolean) => boolean
+  requestId?: string
+}): GenerationPollOutcome {
+  const { status, attempt, priorNotice, cancellationAtQuery, elapsedWaitMs, hasRecoveryFor, requestId } = params
+  const cancelResult = status.attempt?.cancellation
+  const cancellationNotice: Notice | undefined = cancelResult === 'cancelled' ||
+    (cancelResult === 'already_settled' && Boolean(cancellationAtQuery)) ? {
+      requestId, hasProse: Boolean(attempt?.requestId === requestId && attempt?.hasProse),
+      code: cancelResult === 'cancelled' ? 'GENERATION_CANCELLED' : 'GENERATION_ALREADY_SETTLED',
+      refunded: status.attempt?.status === 'refunded',
+      canRecoverOutput: status.attempt?.status === 'succeeded',
+      reconnecting: false,
+    } : undefined
+
+  if (status.active) {
+    const { active } = status
+    const isReconnecting = Boolean(!cancellationAtQuery && !active.cancelRequested && attempt?.reconnecting && attempt.requestId === active.id)
+    if (isReconnecting && elapsedWaitMs >= TAKEOVER_POLL_TIMEOUT_MS) {
+      return {
+        kind: 'timeout',
+        view: {
+          phase: 'ready',
+          notice: {
+            ...attempt!,
+            code: 'GENERATION_TIMEOUT',
+            reconnecting: false,
+          },
+        },
+      }
+    }
+    const activeNotice: Notice = {
+      requestId: active.id,
+      hasProse: Boolean(attempt?.requestId === active.id && attempt.hasProse),
+      code: active.cancelRequested ? 'GENERATION_CANCELLING' : 'GENERATION_IN_PROGRESS',
+    }
+    const currentNotice: Notice = active.cancelRequested
+      ? activeNotice
+      : attempt
+        ? { ...attempt, reconnecting: isReconnecting }
+        : activeNotice
+    const shouldReadOutput = !cancellationAtQuery && !active.cancelRequested && active.status === 'running' && hasRecoveryFor(active.id, true)
+    const nextDelayMs = active.cancelRequested
+      ? 1000
+      : elapsedWaitMs >= waitBeforeSlowPolling
+        ? 10_000
+        : checkInterval
+    return {
+      kind: 'active',
+      view: { phase: 'active', active, notice: currentNotice },
+      shouldReadOutput,
+      nextDelayMs,
+    }
+  }
+
+  const attemptStatus = status.attempt?.id === attempt?.requestId ? status.attempt : null
+  const awaitingSettlement = attemptStatus?.status === 'running' || attemptStatus?.status === 'reserved' || attemptStatus?.status === 'refund_pending'
+  if (awaitingSettlement && attempt) {
+    if (attempt.reconnecting && elapsedWaitMs >= TAKEOVER_POLL_TIMEOUT_MS) {
+      return {
+        kind: 'timeout',
+        view: {
+          phase: 'ready',
+          notice: {
+            ...attempt,
+            code: 'GENERATION_TIMEOUT',
+            reconnecting: false,
+          },
+        },
+      }
+    }
+    const shouldReadOutput = Boolean(attempt.reconnecting && attemptStatus?.status === 'running' && hasRecoveryFor(attempt.requestId, true))
+    return {
+      kind: 'awaiting_settlement',
+      view: { phase: 'checking', notice: attempt },
+      shouldReadOutput,
+      nextDelayMs: attempt.reconnecting ? checkInterval : 10_000,
+    }
+  }
+
+  const notice: Notice | null = cancellationNotice ?? (attempt ? {
+    ...attempt,
+    reconnecting: false,
+    code: attemptStatus?.cancellation === 'cancelled' ? 'GENERATION_CANCELLED'
+      : attemptStatus?.status === 'succeeded' && [interrupted, 'GENERATION_STOPPED', 'GENERATION_TIMEOUT'].includes(attempt.code)
+      ? 'GENERATION_SETTLED_AFTER_DISCONNECT'
+      : ['GENERATION_IN_PROGRESS', 'REQUEST_ALREADY_RUNNING', 'REQUEST_ALREADY_PROCESSED'].includes(attempt.code)
+        ? 'GENERATION_AVAILABLE' : attempt.code,
+    refunded: attemptStatus?.status === 'refunded',
+    uncharged: attemptStatus?.status == null,
+    canRecoverOutput: attemptStatus?.status === 'succeeded',
+  } : priorNotice && ['GENERATION_IN_PROGRESS', 'GENERATION_CANCELLING'].includes(priorNotice.code) ? { ...priorNotice, code: 'GENERATION_AVAILABLE', reconnecting: false } : priorNotice)
+
+  return {
+    kind: 'settled',
+    notice,
+    awaitingOutput: Boolean(notice?.canRecoverOutput && notice.requestId),
+  }
+}
 
 export async function readGenerationOutput(storyId: string, requestId: string, signal?: AbortSignal): Promise<GenerationOutput | null> {
   const deadline = AbortSignal.timeout(5000)
@@ -146,9 +275,20 @@ export function useGenerationStatus(storyId: string, draftStorageKey: string, in
     const attempt = pending.current
     if (reading.current?.requestId !== requestId || attempt?.requestId !== requestId) return
     reading.current = null
-    const next = { ...attempt, code, confirmMissing: !attempt.hasProse && confirmMissing }
+    const next = { ...attempt, code, confirmMissing: !attempt.hasProse && confirmMissing, reconnecting: false }
     persist(next)
     if (event) reportGenerationEvent(storyId, requestId, event)
+    publish({ phase: 'checking', notice: next })
+    polling.current?.check()
+  }, [persist, publish, storyId])
+
+  const reconnect = useCallback((requestId: string, code: string, confirmMissing: boolean) => {
+    const attempt = pending.current
+    if (reading.current?.requestId !== requestId || attempt?.requestId !== requestId) return
+    reading.current = null
+    const next: Attempt = { ...attempt, code, confirmMissing: !attempt.hasProse && confirmMissing, reconnecting: true }
+    persist(next)
+    reportGenerationEvent(storyId, requestId, 'browser_disconnected')
     publish({ phase: 'checking', notice: next })
     polling.current?.check()
   }, [persist, publish, storyId])
@@ -278,23 +418,34 @@ export function useGenerationStatus(storyId: string, draftStorageKey: string, in
         if (status.active) {
           missingSince = undefined
           waitStarted ??= Date.now()
-          const { active } = status
-          const activeNotice = {
-            requestId: active.id, hasProse: Boolean(attempt?.requestId === active.id && attempt.hasProse),
-            code: active.cancelRequested ? 'GENERATION_CANCELLING' : 'GENERATION_IN_PROGRESS',
+          const previousOutput = latest.current.active?.id === status.active.id ? latest.current.notice?.recoveredOutput : undefined
+          const outcome = resolveGenerationPollOutcome({
+            status,
+            attempt,
+            priorNotice: latest.current.notice,
+            cancellationAtQuery,
+            elapsedWaitMs: Date.now() - waitStarted,
+            hasRecoveryFor: (id, isActive) => Boolean(!reading.current && recoveryFor(id, isActive)),
+            requestId,
+          })
+          if (outcome.kind === 'timeout') {
+            waitStarted = undefined
+            persist(null)
+            publish(outcome.view)
+            return
           }
-          const currentNotice = active.cancelRequested ? activeNotice : attempt ?? activeNotice
-          const previousOutput = latest.current.active?.id === active.id ? latest.current.notice?.recoveredOutput : undefined
-          publish({ phase: 'active', active, notice: { ...currentNotice, recoveredOutput: previousOutput } })
-          if (!reading.current && !cancellationAtQuery && !active.cancelRequested && active.status === 'running' && recoveryFor(active.id, true)) {
-            const output = await readGenerationOutput(storyId, active.id, controller.signal).catch(() => undefined)
-            if (controller.signal.aborted) return
-            if (output) publish({ phase: 'active', active, notice: { ...currentNotice, recoveredOutput: output } })
+          if (outcome.kind === 'active') {
+            publish({ ...outcome.view, notice: outcome.view.notice ? { ...outcome.view.notice, recoveredOutput: previousOutput } : outcome.view.notice })
+            if (outcome.shouldReadOutput) {
+              const output = await readGenerationOutput(storyId, status.active.id, controller.signal).catch(() => undefined)
+              if (controller.signal.aborted) return
+              if (output && outcome.view.notice) {
+                publish({ ...outcome.view, notice: { ...outcome.view.notice, recoveredOutput: output } })
+              }
+            }
+            timer = window.setTimeout(() => void query(), outcome.nextDelayMs)
+            return
           }
-          const delay = status.active.cancelRequested ? 1000
-            : Date.now() - waitStarted >= waitBeforeSlowPolling ? 10_000 : checkInterval
-          timer = window.setTimeout(() => void query(), delay)
-          return
         }
         if (reading.current) {
           publish({ phase: 'ready', notice: cancellationNotice ?? latest.current.notice })
@@ -312,23 +463,48 @@ export function useGenerationStatus(storyId: string, draftStorageKey: string, in
             return
           }
         }
-        if (waitStarted !== undefined || (attempt && !attempt.settled)) notifyCredits('settled')
-        waitStarted = undefined
-        missingSince = undefined
         const priorNotice = latest.current.notice
         const priorPhase = latest.current.phase
         const attemptStatus = status.attempt?.id === attempt?.requestId ? status.attempt : null
-        let notice: Notice | null = cancellationNotice ?? (attempt ? {
-          ...attempt,
-          code: attemptStatus?.cancellation === 'cancelled' ? 'GENERATION_CANCELLED'
-            : attemptStatus?.status === 'succeeded' && [interrupted, 'GENERATION_STOPPED', 'GENERATION_TIMEOUT'].includes(attempt.code)
-            ? 'GENERATION_SETTLED_AFTER_DISCONNECT'
-            : ['GENERATION_IN_PROGRESS', 'REQUEST_ALREADY_RUNNING', 'REQUEST_ALREADY_PROCESSED'].includes(attempt.code)
-              ? 'GENERATION_AVAILABLE' : attempt.code,
-          refunded: attemptStatus?.status === 'refunded',
-          uncharged: attemptStatus?.status == null,
-          canRecoverOutput: attemptStatus?.status === 'succeeded',
-        } : priorNotice && ['GENERATION_IN_PROGRESS', 'GENERATION_CANCELLING'].includes(priorNotice.code) ? { ...priorNotice, code: 'GENERATION_AVAILABLE' } : priorNotice)
+        const awaitingSettlementNow = attemptStatus?.status === 'running' || attemptStatus?.status === 'reserved' || attemptStatus?.status === 'refund_pending'
+        if (awaitingSettlementNow) {
+          waitStarted ??= Date.now()
+        }
+        const outcome = resolveGenerationPollOutcome({
+          status,
+          attempt,
+          priorNotice,
+          cancellationAtQuery,
+          elapsedWaitMs: waitStarted === undefined ? 0 : Date.now() - waitStarted,
+          hasRecoveryFor: (id, isActive) => Boolean(!reading.current && recoveryFor(id, isActive)),
+          requestId,
+        })
+        if (outcome.kind === 'timeout') {
+          waitStarted = undefined
+          missingSince = undefined
+          persist(null)
+          publish(outcome.view)
+          return
+        }
+        if (outcome.kind === 'awaiting_settlement') {
+          missingSince = undefined
+          const previousOutput = priorNotice?.requestId === attempt?.requestId ? priorNotice?.recoveredOutput : undefined
+          const waitingNotice = outcome.view.notice ? { ...outcome.view.notice, recoveredOutput: previousOutput } : outcome.view.notice
+          publish({ ...outcome.view, notice: waitingNotice })
+          if (outcome.shouldReadOutput && attempt) {
+            const output = await readGenerationOutput(storyId, attempt.requestId, controller.signal).catch(() => undefined)
+            if (controller.signal.aborted) return
+            if (output && waitingNotice) {
+              publish({ ...outcome.view, notice: { ...waitingNotice, recoveredOutput: output } })
+            }
+          }
+          timer = window.setTimeout(() => void query(), outcome.nextDelayMs)
+          return
+        }
+        if (waitStarted !== undefined || (attempt && !attempt.settled)) notifyCredits('settled')
+        waitStarted = undefined
+        missingSince = undefined
+        let notice: Notice | null = outcome.kind === 'settled' ? outcome.notice : null
         if (notice?.canRecoverOutput && notice.requestId) {
           const cached = priorPhase === 'ready' && priorNotice?.requestId === notice.requestId ? priorNotice.recoveredOutput : undefined
           // Try the existing request before re-enabling generation. A transient read failure leaves the manual recovery action available.
@@ -340,14 +516,12 @@ export function useGenerationStatus(storyId: string, draftStorageKey: string, in
           notice = { ...notice, recoveredOutput }
         }
         // Retain the request reference after reconciliation so a reload can still recover its text.
-        const awaitingSettlement = attemptStatus?.status === 'running' || attemptStatus?.status === 'reserved' || attemptStatus?.status === 'refund_pending'
         persist(notice?.canRecoverOutput && notice.requestId ? {
           ...(pending.current?.requestId === notice.requestId ? pending.current : undefined),
-          requestId: notice.requestId, code: notice.code, hasProse: notice.hasProse, confirmMissing: false, settled: true,
-        } : awaitingSettlement ? attempt : null)
-        publish({ phase: awaitingSettlement ? 'checking' : 'ready', notice })
+          requestId: notice.requestId, code: notice.code, hasProse: notice.hasProse, confirmMissing: false, settled: true, reconnecting: false,
+        } : null)
+        publish({ phase: 'ready', notice })
         if (cancelling.current?.phase === 'requested') timer = window.setTimeout(() => void query(), 1000)
-        else if (awaitingSettlement) timer = window.setTimeout(() => void query(), 10_000)
         else if (notice?.canRecoverOutput && notice.requestId && notice.recoveredOutput === undefined && retriedOutput !== notice.requestId) {
           retriedOutput = notice.requestId
           timer = window.setTimeout(() => void query(), checkInterval)
@@ -356,7 +530,7 @@ export function useGenerationStatus(storyId: string, draftStorageKey: string, in
         if (!controller.signal.aborted) {
           if (!reconcilingStream || !reading.current) publish({ phase: 'unavailable', notice: attempt ?? latest.current.notice, loginExpired })
           if (!loginExpired && (cancelling.current || attempt)) {
-            timer = window.setTimeout(() => void query(), cancelling.current ? checkInterval : 10_000)
+            timer = window.setTimeout(() => void query(), cancelling.current || attempt?.reconnecting ? checkInterval : 10_000)
           }
         }
       } finally {
@@ -407,7 +581,7 @@ export function useGenerationStatus(storyId: string, draftStorageKey: string, in
     }
   }, [cancellationKey, hasReadyInitialStatus, persist, persistCancellation, publish, recoveryFor, recoveryKey, storageKey, storyId])
 
-  const controls = useMemo(() => ({ begin, proseWritten, checkpoint, forgetDraft, recoveryFor, provideOutput, isReading, finish, fail, cancel, check, canGenerate }),
-    [begin, proseWritten, checkpoint, forgetDraft, recoveryFor, provideOutput, isReading, finish, fail, cancel, check, canGenerate])
+  const controls = useMemo(() => ({ begin, proseWritten, checkpoint, forgetDraft, recoveryFor, provideOutput, isReading, finish, fail, reconnect, cancel, check, canGenerate }),
+    [begin, proseWritten, checkpoint, forgetDraft, recoveryFor, provideOutput, isReading, finish, fail, reconnect, cancel, check, canGenerate])
   return [{ ...view, cancellation }, controls] as const
 }

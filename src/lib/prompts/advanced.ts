@@ -209,18 +209,16 @@ export function buildAdvancedWritingPrompt(input: {
   const latest = input.continuationInstruction?.trim()
   const chapterGoal = input.chapterInstruction?.trim()
 
-  const topDirectionBlock = latest
+  const latestBlock = latest
     ? `${labels.latestContinuation}\n${latest}`
-    : hasProse && chapterGoal
-      ? `${labels.activeGoalContinuation}\n${chapterGoal}`
-      : ''
+    : ''
 
   const chapterInstructionBlock = chapterGoal
     ? latest
       ? `${labels.chapterGoalWithOverride}\n${chapterGoal}`
-      : !hasProse
-        ? `${labels.chapterInstruction}\n${chapterGoal}`
-        : `${labels.activeGoalContinuation}\n${chapterGoal}`
+      : hasProse
+        ? `${labels.activeGoalContinuation}\n${chapterGoal}`
+        : `${labels.chapterInstruction}\n${chapterGoal}`
     : ''
 
   const outlineBlock = input.outline?.trim()
@@ -245,16 +243,15 @@ export function buildAdvancedWritingPrompt(input: {
   })
 
   return [
-    topDirectionBlock,
-    !hasProse && chapterInstructionBlock,
     `${labels.storyBrief}\n${input.authorInstruction}`,
-    input.continuity?.trim() && `${labels.continuity}\n${input.continuity.trim()}`,
     outlineBlock,
-    input.lore?.trim() && `${labels.lore}\n${input.lore.trim()}`,
     input.reviewPreferences?.trim() && `${labels.reviewPreferences}\n${input.reviewPreferences.trim()}`,
+    input.lore?.trim() && `${labels.lore}\n${input.lore.trim()}`,
+    input.continuity?.trim() && `${labels.continuity}\n${input.continuity.trim()}`,
     hasProse && `${labels.existingProse}\n${input.existingProse}\n\n${labels.existingProseNote}`,
-    hasProse && latest && chapterInstructionBlock,
+    chapterInstructionBlock,
     activeDirectionsBlock,
+    latestBlock,
     input.variantInstruction?.trim() && `${labels.variant}\n${input.variantInstruction.trim()}`,
     `${labels.task}\n${input.task}`,
     checklist,

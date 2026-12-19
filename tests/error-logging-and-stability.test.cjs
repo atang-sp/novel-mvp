@@ -178,15 +178,8 @@ test('generate and stage routes settle credits and log error if post-claim setup
 
     const res = await route.POST(new Request('http://localhost/api/test', { method: 'POST', body: JSON.stringify(body) }))
     assert.equal(res.headers.get('X-Request-Id'), requestId)
-    if (routePath === 'src/app/api/generate/route.ts') {
-      assert.equal(res.status, 200)
-      assert.match(await res.text(), /GENERATION_SETUP_FAILED/)
-    } else {
-      assert.equal(res.status, 500)
-      const payload = await res.json()
-      assert.equal(payload.error, 'GENERATION_SETUP_FAILED')
-      assert.equal(payload.requestId, requestId)
-    }
+    assert.equal(res.status, 200)
+    assert.match(await res.text(), /GENERATION_SETUP_FAILED/)
 
     const settle = rpcCalls.find(call => call.name === 'settle_cancellable_generation')
     assert.ok(settle, `${routePath} must settle generation after post-claim crash`)

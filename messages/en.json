@@ -2059,6 +2059,7 @@
     "busy": "The writing service is busy. Try again shortly.",
     "timeout": "Generation timed out. You can retry manually.",
     "disconnectedActive": "Connection interrupted. Writing continues in the background. Checking progress automatically.",
+    "reconnecting": "Connection fluctuated — reconnecting to background generation progress…",
     "disconnected": "The generation connection was interrupted. You can retry manually.",
     "incomplete": "Generation ended early. You can continue manually.",
     "stopped": "This page stopped receiving text. You can continue manually.",

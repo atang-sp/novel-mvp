@@ -54,3 +54,29 @@ export function recoverGenerationDraft(recovery: DraftRecovery, requestId: strin
     appendChapterProse(base.content, output.content.slice(0, length), base.sequence) === expected.content)
   return includesExpected ? next : null
 }
+
+export type RecoveredMergeResult =
+  | { status: 'merged'; draft: DraftSnapshot }
+  | { status: 'unchanged' }
+  | { status: 'review' }
+
+export function applyRecoveredGenerationOutput(params: {
+  currentDraft: DraftSnapshot | null
+  storedDraft: DraftSnapshot | null
+  recovery: DraftRecovery
+  requestId: string
+  output: GenerationOutput
+  settled: boolean
+}): RecoveredMergeResult {
+  const { currentDraft, storedDraft, recovery, requestId, output, settled } = params
+  if (!currentDraft || !matchesGenerationDraft(currentDraft, recovery.expected)) {
+    return { status: 'review' }
+  }
+  const next = recoverGenerationDraft(recovery, requestId, output, settled)
+  if (!next) return { status: 'review' }
+  if (matchesGenerationDraft(currentDraft, next)) return { status: 'unchanged' }
+  if (!storedDraft || !matchesGenerationDraft(storedDraft, recovery.expected)) {
+    return { status: 'review' }
+  }
+  return { status: 'merged', draft: next }
+}

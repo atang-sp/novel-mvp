@@ -87,8 +87,13 @@ export default function GenerationNotice({ storyId, status, retryStatus, hasPros
   const requestId = cancellation?.requestId ?? notice?.requestId
   const isCancelling = active?.cancelRequested || cancellation?.phase === 'requested' || cancellation?.phase === 'sending'
   const uncertain = cancellation?.phase === 'uncertain'
+  const isReconnecting = !isCancelling && !uncertain &&
+    (phase === 'checking' || (phase === 'active' && (!active || (active.id === requestId && !active.cancelRequested)))) &&
+    Boolean(notice?.reconnecting || (phase === 'active' && (code === 'GENERATION_CONNECTION_INTERRUPTED' || code === 'GENERATION_TIMEOUT')))
   const message = isCancelling ? 'cancelling'
-    : uncertain ? 'cancelUncertain' : phase === 'active' && code === 'GENERATION_CONNECTION_INTERRUPTED' && active?.status === 'running' && active.id === requestId
+    : uncertain ? 'cancelUncertain'
+    : isReconnecting ? 'reconnecting'
+    : phase === 'active' && code === 'GENERATION_CONNECTION_INTERRUPTED' && active?.status === 'running' && active.id === requestId
       ? 'disconnectedActive' : phase === 'active' ? 'active' : phase === 'checking' ? 'checking'
     : phase === 'unavailable' ? 'unavailable' : messages[code] ?? 'failed'
   const signIn = loginExpired || code === 'UNAUTHORIZED' || cancellation?.error === 'UNAUTHORIZED'
@@ -118,7 +123,7 @@ export default function GenerationNotice({ storyId, status, retryStatus, hasPros
   return (
     <div className="min-h-36 sm:min-h-0">
       <section data-generation-notice={phase} aria-label={t('title')}
-        className="fixed inset-x-3 bottom-[max(0.75rem,env(safe-area-inset-bottom))] z-30 max-h-[45vh] overflow-y-auto rounded-lg border border-amber-300 bg-amber-50 px-3 py-2.5 text-sm text-amber-950 shadow-lg sm:static sm:shadow-none">
+        className={`fixed inset-x-3 bottom-[max(0.75rem,env(safe-area-inset-bottom))] z-30 max-h-[45vh] overflow-y-auto rounded-lg border px-3 py-2.5 text-sm shadow-lg sm:static sm:shadow-none ${isReconnecting ? 'border-sky-300 bg-sky-50 text-sky-950' : 'border-amber-300 bg-amber-50 text-amber-950'}`}>
         <div role="status" aria-live="polite">
           <p>{t(phase === 'ready' && recoveryResult === 'restored' ? 'restoredToDraft' : message)}{(phase === 'unavailable' || uncertain) && signIn ? ` ${t('loginExpired')}` : ''}</p>
           {phase === 'ready' && recoveryResult === 'review' && <p>{t('reviewRecovery')}</p>}
