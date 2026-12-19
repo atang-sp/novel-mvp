@@ -1,5 +1,6 @@
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
+const loadTS = require('./load-ts.cjs')
 const { createHarness, createSandbox, storyId, draftId } = require('../scripts/writing/sandbox.cjs')
 
 test('owned story read overlaps access checks, reservation waits for both', async (t) => {
@@ -123,4 +124,53 @@ test('HTTP retries are separate from low to off rounds and whitespace is not pro
       ['off', 'stop', true],
     ],
   )
+})
+
+test('needsCarefulReasoning enables low reasoning only for explicit hard constraints or plan refresh', () => {
+  const { needsCarefulReasoning } = loadTS('src/lib/chapter-instructions.ts')
+  assert.equal(needsCarefulReasoning({ activeDirection: '继续推进调查' }), false)
+  assert.equal(needsCarefulReasoning({ activeDirection: '今夜用戒尺责罚' }), false)
+  assert.equal(needsCarefulReasoning({ activeDirection: '' }), false)
+  assert.equal(needsCarefulReasoning({ activeDirection: '今夜不要落刑，改写去码头核对账本' }), true)
+  assert.equal(needsCarefulReasoning({ activeDirection: 'skip the confrontation' }), true)
+  assert.equal(needsCarefulReasoning({ refreshPlan: true, activeDirection: '继续推进' }), true)
+  assert.equal(needsCarefulReasoning({ planRefreshPending: true, activeDirection: '' }), true)
+})
+
+test('resolveSpPolishMode defaults to non-blocking deterministic mode', () => {
+  const { resolveSpPolishMode } = loadTS('src/lib/sp-chapter-polish.ts')
+  const prev = process.env.SP_TWO_STAGE_POLISH
+  delete process.env.SP_TWO_STAGE_POLISH
+  try {
+    assert.equal(resolveSpPolishMode(), 'deterministic')
+    assert.equal(resolveSpPolishMode('hybrid'), 'hybrid')
+    assert.equal(resolveSpPolishMode('off'), 'off')
+  } finally {
+    if (prev === undefined) delete process.env.SP_TWO_STAGE_POLISH
+    else process.env.SP_TWO_STAGE_POLISH = prev
+  }
+})
+
+test('chapterStreamResponse emits data-stage and requestChapter forwards stages via onStage', async (t) => {
+  const { chapterStreamResponse } = loadTS('src/lib/chapter-stream.ts')
+  const { requestChapter } = loadTS('src/lib/chapter-generation-client.ts')
+  const res = chapterStreamResponse((async function* () {
+    yield { type: 'stage', stage: 'planning' }
+    yield { type: 'stage', stage: 'writing' }
+    yield { type: 'text-delta', text: '正文内容' }
+    yield { type: 'finish', finishReason: 'stop' }
+  })(), { keepaliveMs: 0 })
+  const originalFetch = global.fetch
+  t.after(() => { global.fetch = originalFetch })
+  global.fetch = async () => res
+  const stages = []
+  const chunks = []
+  await requestChapter(
+    { requestId: crypto.randomUUID() },
+    new AbortController().signal,
+    text => chunks.push(text),
+    stage => stages.push(stage),
+  )
+  assert.deepEqual(stages, ['planning', 'writing'])
+  assert.equal(chunks.at(-1), '正文内容')
 })

@@ -1,7 +1,9 @@
 import { markBrowserGeneration } from './browser-generation-timing'
 import { DefaultChatTransport } from 'ai'
 
-const CLIENT_STREAM_IDLE_MS = 60_000
+const CLIENT_STREAM_IDLE_MS = 35_000
+export type GenerationStage = 'planning' | 'writing' | 'polishing'
+const GENERATION_STAGES = new Set<string>(['planning', 'writing', 'polishing'])
 type TransportPhase = 'response_headers' | 'stream_read' | 'stream_eof' | 'stream_idle'
 
 export function transportTiming() {
@@ -101,7 +103,12 @@ const transport = new DefaultChatTransport({
   },
 })
 
-export async function requestChapter(body: { requestId: string } & Record<string, unknown>, signal: AbortSignal, onText: (text: string) => void) {
+export async function requestChapter(
+  body: { requestId: string } & Record<string, unknown>,
+  signal: AbortSignal,
+  onText: (text: string) => void,
+  onStage?: (stage: GenerationStage) => void,
+) {
   const timing = transportTiming()
   const idleAbort = new AbortController()
   const combinedSignal = AbortSignal.any([signal, idleAbort.signal])
@@ -125,6 +132,13 @@ export async function requestChapter(body: { requestId: string } & Record<string
         })
       if (done) throw generationTransportError(body.requestId, 'stream_eof', undefined, 200, timing)
       if (value.type === 'data-keepalive') timing.ping()
+      if (value.type === 'data-stage') {
+        timing.ping()
+        const stage = value.data && typeof value.data === 'object' && 'stage' in value.data && typeof value.data.stage === 'string'
+          ? value.data.stage
+          : ''
+        if (GENERATION_STAGES.has(stage)) onStage?.(stage as GenerationStage)
+      }
       if (value.type === 'error') throw new ChapterGenerationError(value.errorText, 200, true, body.requestId)
       if (value.type === 'finish') {
         if (value.finishReason === 'stop' && text.trim()) return candidate

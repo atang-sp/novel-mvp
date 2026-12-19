@@ -12,7 +12,7 @@ import type { DisciplineLogEntry, DisciplineSpec, SerialState } from './serial-c
 
 export type SpPolishMode = 'off' | 'deterministic' | 'hybrid' | 'llm'
 
-const DEFAULT_SP_POLISH_MODE: SpPolishMode = 'hybrid'
+const DEFAULT_SP_POLISH_MODE: SpPolishMode = 'deterministic'
 const EUPHEMISM_RULE_IDS = new Set(['formal-buttocks', 'formal-undress', 'euphemism-exposed-skin'])
 const MIN_DUPLICATE_PARAGRAPH_CHARS = 40
 const MAX_POLISH_PARAGRAPHS = 6

@@ -309,7 +309,7 @@ test('/api/generate/stage expands maxOutputTokens for reasoning continuations an
       stage: 2,
       context: '第一阶段正文。',
       partial: '第二阶段开头。',
-      supplementalInstruction: '加入情绪冲突',
+      supplementalInstruction: '改为加入情绪冲突',
     },
     parts: [
       { type: 'reasoning-delta', text: 'thinking' },

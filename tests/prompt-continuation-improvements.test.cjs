@@ -119,7 +119,7 @@ test('P0: new chapter uses persisted recaps and the last chapter handoff without
     '@/lib/chapter-planning': {
       checkChapterPlanLimit: async () => ({ ok: true }),
       ensureChapterPlan: async input => {
-        assert.equal(input.refresh, true)
+        assert.equal(input.refresh, false)
         assert.match(input.directions, /林野推开 archive 的木门/)
         return { ok: true, state }
       },
