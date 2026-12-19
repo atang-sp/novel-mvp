@@ -79,11 +79,6 @@ export const jaPromptProvider: PromptProvider = {
         ? `これは長編連載の第${sequence}章です。すでに説明済みの世界観や背景を繰り返さず、本章の核心となる葛藤・やり取り・状態変化を直接進めてください。`
         : 'これは長編小説です。世界観の緻密な伏線と背景設定に重点を置いてください。'
 
-    const outlineParts = [
-      hasMeaningfulText(longTermOutline, ['なし', '无', '無', 'None']) ? longTermOutline.trim() : 'なし',
-      chapterPlanText?.trim() ? chapterPlanText.trim() : '',
-    ].filter(Boolean).join('\n\n')
-
     const finalChecklist = buildFinalChecklist('ja', {
       chapterGoal: instruction,
       activeDirections,
@@ -93,15 +88,16 @@ export const jaPromptProvider: PromptProvider = {
     })
 
     const sections = [
-      `[著者のこの章への要望]\n${instruction?.trim() || 'アウトラインと直近の展開に沿って自然に章を進めてください。'}\n著者の今回の要望に沿って今後の展開を決めてください。`,
       `[世界観と初期設定]\n${premise || 'なし'}`,
-      `[長期アウトラインと本章計画]\n${outlineParts}`,
+      `[長期アウトライン]\n${hasMeaningfulText(longTermOutline, ['なし', '无', '無', 'None']) ? longTermOutline.trim() : 'なし'}`,
+      reviewPreferences?.trim() ? `[作品の執筆・品質方針]\n${reviewPreferences.trim()}` : '',
       `[関連 Lorebook]\n${loreText || 'なし'}`,
       priorText.trim() && `[物語の進行と確定事項]\n${priorText.trim()}`,
-      reviewPreferences?.trim() ? `[作品の執筆・品質方針]\n${reviewPreferences.trim()}` : '',
+      chapterPlanText?.trim() ? `[本章計画]\n${chapterPlanText.trim()}` : '',
       defaultGenrePreference?.trim() && !hasExplicitInstruction
         ? `[デフォルトジャンル参考（作者の設定・タグ・作品方針・本章の指示によって明確に上書き可能）]\n${defaultGenrePreference.trim()}`
         : '',
+      `[著者のこの章への要望]\n${instruction?.trim() || 'アウトラインと直近の展開に沿って自然に章を進めてください。'}\n著者の今回の要望に沿って今後の展開を決めてください。`,
       activeDirections?.trim() || '',
       `[文字数と出力制約]\n${[
         variantInstruction,
@@ -134,15 +130,9 @@ export const jaPromptProvider: PromptProvider = {
   }) {
     const latest = continuationInstruction?.trim()
     const goal = originalChapterGoal?.trim()
-    const planLabel = planOverriddenByLatest
-      ? '本章の当初計画（最新の続筆指示により上書き済み——背景参考のみ；矛盾する場合は最新の続筆指示を優先）：'
-      : '本章計画（背景参考のみ）：'
-
-    const coreArchive = [
-      premise || 'なし',
-      hasMeaningfulText(longTermOutline, ['なし', '无', '無', 'None']) ? `長期アウトライン：\n${longTermOutline.trim()}` : '',
-      chapterPlanText?.trim() ? `${planLabel}\n${chapterPlanText.trim()}` : '',
-    ].filter(Boolean).join('\n\n')
+    const planHeader = planOverriddenByLatest
+      ? '[本章の当初計画（最新の続筆指示により上書き済み——背景参考のみ；矛盾する場合は最新の続筆指示を優先）]'
+      : '[本章計画（背景参考のみ）]'
 
     const latestDirective = latest
       ? `${latest}\n今回の指示に沿って進め、確定事項、適用中の制約と除外事項を守ってください。`
@@ -173,14 +163,16 @@ export const jaPromptProvider: PromptProvider = {
     })
 
     const sections = [
-      `【今回の続筆で厳守すべき核心指示——最優先事項】\n${latestDirective}`,
-      `[世界観とコア資料]\n${coreArchive}`,
+      `[世界観と初期設定]\n${premise || 'なし'}`,
+      `[長期アウトライン]\n${hasMeaningfulText(longTermOutline, ['なし', '无', '無', 'None']) ? longTermOutline.trim() : 'なし'}`,
+      reviewPreferences?.trim() ? `[作品の執筆・品質方針]\n${reviewPreferences.trim()}` : '',
       `[関連 Lorebook]\n${loreText || 'なし'}`,
       priorText.trim() && `[物語の進行と確定事項]\n${priorText.trim()}`,
-      reviewPreferences?.trim() ? `[作品の執筆・品質方針]\n${reviewPreferences.trim()}` : '',
+      chapterPlanText?.trim() ? `${planHeader}\n${chapterPlanText.trim()}` : '',
       `[本章の既出本文（続筆のベース）]\n${existingProse}\n\n末尾のブレークポイントから自然に書き継ぎ、既出の文章を絶対に繰り返さないでください。`,
       goalSection,
       activeDirections?.trim() ? `[現在も有効な章全体の制約]\n${activeDirections.trim()}` : '',
+      `【今回の続筆で厳守すべき核心指示——最優先事項】\n${latestDirective}`,
       `[今回の続筆文字数と出力制約]\n${constraints}`,
       finalChecklist,
     ].filter(Boolean)
@@ -286,21 +278,21 @@ export const jaPromptProvider: PromptProvider = {
     })
 
     const sections = [
+      `[世界観とキャラクター設定]\n${premise}`,
+      outline,
+      reviewPreferences?.trim() ? `[作品の執筆・品質方針]\n${reviewPreferences.trim()}` : '',
+      loreText ? `[全巻の世界観と状態記憶ライブラリ]\n${loreText}` : '',
+      writingMemory ? `[物語の進行と確定事項]\n${writingMemory}` : '',
+      chapterPlanText?.trim() ? `[本章の専用計画]\n${chapterPlanText.trim()}` : '',
+      context ? `[すでに生成された前段のプロット]\n${context}\n\n上記の前段のプロットを踏まえ、スムーズに続きを書いてください。すでに生成された内容は繰り返さないでください。` : '',
+      partialBlock?.trim(),
+      instruction?.trim() ? `[著者の特定要求]\n${instruction.trim()}` : '',
+      activeDirections,
       supplementalInstruction?.trim()
         ? `【今回の続筆／本段階で厳守すべき核心指示——最優先事項】\n${supplementalInstruction.trim()}\n上記の指示は前段階の設定やデフォルトのペース参考より優先されます。矛盾する場合は無条件で本指示に従ってください。`
         : '',
-      instruction?.trim() ? `[著者の特定要求]\n${instruction.trim()}` : '',
-      loreText ? `[全巻の世界観と状態記憶ライブラリ]\n${loreText}` : '',
-      outline,
-      chapterPlanText?.trim() ? `[本章の専用計画]\n${chapterPlanText.trim()}` : '',
-      writingMemory ? `[物語の進行と確定事項]\n${writingMemory}` : '',
-      `[世界観とキャラクター設定]\n${premise}`,
-      reviewPreferences?.trim() ? `[作品の執筆・品質方針]\n${reviewPreferences.trim()}` : '',
-      context ? `[すでに生成された前段のプロット]\n${context}\n\n上記の前段のプロットを踏まえ、スムーズに続きを書いてください。すでに生成された内容は繰り返さないでください。` : '',
       stageInstruction,
       lengthRange ? `この段階で追加する本文の目安（著者の指定を優先）：${lengthRange}字。` : '',
-      partialBlock?.trim(),
-      activeDirections,
       finalChecklist,
       '[全巻の世界観と状態記憶ライブラリ]で指定された視点、キャラクターの身分、この章独自の目標を厳格に遵守してください。章タイトルや章番号を出力せず本文のみを出力してください。',
     ].filter(Boolean)

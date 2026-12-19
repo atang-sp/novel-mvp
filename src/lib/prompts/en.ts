@@ -79,11 +79,6 @@ export const enPromptProvider: PromptProvider = {
         ? `This is Chapter ${sequence} of an ongoing serial; dive straight into the chapter’s core conflict, interaction, and state changes without re-explaining already established world-building.`
         : 'This is a long novel; develop the setting, atmosphere, and character setup carefully.'
 
-    const outlineParts = [
-      hasMeaningfulText(longTermOutline, ['None', '无', '無']) ? longTermOutline.trim() : 'None',
-      chapterPlanText?.trim() ? chapterPlanText.trim() : '',
-    ].filter(Boolean).join('\n\n')
-
     const finalChecklist = buildFinalChecklist('en', {
       chapterGoal: instruction,
       activeDirections,
@@ -93,15 +88,16 @@ export const enPromptProvider: PromptProvider = {
     })
 
     const sections = [
-      `[Author's Instructions for This Chapter]\n${instruction?.trim() || 'Advance the story naturally from the outline and recent context.'}\nThe author's current instructions govern what happens next.`,
       `[Worldview & Initial Premise]\n${premise || 'None'}`,
-      `[Long-term Outline & Chapter Plan]\n${outlineParts}`,
+      `[Long-term Outline]\n${hasMeaningfulText(longTermOutline, ['None', '无', '無']) ? longTermOutline.trim() : 'None'}`,
+      reviewPreferences?.trim() ? `[Story Creative & Review Preferences]\n${reviewPreferences.trim()}` : '',
       `[Relevant Lorebook]\n${loreText || 'None'}`,
       priorText.trim() && `[Story Progress and Established Facts]\n${priorText.trim()}`,
-      reviewPreferences?.trim() ? `[Story Creative & Review Preferences]\n${reviewPreferences.trim()}` : '',
+      chapterPlanText?.trim() ? `[Chapter Plan]\n${chapterPlanText.trim()}` : '',
       defaultGenrePreference?.trim() && !hasExplicitInstruction
         ? `[Default Genre Reference (Overridable by author premise, tags, preferences, or chapter directions)]\n${defaultGenrePreference.trim()}`
         : '',
+      `[Author's Instructions for This Chapter]\n${instruction?.trim() || 'Advance the story naturally from the outline and recent context.'}\nThe author's current instructions govern what happens next.`,
       activeDirections?.trim() || '',
       `[Length & Output Constraints]\n${[
         variantInstruction,
@@ -134,15 +130,9 @@ export const enPromptProvider: PromptProvider = {
   }) {
     const latest = continuationInstruction?.trim()
     const goal = originalChapterGoal?.trim()
-    const planLabel = planOverriddenByLatest
-      ? 'Original Chapter Plan (superseded by latest continuation directions — background reference only; follow the latest directions on any conflict):'
-      : 'Chapter Plan (background reference only):'
-
-    const coreArchive = [
-      premise || 'None',
-      hasMeaningfulText(longTermOutline, ['None', '无', '無']) ? `Long-term Outline:\n${longTermOutline.trim()}` : '',
-      chapterPlanText?.trim() ? `${planLabel}\n${chapterPlanText.trim()}` : '',
-    ].filter(Boolean).join('\n\n')
+    const planHeader = planOverriddenByLatest
+      ? '[Original Chapter Plan (superseded by latest continuation directions — background reference only; follow the latest directions on any conflict)]'
+      : '[Chapter Plan (background reference only)]'
 
     const latestDirective = latest
       ? `${latest}\nFollow the latest directions while preserving established facts and respecting any active constraints and exclusions.`
@@ -173,14 +163,16 @@ export const enPromptProvider: PromptProvider = {
     })
 
     const sections = [
-      `[Core Directions for This Continuation — HIGHEST PRIORITY]\n${latestDirective}`,
-      `[Worldview & Core Dossier]\n${coreArchive}`,
+      `[Worldview & Initial Premise]\n${premise || 'None'}`,
+      `[Long-term Outline]\n${hasMeaningfulText(longTermOutline, ['None', '无', '無']) ? longTermOutline.trim() : 'None'}`,
+      reviewPreferences?.trim() ? `[Story Creative & Review Preferences]\n${reviewPreferences.trim()}` : '',
       `[Relevant Lorebook]\n${loreText || 'None'}`,
       priorText.trim() && `[Story Progress and Established Facts]\n${priorText.trim()}`,
-      reviewPreferences?.trim() ? `[Story Creative & Review Preferences]\n${reviewPreferences.trim()}` : '',
+      chapterPlanText?.trim() ? `${planHeader}\n${chapterPlanText.trim()}` : '',
       `[Prose Already Written in This Chapter (Continuation Base)]\n${existingProse}\n\nContinue seamlessly from the end of this breakpoint without repeating existing text.`,
       goalSection,
       activeDirections?.trim() ? `[Currently Active Chapter-Wide Constraints]\n${activeDirections.trim()}` : '',
+      `[Core Directions for This Continuation — HIGHEST PRIORITY]\n${latestDirective}`,
       `[Continuation Length & Output Constraints]\n${constraints}`,
       finalChecklist,
     ].filter(Boolean)
@@ -286,21 +278,21 @@ Pacing note: ${longChapterGuidance}
     })
 
     const sections = [
+      `[World & Characters]\n${premise}`,
+      outline,
+      reviewPreferences?.trim() ? `[Story Creative & Review Preferences]\n${reviewPreferences.trim()}` : '',
+      loreText ? `[Story Worldview & Continuity Lore]\n${loreText}` : '',
+      writingMemory ? `[Story Progress and Established Facts]\n${writingMemory}` : '',
+      chapterPlanText?.trim() ? `[Chapter Plan]\n${chapterPlanText.trim()}` : '',
+      context ? `[Already Generated Preceding Prose]\n${context}\n\nContinue smoothly from the end of this text without repeating existing prose.` : '',
+      partialBlock?.trim(),
+      instruction?.trim() ? `[Author Request]\n${instruction.trim()}` : '',
+      activeDirections,
       supplementalInstruction?.trim()
         ? `[Core Directions for This Continuation / Stage — HIGHEST PRIORITY]\n${supplementalInstruction.trim()}\nThese directions override prior stage defaults and pacing guidance whenever they conflict.`
         : '',
-      instruction?.trim() ? `[Author Request]\n${instruction.trim()}` : '',
-      loreText ? `[Story Worldview & Continuity Lore]\n${loreText}` : '',
-      outline,
-      chapterPlanText?.trim() ? `[Chapter Plan]\n${chapterPlanText.trim()}` : '',
-      writingMemory ? `[Story Progress and Established Facts]\n${writingMemory}` : '',
-      `[World & Characters]\n${premise}`,
-      reviewPreferences?.trim() ? `[Story Creative & Review Preferences]\n${reviewPreferences.trim()}` : '',
-      context ? `[Already Generated Preceding Prose]\n${context}\n\nContinue smoothly from the end of this text without repeating existing prose.` : '',
       stageInstruction,
       lengthRange ? `Target new prose for this stage (unless the author specifies another length): ${lengthRange} characters.` : '',
-      partialBlock?.trim(),
-      activeDirections,
       finalChecklist,
       'Strictly preserve the POV, character identities, and established continuity from the lorebook. Output only the body prose without chapter titles or numbers.',
     ].filter(Boolean)

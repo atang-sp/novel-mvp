@@ -1,10 +1,26 @@
 import { markBrowserGeneration } from './browser-generation-timing'
 import { DefaultChatTransport } from 'ai'
 
-const CLIENT_STREAM_IDLE_MS = 35_000
+export const CLIENT_STREAM_IDLE_MS = 35_000
 export type GenerationStage = 'planning' | 'writing' | 'polishing'
 const GENERATION_STAGES = new Set<string>(['planning', 'writing', 'polishing'])
 type TransportPhase = 'response_headers' | 'stream_read' | 'stream_eof' | 'stream_idle'
+
+const NON_TAKEOVER_CODES = new Set([
+  'GENERATION_CANCELLED',
+  'GENERATION_STOPPED',
+  'CHAPTER_LENGTH_LIMIT',
+  'GENERATION_NO_PROSE',
+  'GENERATION_INCOMPLETE',
+])
+
+export function shouldTakeOverAfterDisconnect(error: unknown, options?: { userStopped?: boolean }): boolean {
+  if (options?.userStopped) return false
+  if (!(error instanceof ChapterGenerationError)) return false
+  if (error.receivedError || !error.transport) return false
+  if (NON_TAKEOVER_CODES.has(error.code)) return false
+  return true
+}
 
 export function transportTiming() {
   const start = performance.now()

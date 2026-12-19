@@ -82,10 +82,139 @@ test('a missing current chapter plan is created only after credit reservation an
   const { route, calls } = makeRoute([{ type: 'text-delta', text: '第一段' }, { type: 'finish', finishReason: 'stop' }], true, [], serialState)
   const response = await route.POST(request())
   assert.equal(response.status, 200)
+  const events = (await response.text()).trim().split('\n').map(JSON.parse)
   const planIndex = calls.findIndex(call => call.name === 'ensureChapterPlan')
   const reserveIndex = calls.findIndex(call => call.name === 'reserve_cancellable_generation')
   assert.ok(reserveIndex >= 0 && planIndex > reserveIndex)
   assert.equal(calls.filter(call => call.name === 'reserve_cancellable_generation').length, 1)
+  assert.deepEqual(events.slice(0, 2), [{ type: 'stage', stage: 'planning' }, { type: 'stage', stage: 'writing' }])
+  assert.deepEqual(events.slice(2), [{ type: 'delta', text: '第一段' }, { type: 'finish' }])
+})
+
+test('stage route returns stream headers before async ensureChapterPlan finishes and streams planning then writing', async () => {
+  const serialState = defaultSerialState('我在这里', '设定')
+  serialState.chapterPlans = serialState.chapterPlans.filter(plan => plan.chapter !== 1)
+  const planGate = Promise.withResolvers()
+  const calls = []
+  const userClient = {
+    auth: { getUser: async () => ({ data: { user: { id: 'owner' } }, error: null }) },
+    from: table => ({
+      select: () => ({
+        eq: () => table === 'lore_cards' ? Promise.resolve({ data: [], error: null }) : ({
+          eq: () => ({
+            single: async () => ({ data: { id: storyId, premise: '设定', settings: { language: 'zh', serialState }, last_memory_sequence: 0 }, error: null }),
+            maybeSingle: async () => ({ data: null, error: null }),
+          }),
+        }),
+      }),
+    }),
+  }
+  const admin = {
+    rpc: (name, args) => {
+      calls.push({ name, args })
+      const data = {
+        reserve_cancellable_generation: 'claimed',
+        read_generation_cancellation: null,
+        confirm_generation_prose: { confirmed: true },
+        settle_cancellable_generation: { ledgerStatus: 'succeeded', cancelRequestedAt: null },
+      }
+      const result = Promise.resolve({ data: Object.hasOwn(data, name) ? data[name] : true, error: null })
+      return Object.assign(result, { abortSignal: () => result })
+    },
+  }
+  const route = loadTS('src/app/api/generate/stage/route.ts', {
+    '@/utils/supabase/server': { createClient: async () => userClient },
+    '@/lib/supabase-admin': { getSupabaseAdmin: () => admin },
+    '@/lib/chapter-planning': {
+      checkChapterPlanLimit: async () => ({ ok: true, status: 200 }),
+      ensureChapterPlan: async () => {
+        await planGate.promise
+        const state = structuredClone(serialState)
+        state.chapterPlans.push({ chapter: 1, objective: '异步规划', beats: ['开篇', '冲突'], requiredPayoffs: [] })
+        return { ok: true, state }
+      },
+    },
+    '@/lib/ai-provider': { getAiModel: async () => ({ model: {}, provider: 'test', modelName: 'stage-fixture-model' }) },
+    '@/lib/prompts': { getPromptProvider: () => ({ getSystemPrompt: () => 'system', formatLoreCard: name => `LORE:${name}`, buildMultiStagePrompt: () => 'prompt' }) },
+    ai: { streamText: () => ({ fullStream: (async function* () { yield { type: 'text-delta', text: '异步正文' }; yield { type: 'finish', finishReason: 'stop' } })() }) },
+  })
+
+  // Headers MUST return before planGate resolves.
+  const response = await route.POST(request())
+  assert.equal(response.status, 200)
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder()
+  const firstChunk = await reader.read()
+  assert.equal(firstChunk.done, false)
+  assert.deepEqual(JSON.parse(decoder.decode(firstChunk.value).trim()), { type: 'stage', stage: 'planning' })
+
+  planGate.resolve()
+  let rest = ''
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    rest += decoder.decode(value, { stream: true })
+  }
+  const remainingEvents = rest.trim().split('\n').filter(Boolean).map(JSON.parse)
+  assert.deepEqual(remainingEvents, [
+    { type: 'stage', stage: 'writing' },
+    { type: 'delta', text: '异步正文' },
+    { type: 'finish' },
+  ])
+})
+
+test('stage pre-model setup failure emits GENERATION_SETUP_FAILED, refunds zero output, and does not trip circuit breaker', async () => {
+  const { recordCircuitSuccess, circuitBreakerMetrics } = loadTS('src/lib/ai-circuit-breaker.ts')
+  recordCircuitSuccess()
+  const beforeMetrics = circuitBreakerMetrics()
+  const throttleMod = loadTS('src/lib/ai-throttle.ts')
+  let circuitFailures = 0
+  const state = defaultSerialState('我在这里', '设定')
+  state.chapterPlans.push({ chapter: 1, objective: '推进', beats: ['第一步'], requiredPayoffs: [] })
+  const calls = []
+  const userClient = {
+    auth: { getUser: async () => ({ data: { user: { id: 'owner' } }, error: null }) },
+    from: table => ({
+      select: () => ({
+        eq: () => table === 'lore_cards' ? Promise.resolve({ data: [], error: null }) : ({
+          eq: () => ({
+            single: async () => ({ data: { id: storyId, premise: '设定', settings: { language: 'zh', serialState: state }, last_memory_sequence: 0 }, error: null }),
+            maybeSingle: async () => ({ data: null, error: null }),
+          }),
+        }),
+      }),
+    }),
+  }
+  const admin = {
+    rpc: (name, args) => {
+      calls.push({ name, args })
+      const data = {
+        reserve_cancellable_generation: 'claimed',
+        read_generation_cancellation: null,
+        settle_cancellable_generation: { ledgerStatus: 'refunded', cancelRequestedAt: null },
+      }
+      const result = Promise.resolve({ data: Object.hasOwn(data, name) ? data[name] : true, error: null })
+      return Object.assign(result, { abortSignal: () => result })
+    },
+  }
+  const route = loadTS('src/app/api/generate/stage/route.ts', {
+    '@/utils/supabase/server': { createClient: async () => userClient },
+    '@/lib/supabase-admin': { getSupabaseAdmin: () => admin },
+    '@/lib/ai-throttle': { ...throttleMod, recordCircuitFailure: () => { circuitFailures++ } },
+    '@/lib/chapter-planning': { checkChapterPlanLimit: async () => ({ ok: true, status: 200 }), ensureChapterPlan: async () => ({ ok: true, state }) },
+    '@/lib/ai-provider': { getAiModel: async () => ({ model: {}, provider: 'test', modelName: 'stage-fixture-model' }) },
+    '@/lib/prompts': { getPromptProvider: () => { throw new Error('boom before model') } },
+  })
+  const res = await route.POST(request())
+  assert.equal(res.status, 200)
+  const events = (await res.text()).trim().split('\n').map(JSON.parse)
+  assert.deepEqual(events.at(-1), { type: 'error', code: 'GENERATION_SETUP_FAILED', message: 'GENERATION_SETUP_FAILED' })
+  assert.equal(circuitFailures, 0)
+  assert.equal(circuitBreakerMetrics().state, beforeMetrics.state)
+  assert.equal(circuitBreakerMetrics().consecutiveFailures, 0)
+  const settle = calls.find(call => call.name === 'settle_cancellable_generation')
+  assert.equal(settle.args.p_error_code, 'GENERATION_SETUP_FAILED')
+  assert.equal(calls.some(call => call.name === 'confirm_generation_prose'), false)
 })
 
 test('stage generation cannot create a plan with zero credits or a repeated request ID', async () => {
@@ -103,7 +232,13 @@ test('stage plan failure refunds zero output after claim', async () => {
   const missing = defaultSerialState('我在这里', '设定')
   missing.chapterPlans = missing.chapterPlans.filter(plan => plan.chapter !== 1)
   const failed = makeRoute([], true, [], missing, { planOk: false })
-  assert.equal((await failed.route.POST(request())).status, 503)
+  const response = await failed.route.POST(request())
+  assert.equal(response.status, 200)
+  const events = (await response.text()).trim().split('\n').map(JSON.parse)
+  assert.deepEqual(events, [
+    { type: 'stage', stage: 'planning' },
+    { type: 'error', code: 'CHAPTER_PLAN_UNAVAILABLE', message: 'CHAPTER_PLAN_UNAVAILABLE' },
+  ])
   assert.equal(failed.calls.some(call => call.name === 'streamText'), false)
   assert.equal(failed.calls.filter(call => call.name === 'settle_cancellable_generation').length, 1)
   assert.equal(failed.calls.some(call => call.name === 'confirm_generation_prose'), false)
@@ -113,7 +248,7 @@ test('each stage streams text and signals success only after a normal finish', a
   const { route, calls } = makeRoute([{ type: 'text-delta', text: '第一段' }, { type: 'finish', finishReason: 'stop' }])
   const response = await route.POST(request(2, '前序正文'))
   const events = (await response.text()).trim().split('\n').map(JSON.parse)
-  assert.deepEqual(events, [{ type: 'delta', text: '第一段' }, { type: 'finish' }])
+  assert.deepEqual(events, [{ type: 'stage', stage: 'planning' }, { type: 'stage', stage: 'writing' }, { type: 'delta', text: '第一段' }, { type: 'finish' }])
   assert.equal(calls.filter(call => call.name === 'reserve_cancellable_generation').length, 1)
   assert.equal(calls.filter(call => call.name === 'confirm_generation_prose').length, 1)
   assert.equal(calls.filter(call => call.name === 'settle_cancellable_generation').length, 1)
@@ -124,7 +259,7 @@ test('truncated stage retains text without a success event', async () => {
   const { route, calls } = makeRoute([{ type: 'text-delta', text: '已有正文' }, { type: 'finish', finishReason: 'length' }])
   const response = await route.POST(request())
   const events = (await response.text()).trim().split('\n').map(JSON.parse)
-  assert.equal(events[0].text, '已有正文')
+  assert.equal(events.find(e => e.type === 'delta').text, '已有正文')
   assert.equal(events.at(-1).type, 'error')
   assert.ok(!events.some(event => event.type === 'finish'))
   assert.equal(calls.filter(call => call.name === 'settle_cancellable_generation').length, 1)
@@ -160,6 +295,8 @@ test('a stage continuation respects the combined chapter capacity without breaki
   const { route, calls } = makeRoute(parts)
   const response = await route.POST(request(2, context, { partial: '已写成' }))
   assert.deepEqual((await response.text()).trim().split('\n').map(JSON.parse), [
+    { type: 'stage', stage: 'planning' },
+    { type: 'stage', stage: 'writing' },
     { type: 'delta', text: '字' },
     { type: 'error', code: 'CHAPTER_LENGTH_LIMIT', message: 'CHAPTER_LENGTH_LIMIT' },
   ])
@@ -216,8 +353,12 @@ test('stage and resume snapshots record the opening from settings and both exact
 test('stage snapshot failure refunds without invoking the model', async () => {
   const { route, calls } = makeRoute([], true, [], undefined, { snapshotError: { code: '42P01' } })
   const response = await route.POST(request(2, '已保留的第一阶段', { partial: '第二阶段的已有正文' }))
-  assert.equal(response.status, 503)
-  assert.deepEqual(await response.json(), { error: 'PROMPT_SNAPSHOT_UNAVAILABLE', requestId, retryable: true })
+  assert.equal(response.status, 200)
+  const events = (await response.text()).trim().split('\n').map(JSON.parse)
+  assert.deepEqual(events, [
+    { type: 'stage', stage: 'planning' },
+    { type: 'error', code: 'PROMPT_SNAPSHOT_UNAVAILABLE', message: 'PROMPT_SNAPSHOT_UNAVAILABLE' },
+  ])
   assert.equal(calls.some(call => call.name === 'streamText'), false)
   assert.equal(calls.filter(call => call.name === 'settle_cancellable_generation').length, 1)
   assert.equal(calls.some(call => call.name === 'confirm_generation_prose'), false)

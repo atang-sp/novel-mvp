@@ -100,7 +100,17 @@ export function activeLorePrompt<T extends ActivatableLoreCard & { category: str
   const active = cards.filter(card => !card.archived && card.name !== '全书连续性档案')
     .map(card => ({ card, rank: card.pinned ? 3 : loreMentioned(card, focus) ? 2 : loreMentioned(card, search) ? 1 : 0 }))
     .filter(item => item.rank)
-    .sort((left, right) => right.rank - left.rank)
+    .sort((left, right) => {
+      if (right.rank !== left.rank) return right.rank - left.rank
+      if (left.card.pinned && right.card.pinned) {
+        const leftId = (left.card as { id?: unknown }).id
+        const rightId = (right.card as { id?: unknown }).id
+        if (typeof leftId === 'string' && typeof rightId === 'string') {
+          return leftId.localeCompare(rightId)
+        }
+      }
+      return 0
+    })
   for (const { card } of active) {
     const remaining = maxChars - size
     if (remaining <= 0) break
