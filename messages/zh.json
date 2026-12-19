@@ -282,8 +282,10 @@
     "invitePlaceholder": "例如：NOVEL-2026-BETA",
     "inviteHelp": "当前处于限量内测阶段。通过专属邀请码注册，即可初始化个人作家钱包。",
     "login": "登录我的小说工坊",
+    "loggingIn": "登录中...",
     "forumLogin": "使用窈歌论坛账号登录",
     "signup": "创建账号",
+    "signingUp": "正在创建账号...",
     "firstVisit": "初次来访？",
     "registerInvite": "注册账号",
     "hasAccount": "已有账号？",
@@ -292,6 +294,7 @@
     "inviteLater": "邀请码不在这里填写；开始写作时再激活即可。",
     "forgotPassword": "忘记密码？",
     "resendVerification": "没收到验证邮件？重新发送",
+    "resending": "正在重新发送...",
     "signupClosed": "首次使用请通过窈歌家园登录。"
   },
   "TrialReader": {

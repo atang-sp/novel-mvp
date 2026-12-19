@@ -1,10 +1,10 @@
 'use client'
 
-import { useState } from 'react'
+import { useState, useTransition } from 'react'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { login, signup, resendVerification } from './actions'
-import { Feather, Lock, Mail, Sparkles, UserPlus, LogIn, MessageCircle, ShieldCheck } from 'lucide-react'
+import { Feather, Loader2, Lock, Mail, Sparkles, UserPlus, LogIn, MessageCircle, ShieldCheck } from 'lucide-react'
 import { useLocale, useTranslations } from 'next-intl'
 
 export default function LoginForm({
@@ -25,6 +25,23 @@ export default function LoginForm({
   const locale = useLocale()
   const t = useTranslations('LoginForm')
   const [tab, setTab] = useState<'login' | 'signup'>(signupEnabled && signupInitially ? 'signup' : 'login')
+  const [isPending, startTransition] = useTransition()
+  const [pendingAction, setPendingAction] = useState<'login' | 'signup' | 'resend' | null>(null)
+
+  const handleAction = (
+    kind: 'login' | 'signup' | 'resend',
+    action: (formData: FormData) => Promise<void>,
+  ) => (formData: FormData) => {
+    if (isPending) return
+    setPendingAction(kind)
+    startTransition(async () => {
+      try {
+        await action(formData)
+      } finally {
+        setPendingAction(null)
+      }
+    })
+  }
 
   return (
     <div className="w-full max-w-md rounded-2xl border border-stone-200/80 bg-white p-6 sm:p-8 shadow-xl shadow-stone-900/5 space-y-6 backdrop-blur-xs">
@@ -45,8 +62,9 @@ export default function LoginForm({
       {signupEnabled && <div className="grid grid-cols-2 rounded-xl bg-stone-100 p-1 text-xs font-semibold text-stone-600">
         <button
           type="button"
+          disabled={isPending}
           onClick={() => setTab('login')}
-          className={`flex items-center justify-center gap-1.5 py-2 rounded-lg transition-all ${
+          className={`flex items-center justify-center gap-1.5 py-2 rounded-lg transition-all disabled:opacity-60 disabled:cursor-not-allowed ${
             tab === 'login'
               ? 'bg-white text-stone-950 shadow-xs font-bold'
               : 'hover:text-stone-900'
@@ -56,8 +74,9 @@ export default function LoginForm({
         </button>
         <button
           type="button"
+          disabled={isPending}
           onClick={() => setTab('signup')}
-          className={`flex items-center justify-center gap-1.5 py-2 rounded-lg transition-all ${
+          className={`flex items-center justify-center gap-1.5 py-2 rounded-lg transition-all disabled:opacity-60 disabled:cursor-not-allowed ${
             tab === 'signup'
               ? 'bg-white text-stone-950 shadow-xs font-bold'
               : 'hover:text-stone-900'
@@ -143,28 +162,57 @@ export default function LoginForm({
           {tab === 'login' ? (
             <>
               <button
-                formAction={login}
-                className="w-full h-11 inline-flex items-center justify-center gap-2 rounded-xl bg-stone-900 text-white text-sm font-semibold shadow-sm hover:bg-stone-800 transition-colors"
+                formAction={handleAction('login', login)}
+                disabled={isPending}
+                aria-busy={isPending && pendingAction === 'login'}
+                className="w-full h-11 inline-flex items-center justify-center gap-2 rounded-xl bg-stone-900 text-white text-sm font-semibold shadow-sm hover:bg-stone-800 transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
               >
-                {t('login')}
+                {isPending && pendingAction === 'login' ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    {t('loggingIn')}
+                  </>
+                ) : (
+                  t('login')
+                )}
               </button>
               {discourseEnabled && <a href={`/api/auth/discourse-sso?next=${encodeURIComponent(nextPath)}&locale=${encodeURIComponent(locale)}`} className="mt-3 flex h-11 w-full items-center justify-center gap-2 rounded-xl border border-amber-200 bg-amber-50 text-sm font-bold text-amber-900"><MessageCircle className="h-4 w-4"/>{t('forumLogin')}</a>}
             </>
           ) : (
             <>
               <button
-                formAction={signup}
-                className="w-full h-11 inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-amber-700 to-amber-900 text-white text-sm font-semibold shadow-sm hover:from-amber-800 hover:to-amber-950 transition-colors"
+                formAction={handleAction('signup', signup)}
+                disabled={isPending}
+                aria-busy={isPending && pendingAction === 'signup'}
+                className="w-full h-11 inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-amber-700 to-amber-900 text-white text-sm font-semibold shadow-sm hover:from-amber-800 hover:to-amber-950 transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
               >
-                <Sparkles className="h-4 w-4 text-amber-300" />
-                {t('signup')}
+                {isPending && pendingAction === 'signup' ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    {t('signingUp')}
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="h-4 w-4 text-amber-300" />
+                    {t('signup')}
+                  </>
+                )}
               </button>
               <button
-                formAction={resendVerification}
+                formAction={handleAction('resend', resendVerification)}
                 formNoValidate
-                className="w-full text-center text-xs font-medium text-stone-500 hover:text-stone-900"
+                disabled={isPending}
+                aria-busy={isPending && pendingAction === 'resend'}
+                className="w-full inline-flex items-center justify-center gap-1.5 text-center text-xs font-medium text-stone-500 hover:text-stone-900 disabled:opacity-60 disabled:cursor-not-allowed"
               >
-                {t('resendVerification')}
+                {isPending && pendingAction === 'resend' ? (
+                  <>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    {t('resending')}
+                  </>
+                ) : (
+                  t('resendVerification')
+                )}
               </button>
             </>
           )}

@@ -282,8 +282,10 @@
     "invitePlaceholder": "Example: NOVEL-2026-BETA",
     "inviteHelp": "We are currently in a limited beta. Register with an invitation code to set up your writer account.",
     "login": "Sign in to Novel Studio",
+    "loggingIn": "Signing in...",
     "forumLogin": "Sign in with YaoGe Forum",
     "signup": "Create account",
+    "signingUp": "Creating account...",
     "firstVisit": "New here?",
     "registerInvite": "Create account",
     "hasAccount": "Already have an account?",
@@ -292,6 +294,7 @@
     "inviteLater": "No invitation code here. You will activate one when you start writing.",
     "forgotPassword": "Forgot password?",
     "resendVerification": "Didn't get the verification email? Resend",
+    "resending": "Resending...",
     "signupClosed": "New here? Sign in through the YaoGe community."
   },
   "TrialReader": {

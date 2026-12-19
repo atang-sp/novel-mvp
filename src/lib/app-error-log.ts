@@ -21,6 +21,7 @@ export interface AppErrorInput {
   error?: unknown
   message?: string
   details?: Record<string, unknown>
+  includeStack?: boolean
 }
 
 function safeUuid(value: string | null | undefined): string | null {
@@ -48,7 +49,7 @@ export async function logAppError(input: AppErrorInput): Promise<void> {
     ...(info.dbCode ? { dbCode: info.dbCode } : {}),
     ...(info.isRetryable !== undefined ? { retryable: info.isRetryable } : {}),
     ...(info.responseSnippet ? { responseSnippet: info.responseSnippet } : {}),
-    ...(info.stack ? { stack: info.stack } : {}),
+    ...(input.includeStack !== false && info.stack ? { stack: info.stack } : {}),
   }
 
   const logLine = {
